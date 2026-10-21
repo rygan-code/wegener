@@ -20,9 +20,10 @@
 
 | 文件 | 角色 | 状态 |
 | --- | --- | --- |
-| [SPEC.md](SPEC.md) | **规范统领**：目标、原则 P1–P9、尺度、验收标准（只写「应该」） | 继承有效；§8 状态标记与 §5.5 旧水文章节属 早期原型 谱系/退役模型，顶部注记待用户批准后补 |
+| [SPEC.md](SPEC.md) | **规范统领**：目标、原则 P1–P9、尺度、验收标准（只写「应该」） | 继承有效；顶部已加魏格纳适用边界注记（§8 状态标记属 早期原型 谱系、退役水文章节仅作历史） |
 | [ENGINEERING_DISCIPLINE.md](ENGINEERING_DISCIPLINE.md) | 过程统领：纪律 D1–D11 | 继承有效，链接已修 |
-| [PARAMETERS.md](PARAMETERS.md) | 参数登记制（P2） | 登记口径有效；参数值适用性逐模块重申 |
+| [PARAMETERS.md](PARAMETERS.md) | 参数登记制（P2） | 登记口径有效；顶部已加边界注记（继承默认值逐模块重申，标定证据在 早期原型归档） |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 架构与设计决策（五层架构、W3、缓存、身份串） | 设计输入继续有效；顶部已加边界注记（状态横幅与代码细节属 早期原型 实现） |
 | [decisions/](decisions/) | 决策链：0001–0024 早期原型 历史，0025 起本项目 | 现行 |
 | [design/](design/) | 专题设计库 | 设计层知识继续有效 |
 | [history/](history/) | 早期原型 状态/计划/交接归档（2026-10-21 起 STATUS/ROADMAP/IMPLEMENTATION/RESTRUCTURE_PLAN 也在其中） | 只读 |
@@ -32,8 +33,7 @@
 ## 待用户决定
 
 1. **路线图起点**（新 ROADMAP 的第一项）：从 R1 板块几何直接起步写代码，还是先搭架构骨架+分层验收框架（快速/回归/验收）。
-2. SPEC.md / PARAMETERS.md 顶部「魏格纳边界注记」的批准（内容见决策0026 语义边界）。
-3. 仓库托管与 `issueTrackerURL` 占位符（发布前）。
+2. 仓库托管与 `issueTrackerURL` 占位符（发布前）。
 
 ## 工作方式
 

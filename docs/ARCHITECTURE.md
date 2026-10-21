@@ -1,5 +1,7 @@
 # 早期原型 架构文档
 
+> **2026-10-21 魏格纳适用边界（决策[0026](decisions/0026-from-scratch-rebuild.md)）。** 本文档的架构与设计决策（五层架构、W3 板域求解、缓存层次、身份串设计等）作为魏格纳从零重构的设计输入与教训库继续有效；顶部状态横幅与模块/代码细节描述的是 早期原型 实现，对本项目不代表已实现状态。
+
 > **2026-10-17 SC1已批准并隔离实施：原斜河已连通，完整端口正例严格FAIL，当前候选停止。** attempt-03原/扩展32例命中预期（914484项独立检查，非最新源码完整回归）；原斜河66块/7组件→106块/1组件，唯一体积115→155。最新attempt-04选4仅跑1，40424检查中2项源头上界失败、0 UNKNOWN：完整重叠端帽正湿肩H63.25>固定port63。完整端口实际面接收无失败；该例finalJ=baseJ=92、SC1增量0，不能归因新增挖深或据此断言自然物理无解。已停后续端口/最终全回归/frame0/seed7/7与42/MC；未改原期望或门禁，未接生产。独立材料917+43、隔离会话17、P4lease61、旧根连续参考90002及规范mesh/order23控制按各自scope通过，不授完整R4。真实来源适配仍缺，全cold=null，本轮非预算超限。300src/R1–R3/累计5格/原P4/预算/3旧封存包不变；旧308票据LF→CRLF错误原样保留并补实际字节绑定。先审完整cap/H与源头空间合同，变化仍先确认。见[结果](../preview/slope-column-generation-validation-20261017/RESULT.md)、[差异](../preview/slope-column-generation-validation-20261017/implementation.diff)、[失败证据](../preview/slope-column-generation-validation-20261017/reviews/ENDPOINT_FAILURE.md)。下方为历史。
 
 
