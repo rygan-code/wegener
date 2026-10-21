@@ -450,7 +450,7 @@
 
 
 
-| 2 | [IMPLEMENTATION.md](../IMPLEMENTATION.md) §一、§三、§四 | 当前状态 R1-R7、技术债务清单 | 8 分钟 |
+| 2 | [IMPLEMENTATION.md](IMPLEMENTATION.md) §一、§三、§四 | 当前状态 R1-R7、技术债务清单 | 8 分钟 |
 
 
 
@@ -774,7 +774,7 @@ git branch --show-current   # hydrology/reflow-redesign
 
 
 
-**门禁速查**（详见 [ROADMAP.md](../ROADMAP.md) §二）：
+**门禁速查**（详见 [ROADMAP.md](ROADMAP.md) §二）：
 
 
 
@@ -1054,11 +1054,11 @@ git branch --show-current   # hydrology/reflow-redesign
 
 
 
-| 技术债全清单 | [IMPLEMENTATION.md](../IMPLEMENTATION.md) §四 |
+| 技术债全清单 | [IMPLEMENTATION.md](IMPLEMENTATION.md) §四 |
 
 
 
-| R4 收尾排期 | [ROADMAP.md](../ROADMAP.md) §二 |
+| R4 收尾排期 | [ROADMAP.md](ROADMAP.md) §二 |
 
 
 

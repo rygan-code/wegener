@@ -10,7 +10,7 @@
 **状态**：生产规范  
 **基线**：R1-R3 冻结；2026-10-11批准邻接顺序及版本身份的有界例外；R4 部分完成，R5-R7 待定  
 
-> 本文档定义 **魏格纳（Wegener）的验收标准**。实现状态见 [IMPLEMENTATION.md](IMPLEMENTATION.md)，开发计划见 [ROADMAP.md](ROADMAP.md)。
+> 本文档定义 **魏格纳（Wegener）的验收标准**。实现状态见 [IMPLEMENTATION.md](history/IMPLEMENTATION.md)，开发计划见 [ROADMAP.md](history/ROADMAP.md)。
 
 ---
 
@@ -251,7 +251,7 @@ POLAR_SPAN_BLOCKS = 12000      // 南极到北极
 
 正跨区回归必须证明真实交付恰好消费一次、输水段存在且湿河柱成立。本地完整吸收、真正入湖与干枯是显式物理结果；不得借 `pondingAllowed`、`NONE` 或 `OR true` 使要求正河段的夹具通过。物理上失效的正交付输入按 D5 用独立工具重推导并保留日志，禁止直接改期望值。
 
-**参见**：[ROADMAP.md](ROADMAP.md) 任务 1.1。
+**参见**：[ROADMAP.md](history/ROADMAP.md) 任务 1.1。
 
 ---
 
@@ -470,8 +470,8 @@ drainage-shaping-two-pass-antecedent-v1
 |------|------|
 | [PARAMETERS.md](PARAMETERS.md) | 参数登记表（P2 要求） |
 | [ENGINEERING_DISCIPLINE.md](ENGINEERING_DISCIPLINE.md) | 工程纪律 10 条 |
-| [IMPLEMENTATION.md](IMPLEMENTATION.md) | 实现状态与技术债 |
-| [ROADMAP.md](ROADMAP.md) | 开发计划与优先级 |
+| [IMPLEMENTATION.md](history/IMPLEMENTATION.md) | 实现状态与技术债 |
+| [ROADMAP.md](history/ROADMAP.md) | 开发计划与优先级 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 架构与设计决策 |
 | design/ | 专题设计库 |
 | archive/ | 历史文档归档 |

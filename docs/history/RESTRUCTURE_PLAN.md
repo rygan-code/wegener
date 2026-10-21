@@ -1,4 +1,5 @@
 # Wegener: project review, target architecture and cleanup plan (2026-10-18)
+> 2026-10-21 决策0026：魏格纳从零重构，本文件是 早期原型 的状态/计划记录，移入 history/ 归档；魏格纳现行状态见 [../STATUS.md](../STATUS.md)。
 
 Scope: the whole `<workspace>/wegener` folder. I only read and measured. Nothing was moved, renamed or deleted. The old WSL copy and `<local-build-dir>` were not reachable from this session and are not covered.
 

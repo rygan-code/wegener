@@ -5,4 +5,4 @@
   1. 现行文档集中到 `docs/`，历史文档到 `docs/history/`；`docs/STATUS.md` 是唯一现行状态。
   2. 当前水文候选代码提取为 `research/` 下唯一一份 Python 包，固定输入进 `research/fixtures/`；新实验不再复制代码。
   3. `preview/` 作为实验证据库，不进 Git，另行备份。
-- 依据：[docs/RESTRUCTURE_PLAN.md](../RESTRUCTURE_PLAN.md)。
+- 依据：[docs/history/RESTRUCTURE_PLAN.md](../history/RESTRUCTURE_PLAN.md)。
