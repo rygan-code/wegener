@@ -1,0 +1,24 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="wegener"
+version="0.1.0"
+displayName="Wegener"
+authors="Wegener Team"
+description='''魏格纳（Wegener）：板块构造驱动的 Minecraft 世界生成模组（从零重构）。'''
+
+[[dependencies.wegener]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.250,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.wegener]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.22)"
+ordering="NONE"
+side="BOTH"

@@ -1,0 +1,372 @@
+# 魏格纳（Wegener）地形参数登记表
+
+> **2026-10-17 预算登记澄清：参数数值不变。** 本表generated backend/index 8M、旧连续水面阶段8M各有范围；用户50M为持续有效的隔离诊断授权，未替换生产默认。SRA1数学组件8M／位长／时间保护另有实验合同，计数不能直接与Java账相加或当chunk费用。当前完整新版产品性能未测定；详见[来源与适用范围](../preview/budget-proof-policy-audit-20261017/REPORT.md)。
+
+配套规范：[TERRAIN_GEOGRAPHY_SPEC.md](../TERRAIN_GEOGRAPHY_SPEC.md) 原则 P2。
+
+**规则**：所有影响地形的常量必须在此登记。代码里出现未登记的常量即为不合格（验收见规范 §8.4）。
+来源类别只能是：`原版对照` / `用户指定` / `地理常识范围` / `原型标定`（后者必须附标定日志路径）。
+
+---
+
+## 1. 尺度与坐标系
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `POLAR_SPAN_BLOCKS` | 南极到北极的格数 | 格 | 4000–24000 | 12000 | 用户指定 | §8.2 气候带 |
+| `LATITUDE_PERIOD_BLOCKS` | 完整纬度周期（南→北→南） | 格 | 2×`POLAR_SPAN_BLOCKS` | 24000 | 用户指定 | §8.2 |
+| `SEA_LEVEL` | 海平面 | Y | 固定 | 63 | 原版对照 | §8.1 |
+| `TERRAIN_MAX_Y` | 地形生成上限 | Y | 固定 | 380 | 用户指定 | §8.1 |
+| `BUILD_MAX_Y` | 建造上限（排他） | Y | 固定 | 512 | 用户指定 | §8.1 |
+| `WORLD_MIN_Y` | 世界下限 | Y | 固定 | −64 | 原版对照 | §8.1 |
+
+---
+
+## 2. 海陆分配
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `LAND_FRACTION` | 初始宏观阶段陆地面积占比 | 比例 | 0.35–0.45 | 0.40 | 用户指定 | §8.2 |
+| `LAND_FRACTION_TARGET` | 目标均值 | 比例 | — | 0.40 | 用户指定 | §8.2 |
+
+注：该口径只看**初始宏观阶段**；河流下切与湖盆蓄水不作为该比例依据（用户 2026-09-23 确认）。
+
+---
+
+## 3. 海洋地形
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `SHELF_TOP_Y` | 大陆架外缘 | Y | 54–60 | 56 | 原版对照 | §8.1 |
+| `SLOPE_BOTTOM_Y` | 大陆坡脚 | Y | 40–50 | 45 | 原版对照 | §8.1 |
+| `ABYSSAL_TOP_Y` | 深海平原顶 | Y | 40–50 | 45 | 原版对照 | §8.2 |
+| `ABYSSAL_BOTTOM_Y` | 深海平原底 | Y | 30–40 | 35 | 原版对照 | §8.2 |
+| `RIDGE_CREST_Y` | 洋中脊轴 | Y | 48–58 | 52 | 地理常识范围 | §8.1 |
+| `TRENCH_FLOOR_Y` | 海沟底 | Y | 15–35 | 25 | 地理常识范围 | §8.1 |
+
+---
+
+## 4. 陆地地形
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `BEACH_TOP_Y` | 海滩上沿 | Y | 64–68 | 66 | 原版对照 | §8.1 |
+| `PLAIN_TOP_Y` | 平原/低地上沿 | Y | 76–86 | 80 | 用户指定 | §8.2 |
+| `HILL_TOP_Y` | 丘陵上沿 | Y | 95–110 | 100 | 用户指定 | §8.2 |
+| `MOUNTAIN_TOP_Y` | 山地上沿 | Y | 180–220 | 200 | 用户指定 | §8.2 |
+| `PEAK_TOP_Y` | 高峰上沿 | Y | ≤380 | 380 | 用户指定 | §8.1 |
+
+---
+
+## 5. 板块与地壳（对应规范 §4）
+
+### 5.1 板块几何（声明的先验）
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `PLATE_NEIGHBOR_ITERATION` | 原子和最终区域邻接的只读遍历顺序 | 枚举 | 节点/区域编号严格升序 | **升序** | **用户指定（2026-10-11批准确定性修复）** | `canonicalAdjacencyCheck`；证据 `preview/p0-b-conservative-20261010/canonical-adjacency-20261011/` |
+| `CANONICAL_ADJACENCY_REVISION` | 排序后的地形版本身份后缀 | 字符串 | `canonical-adjacency-v1` | **`canonical-adjacency-v1`** | **用户指定（2026-10-11）** | P6；`canonicalAdjacencyCheck` |
+| `PLATE_TOTAL_COUNT` | 单个 12000×12000 窗口内的板块总数 | 个 | 40–55 | **48** | 用户指定（地球约 52） | §8.7.1 |
+| `PLATE_MAJOR_COUNT` | 其中的大板块数 | 个 | 6–8 | **7** | 用户指定（地球 7 大板块） | §8.7.1 |
+| `PLATE_MAJOR_AREA_FRACTION` | 大板块合计面积占比 | 比例 | 0.85–0.92 | **0.88** | 用户指定 | §8.7.1 |
+| `PLATE_AREA_CDF_EXPONENT` | 面积分布幂律指数 β（累积式 `N(>A) ∝ A^-β`），只作用于小板块尾部 | — | 0.40–0.75 | **0.57** | 原型标定（`tools/derive_plate_scale.py`） | §8.7.1 |
+| `PLATE_AREA_RATIO_MIN` | 最大面积 / 中位面积 下限 | 倍 | ≥20 | 40 | 地理常识范围 | §8.7.1 |
+| `PLATE_EDGE_COUNT_MIN` | 单个板块最少边数 | 条 | 3–5 | 3 | 地理常识范围 | §8.7.1 |
+| `PLATE_EDGE_COUNT_MAX` | 单个板块最多边数 | 条 | 6–12 | 9 | 地理常识范围 | §8.7.1 |
+| `PLATE_EDGE_SAGITTA_MIN` | 单条边偏离直线的最大距离下限 | 格 | ≥8 | 24 | 用户指定 | §8.7.1 |
+| `PLATE_EDGE_AZIMUTH_BIAS_MAX` | 边方位角在格点方向上的允许超额 | — | ≤0.15 | 0.05 | 用户指定 | §8.7.1 |
+| `BOUNDARY_WIDTH_MIN` | 边界带最小宽度 | 格 | ≥16 | 48 | 地理常识范围 | §8.7.1 |
+| `BOUNDARY_WIDTH_SPREAD` | 边界带宽度沿走向的相对标准差 | 比例 | 0.15–0.6 | 0.3 | 用户指定 | §8.7.1 |
+| `DIFFUSE_BOUNDARY_FRACTION` | 弥散边界占比 | 比例 | 0.05–0.4 | 0.15 | 地理常识范围 | §8.7.1 |
+
+### 5.2 地壳与年龄场
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `CRUST_THICKNESS_CONT_MIN` | 陆壳厚度下限 | km | 25–35 | 30 | 地理常识范围 | §8.7.2 |
+| `CRUST_THICKNESS_CONT_MAX` | 陆壳厚度上限 | km | 45–75 | 60 | 地理常识范围 | §8.7.2 |
+| `CRUST_THICKNESS_OCEAN_MIN` | 洋壳厚度下限 | km | 4–7 | 5 | 地理常识范围 | §8.7.2 |
+| `CRUST_THICKNESS_OCEAN_MAX` | 洋壳厚度上限 | km | 7–12 | 9 | 地理常识范围 | §8.7.2 |
+| `CRUST_DENSITY_CONT` | 陆壳密度 | g/cm³ | 2.6–2.85 | 2.75 | 地理常识范围 | §8.7.2 |
+| `CRUST_DENSITY_OCEAN` | 洋壳密度 | g/cm³ | 2.85–3.05 | 2.95 | 地理常识范围 | §8.7.2 |
+| `MANTLE_DENSITY` | 地幔密度 | g/cm³ | 3.25–3.35 | 3.30 | 地理常识范围 | §8.7.2 |
+| `OCEANIC_AGE_MAX` | 洋壳年龄上限 | Ma | 150–200 | 200 | 地理常识范围 | §8.7.3 |
+| `AGE_DISTANCE_PROXY` | 是否用「距脊距离」近似年龄 | 布尔 | 必须为 true 且写进身份 | true | 用户指定 | §8.7.3 |
+| `HALF_SPREADING_RATE` | **半扩张速率**（距离→年龄的换算系数） | mm/yr | 10–50 | 25 | 地理常识范围 | §8.7.3 |
+| `RIDGE_AXIS_Y` | 洋中脊轴锚点 | Y | 48–58 | 52 | 地理常识范围 | §8.7.3 |
+| `ABYSSAL_ASYMPTOTE_Y` | 深海平原渐近深度锚点 | Y | 32–45 | 38 | 原版对照 | §8.7.3 |
+| `DEPTH_AGE_FLATTEN_TAU` | 深度—年龄在 80 Ma 后的趋平时间常数 τ | Ma | 15–40 | 19 | 原型标定 | §8.7.3 |
+
+**距离 → 年龄**：`t(距脊距离) = 距脊距离 / HALF_SPREADING_RATE`。
+默认 25 mm/yr = 25 km/Myr；按 1 格 ≈ 1.67 km 换算为 **≈15 格/Myr**。
+
+**导出量（不登记为可调参数，只报告）**：
+
+| 导出量 | 算式 | 默认结果 |
+|---|---|---|
+| 单侧洋盆最大宽度 | `OCEANIC_AGE_MAX × HALF_SPREADING_RATE`（换算成格） | ≈3000 格 |
+| 成熟洋盆宽度 | 单侧 × 2 | ≈6000 格（= 12000 格视野的一半） |
+
+> 想要更窄或更宽的海洋，改的是 `HALF_SPREADING_RATE`，而不是另外画海洋形状。
+
+### 5.3 边界类型（相对运动 × 两侧地壳）
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `CONVERGENCE_THRESHOLD` | 判定为汇聚的法向速度阈值 | 相对单位 | 0.01–0.05 | 0.02 | 原型标定 | §8.7.4 |
+| `TRANSFORM_SLIP_THRESHOLD` | 判定为走滑的切向速度阈值 | 相对单位 | 0.01–0.05 | 0.02 | 原型标定 | §8.7.4 |
+| `SUBDUCT_OLDER_SIDE` | 洋洋汇聚时老洋壳优先俯冲 | 布尔 | true | true | 地理常识范围 | §8.7.4 |
+
+---
+
+## 6. 构造地貌（映射到 §4 的 Y 区间）
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `TRENCH_DEPTH_Y` | 海沟相对深海平原的深度 | 格 | 10–25 | 15 | 地理常识范围 | §8.1 |
+| `ARC_CREST_Y` | 俯冲弧顶 | Y | 80–200 | 140 | 地理常识范围 | §8.1 |
+| `ARC_OFFSET_BLOCKS` | 弧到海沟的水平距离 | 格 | 60–400 | 150 | 地理常识范围 | §8.1 |
+| `COLLISION_PLATEAU_Y` | 碰撞高原顶 | Y | 200–380 | 300 | 地理常识范围 | §8.1 |
+| `RIFT_SHOULDER_LIFT` | 裂谷肩部抬升 | 格 | 10–40 | 20 | 地理常识范围 | §8.1 |
+| `TRANSFORM_SCARP_HEIGHT` | 转换断层崖高 | 格 | 5–40 | 15 | 地理常识范围 | §8.1 |
+| `UPLIFT_SCALE` | 构造层整体垂直缩放；R3 用局部边界选择性产生实际高峰，不再是 R2 低地基准 | 比例 | 0.4–1.35 | 1.10 | R3 边界标定（`geologyCheck` + `r2MacroCheck`） | §8.2 |
+| `BLEND_POWER` | FinalGraph 多边界权重锐化指数；保留连续混合，同时避免海沟/弧/山带被邻边平均抹平 | 整数指数 | 1–12 | 8 | R3 边界标定（`r3SubductionCheck` + `continentalScaleReportCheck` 性能） | §8.2 |
+| `SUBDUCTION_SCALE` | 俯冲弧振幅缩放；海沟深度由独立常数控制，不随该比例放大 | 比例 | 0–2 | 1.6 | R3-A 俯冲标定（`r3SubductionCheck` + `geologyCheck`） | §8.1 |
+| `RIFT_GRABEN_DEPTH` | 大陆裂谷中央凹陷深度 | 格 | 20–60 | 42 | R3-C 合成剖面标定（`r3BoundaryLandformCheck`） | §8.1 |
+| `RIFT_SHOULDER_HEIGHT` | 大陆裂谷肩部抬升 | 格 | 10–40 | 26 | R3-C 合成剖面标定（`r3BoundaryLandformCheck`） | §8.1 |
+| `TRANSFORM_SCARP_HEIGHT` | 转换断层崖高度 | 格 | 10–40 | 30 | R3-C 合成剖面标定（`r3BoundaryLandformCheck`） | §8.1 |
+| `PULL_APART_DEPTH` | 转换断层拉分盆地深度 | 格 | 20–80 | 60 | R3-C 合成剖面标定（`r3BoundaryLandformCheck`） | §8.1 |
+
+---
+
+## 7. 气候
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `CLIMATE_BANDS` | 半球主气候带数 | 个 | 3–6 | 4 | 用户指定 | §8.2 |
+| `SNOW_LINE_Y` | 雪线 | Y | 120–160 | 140 | 用户指定 | §8.2 |
+| `LAPSE_PER_100Y` | 每升高 100 格的降温 | 相对单位 | 0.05–0.2 | 0.1 | 用户指定 | §8.2 |
+| `WINDWARD_GAIN` | 迎风坡降水增强倍数 | 倍 | 1.5–3.0 | 2.0 | 地理常识范围 | §8.2 |
+| `LEEWARD_LOSS` | 背风坡降水衰减倍数 | 倍 | 0.2–0.6 | 0.35 | 地理常识范围 | §8.2 |
+| `PREVAILING_WIND_MODEL` | 随 Z 纬度连续变化的 X 向风带 | 枚举 | `latitude-banded-x-v1` | `latitude-banded-x-v1` | 原型标定（赤道/极地东风、中纬西风） | §3.4 / §8.2 |
+| `UPWIND_DISTANCE` | 地形降水采样距离，按风带强度缩短 | 格 | 0–2048 | 1024 | 原型标定 | §8.2 |
+| `OCEANIC_SAMPLE_DISTANCE` | 海洋性湿润来源的东西向对照距离 | 格 | 500–4000 | 1500 | 原型标定 | §8.2 |
+
+---
+
+## 8. 水系与水体：方案 W1（见规范 §5）
+
+### 8.1 方案与权威划分
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `WATER_SCHEME` | 水体方案 | 枚举 | W1（=原版填水 + 声明水位覆盖） | **W1** | 用户指定 | §8.5 |
+| `SEA_LEVEL_FOR_AQUIFER` | 含水层恒定水位所依赖的海平面 | Y | 固定 | 63 | 原版对照 | §8.5 |
+| `HEAD_SHORT_CIRCUIT` | 海洋列（`head == 63`）跳过清理扫描 | 布尔 | true | true | 用户指定 | §8.5 |
+| `STAGE_REPLAY_STAGES` | 需要重放列契约的生成阶段数 | 个 | 固定 4 | 4 | 用户指定 | §8.5 |
+
+### 8.2 路由与河网
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `ROUTING_SPACING` | 排水格距 | 格 | 8 / 16 | **16** | 用户指定（8 为后续选项） | §8.5 |
+| `ROUTING_COST_RISE_WEIGHT` | 形态层最小代价中「上升量」的权重 | — | 1–10 | 3 | 原型标定 | §8.5 |
+| `STREAM_INITIATION_CELLS` | 起沟阈值（**按格数**计） | 格 | 待标定 | **待定** | 原型标定 | §8.5 |
+| `SOURCE_LOCAL_MINIMUM` | 源头取格内局部凹点而非格心 | 布尔 | true | true | 用户指定 | §8.5 |
+| `HACK_LAW_COEFF` | Hack 律系数 `A = (L/k)^h` | — | 1.0–2.0 | 1.4 | 地理常识范围 | §8.5 |
+| `HACK_LAW_EXPONENT` | Hack 律指数 h | — | 1.4–1.8 | 1.667 | 地理常识范围 | §8.5 |
+| `DRY_CLIMATE_THRESHOLD_GAIN` | 干旱区起沟阈值的放大倍数 | 倍 | 1.5–5 | 2.5 | 地理常识范围 | §8.5 |
+
+### 8.3 河流几何
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `REACH_ROOT_INVERSE_STEPS` | 单变量多项式按导数事件分成单调段后的固定反演工作；无收敛容差 | 步 | 固定64 | 64 | 原型标定（IEEE double参数区间；解析及独立稠密界验证日志） | `regionalReachGeometryCheck`；`preview/dw1-p5-preparation-20261011/reach-geometry.log` |
+| `P4_COLUMN_BASIS` | 完整已解侵蚀前后DEM的连续双线性重建，保留节点；上限相对连续侵蚀前面 | 枚举 | `resolved-dem-bilinear` | `resolved-dem-bilinear` | 用户指定（2026-10-11 批准D-W2-BASE） | SPEC §6.2.2；`regionalContinuousColumnsCheck` |
+| `P4_SPATIAL_VOLUME_APPROX` | 空间列细化未定义三维泥沙体积模型，节点账本与体积不混称 | 布尔 | true | true | 用户指定（D-W2批准范围） | 河谷细化报告；R5体积模型待独立决定 |
+| `P4_PROTECTION_TRANSITION` | 已解湖/岸节点单元及真实出口保护的平滑过渡，保留邻近节点原值 | 格 | `gridSpacing/2` | 生产64格路由对应32格过渡 | 原型标定（独立平面/保护/节点验证） | `regionalContinuousColumnsCheck`；`preview/dw2-continuous-columns-20261011/independent-kernel.log` |
+| `RIVER_COLUMN_RASTER` | 方块柱与连续河带的水平正面积相交；边界接触不算，名义宽度与离散扩宽分开记录 | 枚举 | `positive-column-intersection` | `positive-column-intersection` | 用户指定（2026-10-11 批准D-W1） | SPEC §6.2.1；`regionalReachGeometryCheck`；`preview/r4-r5-audit-20261011/raster-options.log` |
+| `MIN_WIDTH` | 最小河宽 | 格 | 1–4 | 2 | 用户指定 | §8.5 |
+| `WIDTH_SCALE` | 宽度随 `∛Q` 的缩放 | 格 | 0.1–2 | 0.5 | 原型标定 | §8.5 |
+| `MIN_DEPTH` | 最小水深 | 格 | 1–3 | 1 | 用户指定 | §8.5 |
+| `DEPTH_SCALE` | 深度随 `√(Q·S)` 的缩放 | 格 | 0.05–1 | 0.3 | 原型标定 | §8.5 |
+| `BACKWATER_CAP` | 回水抬升上限 | 格 | 0（=不限）/ 5–60 | **0（不限）** | 用户指定（2026-09-25 已定） | §8.5 |
+
+**注意**：本方案**不登记坡度下限**，也不登记瀑布判定阈值——
+落差是地形的结果，不是设计量（规范 §5.7）。
+
+**`BACKWATER_CAP = 0` 的依据**（P206 实测，2026-09-25）：seed 7、17,950 条湿河段中，
+回水抬升最大 **8.72 格**、p99 为 7.67 格、**93.27% 在 1 格以内**、**无一条超过 20 格**；
+271 个链根的锚点**全部是湖泊**。因此三个候选方案均不适用——参数抑制是永不触发的死参数，
+下切在结构上被 `LAKE_BASIN_PROTECTED` / `OUTLET_PROTECT_RANGE` 禁止（湖盆与出流河段不许下切，
+以保住 `LAKE_SINGLE_SOLVE` 的单遍求解），漫成湖在个位数格量级下没有可见效果。
+证据：`preview/p206-backwater-lift/report.txt`；记录见 `TERRAIN_HYDROLOGY_PROGRESS.md`。
+**该结论绑在 v14 地形源上，R1 板块/地壳重建后必须重测**（D10）。
+
+### 8.4 分叉（三角洲 / 冲积扇）
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `BIFURCATION_MAX_GENERATIONS` | 分叉代数上限 | 代 | 3–4 | 3 | 用户指定 | §8.5 |
+| `BIFURCATION_MAX_TOTAL` | 单次分叉总数上限 | 条 | ≤20 | 20 | 用户指定 | §8.5 |
+| `BIFURCATION_CHILD_LENGTH_RATIO` | 子段长度 / 父段长度 | 比例 | 0.6–0.7 | 0.65 | 地理常识范围 | §8.5 |
+| `BIFURCATION_ANGLE_MIN/MAX` | 子段相对父方向的偏角 | 度 | 20–40 | 20 / 40 | 地理常识范围 | §8.5 |
+| `BIFURCATION_SPLIT` | 父段 Q 与输沙量的分配 | 比例组 | 50/25/25 等 | 50/25/25 | 用户指定 | §8.5 |
+| `CRITICAL_SLOPE_LAW` | 临界坡度随输沙量的关系 | 枚举/公式 | — | `slope < critical_slope(sediment_load)` | 地理常识范围 | §8.5 |
+
+### 8.5 近似与一致性
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `ONE_PASS_APPROX` | 「气候/排水在无下切宏观地形上一次算完」这一近似 | 布尔 | true，且写进算法身份 | true | 用户指定 | §8.5 |
+| `ONE_PASS_JUSTIFICATION` | 该近似的量化理由 | 比例 | 报告「下切幅度/山系起伏」 | — | 原型标定 | §8.5 |
+| `LEAK_SCAN_IS_REPORT` | 泄漏扫描是报告项而非硬失败 | 布尔 | true | true | 用户指定 | §8.5 |
+
+### 8.6 湖泊收支（见规范 §5.10）
+
+统一温度、湿度、降水、蒸发与入渗字段的诊断证据见
+[`preview/p233-r2-unified-climate/report.md`](../preview/p233-r2-unified-climate/report.md)
+及其八面板图 `preview/p233-r2-unified-climate/unified-climate.png`；所有面板共用
+`WegenerClimate` / `HydrologyClimate` 的同一组参数身份。
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `PRECIPITATION_DEPTH` | R2 有效降水深度 | m/year | 0.035–0.200 | 由 ⑥ 气候输出 | R2 气候标定，证据 `preview/p232-r2-climate-calibration/report.md` | §8.5 |
+| `LAND_EVAPORATION_FRACTION` | 陆面蒸发占水面潜在蒸发的比例 | 比例 | 0.6 | 0.6 | R2 气候标定 | §8.5 |
+| `SOIL_CAPACITY` | 有效土壤入渗容量 | m/year | 0.015 | 0.015 | R2 气候标定 | §8.5 |
+| `EVAPORATION_PER_AREA` | 湖面蒸发率 | 体积/面积/时间 | 0.045–0.155 | 由 ⑥ 气候输出 | R2 气候标定 | §8.5 |
+| `INFILTRATION_PER_AREA` | 湖底入渗率 | 体积/面积/时间 | 0.015 | 由河床材料给出 | R2 气候标定 | §8.5 |
+| `CHANNEL_EVAPORATION_PER_BLOCK` | 河道沿程蒸发率 | 比例/格 | 0.0005 | 0.0005 | R2 气候标定 | §8.5 |
+| `CHANNEL_INFILTRATION_PER_BLOCK` | 河道沿程入渗率 | 比例/格 | 0.00025 | 0.00025 | R2 气候标定 | §8.5 |
+| `SHORE_BAND` | hypsometry 的均匀岸带宽度 | 格 | 1–8 | 2 | 用户指定 | §8.5 |
+| `NO_ITERATION` | 禁止迭代到收敛（P8）；生产结果不得出现收敛轮数/收敛残差/未收敛字段；保留独立守恒审计 | 布尔 | true，且写进算法身份 | true | 用户指定 | §8.5 |
+| `LAKE_EQUILIBRIUM_SELECTION` | 同一输入的多稳态选择；有限几何事件直接求根 | 枚举 | `lowest-stable-from-dry` | **`lowest-stable-from-dry`** | **用户指定（2026-10-10 明确批准）** | SPEC §5.5；`conservativeClimaticHydrologyCheck`；独立证据 `preview/p0-b-conservative-20261010/fixture-derivation.md` |
+| `REAL_CONTACT_BOUNDARY_SUPPLY` | 外来水在完整 P2 几何的真实接触节点进入，零本地径流也可接收 | 布尔 | true | **true** | **用户指定（批准 B）** | `realContactReplayCheck`、`crossRegionHandoffCheck` |
+| `LAKE_LOSS_ALONG_PATH` | 河道损失沿程本地扣损（取代流域级比例反馈） | 布尔 | true | true | 用户指定 | §8.5 |
+| `LAKE_KNOTS` | 损失曲线 knots 数（决定二分步数 ⌈log₂n⌉） | 个 | 8–64 | 16 | 原型标定 | §8.5 |
+| `LAKE_WORK_BUDGET` | 湖网求解的工作预算 | 计数 | — | 待标定 | 原型标定 | §8.5 |
+| `LAKE_MODEL_BUDGET` | 湖网规模上限（成员池数） | 个 | — | 待标定 | 原型标定 | §8.5 |
+| `LAKE_SINGLE_SOLVE` | 湖泊只在 ⑤ 上求解**一次**（靠保护约束保证有效） | 布尔 | true，且写进算法身份 | true | 用户指定 | §8.5 |
+| `LAKE_BASIN_PROTECTED` | 湖盆与湖岸廊道不参与 ⑨ 下切 | 布尔 | true | true | 用户指定 | §8.5 |
+| `OUTLET_PROTECT_RANGE` | 出流河段的保护范围（距湖格数）；范围内不得下切到溢出口以下 | 格 | 4–64 | 16 | 原型标定 | §8.5 |
+| `LAKE_DOWNSTREAM_RECHECK` | ⑩ 的下游传递复核（单遍拓扑传递，不改拓扑） | 布尔 | true | true | 用户指定 | §8.5 |
+| `LAKE_SILL_SOURCE` | 山口来源 | 枚举 | 必须来自 ⑦ 的洼地层级/共享山口图 | ⑦ 输出 | 用户指定 | §8.5 |
+
+### 8.7 排水定型与下切约束（见规范 §5.4 / §5.9）
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `DRAINAGE_SHAPING_VERSION` | ⑦a/⑦b 排水继承与一次复核的算法身份 | 字符串 | 必须写入区域快照 ID | `antecedent-drainage-two-pass-v1` | 用户指定 | `drainageShapingCheck` |
+| `DRAINAGE_TWO_PASS` | ⑦a 在 ③ 上定初始水系、⑦b 在 ⑤ 上复核一次 | 布尔 | true，且写进算法身份 | true | 用户指定 | §8.5 |
+| `ANTECEDENT_DRAINAGE` | 允许继承水系（穿山河流 / 横断山式并行河谷） | 布尔 | true | true | 用户指定 | §8.5 |
+| `P4_BASIN_ASSIGNMENT_LOCKED` | P4 侵蚀不得改变任何格点的汇水归属 | 布尔 | true | true | 用户指定 | §8.5 |
+
+---
+
+## 9. 计算预算
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `HYDRO_LATTICE` | ~~水文格距~~ **已被 `ROUTING_SPACING` 取代** | 格 | — | **删除** | — | — |
+| `ROUTING_SPACING` | **唯一的求解格距**（路由 / 洼地 / 湖网同用一格） | 格 | 8 / 16 | **16**（见 §8.2） | 用户指定 | §5.8 / §6.3 |
+| `HYDRO_SAMPLE_BUDGET` | 单次水系求解采样上限 | 节点 | — | **262144**（冻结原型预算，未因 R4 放宽） | 原型标定（`DivideDomainPlanner.Limits.prototype()`） | §8.6 |
+| `CORRIDOR_BUCKET` | 廊道空间索引的桶尺寸（**与格距无绑定**，只是索引参数） | 格 | 16–128 | **64** | 原型标定 | §6.3.2 |
+| `MIN_LAKE_AREA` | 低于此面积的洼地判 DRY（近似项 S4） | 格² | 待标定 | **待定** | 原型标定 | §6.3.3 |
+| `PERF_EXACT_OPTIMIZATIONS` | 启用 S1/S5/S6 三条逐位等价优化 | 布尔 | true | true | 用户指定 | §6.3.2 |
+| `PERF_FLOOD_BUCKET_QUEUE` | S2：Priority-Flood 用桶队列（**版本化变更，非等价**） | 布尔 | false（未定） | false | 原型标定 | §6.3.4 |
+| `RIVER_EDGE_CAP` | RIVER 边数上限 | 个 | 1-131072 | 65536 | 用户指定 | 5.5.4 |
+| `HEAD_COUNT_CAP` | 源头数上限 | 个 | 1-65536 | 16384 | 用户指定 | 5.5.4 |
+| `CANDIDATE_EDGE_CAP` | CANDIDATE 边数上限 | 个 | 1-131072 | 65536 | 用户指定 | 5.5.4 |
+| `BIFURCATION_CAP` | 分叉总数上限 | 个 | 0-20 | 20 | 用户指定 | 5.6 |
+
+> **⚠ 待确认的一致性项**：原设计里水文格距是 64，而水系方案（§5.5.1）把路由格距定为 16。
+> 本节按「**统一到 16**」改写（路由、洼地识别、湖网同用一格），
+> 因为一次大陆级流域在 16 格距下也只有约 2.2 万格，求解侧仍是毫秒级；
+> §6.3.3 的 S3「粗判细修」则降级为**可选**的粗格变体。
+> 若这个统一与你的意图不符，请指出。
+
+### 9.1 流域求解与切口（见规范 §5.8 / §6.1.8）
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `BASIN_ALIGNED_SOLVE` | 求解单位 = 节点所属板块的**有界求解域**（不是完整流域，不是网格框） | 布尔 | true，且写进算法身份 | true | 用户指定 | §5.8.1 |
+| `BASIN_CACHE_KEY` | 缓存键 | 枚举 | 必须为板块 id（不得为网格区域，不得为完整流域） | plate-id | 用户指定 | §5.8.1 |
+| `BASIN_CELL_CAP` | 单个流域求解的格数上限 | 格 | 1–262144 | **65536**（R3 地形 64 格距实测最大 6314，约为观测上限 10×） | 原型标定（`preview/p240-r4-basin-solve-scope/calibration.md`） | §5.8.4 |
+| `CUT_INFLOW_ESTIMATOR` | 切口处声明来水的估计器 | 枚举/公式 | 必须显式登记 | **`upstream-source-cells-zero-runoff-lower-bound-v1`**（切口固定在真实下游共享接触，声明值为上游源格数×格面积×零径流下界） | 原型标定（同上） | §5.8.2 |
+| `CUT_AT_CONFLUENCE` | 切口优先选在河口/汇流点 | 布尔 | true | true | 地理常识范围 | §5.8.2 |
+| `FALLBACK_RATE_GATE` | 触发切口估计的流域占比上限（发布门槛） | 比例 | 0–1 | **0.05**（R3 两区域实测 fallback = 0） | 原型标定（同上） | §5.8.4 |
+| `Q_MONOTONE_DOWNSTREAM` | `Q` 沿下游单调不减（切口不得破坏） | 布尔 | true | true | 用户指定 | §5.8.2 |
+| `PLATE_DOMAIN_LEVEL` | 板块有界域层级 | 层级 | 11-13 | 13 | 原型标定(preview/p252-plate-domain-calibration/) | §5.8.1 |
+| `PLATE_DOMAIN_MARGIN` | 板块窗口半宽倍数 | 倍数 | 0.5-4.0 | 1.0 | 原型标定(preview/p252-plate-domain-calibration/) | §5.8.1 |
+| `PLATE_RECEIVER_HOPS` | 板块接收端 hop 上限 | 步数 | 0-4096 | 16 | 原型标定(preview/p253-plate-receiver-hops/hop-calibration-7seed.log) | §5.8.1 |
+
+### 9.1.1 海洋边界策略（2026-10-04 用户裁定）
+
+依据：`HYDROLOGY_REBASE_DESIGN.md` §10 与 `R3_MARINE_CONNECTIVITY_PLAN.md`
+（含撤回的地形掩膜方案）。
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `MARINE_POLICY` | 海洋判定策略 | 枚举 | `certified-references` / `declared-subhead-marine-v1` | 生产 = **`declared-subhead-marine-v1`**（严格档仍为 `certified-references`） | **用户裁定**（放弃海平面以下干盆地，海平面以下全填） | §5.8.2，`regionalSnapshotBuilderCheck` |
+| `DECLARED_SUBHEAD_MARINE_SAMPLES` | 该策略下一次海洋判定的地形采样上限 | 次 | 1（常数） | **1** | 实测（`WestCoastRegionProbe`） | 同上 |
+| `DECLARED_MARINE_TIER_SAMPLES` | 声明海洋层级链的独立采样额度（仅阶梯档可花；精确档 262144 不变） | 次 | 2×49152 = 98304 | **98304** | 原型标定（`MarineDeclaredTierCheck`） | §6.1.6 |
+| `DECLARED_GROWTH_SAMPLES` / `DECLARED_ESCAPE_BASINS` | 声明式区域生长机制（**生产未启用**，夹具已通过） | 次 / 个 | 131072 / 64 | 同上 | 实测（417.8 s，故不启用） | `RegionCapCheck` |
+| `MARINE_BOUNDARY_SOURCE` | 水头/身份载体的来源 | 枚举 | `certified-candidate-plan` / `declared-subhead` | 生产 = **`declared-subhead`**（认证分支保留，翻转策略即恢复） | 用户裁定（全球海洋连通只需尽量满足） | `regionalPreparationCheck`、`BoundaryCostProbe` |
+
+实测对照（seed 7，查询 -2050,-390）：改前 `P2_UNRESOLVED/SOURCE_BUDGET` 34.7 s；
+区域 cap 方案 RESOLVED 但 417.8 s（湖泊 115 万次决策）；本策略
+**RESOLVED 13.8 s，`basins=0 connections=0`，`lakeWork=empty`**；
+去掉认证准备后 **10.9 s**（`BoundaryCostProbe`：认证 6.24/9.32 s → 声明 ~0.00005 s）。
+
+### 9.2 调度与预热（见规范 §6.1.6.1 / §6.3.5）
+
+依据：`tools/scale/BasinSolveBenchmark`（`preview/p201`）与
+`tools/scale/SingleFlightBenchmark`（`preview/p202`）。
+
+| 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
+|---|---|---|---|---|---|---|
+| `TERRAIN_EVAL_MICROS` | 一次地形求值的实测代价（求解侧支配项） | µs/次 | 实测 | **127.5**（R3 地形，64 格距，32768 格窗口，seed 7；64格距粗点采样；Minecraft chunk水平为16×16方块，64×64方块仅为4×4个chunk的名义面积，不代表单次求值已生成这些chunk） | 原型标定（`preview/p240-r4-basin-solve-scope/calibration.md`） | §5.8.3.1 |
+| `PREWARM_REQUIRED` | 生成前预热视野内流域（**承重项，非可选**） | 布尔 | true | true | 用户指定 | §6.3.5 |
+| `PREWARM_RADIUS_CHUNKS` | 预热半径（必须绑定视野距离且有界） | chunk | 4–32 | **待标定** | 原型标定 | §6.3.5 |
+| `PREWARM_HIT_RATE_GATE` | 预热命中率下限（否则等待开销重新显著） | 比例 | 待标定 | **待标定** | 原型标定 | §6.3.5 |
+| `COLD_BASIN_LATENCY_GATE` | 冷启动卡顿上限（实测 0.81 s 为当前上界） | ms | 待标定 | **待标定** | 原型标定 | §6.3.5 |
+
+---
+
+## 10. 登记流程
+
+1. 新增或修改任何地形常量：先在**本文件**加行，再改代码。
+2. `原型标定` 来源必须写日志路径，例如 `preview/pNN-xxx.log`。
+3. 验收脚本扫描代码常量与本表比对，未登记即失败（规范 §8.4）。
+
+
+### 8.9 连续水面内核候选（2026-10-11）
+
+- 状态：完整区间内核和湖岸身份已实现；固定供水头冲突阻止生产接线，候选隔离于preview/water-surface-production-20261011/candidate-production/。
+- CONTINUOUS_WATER_BOUND_PIECES=64：完整区间的几何包络精度，配合已有DEM格线事件；不是地形采样预算，也不是收敛轮数。若整段解析证书成立，直接省去细区间。
+- 每段已解双线性DEM沿二次河曲形成四次多项式，以精确二进制有理数Bernstein系数包络；保护权重距离平方根采用固定64二进制小数位向下界，最终非固定水头向上舍入。湖头保持原值，不借舍入增加供水能量。
+- CONTINUOUS_WATER_MAX_WORK复用LakeNetworkBalance.prototype.maxWork原数值8000000，单独记录水面阶段的逻辑决策；不把它与原湖网求解合并冒充整个区域总工作仍8000000。地形采样、湖网、河网、索引、缓存和运行存储预算均未提高。
+- 水面采用每条物理河段两端的仿射连续面，直接从完整区间上界反推上游所需水头，逆拓扑单遍处理。包络可能比最小真实水头保守，必须在报告标明，不冒称唯一物理最小解。
+- 原河床、5格上限、河宽/谷宽/端点深度及流量公式不变。真床低于已解池头才作为湖本体；不同固定水头需要真实干岸证书，否则显式失败。
+- 正溢流必须携带真实供水湖头约束，不得以同节点的局地径流河段水面替代。固定湖头等于受保护出口床时，正水深无可行解；D-H1新容量模型只在独立审阅文档中，尚未批准/实施。
+
+
+## 11. 活动生成水文（2026-10-13 用户裁定）
+
+完整定义：[MODEL.md](../preview/rule-based-hydrology-migration-20261013/MODEL.md)，实测日志位于同目录；新模型完整验收状态待 RESULT.md。原R1–R3、64格距、采样262144、来源131072和整域LRU4不变。
+
+| 名称 | 含义 | 单位 | 默认值 | 来源 | 验收 |
+|---|---|---|---|---|---|
+| GENERATED_LAKE_THRESHOLD | 产流代理开湖阈值 | 原代理流量 | 原referenceDischarge4096 | 既有原型常量复用，用户选择生成规则 | GeneratedHydrologyCheck |
+| GENERATED_LAKE_CLEARANCE | 开湖高于真实山口的生成深度 | 方块 | 原minDepth .5 | 原P4常量复用 | 同上 |
+| FIXED_LAKE_COVERAGE | 固定同湖四角插值判湿阈值 | 比例 | smoothstep(coverage)>.5 | 用户指定固定掩膜和平滑岸线；Streams对照 | generated production/MC |
+| GENERATED_RIVER_WIDTH | 水带水平宽度 | 方块 | max(1,cbrtQ) | 既有宽公式复用 | 柱带相交与真实中点 |
+| GENERATED_CONTACT_DEPTH | 显式湖接口的生成水深 | 方块 | 原minDepth .5 + 原depthScale .12 × Q^(1/4) | 用户选定规则生成流程，接口显示规则；非液压/容量定律 | 真实接口及MC列合同 |
+| GENERATED_NODAL_FADE | 谷带影响在原节点归零 | 比例 | smoothstep(distance/(spacing/2)) | 连续节点真相的生成实现规则，无新采样 | independent-review |
+| GENERATED_RIVER_HEAD | 本段床/深度直接生成水面 | 方块 | max(端点床加本段深度插值,G+depth)，湖覆盖优先 | 用户指定按生成规则选结果；移除scope-sensitive反传 | owned/顺序回归 |
+| GENERATED_SUPPORT_RADIUS | 目标最近格的所有河带来源上界 | 格 | 6（公式推导，非拟合） | .216降水/来源数量/原宽度与曲率上界推导 | SUPPORT_CANDIDATE_REVIEW |
+| GENERATED_FRAGMENT_CACHE | 局部显示片驻留上限 | 片 | 64，每片9顶点＋局部河段；无整源引用 | 有界查询缓存实现，非采样额度 | service metrics/顺序检查 |
+| GENERATED_SUPPORT_WORK | 同显示片backend/index逻辑上限 | 操作 | 8000000，含索引尾部 | 复用原上限，费用范围明确；不是全管线8M | 资源失败负例/真实日志 |
+| GENERATED_DRY_COLUMN | 新模型无表水列处理 | 枚举 | DRY_BASIN | 与P5整数合同共同清除aquifer多余表水 | MC Binding/SavedWorld |
+
+旧最低稳态、精确面积、容量和连续水头内核仅对应旧模型；参数登记不意味着该旧模型被新模型证明。
