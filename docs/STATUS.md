@@ -17,7 +17,8 @@
 | 构建 | 最小 ModDevGradle 构建（MC 1.21.1 / NeoForge 21.1.250 / Java 21 / Gradle 8.9），`gradlew build --offline` 通过，产物 `wegener-0.1.0.jar` |
 | W0 验证 | **实测**：离线编译通过；专用服务器 `level-type=wegener:wegener` 完整生成出生区域并干净停机（本地 `run/logs/latest.log`，无 level-type 回落警告）；level.dat 落盘 `wegener:wegener_noise`。**推断**：同种子输出与香草一致（零覆盖继承，反编译源证据：`NoiseBasedChunkGenerator` 无新增随机源）。**待用户**：客户端创建世界界面选魏格纳世界类型做 in-game 确认 |
 | 调试工具 | `/wegener map [radius] [step] [interval] [cx] [cz]`（服务器命令，控制台/RCON 可用）：导出生物群系图 + 海拔等高线图（标注水体/海岸线）+ 图例到 `run/wegener-maps/`。实测：385² 样本（r768/st4）约 3.5 分钟，后台线程执行不阻塞 tick，进度每 10% 记日志 |
-| 地形链 R1–R7 | 底盘＝L5 香草行为；L0–L4 未实现（W1 起逐层接管）；早期原型 验收结论不描述本项目（0026/0028） |
+| 地形链 | **W1-S1 已接管地形基底（L0/L1）**：板块场（48 块幂律权重 Voronoi）+ 均衡/构造高程经 `wegener:macro_height` 替换 final_density；实测新世界生成无错、高程图呈板块结构（大块陆洋、边界山带+海沟）。剩余：板块统计门禁、陆地占比校准、W2 群系层（当前群系仍香草噪声，与地形不匹配——已登记限制） |
+| 地形链 R1–R7 | 其余层 L2–L4 未实现（W3 水文起）；早期原型 验收结论不描述本项目（0026/0028） |
 | Git | 分支 `main`；决策0026 清场重构后为本仓干净起点 |
 
 ## 文档体系（现行 vs 归档）

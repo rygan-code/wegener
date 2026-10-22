@@ -6,7 +6,12 @@ import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import com.wegener.terrain.macro.MacroTerrain;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.structure.StructureSet;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 
 /**
  * W0 香草底盘：完整继承 {@link NoiseBasedChunkGenerator}，不覆盖任何生成行为；
@@ -36,5 +41,14 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
     public Holder<NoiseGeneratorSettings> settings() {
         return this.settings;
+    }
+
+    /** W1（决策0029 §三）：ChunkMap 在构造时先建 RandomState 再调 createState，先于任何区块生成；
+     *  此处绑定宏观地形的世界种子。单主世界假设已登记。 */
+    @Override
+    public ChunkGeneratorStructureState createState(HolderLookup<StructureSet> structureSetLookup,
+                                                    RandomState randomState, long seed) {
+        MacroTerrain.bindSeed(seed);
+        return super.createState(structureSetLookup, randomState, seed);
     }
 }
