@@ -5,7 +5,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.File;
 
-long[] SEEDS = {2115L, 7L, 42L, -1L};
+long[] SEEDS = {2115L, 7L, 42L, -1L, 12345L, 999L, -777L, 31L};
 double landSum = 0; int plateSum = 0; double top7Sum = 0; double corrSum = 0;
 for (long SEED : SEEDS) {
 MacroTerrain.bindSeed(SEED);

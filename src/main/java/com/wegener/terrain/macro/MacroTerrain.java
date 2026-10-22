@@ -34,23 +34,27 @@ public final class MacroTerrain {
     static final double CRUST_HIGH_WAVELENGTH = 128;   // 128→32（细节，受粗糙度分区调制）
     static final int CRUST_HIGH_OCTAVES = 3;
     static final double CRUST_LOW_WEIGHT = 0.7, CRUST_HIGH_WEIGHT = 0.3;
-    static final double CRUST_THRESHOLD = -0.09;      // 探针标定（多种子均值口径）
+    static final double CRUST_THRESHOLD = -0.04;      // 探针标定（多种子均值口径）
     static final double SHELF_WIDTH = 0.06;            // 被动边缘陆架宽（最大值）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
     static final double OCEAN_BASE = -42;
 
-    // ===== 板块镶嵌（0034 推翻重做：三级等权格点，直线锐角多边形板块）=====
-    static final double[] LEVEL_LATTICE = {12800, 4267, 2133};   // 巨/中/残块三级
-    static final double[] LEVEL_TERMINAL_Q = {0.55, 0.30, 1.0};  // 各层终止概率（尺寸谱调参）
-    static final double JITTER_FRAC = 0.35;
+    // ===== 板块镶嵌（0037：递归断层分裂——二维分形结构+扰动，用户方案）=====
+    static final double ROOT_LATTICE = 12800;           // 根层粗 Voronoi 胞元尺度
+    static final int SPLIT_MAX_DEPTH = 7;               // 最大分裂深度（最小板块 ~100 格）
+    static final double[] SPLIT_BASE_P = {0.50, 0.62, 0.42, 0.24, 0.13, 0.07, 0.03, 0.01}; // p0=不分裂概率的补：整根巨板（安静）；带内深裂（计数）
+    static final double SPLIT_BELT_GAIN = 2.6;          // 活动带内分裂概率放大上限（带内深裂供计数）
+    static final double CHILD_OFFSET_FRAC = 0.22;       // 子代代表点沿法向偏移（保持分裂线穿胞内）
+    static final double ROOT_JITTER_FRAC = 0.45;
     static final double ORIENT_WAVELENGTH = 16000;     // 区域走向场：统一空间度量（边界保持直线）
     static final int ORIENT_OCTAVES = 2;
     static final double ANISO_REG_MIN = 0.72;          // 区域度量椭圆度（统一施加，无圆弧）
     static final double TEAR_SMOOTH_AMP = 90, TEAR_SMOOTH_WL = 600;  // 边界撕裂-中频（平滑：自然锯齿）
     static final double TEAR_FINE_AMP = 50, TEAR_FINE_WL = 160;      // 边界撕裂-细频（线性=真折角）
-    static final double ACTIVITY_WAVELENGTH = 9000;   // 活动带场：微板块沿带碎裂（0035）
+    static final double ACTIVITY_WAVELENGTH = 12000;  // 活动带场（0036：零等值线=蜿蜒构造带）
     static final int ACTIVITY_OCTAVES = 2;
+    static final double BELT_HALF_WIDTH = 0.28;       // 带半宽（|场值|域值，控制带宽）
     static final double POLARITY_LAND_BIAS = 0.08;     // 极性-地壳耦合（定性不定量：因果保留，方差让位于组织场）
     static final double PLATE_CONT_CHANCE = 0.40;      // 板块大陆极性概率（动力学用，与地壳场独立）
     static final double SUBDUCT_LIGHTER_BIAS = 0.80;   // 轻板块俯冲的先验概率
@@ -178,85 +182,74 @@ public final class MacroTerrain {
         return new double[] {wx, wz};
     }
 
-    private static boolean terminal(long seed, int lvl, long gx, long gz) {
-        if (lvl >= LEVEL_LATTICE.length - 1) {
-            return true;
-        }
-        // 活动带场（0035）：带内细分概率放大（微板块沿带碎裂），安静区巨板块完整。
-        // t∈[0,1]：0=最安静 1=最活跃；L0 放大最猛（安静区整块成巨板），细层温和。
-        double lat = LEVEL_LATTICE[lvl];
-        double act = 0.5 + 0.5 * noise(seed ^ 0xADCF1L, (gx + 0.5) * lat, (gz + 0.5) * lat,
-            ACTIVITY_WAVELENGTH, ACTIVITY_OCTAVES);
-        double gain = lvl == 0 ? lerp(1.55, 0.20, act) : lerp(1.35, 0.35, act);
-        double q = Math.max(0.02, Math.min(0.95, LEVEL_TERMINAL_Q[lvl] * gain));
-        return hash01(seed, pack(60 + lvl, gx), pack(62 + lvl, gz)) < q;
+    /** 活动带场（0036/0037）：零等值线 |n|≈0 为蜿蜒构造带，act=1 带内 → 0 带外。 */
+    private static double beltActivity(long seed, double x, double z) {
+        double n = noise(seed ^ 0xADCF1L, x, z, ACTIVITY_WAVELENGTH, ACTIVITY_OCTAVES);
+        return 1.0 - Math.min(1.0, Math.abs(n) / BELT_HALF_WIDTH);
     }
 
     private static PlateHit plateAt(long seed, double x, double z) {
-        // 统一区域度量（对所有站点一致施加：边界保持直线，板块区域成条带走向）
-        double ox = noise(seed ^ 0xF1731L, x, z, ORIENT_WAVELENGTH, ORIENT_OCTAVES);
-        double oz = noise(seed ^ 0xF2842L, x, z, ORIENT_WAVELENGTH, ORIENT_OCTAVES);
-        double olen = Math.sqrt(ox * ox + oz * oz) + 1e-9;
-        ox /= olen; oz /= olen;
-        double aniso = lerp(ANISO_REG_MIN, 1.0, 0.5 + 0.5 * noise(seed ^ 0xF3953L, x, z, ORIENT_WAVELENGTH, ORIENT_OCTAVES));
-
-        double bestScore = Double.MAX_VALUE, secondScore = Double.MAX_VALUE;
-        long bestId = 0, secondId = 0;
-        int bestLevel = 0;
-
-        // 统一可见性：每层 3×3 收集「存在」的站点（存在=父链全部未终止且本层终止）。
-        // 不做包含格下降短路——所有层级站点对任意点对称可见，边界一律为垂直平分线段
-        // （0034b：修 0030 越界漏洞的镜像问题——巨板块单向不可见细站）。
-        for (int lvl = 0; lvl < LEVEL_LATTICE.length; lvl++) {
-            double lat = LEVEL_LATTICE[lvl];
-            long cx = (long) Math.floor(x / lat);
-            long cz = (long) Math.floor(z / lat);
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    long gx = cx + dx, gz = cz + dz;
-                    if (!terminal(seed, lvl, gx, gz)) {
-                        continue;                                  // 非终止格自身无站点（其细分站点在细层扫描中出现）
-                    }
-                    boolean exists = true;
-                    for (int pl = lvl - 1; pl >= 0; pl--) {        // 父链全部未终止，站点才存在
-                        double plat = LEVEL_LATTICE[pl];
-                        if (terminal(seed, pl, (long) Math.floor(gx * lat / plat), (long) Math.floor(gz * lat / plat))) {
-                            exists = false;
-                            break;
-                        }
-                    }
-                    if (!exists) {
-                        continue;
-                    }
-                    double jx = (hash01(seed, pack(10 * lvl, gx), pack(7 + 10 * lvl, gz)) - 0.5) * JITTER_FRAC * lat;
-                    double jz = (hash01(seed, pack(13 + 10 * lvl, gx), pack(19 + 10 * lvl, gz)) - 0.5) * JITTER_FRAC * lat;
-                    double sx = (gx + 0.5) * lat + jx;
-                    double sz = (gz + 0.5) * lat + jz;
-                    double ddx = x - sx, ddz = z - sz;
-                    double u = (ddx * ox + ddz * oz) / aniso;
-                    double v = (-ddx * oz + ddz * ox) * aniso;
-                    double score = Math.sqrt(u * u + v * v);       // 等权重：边界=垂直平分线段（直线）
-                    if (score < bestScore) {
-                        secondScore = bestScore; secondId = bestId;
-                        bestScore = score; bestId = mix(pack(200 + lvl, gx), pack(240 + lvl, gz)); bestLevel = lvl;
-                    } else if (score < secondScore) {
-                        secondScore = score; secondId = mix(pack(200 + lvl, gx), pack(240 + lvl, gz));
-                    }
+        // 根层：粗抖动等权 Voronoi（边界=任意角度直线，非轴对齐）
+        double bestDist = Double.MAX_VALUE, secondDist = Double.MAX_VALUE;
+        double bestX = 0, bestZ = 0;
+        long bestRoot = 0, secondRoot = 0;
+        long cx = (long) Math.floor(x / ROOT_LATTICE);
+        long cz = (long) Math.floor(z / ROOT_LATTICE);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                long gx = cx + dx, gz = cz + dz;
+                double jx = (hash01(seed, pack(0, gx), pack(7, gz)) - 0.5) * ROOT_JITTER_FRAC * ROOT_LATTICE;
+                double jz = (hash01(seed, pack(13, gx), pack(19, gz)) - 0.5) * ROOT_JITTER_FRAC * ROOT_LATTICE;
+                double sx = (gx + 0.5) * ROOT_LATTICE + jx;
+                double sz = (gz + 0.5) * ROOT_LATTICE + jz;
+                double ddx = x - sx, ddz = z - sz;
+                double d = Math.sqrt(ddx * ddx + ddz * ddz);
+                if (d < bestDist) {
+                    secondDist = bestDist; secondRoot = bestRoot;
+                    bestDist = d; bestX = sx; bestZ = sz; bestRoot = mix(pack(200, gx), pack(240, gz));
+                } else if (d < secondDist) {
+                    secondDist = d; secondRoot = mix(pack(200, gx), pack(240, gz));
                 }
             }
         }
 
+        // 递归断层分裂（0037）：每层一条哈希角度/位置的直线断层把胞元劈两半；
+        // 分裂概率随深度衰减 × 活动带加成；叶子=板块。分形尺寸谱+扰动直线边界。
+        long id = bestRoot;
+        double px = bestX, pz = bestZ, cell = ROOT_LATTICE;
+        double faultDist = (secondDist - bestDist) * 0.5;   // 根边界（Voronoi 边）距离近似
+        long partner = secondRoot;
+        double partnerScale = ROOT_LATTICE;
+        for (int d = 0; d < SPLIT_MAX_DEPTH; d++) {
+            double p = Math.min(0.97, SPLIT_BASE_P[d] * (1.0 + SPLIT_BELT_GAIN * beltActivity(seed, px, pz)));
+            if (hash01(seed, id, 3001) >= p) {
+                break;                                      // 不再分裂：叶子=板块
+            }
+            double ang = Math.PI * hash01(seed, id, 3002);  // 断层法向角（扰动：任意角度直线）
+            double nx2 = Math.cos(ang), nz2 = Math.sin(ang);
+            double side = (x - px) * nx2 + (z - pz) * nz2;
+            if (Math.abs(side) < faultDist) {               // 最近断层=本层（对侧=兄弟子树）
+                faultDist = Math.abs(side);
+                partner = id * 2 + (side >= 0 ? 0 : 1);
+                partnerScale = cell;
+            }
+            int bit = side >= 0 ? 1 : 0;
+            id = id * 2 + bit;
+            px += nx2 * CHILD_OFFSET_FRAC * cell * (bit == 1 ? 1 : -1);
+            pz += nz2 * CHILD_OFFSET_FRAC * cell * (bit == 1 ? 1 : -1);
+            cell *= 0.5;
+        }
+
         PlateHit hit = new PlateHit();
-        double gapSpatial = secondScore - bestScore;               // 等权：score 差即空间距离
-        hit.tn = Math.min(1.0, gapSpatial / T_NARROW);
-        hit.tm = Math.min(1.0, gapSpatial / T_MID);
-        hit.tw = Math.min(1.0, gapSpatial / T_WIDE);
-        hit.scale = LEVEL_LATTICE[bestLevel];
-        hit.pairKey = bestId ^ secondId;
-        hit.bestCont = polarity(seed, bestId);
-        hit.secondCont = polarity(seed, secondId);
-        hit.bestLighter = bestLevel >= 1;                          // 粗层=重，细层=轻（俯冲先验）
-        hit.key = bestId;
+        hit.tn = Math.min(1.0, faultDist / T_NARROW);       // 到断层面的真实距离
+        hit.tm = Math.min(1.0, faultDist / T_MID);
+        hit.tw = Math.min(1.0, faultDist / T_WIDE);
+        hit.scale = cell;                                   // 叶子尺度（板块尺寸）
+        hit.pairKey = id ^ partner;
+        hit.bestCont = polarity(seed, id);
+        hit.secondCont = polarity(seed, partner);
+        hit.bestLighter = cell < partnerScale;              // 叶子比断层胞元小=轻（俯冲先验）
+        hit.key = id;
         hit.passive = hash01(seed, hit.pairKey, 7001) < PASSIVE_PAIR_CHANCE;
         return hit;
     }
