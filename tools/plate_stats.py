@@ -82,9 +82,9 @@ land = h >= SEA
 print(f"seed={SEED} 全周期陆地: {land.mean()*100:.1f}% (目标35-45)")
 major = sum((best == p[0]).mean() for p in plates if p[6])
 print(f"7大板块合计: {major*100:.1f}% (目标85-92)")
-c = int((2048 / PERIOD) * N)
-w0 = land[c//1 if False else N//2 - c//2: N//2 + c//2, N//2 - c//2: N//2 + c//2]
-print(f"出生窗±2048 陆地: {w0.mean()*100:.1f}%")
+c = int((2048 / PERIOD) * N)  # 原点(0,0)在行0；取原点 +x/+z 象限 2048² 作出生窗代理
+w0 = land[0:c, 0:c]
+print(f"出生窗(原点象限±2048) 陆地: {w0.mean()*100:.1f}%")
 img = np.zeros((N, N, 3), np.uint8)
 d = np.clip(SEA - h, 0, 48) / 48.0
 for ch, (lo, hi) in enumerate([(110, 20), (170, 40), (215, 90)]):
