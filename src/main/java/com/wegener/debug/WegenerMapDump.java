@@ -65,6 +65,7 @@ public final class WegenerMapDump {
 
         int[][] heights = new int[size][size];
         Holder<Biome>[][] biomes = new Holder[size][size];
+        int[][] colors = new int[size][size];
         int progressStep = Math.max(1, size / 10);
         for (int j = 0; j < size; j++) {
             if (j % progressStep == 0) {
@@ -76,13 +77,15 @@ public final class WegenerMapDump {
                 int h = noiseGenerator.getBaseHeight(gx, gz, Heightmap.Types.OCEAN_FLOOR_WG, level, randomState);
                 heights[j][i] = h;
                 int quartY = Math.max(minYQuart, Math.min(maxYQuart, h >> 2));
-                biomes[j][i] = generator.getBiomeSource().getNoiseBiome(gx >> 2, quartY, gz >> 2, randomState.sampler());
+                Holder<Biome> holder = generator.getBiomeSource().getNoiseBiome(gx >> 2, quartY, gz >> 2, randomState.sampler());
+                biomes[j][i] = holder;
+                colors[j][i] = biomeColor(holder, gx, gz);
             }
         }
 
         Files.createDirectories(OUT_DIR);
         String tag = "s" + seed + "-r" + radius + "-st" + step + "-i" + interval + "-c" + centerX + "_" + centerZ;
-        writePng(OUT_DIR.resolve("biome-" + tag + ".png"), renderBiomes(biomes));
+        writePng(OUT_DIR.resolve("biome-" + tag + ".png"), renderBiomes(colors));
         writePng(OUT_DIR.resolve("height-" + tag + ".png"), renderHeights(heights, seaLevel, interval));
         writeLegend(OUT_DIR.resolve("legend-biome-" + tag + ".txt"), biomes, level);
 
@@ -92,32 +95,51 @@ public final class WegenerMapDump {
         return samples;
     }
 
-    private static BufferedImage renderBiomes(Holder<Biome>[][] biomes) {
-        int size = biomes.length;
+    private static BufferedImage renderBiomes(int[][] colors) {
+        int size = colors.length;
         BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
         for (int j = 0; j < size; j++) {
             for (int i = 0; i < size; i++) {
-                img.setRGB(i, j, biomeColor(biomes[j][i]));
+                img.setRGB(i, j, colors[j][i]);
             }
         }
         return img;
     }
 
-    private static int biomeColor(Holder<Biome> holder) {
-        String name = holder.unwrapKey().map(k -> k.location().getPath()).orElse("unknown");
-        if (name.endsWith("ocean") || name.equals("deep_frozen_ocean")) {
-            int depth = name.startsWith("deep") ? 40 : 90;
-            return rgb(30 + depth / 3, 80 + depth / 2, 140 + depth);
+    /**
+     * 官方配色：陆地用游戏草方块染色路径 {@link Biome#getGrassColor(double, double)}
+     * （含恶地等固定覆盖色、沼泽/黑森林的位置噪声 modifier；气候 colormap 用自带官方副本，见 WegenerColormaps）；
+     * 水体用官方 {@link Biome#getWaterColor()}，海洋按 {@link Biome#getBaseTemperature()}
+     * 冷暖偏移（冰洋偏冰白）、deep 变体压暗。
+     */
+    private static int biomeColor(Holder<Biome> holder, int x, int z) {
+        String path = holder.unwrapKey().map(k -> k.location().getPath()).orElse("unknown");
+        Biome biome = holder.value();
+        if (path.endsWith("ocean")) {
+            int water = biome.getWaterColor();
+            float temp = biome.getBaseTemperature();
+            // 冷水（冰洋系）向冰白偏移，暖水保持官方水色；deep 变体压暗 15%
+            float cold = 1.0f - Math.min(1.0f, Math.max(0.0f, (0.5f - temp) * 2.0f));
+            int r = (water >> 16) & 0xFF, g = (water >> 8) & 0xFF, b = water & 0xFF;
+            int tintedR = (int) (r + (215 - r) * cold * 0.55f);
+            int tintedG = (int) (g + (235 - g) * cold * 0.55f);
+            int tintedB = (int) (b + (245 - b) * cold * 0.55f);
+            float dark = path.startsWith("deep") ? 0.85f : 1.0f;
+            return rgb((int) (tintedR * dark), (int) (tintedG * dark), (int) (tintedB * dark));
         }
-        if (name.contains("river")) {
-            return rgb(70, 130, 200);
+        if (path.contains("river")) {
+            return lighten(biome.getWaterColor(), 0.12f);
         }
-        if (name.contains("beach") || name.contains("shore")) {
-            return rgb(222, 205, 150);
+        if (path.contains("beach") || path.contains("shore")) {
+            return rgb(222, 208, 160); // 沙色（草色在滩涂上不可读）
         }
-        // 稳定哈希配色：同名生物群系永远同色
-        float hue = (float) ((Math.abs(name.hashCode() * 2654435761L) % 360) / 360.0);
-        return hsv(hue, 0.45f, 0.78f);
+        // 镜像 Biome#getGrassColor，但 colormap 用自带副本（服务器端 GrassColor 未初始化，恒黑）
+        var effects = biome.getSpecialEffects();
+        var climate = biome.getModifiedClimateSettings();
+        double temperature = net.minecraft.util.Mth.clamp(climate.temperature(), 0.0F, 1.0F);
+        double downfall = net.minecraft.util.Mth.clamp(climate.downfall(), 0.0F, 1.0F);
+        int base = effects.getGrassColorOverride().orElseGet(() -> WegenerColormaps.grass(temperature, downfall));
+        return effects.getGrassColorModifier().modifyColor(x, z, base);
     }
 
     private static BufferedImage renderHeights(int[][] heights, int seaLevel, int interval) {
@@ -175,11 +197,18 @@ public final class WegenerMapDump {
                 counts.merge(name, 1, Integer::sum);
             }
         }
+        Map<String, Integer> repColor = new HashMap<>();
+        for (Holder<Biome>[] row : biomes) {
+            for (Holder<Biome> holder : row) {
+                String name = holder.unwrapKey().map(ResourceKey::location).map(Object::toString).orElse("unknown");
+                repColor.putIfAbsent(name, biomeColor(holder, 0, 0));
+            }
+        }
         List<String> lines = new ArrayList<>();
-        lines.add("# 生物群系图例（出现次数降序）");
+        lines.add("# 生物群系图例（出现次数降序；色=官方草色/水色采样）");
         counts.entrySet().stream()
             .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(e -> -e.getValue()))
-            .forEach(e -> lines.add(String.format("%6d  %s", e.getValue(), e.getKey())));
+            .forEach(e -> lines.add(String.format("%6d  #%06X  %s", e.getValue(), repColor.get(e.getKey()) & 0xFFFFFF, e.getKey())));
         Files.write(path, lines, StandardCharsets.UTF_8);
     }
 
@@ -198,28 +227,15 @@ public final class WegenerMapDump {
         return rgb(r, g, b);
     }
 
+    private static int lighten(int c, float f) {
+        int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+        return rgb((int) (r + (255 - r) * f), (int) (g + (255 - g) * f), (int) (b + (255 - b) * f));
+    }
+
     private static int darken(int c, float f) {
         return rgb((int) (((c >> 16) & 0xFF) * f), (int) (((c >> 8) & 0xFF) * f), (int) ((c & 0xFF) * f));
     }
 
-    private static int hsv(float h, float s, float v) {
-        int hi = (int) (h * 6.0f);
-        float f = h * 6.0f - hi;
-        float p = v * (1 - s);
-        float q = v * (1 - f * s);
-        float t = v * (1 - (1 - f) * s);
-        return switch (hi % 6) {
-            case 0 -> rgb(f2i(v), f2i(t), f2i(p));
-            case 1 -> rgb(f2i(q), f2i(v), f2i(p));
-            case 2 -> rgb(f2i(p), f2i(v), f2i(t));
-            case 3 -> rgb(f2i(p), f2i(q), f2i(v));
-            case 4 -> rgb(f2i(t), f2i(p), f2i(v));
-            default -> rgb(f2i(v), f2i(p), f2i(q));
-        };
-    }
 
-    private static int f2i(float f) {
-        return Math.max(0, Math.min(255, (int) (f * 255.0f)));
-    }
 
 }
