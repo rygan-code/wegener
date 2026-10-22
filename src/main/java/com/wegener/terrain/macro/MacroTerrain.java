@@ -21,7 +21,7 @@ public final class MacroTerrain {
     static final double PERSISTENCE = 0.58;
 
     // ===== 区域分异场（0032：打破全图统计均质）=====
-    static final double REGIME_WAVELENGTH = 12000, REGIME_LAND_BIAS = 0.10; // 海陆组织：大陆群/宽洋盆
+    static final double REGIME_WAVELENGTH = 12000, REGIME_LAND_BIAS = 0.14; // 海陆组织：大陆群/宽洋盆（承担陆地预算，方差小）
     static final int REGIME_OCTAVES = 2;
     static final double ROUGH_WAVELENGTH = 10000;      // 海岸粗糙分区：简洁海岸/群岛破碎区
     static final int ROUGH_OCTAVES = 2;
@@ -34,22 +34,21 @@ public final class MacroTerrain {
     static final double CRUST_HIGH_WAVELENGTH = 128;   // 128→32（细节，受粗糙度分区调制）
     static final int CRUST_HIGH_OCTAVES = 3;
     static final double CRUST_LOW_WEIGHT = 0.7, CRUST_HIGH_WEIGHT = 0.3;
-    static final double CRUST_THRESHOLD = -0.005;      // 探针标定（0033 极性耦合后重标，35-45 带内下段）
+    static final double CRUST_THRESHOLD = -0.09;      // 探针标定（多种子均值口径）
     static final double SHELF_WIDTH = 0.06;            // 被动边缘陆架宽（最大值）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
     static final double OCEAN_BASE = -42;
 
-    // ===== 板块镶嵌 =====
-    static final double PLATE_LATTICE = 3200;
-    static final int PLATE_LOOKUP = 4;                 // 覆盖 WEIGHT_MAX 势力半径（0033）
-    static final double WEIGHT_MIN = 0.35, WEIGHT_ALPHA = 1.0, WEIGHT_MAX = 5.0; // 重尾更重（0033）
-    static final double ANISO_MIN = 0.5;
-    static final double ORIENT_WAVELENGTH = 16000;     // 区域走向场：边界成条带走向（0033）
+    // ===== 板块镶嵌（0034 推翻重做：三级等权格点，直线锐角多边形板块）=====
+    static final double[] LEVEL_LATTICE = {12800, 4267, 2133};   // 巨/中/残块三级
+    static final double[] LEVEL_TERMINAL_Q = {0.55, 0.30, 1.0};  // 各层终止概率（尺寸谱调参）
+    static final double JITTER_FRAC = 0.35;
+    static final double ORIENT_WAVELENGTH = 16000;     // 区域走向场：统一空间度量（边界保持直线）
     static final int ORIENT_OCTAVES = 2;
-    static final double ORIENT_BLEND = 0.5;            // 板块朝向向区域场对齐的比例
-    static final double POLARITY_LAND_BIAS = 0.15;     // 极性-地壳耦合强度（0033：修因果断裂）
-    static final double JITTER_FRAC = 0.4;
+    static final double ANISO_REG_MIN = 0.72;          // 区域度量椭圆度（统一施加，无圆弧）
+    static final double TEAR_AMPLITUDE = 120, TEAR_WAVELENGTH = 256; // 边界撕裂（线性插值=真折角）
+    static final double POLARITY_LAND_BIAS = 0.08;     // 极性-地壳耦合（定性不定量：因果保留，方差让位于组织场）
     static final double PLATE_CONT_CHANCE = 0.40;      // 板块大陆极性概率（动力学用，与地壳场独立）
     static final double SUBDUCT_LIGHTER_BIAS = 0.80;   // 轻板块俯冲的先验概率
 
@@ -88,9 +87,8 @@ public final class MacroTerrain {
         long seed = requireSeed();
         double wx = x + WARP_CRUST_AMP * noise(seed ^ 0xB28EFL, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double wz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
-        double pwx = x + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
-        double pwz = z + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
-        PlateHit hit = plateAt(seed, pwx, pwz);
+        double[] pw = warpPlate(seed, x, z);
+        PlateHit hit = plateAt(seed, pw[0], pw[1]);
         double polarityEase = smoothstep(0.15, 0.85, hit.tw);
         return crust(seed, wx, wz) - regimeBias(seed, wx, wz)
             - (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase;
@@ -99,9 +97,8 @@ public final class MacroTerrain {
     /** 探针钩子：终端板块键。 */
     public static long plateKey(double x, double z) {
         long seed = requireSeed();
-        double wx = x + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
-        double wz = z + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
-        return plateAt(seed, wx, wz).key;
+        double[] pw = warpPlate(seed, x, z);
+        return plateAt(seed, pw[0], pw[1]).key;
     }
 
     private static long requireSeed() {
@@ -115,8 +112,8 @@ public final class MacroTerrain {
     public static double height(double x, double z) {
         long seed = requireSeed();
         // 双域扭曲：板块场温和长波（边界局部近直），地壳场强扭曲（海岸分形）
-        double pwx = x + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
-        double pwz = z + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
+        double[] pw = warpPlate(seed, x, z);
+        double pwx = pw[0], pwz = pw[1];
         double cwx = x + WARP_CRUST_AMP * noise(seed ^ 0xB28EFL, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double cwz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
 
@@ -167,68 +164,91 @@ public final class MacroTerrain {
         long key;             // 终端板块键（探针）
     }
 
+    /** 统一板块域扭曲（平滑长波 + 线性插值撕裂），height/plateKey/crustValue 共用。 */
+    private static double[] warpPlate(long seed, double x, double z) {
+        double wx = x + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
+            + TEAR_AMPLITUDE * noiseLinear(seed ^ 0xA39FBL, x, z, TEAR_WAVELENGTH);
+        double wz = z + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
+            + TEAR_AMPLITUDE * noiseLinear(seed ^ 0xA49FCL, x, z, TEAR_WAVELENGTH);
+        return new double[] {wx, wz};
+    }
+
+    private static boolean terminal(long seed, int lvl, long gx, long gz) {
+        return lvl >= LEVEL_LATTICE.length - 1
+            || hash01(seed, pack(60 + lvl, gx), pack(62 + lvl, gz)) < LEVEL_TERMINAL_Q[lvl];
+    }
+
     private static PlateHit plateAt(long seed, double x, double z) {
-        double s = PLATE_LATTICE;
-        long cx = (long) Math.floor(x / s);
-        long cz = (long) Math.floor(z / s);
+        // 统一区域度量（对所有站点一致施加：边界保持直线，板块区域成条带走向）
+        double ox = noise(seed ^ 0xF1731L, x, z, ORIENT_WAVELENGTH, ORIENT_OCTAVES);
+        double oz = noise(seed ^ 0xF2842L, x, z, ORIENT_WAVELENGTH, ORIENT_OCTAVES);
+        double olen = Math.sqrt(ox * ox + oz * oz) + 1e-9;
+        ox /= olen; oz /= olen;
+        double aniso = lerp(ANISO_REG_MIN, 1.0, 0.5 + 0.5 * noise(seed ^ 0xF3953L, x, z, ORIENT_WAVELENGTH, ORIENT_OCTAVES));
+
         double bestScore = Double.MAX_VALUE, secondScore = Double.MAX_VALUE;
-        double bestX = 0, bestZ = 0, secondX = 0, secondZ = 0;
-        long bestCx = 0, bestCz = 0, secondCx = 0, secondCz = 0;
-        double bestWeight = WEIGHT_MIN;
-        for (int dx = -PLATE_LOOKUP; dx <= PLATE_LOOKUP; dx++) {
-            for (int dz = -PLATE_LOOKUP; dz <= PLATE_LOOKUP; dz++) {
-                long gx = cx + dx, gz = cz + dz;
-                double jx = (hash01(seed, pack(0, gx), pack(7, gz)) - 0.5) * JITTER_FRAC * s;
-                double jz = (hash01(seed, pack(13, gx), pack(19, gz)) - 0.5) * JITTER_FRAC * s;
-                double sx = (gx + 0.5) * s + jx;
-                double sz = (gz + 0.5) * s + jz;
-                double w = weight(seed, gx, gz);
-                double ddx = x - sx, ddz = z - sz;
-                double theta = 2.0 * Math.PI * hash01(seed, pack(41, gx), pack(43, gz));
-                double aniso = lerp(ANISO_MIN, 1.0, hash01(seed, pack(45, gx), pack(47, gz)));
-                // 区域走向场：板块长轴向区域走向对齐一半（边界成条带，0033）
-                double ox = noise(seed ^ 0xF1731L, x, z, ORIENT_WAVELENGTH, ORIENT_OCTAVES);
-                double oz = noise(seed ^ 0xF2842L, x, z, ORIENT_WAVELENGTH, ORIENT_OCTAVES);
-                double ax = Math.cos(theta) * (1.0 - ORIENT_BLEND) + ox * ORIENT_BLEND;
-                double az = Math.sin(theta) * (1.0 - ORIENT_BLEND) + oz * ORIENT_BLEND;
-                double alen = Math.sqrt(ax * ax + az * az) + 1e-9;
-                ax /= alen; az /= alen;
-                double u = ddx * ax + ddz * az;
-                double v = -ddx * az + ddz * ax;
-                double d2 = (u / aniso) * (u / aniso) + (v * aniso) * (v * aniso);
-                double score = Math.sqrt(d2) / w;
-                if (score < bestScore) {
-                    secondScore = bestScore;
-                    secondX = bestX; secondZ = bestZ; secondCx = bestCx; secondCz = bestCz;
-                    bestScore = score; bestX = sx; bestZ = sz; bestCx = gx; bestCz = gz; bestWeight = w;
-                } else if (score < secondScore) {
-                    secondScore = score; secondX = sx; secondZ = sz; secondCx = gx; secondCz = gz;
+        long bestId = 0, secondId = 0;
+        int bestLevel = 0;
+
+        // 统一可见性：每层 3×3 收集「存在」的站点（存在=父链全部未终止且本层终止）。
+        // 不做包含格下降短路——所有层级站点对任意点对称可见，边界一律为垂直平分线段
+        // （0034b：修 0030 越界漏洞的镜像问题——巨板块单向不可见细站）。
+        for (int lvl = 0; lvl < LEVEL_LATTICE.length; lvl++) {
+            double lat = LEVEL_LATTICE[lvl];
+            long cx = (long) Math.floor(x / lat);
+            long cz = (long) Math.floor(z / lat);
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    long gx = cx + dx, gz = cz + dz;
+                    if (!terminal(seed, lvl, gx, gz)) {
+                        continue;                                  // 非终止格自身无站点（其细分站点在细层扫描中出现）
+                    }
+                    boolean exists = true;
+                    for (int pl = lvl - 1; pl >= 0; pl--) {        // 父链全部未终止，站点才存在
+                        double plat = LEVEL_LATTICE[pl];
+                        if (terminal(seed, pl, (long) Math.floor(gx * lat / plat), (long) Math.floor(gz * lat / plat))) {
+                            exists = false;
+                            break;
+                        }
+                    }
+                    if (!exists) {
+                        continue;
+                    }
+                    double jx = (hash01(seed, pack(10 * lvl, gx), pack(7 + 10 * lvl, gz)) - 0.5) * JITTER_FRAC * lat;
+                    double jz = (hash01(seed, pack(13 + 10 * lvl, gx), pack(19 + 10 * lvl, gz)) - 0.5) * JITTER_FRAC * lat;
+                    double sx = (gx + 0.5) * lat + jx;
+                    double sz = (gz + 0.5) * lat + jz;
+                    double ddx = x - sx, ddz = z - sz;
+                    double u = (ddx * ox + ddz * oz) / aniso;
+                    double v = (-ddx * oz + ddz * ox) * aniso;
+                    double score = Math.sqrt(u * u + v * v);       // 等权重：边界=垂直平分线段（直线）
+                    if (score < bestScore) {
+                        secondScore = bestScore; secondId = bestId;
+                        bestScore = score; bestId = mix(pack(200 + lvl, gx), pack(240 + lvl, gz)); bestLevel = lvl;
+                    } else if (score < secondScore) {
+                        secondScore = score; secondId = mix(pack(200 + lvl, gx), pack(240 + lvl, gz));
+                    }
                 }
             }
         }
+
         PlateHit hit = new PlateHit();
-        // 固定空间宽度（score 差 × 本板块权重 ≈ 空间距离，不再随权重放大成光环）
-        double gapSpatial = (secondScore - bestScore) * bestWeight;
+        double gapSpatial = secondScore - bestScore;               // 等权：score 差即空间距离
         hit.tn = Math.min(1.0, gapSpatial / T_NARROW);
         hit.tm = Math.min(1.0, gapSpatial / T_MID);
         hit.tw = Math.min(1.0, gapSpatial / T_WIDE);
-        hit.scale = bestWeight * PLATE_LATTICE;
-        hit.pairKey = mix(pack(200, bestCx), pack(240, bestCz)) ^ mix(pack(200, secondCx), pack(240, secondCz));
-        hit.bestCont = polarity(seed, bestCx, bestCz);
-        hit.secondCont = polarity(seed, secondCx, secondCz);
-        hit.bestLighter = bestWeight <= weight(seed, secondCx, secondCz);
-        hit.key = mix(pack(200, bestCx), pack(240, bestCz));
-        hit.passive = hash01(seed, hit.pairKey, 7001) < PASSIVE_PAIR_CHANCE; // 板块对活动性（沿界稳定）
+        hit.scale = LEVEL_LATTICE[bestLevel];
+        hit.pairKey = bestId ^ secondId;
+        hit.bestCont = polarity(seed, bestId);
+        hit.secondCont = polarity(seed, secondId);
+        hit.bestLighter = bestLevel >= 1;                          // 粗层=重，细层=轻（俯冲先验）
+        hit.key = bestId;
+        hit.passive = hash01(seed, hit.pairKey, 7001) < PASSIVE_PAIR_CHANCE;
         return hit;
     }
 
-    private static double weight(long seed, long gx, long gz) {
-        double u = hash01(seed, pack(31, gx), pack(37, gz));
-        return Math.min(WEIGHT_MIN * Math.pow(1.0 - u, -1.0 / WEIGHT_ALPHA), WEIGHT_MAX);
-    }
-
-    private static boolean polarity(long seed, long gx, long gz) {
-        return hash01(seed, pack(51, gx), pack(53, gz)) < PLATE_CONT_CHANCE;
+    private static boolean polarity(long seed, long plateId) {
+        return hash01(seed, plateId, 55) < PLATE_CONT_CHANCE;
     }
 
     private static long pack(int level, long cell) {
@@ -308,6 +328,16 @@ public final class MacroTerrain {
 
     private static double lattice(long seed, double gx, double gz) {
         return hash01(seed, (long) (gx * 3129871.0) ^ (long) gz, (long) gz * 116129781L ^ (long) gx);
+    }
+
+    /** 线性插值值噪声：一阶不连续，用于边界撕裂（真折角而非圆滑弯）。 */
+    private static double noiseLinear(long seed, double x, double z, double wl) {
+        long os = mix(seed, 4242L);
+        double gx = Math.floor(x / wl), gz = Math.floor(z / wl);
+        double fx = x / wl - gx, fz = z / wl - gz;
+        double v00 = lattice(os, gx, gz), v10 = lattice(os, gx + 1, gz);
+        double v01 = lattice(os, gx, gz + 1), v11 = lattice(os, gx + 1, gz + 1);
+        return (v00 + (v10 - v00) * fx + (v01 - v00) * fz + (v00 - v10 - v01 + v11) * fx * fz) * 2.0 - 1.0;
     }
 
     private static double smooth(double t) {
