@@ -20,10 +20,21 @@ public final class MacroTerrain {
     static final int WARP_CRUST_OCT = 3;
     static final double PERSISTENCE = 0.58;
 
+    // ===== 区域分异场（0032：打破全图统计均质）=====
+    static final double REGIME_WAVELENGTH = 12000, REGIME_LAND_BIAS = 0.10; // 海陆组织：大陆群/宽洋盆
+    static final int REGIME_OCTAVES = 2;
+    static final double ROUGH_WAVELENGTH = 10000;      // 海岸粗糙分区：简洁海岸/群岛破碎区
+    static final int ROUGH_OCTAVES = 2;
+    static final double ROUGH_DETAIL_MIN = 0.35, ROUGH_DETAIL_MAX = 1.65;
+    static final double PASSIVE_PAIR_CHANCE = 0.45;    // 被动板块对（无构造带宽、宽陆架）
+
     // ===== 地壳场 =====
     static final double CRUST_WAVELENGTH = 4096;
-    static final int CRUST_OCTAVES = 8;                // 4096→32
-    static final double CRUST_THRESHOLD = 0.07;        // 探针标定
+    static final int CRUST_LOW_OCTAVES = 5;            // 4096→256（大轮廓）
+    static final double CRUST_HIGH_WAVELENGTH = 128;   // 128→32（细节，受粗糙度分区调制）
+    static final int CRUST_HIGH_OCTAVES = 3;
+    static final double CRUST_LOW_WEIGHT = 0.7, CRUST_HIGH_WEIGHT = 0.3;
+    static final double CRUST_THRESHOLD = 0.022;       // 探针标定（0032 场重构后重标，含陆架过渡偏移）
     static final double SHELF_WIDTH = 0.06;            // 被动边缘陆架宽（最大值）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
@@ -68,12 +79,12 @@ public final class MacroTerrain {
         BOUND_SEED.set(seed);
     }
 
-    /** 探针钩子（plate_stats.jsh）：地壳场值。 */
+    /** 探针钩子（plate_stats.jsh）：有效地壳值（含区域组织偏置，阈值判定与此一致）。 */
     public static double crustValue(double x, double z) {
         long seed = requireSeed();
         double wx = x + WARP_CRUST_AMP * noise(seed ^ 0xB28EFL, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double wz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
-        return crust(seed, wx, wz);
+        return crust(seed, wx, wz) - regimeBias(seed, wx, wz);
     }
 
     /** 探针钩子：终端板块键。 */
@@ -100,15 +111,16 @@ public final class MacroTerrain {
         double cwx = x + WARP_CRUST_AMP * noise(seed ^ 0xB28EFL, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double cwz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
 
-        double crust = crust(seed, cwx, cwz);
+        double crust = crust(seed, cwx, cwz) - regimeBias(seed, cwx, cwz);
         PlateHit hit = plateAt(seed, pwx, pwz);
 
-        // 主动/被动边缘：近边界陆架塌缩（安第斯型海岸直插海沟），板内被动边缘宽架
-        double shelf = SHELF_WIDTH * (0.12 + 0.88 * smoothstep(SHELF_COLLAPSE_NEAR, SHELF_COLLAPSE_FAR, hit.tw));
+        // 主动/被动边缘：仅活动边界塌缩陆架（安第斯型直插海沟）；被动板块对（大西洋型）宽架
+        double tw = hit.passive ? 1.0 : hit.tw;
+        double shelf = SHELF_WIDTH * (0.12 + 0.88 * smoothstep(SHELF_COLLAPSE_NEAR, SHELF_COLLAPSE_FAR, tw));
         double land01 = clamp01((crust - CRUST_THRESHOLD) / shelf * 0.5 + 0.5);
         double h = OCEAN_BASE + (CONT_BASE - OCEAN_BASE) * land01;
 
-        if (hit.tn < 1.0) {
+        if (hit.tn < 1.0 && !hit.passive) {
             double scaleF = Math.pow(hit.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
             h += relief(seed, hit, scaleF, pwx, pwz, h);
         }
@@ -121,7 +133,16 @@ public final class MacroTerrain {
     // ===== 地壳场 =====
 
     private static double crust(long seed, double x, double z) {
-        return noise(seed ^ 0xC3A5L, x, z, CRUST_WAVELENGTH, CRUST_OCTAVES);
+        double low = noise(seed ^ 0xC3A5L, x, z, CRUST_WAVELENGTH, CRUST_LOW_OCTAVES);
+        double rough = noise(seed ^ 0xC4B6DL, x, z, ROUGH_WAVELENGTH, ROUGH_OCTAVES) * 0.5 + 0.5; // 0..1
+        double detailScale = lerp(ROUGH_DETAIL_MIN, ROUGH_DETAIL_MAX, rough);
+        double high = noise(seed ^ 0xC5C7EL, x, z, CRUST_HIGH_WAVELENGTH, CRUST_HIGH_OCTAVES);
+        return CRUST_LOW_WEIGHT * low + CRUST_HIGH_WEIGHT * detailScale * high;
+    }
+
+    /** 区域海陆组织偏置：大陆群（偏陆）与宽阔洋盆（偏洋）的万格尺度分异。 */
+    private static double regimeBias(long seed, double x, double z) {
+        return REGIME_LAND_BIAS * noise(seed ^ 0xD5E8FL, x, z, REGIME_WAVELENGTH, REGIME_OCTAVES);
     }
 
     // ===== 板块镶嵌 =====
@@ -130,7 +151,7 @@ public final class MacroTerrain {
         double tn, tm, tw;    // 窄/中/宽带归一化边界接近度（0=边界）
         double scale;         // 板块势力直径（构造幅度尺度）
         long pairKey;         // 板块对键（类型/极性沿界稳定）
-        boolean bestCont, secondCont, bestLighter;
+        boolean bestCont, secondCont, bestLighter, passive;
         long key;             // 终端板块键（探针）
     }
 
@@ -179,6 +200,7 @@ public final class MacroTerrain {
         hit.secondCont = polarity(seed, secondCx, secondCz);
         hit.bestLighter = bestWeight <= weight(seed, secondCx, secondCz);
         hit.key = mix(pack(200, bestCx), pack(240, bestCz));
+        hit.passive = hash01(seed, hit.pairKey, 7001) < PASSIVE_PAIR_CHANCE; // 板块对活动性（沿界稳定）
         return hit;
     }
 

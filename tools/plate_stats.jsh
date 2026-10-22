@@ -70,5 +70,22 @@ for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) {
     img.setRGB(i, j, rgb);
 }
 ImageIO.write(img, "png", new File("run/wegener-maps/overview-fractal-s" + SEED + ".png"));
-System.out.println("概览图: run/wegener-maps/overview-fractal-s2115.png (1000x1000, 40格/像素, 40000²无周期窗)");
+System.out.println("概览图: run/wegener-maps/overview-fractal-s" + SEED + ".png");
+
+// 5) 纯海陆二值图（无构造着色，评估海陆轮廓本身）
+BufferedImage ls = new BufferedImage(N, N, BufferedImage.TYPE_INT_RGB);
+for (int j = 0; j < N; j++) for (int i = 0; i < N; i++)
+    ls.setRGB(i, j, h[j][i] >= 63.0 ? (90 << 16 | 140 << 8 | 80) : (60 << 16 | 110 << 8 | 170));
+ImageIO.write(ls, "png", new File("run/wegener-maps/landsea-s" + SEED + ".png"));
+System.out.println("海陆图: run/wegener-maps/landsea-s" + SEED + ".png");
+
+// 6) 板块着色图（评估板块分区本身：相邻关系/尺寸分布）
+BufferedImage pl = new BufferedImage(N, N, BufferedImage.TYPE_INT_RGB);
+for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) {
+    long k = pk[j][i];
+    int r = (int) ((k >>> 40) & 0xFF), g = (int) ((k >>> 24) & 0xFF), b = (int) ((k >>> 8) & 0xFF);
+    pl.setRGB(i, j, (r << 16) | (g << 8) | b);
+}
+ImageIO.write(pl, "png", new File("run/wegener-maps/plates-s" + SEED + ".png"));
+System.out.println("板块图: run/wegener-maps/plates-s" + SEED + ".png");
 /exit
