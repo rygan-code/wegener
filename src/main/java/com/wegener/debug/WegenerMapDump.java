@@ -171,7 +171,7 @@ public final class WegenerMapDump {
     }
 
     private static int waterColor(int depth) {
-        float t = Math.min(1.0f, depth / 100.0f); // 扩深：海沟(-60..-102)与洋盆(-42)可区分
+        float t = Math.min(1.0f, depth / 130.0f); // 扩深：海沟(-50..-90)与洋盆(-42)可区分
         return rgb((int) (110 - 90 * t), (int) (170 - 130 * t), (int) (215 - 125 * t));
     }
 
