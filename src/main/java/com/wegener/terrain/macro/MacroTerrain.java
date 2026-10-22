@@ -47,7 +47,10 @@ public final class MacroTerrain {
     static final double ORIENT_WAVELENGTH = 16000;     // 区域走向场：统一空间度量（边界保持直线）
     static final int ORIENT_OCTAVES = 2;
     static final double ANISO_REG_MIN = 0.72;          // 区域度量椭圆度（统一施加，无圆弧）
-    static final double TEAR_AMPLITUDE = 120, TEAR_WAVELENGTH = 256; // 边界撕裂（线性插值=真折角）
+    static final double TEAR_SMOOTH_AMP = 90, TEAR_SMOOTH_WL = 600;  // 边界撕裂-中频（平滑：自然锯齿）
+    static final double TEAR_FINE_AMP = 50, TEAR_FINE_WL = 160;      // 边界撕裂-细频（线性=真折角）
+    static final double ACTIVITY_WAVELENGTH = 9000;   // 活动带场：微板块沿带碎裂（0035）
+    static final int ACTIVITY_OCTAVES = 2;
     static final double POLARITY_LAND_BIAS = 0.08;     // 极性-地壳耦合（定性不定量：因果保留，方差让位于组织场）
     static final double PLATE_CONT_CHANCE = 0.40;      // 板块大陆极性概率（动力学用，与地壳场独立）
     static final double SUBDUCT_LIGHTER_BIAS = 0.80;   // 轻板块俯冲的先验概率
@@ -167,15 +170,26 @@ public final class MacroTerrain {
     /** 统一板块域扭曲（平滑长波 + 线性插值撕裂），height/plateKey/crustValue 共用。 */
     private static double[] warpPlate(long seed, double x, double z) {
         double wx = x + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
-            + TEAR_AMPLITUDE * noiseLinear(seed ^ 0xA39FBL, x, z, TEAR_WAVELENGTH);
+            + TEAR_SMOOTH_AMP * noise(seed ^ 0xA39FBL, x, z, TEAR_SMOOTH_WL, 2)
+            + TEAR_FINE_AMP * noiseLinear(seed ^ 0xA49FCL, x, z, TEAR_FINE_WL);
         double wz = z + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
-            + TEAR_AMPLITUDE * noiseLinear(seed ^ 0xA49FCL, x, z, TEAR_WAVELENGTH);
+            + TEAR_SMOOTH_AMP * noise(seed ^ 0xA5AFDL, x, z, TEAR_SMOOTH_WL, 2)
+            + TEAR_FINE_AMP * noiseLinear(seed ^ 0xA6BFEL, x, z, TEAR_FINE_WL);
         return new double[] {wx, wz};
     }
 
     private static boolean terminal(long seed, int lvl, long gx, long gz) {
-        return lvl >= LEVEL_LATTICE.length - 1
-            || hash01(seed, pack(60 + lvl, gx), pack(62 + lvl, gz)) < LEVEL_TERMINAL_Q[lvl];
+        if (lvl >= LEVEL_LATTICE.length - 1) {
+            return true;
+        }
+        // 活动带场（0035）：带内细分概率放大（微板块沿带碎裂），安静区巨板块完整。
+        // t∈[0,1]：0=最安静 1=最活跃；L0 放大最猛（安静区整块成巨板），细层温和。
+        double lat = LEVEL_LATTICE[lvl];
+        double act = 0.5 + 0.5 * noise(seed ^ 0xADCF1L, (gx + 0.5) * lat, (gz + 0.5) * lat,
+            ACTIVITY_WAVELENGTH, ACTIVITY_OCTAVES);
+        double gain = lvl == 0 ? lerp(1.55, 0.20, act) : lerp(1.35, 0.35, act);
+        double q = Math.max(0.02, Math.min(0.95, LEVEL_TERMINAL_Q[lvl] * gain));
+        return hash01(seed, pack(60 + lvl, gx), pack(62 + lvl, gz)) < q;
     }
 
     private static PlateHit plateAt(long seed, double x, double z) {
