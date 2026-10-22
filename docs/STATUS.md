@@ -11,6 +11,7 @@
 
 | 项 | 状态 |
 | --- | --- |
+| 构建策略 | **香草底盘增量替换**（决策 [0027](decisions/0027-vanilla-chassis-incremental.md)）：W0 香草底盘 → W1 宏观地形 → W2 气候群系 → W3 水文 → W4 侵蚀材料 → W5 全链验收，每阶段游戏可运行、可 A/B 对比 |
 | 源码 | **从零起点**：`src/` 仅最小骨架（入口 `Wegener.java`、`neoforge.mods.toml`、`pack.mcmeta`），无任何地形代码 |
 | 构建 | 最小 ModDevGradle 构建（MC 1.21.1 / NeoForge 21.1.250 / Java 21 / Gradle 8.9），`gradlew build --offline` 通过，产物 `wegener-0.1.0.jar` |
 | 地形链 R1–R7 | **全部未实现**；早期原型 的验收结论（冻结门禁数字、M1–M3 等）不描述本项目（决策0026） |
@@ -24,6 +25,7 @@
 | [ENGINEERING_DISCIPLINE.md](ENGINEERING_DISCIPLINE.md) | 过程统领：纪律 D1–D11 | 继承有效，链接已修 |
 | [PARAMETERS.md](PARAMETERS.md) | 参数登记制（P2） | 登记口径有效；顶部已加边界注记（继承默认值逐模块重申，标定证据在 早期原型归档） |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | **架构基线**：现行定论的重写版（成因链、六层、板域、Streams、缓存/身份串、MC 接线） | 现行（2026-10-21 用户批准定稿）；早期原型架构快照退役至 history/ |
+| [ROADMAP.md](ROADMAP.md) | **路线图**：W0–W5 阶段阶梯（香草底盘增量替换） | 现行（2026-10-21，决策0027） |
 | [decisions/](decisions/) | 决策链：0001–0024 早期原型 历史，0025 起本项目 | 现行 |
 | [design/](design/) | 专题设计库 | 设计层知识继续有效 |
 | [history/](history/) | 早期原型 状态/计划/交接归档（2026-10-21 起 STATUS/ROADMAP/IMPLEMENTATION/RESTRUCTURE_PLAN 也在其中） | 只读 |
@@ -32,8 +34,7 @@
 
 ## 待用户决定
 
-1. **路线图起点**（新 ROADMAP 的第一项）：从 R1 板块几何直接起步写代码，还是先搭架构骨架+分层验收框架（快速/回归/验收）。
-2. 仓库托管与 `issueTrackerURL` 占位符（发布前）。
+1. 仓库托管与 `issueTrackerURL` 占位符（发布前）。
 
 ## 工作方式
 
