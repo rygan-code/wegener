@@ -13,27 +13,29 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MacroTerrain {
 
     // ===== 域扭曲 =====
-    static final double WARP_AMPLITUDE = 300;
+    static final double WARP_AMPLITUDE = 1200;
     static final double WARP_WAVELENGTH = 1024;
     static final int WARP_OCTAVES = 3;
-    static final double PERSISTENCE = 0.5;
+    static final double PERSISTENCE = 0.58;
 
     // ===== 地壳场 =====
     static final double CRUST_WAVELENGTH = 4096;
-    static final int CRUST_OCTAVES = 7;
+    static final int CRUST_OCTAVES = 8;   // 4096→32，高频提升海岸线分形维数
     static final double CRUST_THRESHOLD = 0.07;        // 探针标定（陆地占比 35-45 带内，plate_stats.jsh）
     static final double SHELF_WIDTH = 0.06;            // 阈值附近均衡过渡宽（大陆架）
     static final double CONT_BASE = 73;
     static final double OCEAN_BASE = -42;
 
     // ===== 板块镶嵌：单层格点 + 重尾权重（幂律尺寸涌现，0030 等价实现）=====
-    static final double PLATE_LATTICE = 3072;          // 每窗口站点数 ≈ (24000/3072)² ≈ 61
+    static final double PLATE_LATTICE = 3200;          // 每窗口站点数 ≈ (24000/3200)² ≈ 56
     static final int PLATE_LOOKUP = 3;                 // ±3 格点邻域（覆盖最大权重的势力半径）
     static final double WEIGHT_MIN = 0.35;
     static final double WEIGHT_ALPHA = 1.1;            // Pareto 指数（探针标定 top-7 份额）
     static final double WEIGHT_MAX = 4.0;
     static final double BOUNDARY_FRAC = 0.18;          // 边界接近度归一化：gap/(BOUNDARY_FRAC×格距)
     static final double JITTER_FRAC = 0.4;
+    static final double ANISO_MIN = 0.5;             // 各向异性下限（0.5=2:1 长条势力，圆环消除）
+    static final double FAULT_WAVELENGTH = 150;      // 边界破碎（断层质感）扰动波长
 
     // ===== 构造与起伏 =====
     static final double COLLISION_MIN = 150, COLLISION_MAX = 280;
@@ -99,7 +101,7 @@ public final class MacroTerrain {
             boolean hereCont = crust >= CRUST_THRESHOLD;
             boolean otherCont = crustOther >= CRUST_THRESHOLD;
             double scaleF = Math.pow(plate.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
-            h += relief(seed, plate, hereCont, otherCont, scaleF);
+            h += relief(seed, plate, hereCont, otherCont, scaleF, wx, wz, h);
         }
 
         h += noise(seed ^ 0xD41CCL, wx, wz, UNDULATION_WAVELENGTH, UNDULATION_OCTAVES)
@@ -140,7 +142,13 @@ public final class MacroTerrain {
                 double sz = (gz + 0.5) * s + jz;
                 double w = weight(seed, gx, gz);
                 double ddx = x - sx, ddz = z - sz;
-                double score = Math.sqrt(ddx * ddx + ddz * ddz) / w;
+                double theta = 2.0 * Math.PI * hash01(seed, pack(41, gx), pack(43, gz));
+                double aniso = lerp(ANISO_MIN, 1.0, hash01(seed, pack(45, gx), pack(47, gz)));
+                double cos = Math.cos(theta), sin = Math.sin(theta);
+                double u = ddx * cos + ddz * sin;
+                double v = -ddx * sin + ddz * cos;
+                double d2 = (u / aniso) * (u / aniso) + (v * aniso) * (v * aniso);
+                double score = Math.sqrt(d2) / w;
                 if (score < bestScore) {
                     secondScore = bestScore;
                     secondX = bestX; secondZ = bestZ; secondCx = bestCx; secondCz = bestCz;
@@ -174,7 +182,9 @@ public final class MacroTerrain {
 
     // ===== 构造 relief =====
 
-    private static double relief(long seed, PlateHit p, boolean hereCont, boolean otherCont, double scaleF) {
+    private static double relief(long seed, PlateHit p, boolean hereCont, boolean otherCont, double scaleF,
+                                 double wx, double wz, double hNow) {
+        double fault = 0.7 + 0.6 * (noise(seed ^ 0xE51F7L, wx, wz, FAULT_WAVELENGTH, 2) * 0.5 + 0.5);
         int kind = hereCont && otherCont ? 0 : (!hereCont && !otherCont ? 2 : 1);
         long pair = p.pairA ^ p.pairB;
         if (hash01(seed, pair, 7000) < TRANSFORM_CHANCE) {
@@ -183,18 +193,20 @@ public final class MacroTerrain {
         double t = p.t;
         switch (kind) {
             case 0:
-                return lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, pair, 7100)) * scaleF * bump(t, 0.25, 0.25);
+                return lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, pair, 7100)) * scaleF * fault * bump(t, 0.25, 0.25);
             case 1:
                 if (!hereCont) {
-                    return -lerp(TRENCH_MIN, TRENCH_MAX, hash01(seed, pair, 7200)) * scaleF * bump(t, 0.05, 0.15);
+                    return -lerp(TRENCH_MIN, TRENCH_MAX, hash01(seed, pair, 7200)) * scaleF * fault * bump(t, 0.05, 0.15);
                 }
-                return lerp(ARC_MIN, ARC_MAX, hash01(seed, pair, 7300)) * scaleF * bump(t, 0.35, 0.25);
-            case 2:
-                return (lerp(RIDGE_TOP_MIN, RIDGE_TOP_MAX, hash01(seed, pair, 7400)) - OCEAN_BASE)
-                    * bump(t, 0.0, 0.5) * 0.5; // 轴部向洋脊顶抬升（近似）
+                return lerp(ARC_MIN, ARC_MAX, hash01(seed, pair, 7300)) * scaleF * fault * bump(t, 0.35, 0.25);
+            case 2: {
+                // 轴部完全拉向洋脊顶（原 ×0.5 折半为实现 bug，脊顶只到 +4..8 不可见）
+                double top = lerp(RIDGE_TOP_MIN, RIDGE_TOP_MAX, hash01(seed, pair, 7400));
+                return (top - hNow) * bump(t, 0.0, 0.5);
+            }
             default:
                 double sign = hash01(seed, pair, 7500) < 0.5 ? -1.0 : 1.0;
-                return sign * lerp(SCARP_MIN, SCARP_MAX, hash01(seed, pair, 7600)) * scaleF * bump(t, 0.15, 0.2);
+                return sign * lerp(SCARP_MIN, SCARP_MAX, hash01(seed, pair, 7600)) * scaleF * fault * bump(t, 0.15, 0.2);
         }
     }
 

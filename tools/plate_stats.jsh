@@ -59,7 +59,7 @@ System.out.printf("无周期验证: 相距20万格窗口高程相关系数 %.3f 
 BufferedImage img = new BufferedImage(N, N, BufferedImage.TYPE_INT_RGB);
 for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) {
     double v = h[j][i]; int rgb;
-    if (v < 63) { double t = Math.min(1, (63 - v) / 48.0);
+    if (v < 63) { double t = Math.min(1, (63 - v) / 100.0);
         rgb = ((int) (110 - 90 * t) << 16) | ((int) (170 - 130 * t) << 8) | (int) (215 - 125 * t);
     } else { double a2 = v - 63;
         int r = a2 <= 40 ? (int) (110 + 40 * a2 / 40.0) : a2 <= 120 ? 150 : (int) (150 + 85 * Math.min(1, (a2 - 120) / 180.0));
