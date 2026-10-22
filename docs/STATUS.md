@@ -12,6 +12,7 @@
 | 项 | 状态 |
 | --- | --- |
 | 构建策略 | **香草底盘增量替换**（决策 [0027](decisions/0027-vanilla-chassis-incremental.md)）：W0 香草底盘 → W1 宏观地形 → W2 气候群系 → W3 水文 → W4 侵蚀材料 → W5 全链验收，每阶段游戏可运行、可 A/B 对比 |
+| 设计立场 | **一切模型/规范决定从第一性原理重新论证**（决策 [0028](decisions/0028-first-principles-design.md)）；SPEC 原则与尺度、D1–D11、实测教训保留，0001–0024 仅作参考 |
 | 源码 | **从零起点**：`src/` 仅最小骨架（入口 `Wegener.java`、`neoforge.mods.toml`、`pack.mcmeta`），无任何地形代码 |
 | 构建 | 最小 ModDevGradle 构建（MC 1.21.1 / NeoForge 21.1.250 / Java 21 / Gradle 8.9），`gradlew build --offline` 通过，产物 `wegener-0.1.0.jar` |
 | 地形链 R1–R7 | **全部未实现**；早期原型 的验收结论（冻结门禁数字、M1–M3 等）不描述本项目（决策0026） |
@@ -26,7 +27,7 @@
 | [PARAMETERS.md](PARAMETERS.md) | 参数登记制（P2） | 登记口径有效；顶部已加边界注记（继承默认值逐模块重申，标定证据在 早期原型归档） |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | **架构基线**：现行定论的重写版（成因链、六层、板域、Streams、缓存/身份串、MC 接线） | 现行（2026-10-21 用户批准定稿）；早期原型架构快照退役至 history/ |
 | [ROADMAP.md](ROADMAP.md) | **路线图**：W0–W5 阶段阶梯（香草底盘增量替换） | 现行（2026-10-21，决策0027） |
-| [decisions/](decisions/) | 决策链：0001–0024 早期原型 历史，0025 起本项目 | 现行 |
+| [decisions/](decisions/) | 决策链：0001–0024 早期原型 历史参考（0028 降级，无约束力）；0025 起为魏格纳现行 | 现行 |
 | [design/](design/) | 专题设计库 | 设计层知识继续有效 |
 | [history/](history/) | 早期原型 状态/计划/交接归档（2026-10-21 起 STATUS/ROADMAP/IMPLEMENTATION/RESTRUCTURE_PLAN 也在其中） | 只读 |
 
@@ -38,4 +39,4 @@
 
 ## 工作方式
 
-代码只进 `src/`；每个获批的模型/规范变化写一条 `decisions/` 记录；规范级结论（P8 禁迭代、格点验收等）在对应模块开发时逐条重申是否采用；平台行为假设必须有源码证据（D1）。
+代码只进 `src/`；每个获批的模型/规范变化写一条 `decisions/` 记录；设计从第一性原理论证（0028），早期原型 决策仅作参考；平台行为假设必须有源码证据（D1）。
