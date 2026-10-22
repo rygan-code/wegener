@@ -34,7 +34,7 @@ public final class MacroTerrain {
     static final double CRUST_HIGH_WAVELENGTH = 128;   // 128→32（细节，受粗糙度分区调制）
     static final int CRUST_HIGH_OCTAVES = 3;
     static final double CRUST_LOW_WEIGHT = 0.7, CRUST_HIGH_WEIGHT = 0.3;
-    static final double CRUST_THRESHOLD = 0.022;       // 探针标定（0032 场重构后重标，含陆架过渡偏移）
+    static final double CRUST_THRESHOLD = -0.005;      // 探针标定（0033 极性耦合后重标，35-45 带内下段）
     static final double SHELF_WIDTH = 0.06;            // 被动边缘陆架宽（最大值）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
@@ -42,9 +42,13 @@ public final class MacroTerrain {
 
     // ===== 板块镶嵌 =====
     static final double PLATE_LATTICE = 3200;
-    static final int PLATE_LOOKUP = 3;
-    static final double WEIGHT_MIN = 0.35, WEIGHT_ALPHA = 1.1, WEIGHT_MAX = 4.0;
+    static final int PLATE_LOOKUP = 4;                 // 覆盖 WEIGHT_MAX 势力半径（0033）
+    static final double WEIGHT_MIN = 0.35, WEIGHT_ALPHA = 1.0, WEIGHT_MAX = 5.0; // 重尾更重（0033）
     static final double ANISO_MIN = 0.5;
+    static final double ORIENT_WAVELENGTH = 16000;     // 区域走向场：边界成条带走向（0033）
+    static final int ORIENT_OCTAVES = 2;
+    static final double ORIENT_BLEND = 0.5;            // 板块朝向向区域场对齐的比例
+    static final double POLARITY_LAND_BIAS = 0.15;     // 极性-地壳耦合强度（0033：修因果断裂）
     static final double JITTER_FRAC = 0.4;
     static final double PLATE_CONT_CHANCE = 0.40;      // 板块大陆极性概率（动力学用，与地壳场独立）
     static final double SUBDUCT_LIGHTER_BIAS = 0.80;   // 轻板块俯冲的先验概率
@@ -57,7 +61,7 @@ public final class MacroTerrain {
     // ===== 构造幅度 =====
     static final double COLLISION_MIN = 200, COLLISION_MAX = 330;    // 仰冲侧山系
     static final double FOREDEEP_MIN = 15, FOREDEEP_MAX = 30;        // 碰撞俯冲侧前渊
-    static final double TRENCH_MIN = 50, TRENCH_MAX = 90;            // 海沟（深而窄）
+    static final double TRENCH_MIN = 50, TRENCH_MAX = 90;            // 海沟（深而窄、锋利）
     static final double ARC_MIN = 120, ARC_MAX = 220;                // 火山弧（偏内陆侧）
     static final double RIDGE_TOP_MIN = 50, RIDGE_TOP_MAX = 55;
     static final double RIDGE_AXIAL_MIN = 10, RIDGE_AXIAL_MAX = 15;  // 轴部裂谷
@@ -79,12 +83,17 @@ public final class MacroTerrain {
         BOUND_SEED.set(seed);
     }
 
-    /** 探针钩子（plate_stats.jsh）：有效地壳值（含区域组织偏置，阈值判定与此一致）。 */
+    /** 探针钩子（plate_stats.jsh）：有效地壳值（含组织偏置与极性耦合，与 height 阈值判定一致）。 */
     public static double crustValue(double x, double z) {
         long seed = requireSeed();
         double wx = x + WARP_CRUST_AMP * noise(seed ^ 0xB28EFL, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double wz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
-        return crust(seed, wx, wz) - regimeBias(seed, wx, wz);
+        double pwx = x + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
+        double pwz = z + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
+        PlateHit hit = plateAt(seed, pwx, pwz);
+        double polarityEase = smoothstep(0.15, 0.85, hit.tw);
+        return crust(seed, wx, wz) - regimeBias(seed, wx, wz)
+            - (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase;
     }
 
     /** 探针钩子：终端板块键。 */
@@ -111,8 +120,11 @@ public final class MacroTerrain {
         double cwx = x + WARP_CRUST_AMP * noise(seed ^ 0xB28EFL, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double cwz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
 
-        double crust = crust(seed, cwx, cwz) - regimeBias(seed, cwx, cwz);
         PlateHit hit = plateAt(seed, pwx, pwz);
+        // 极性-地壳耦合（0033）：大陆地壳向大陆极性板块聚集——山脉/海沟/洋脊与海陆分布因果一致
+        double polarityEase = smoothstep(0.15, 0.85, hit.tw);
+        double crust = crust(seed, cwx, cwz) - regimeBias(seed, cwx, cwz)
+            - (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase;
 
         // 主动/被动边缘：仅活动边界塌缩陆架（安第斯型直插海沟）；被动板块对（大西洋型）宽架
         double tw = hit.passive ? 1.0 : hit.tw;
@@ -174,9 +186,15 @@ public final class MacroTerrain {
                 double ddx = x - sx, ddz = z - sz;
                 double theta = 2.0 * Math.PI * hash01(seed, pack(41, gx), pack(43, gz));
                 double aniso = lerp(ANISO_MIN, 1.0, hash01(seed, pack(45, gx), pack(47, gz)));
-                double cos = Math.cos(theta), sin = Math.sin(theta);
-                double u = ddx * cos + ddz * sin;
-                double v = -ddx * sin + ddz * cos;
+                // 区域走向场：板块长轴向区域走向对齐一半（边界成条带，0033）
+                double ox = noise(seed ^ 0xF1731L, x, z, ORIENT_WAVELENGTH, ORIENT_OCTAVES);
+                double oz = noise(seed ^ 0xF2842L, x, z, ORIENT_WAVELENGTH, ORIENT_OCTAVES);
+                double ax = Math.cos(theta) * (1.0 - ORIENT_BLEND) + ox * ORIENT_BLEND;
+                double az = Math.sin(theta) * (1.0 - ORIENT_BLEND) + oz * ORIENT_BLEND;
+                double alen = Math.sqrt(ax * ax + az * az) + 1e-9;
+                ax /= alen; az /= alen;
+                double u = ddx * ax + ddz * az;
+                double v = -ddx * az + ddz * ax;
                 double d2 = (u / aniso) * (u / aniso) + (v * aniso) * (v * aniso);
                 double score = Math.sqrt(d2) / w;
                 if (score < bestScore) {
@@ -238,7 +256,7 @@ public final class MacroTerrain {
             case 1: // 俯冲：俯冲侧深窄海沟，仰冲侧火山弧（偏内陆）——安第斯型对峙
                 if (bestSubducts) {
                     return -lerp(TRENCH_MIN, TRENCH_MAX, hash01(seed, p.pairKey, 7200))
-                        * scaleF * fault * bump(p.tn, 0.10, 0.12);
+                        * scaleF * fault * bump(p.tn, 0.06, 0.08);
                 }
                 return lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300))
                     * scaleF * fault * bump(p.tn, 0.45, 0.35);
