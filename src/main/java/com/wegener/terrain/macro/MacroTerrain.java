@@ -14,8 +14,10 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MacroTerrain {
 
     // ===== 域扭曲（双场分离，0031）=====
-    static final double WARP_PLATE_AMP = 500, WARP_PLATE_WL = 2048;   // 板块场：边界局部近直
+    static final double WARP_PLATE_AMP = 500, WARP_PLATE_WL = 2048;   // 板块场中波弯曲
     static final int WARP_PLATE_OCT = 2;
+    static final double ARC_AMP = 2200, ARC_WL = 9000;                // 长波弧度：俯冲带/海沟的弧形基因（0038）
+    static final int ARC_OCT = 2;
     static final double WARP_CRUST_AMP = 1200, WARP_CRUST_WL = 1024;  // 地壳场：海岸分形
     static final int WARP_CRUST_OCT = 3;
     static final double PERSISTENCE = 0.58;
@@ -44,14 +46,17 @@ public final class MacroTerrain {
     static final double ROOT_LATTICE = 12800;           // 根层粗 Voronoi 胞元尺度
     static final int SPLIT_MAX_DEPTH = 7;               // 最大分裂深度（最小板块 ~100 格）
     static final double[] SPLIT_BASE_P = {0.50, 0.62, 0.42, 0.24, 0.13, 0.07, 0.03, 0.01}; // p0=不分裂概率的补：整根巨板（安静）；带内深裂（计数）
-    static final double SPLIT_BELT_GAIN = 2.6;          // 活动带内分裂概率放大上限（带内深裂供计数）
+    static final double SPLIT_BELT_GAIN = 2.3;          // 活动带内分裂概率放大上限（带内深裂供计数）
+    static final double SPLIT_NEARFAULT_BOOST = 1.10;   // 断层邻近分裂加成：变形带碎屑化（防级联过裂）
+    static final double STRAND_WL = 600;                // 山链/海沟沿走向股束间断（治绝境长城）
     static final double CHILD_OFFSET_FRAC = 0.22;       // 子代代表点沿法向偏移（保持分裂线穿胞内）
     static final double ROOT_JITTER_FRAC = 0.45;
     static final double ORIENT_WAVELENGTH = 16000;     // 区域走向场：统一空间度量（边界保持直线）
     static final int ORIENT_OCTAVES = 2;
     static final double ANISO_REG_MIN = 0.72;          // 区域度量椭圆度（统一施加，无圆弧）
-    static final double TEAR_SMOOTH_AMP = 90, TEAR_SMOOTH_WL = 600;  // 边界撕裂-中频（平滑：自然锯齿）
-    static final double TEAR_FINE_AMP = 50, TEAR_FINE_WL = 160;      // 边界撕裂-细频（线性=真折角）
+    static final double TEAR1_AMP = 260, TEAR1_WL = 900;   // 撕裂三尺度（全线性插值=真折点，犬牙交错）
+    static final double TEAR2_AMP = 130, TEAR2_WL = 280;
+    static final double TEAR3_AMP = 60, TEAR3_WL = 90;
     static final double ACTIVITY_WAVELENGTH = 12000;  // 活动带场（0036：零等值线=蜿蜒构造带）
     static final int ACTIVITY_OCTAVES = 2;
     static final double BELT_HALF_WIDTH = 0.28;       // 带半宽（|场值|域值，控制带宽）
@@ -173,12 +178,16 @@ public final class MacroTerrain {
 
     /** 统一板块域扭曲（平滑长波 + 线性插值撕裂），height/plateKey/crustValue 共用。 */
     private static double[] warpPlate(long seed, double x, double z) {
-        double wx = x + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
-            + TEAR_SMOOTH_AMP * noise(seed ^ 0xA39FBL, x, z, TEAR_SMOOTH_WL, 2)
-            + TEAR_FINE_AMP * noiseLinear(seed ^ 0xA49FCL, x, z, TEAR_FINE_WL);
-        double wz = z + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
-            + TEAR_SMOOTH_AMP * noise(seed ^ 0xA5AFDL, x, z, TEAR_SMOOTH_WL, 2)
-            + TEAR_FINE_AMP * noiseLinear(seed ^ 0xA6BFEL, x, z, TEAR_FINE_WL);
+        double wx = x + ARC_AMP * noise(seed ^ 0xA0FA1L, x, z, ARC_WL, ARC_OCT)
+            + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
+            + TEAR1_AMP * noiseLinear(seed ^ 0xA39FBL, x, z, TEAR1_WL)
+            + TEAR2_AMP * noiseLinear(seed ^ 0xA49FCL, x, z, TEAR2_WL)
+            + TEAR3_AMP * noiseLinear(seed ^ 0xA6BFEL, x, z, TEAR3_WL);
+        double wz = z + ARC_AMP * noise(seed ^ 0xA1EB2L, x, z, ARC_WL, ARC_OCT)
+            + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
+            + TEAR1_AMP * noiseLinear(seed ^ 0xA5AFDL, x, z, TEAR1_WL)
+            + TEAR2_AMP * noiseLinear(seed ^ 0xA6CD3L, x, z, TEAR2_WL)
+            + TEAR3_AMP * noiseLinear(seed ^ 0xA7DE4L, x, z, TEAR3_WL);
         return new double[] {wx, wz};
     }
 
@@ -220,8 +229,12 @@ public final class MacroTerrain {
         double faultDist = (secondDist - bestDist) * 0.5;   // 根边界（Voronoi 边）距离近似
         long partner = secondRoot;
         double partnerScale = ROOT_LATTICE;
+        boolean nearFault = false;                          // 上一层的断层邻近标记（变形带碎屑化）
         for (int d = 0; d < SPLIT_MAX_DEPTH; d++) {
             double p = Math.min(0.97, SPLIT_BASE_P[d] * (1.0 + SPLIT_BELT_GAIN * beltActivity(seed, px, pz)));
+            if (nearFault && d >= 2) {                 // 仅深层碎屑化：巨板主体保住，边缘扇贝化
+                p = Math.min(0.97, p * SPLIT_NEARFAULT_BOOST);
+            }
             if (hash01(seed, id, 3001) >= p) {
                 break;                                      // 不再分裂：叶子=板块
             }
@@ -233,6 +246,7 @@ public final class MacroTerrain {
                 partner = id * 2 + (side >= 0 ? 0 : 1);
                 partnerScale = cell;
             }
+            nearFault = Math.abs(side) < 0.12 * cell;        // 子代贴近断层 → 深裂成碎屑
             int bit = side >= 0 ? 1 : 0;
             id = id * 2 + bit;
             px += nx2 * CHILD_OFFSET_FRAC * cell * (bit == 1 ? 1 : -1);
@@ -265,7 +279,9 @@ public final class MacroTerrain {
     // ===== 边界动力学（按板块对定型，整段稳定，0031）=====
 
     private static double relief(long seed, PlateHit p, double scaleF, double wx, double wz, double hNow) {
-        double fault = 0.7 + 0.6 * (noise(seed ^ 0xE51F7L, wx, wz, FAULT_WAVELENGTH, 2) * 0.5 + 0.5);
+        // 股束间断（0038）：λ600 走向门控 + λ150 破碎——连续长墙变断续山链段
+        double strand = smoothstep(0.06, 0.30, Math.abs(noise(seed ^ 0xE61F8L, wx, wz, STRAND_WL, 2)));
+        double fault = (0.5 + 0.5 * strand) * (0.7 + 0.6 * (noise(seed ^ 0xE51F7L, wx, wz, FAULT_WAVELENGTH, 2) * 0.5 + 0.5));
         int kind = p.bestCont == p.secondCont ? (p.bestCont ? 0 : 2) : 1;
         if (hash01(seed, p.pairKey, 7000) < TRANSFORM_CHANCE) {
             kind = 3;
