@@ -1062,7 +1062,7 @@ git branch --show-current   # hydrology/reflow-redesign
 
 
 
-| 架构与设计决策（W1/W2/W3 为何选 W3） | [ARCHITECTURE.md](../ARCHITECTURE.md) §三 |
+| 架构与设计决策（W1/W2/W3 为何选 W3） | [ARCHITECTURE.md](ARCHITECTURE.md) §三 |
 
 
 

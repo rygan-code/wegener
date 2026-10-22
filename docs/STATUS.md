@@ -23,7 +23,7 @@
 | [SPEC.md](SPEC.md) | **规范统领**：目标、原则 P1–P9、尺度、验收标准（只写「应该」） | 继承有效；顶部已加魏格纳适用边界注记（§8 状态标记属 早期原型 谱系、退役水文章节仅作历史） |
 | [ENGINEERING_DISCIPLINE.md](ENGINEERING_DISCIPLINE.md) | 过程统领：纪律 D1–D11 | 继承有效，链接已修 |
 | [PARAMETERS.md](PARAMETERS.md) | 参数登记制（P2） | 登记口径有效；顶部已加边界注记（继承默认值逐模块重申，标定证据在 早期原型归档） |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 架构与设计决策（五层架构、W3、缓存、身份串） | 设计输入继续有效；顶部已加边界注记（状态横幅与代码细节属 早期原型 实现） |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | **架构基线**：现行定论的重写版（成因链、六层、板域、Streams、缓存/身份串、MC 接线） | 现行（2026-10-21 用户批准定稿）；早期原型架构快照退役至 history/ |
 | [decisions/](decisions/) | 决策链：0001–0024 早期原型 历史，0025 起本项目 | 现行 |
 | [design/](design/) | 专题设计库 | 设计层知识继续有效 |
 | [history/](history/) | 早期原型 状态/计划/交接归档（2026-10-21 起 STATUS/ROADMAP/IMPLEMENTATION/RESTRUCTURE_PLAN 也在其中） | 只读 |
