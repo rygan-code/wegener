@@ -1,0 +1,69 @@
+package com.wegener.debug;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
+
+/**
+ * 调试命令：{@code /wegener map [radius] [step] [interval] [centerX] [centerZ]}。
+ *
+ * <p>默认：半径 512 格、步长 4、等高距 16、中心 (0,0)。从服务器控制台/RCON 也可执行
+ * （权限 2）。输出 PNG 到运行目录 wegener-maps/。</p>
+ */
+public final class WegenerMapCommand {
+
+    private WegenerMapCommand() {}
+
+    public static void onRegisterCommands(RegisterCommandsEvent event) {
+        register(event.getDispatcher());
+    }
+
+    private static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("wegener")
+            .requires(source -> source.hasPermission(2))
+            .then(Commands.literal("map")
+                .executes(ctx -> execute(ctx.getSource(), 512, 4, 16, 0, 0))
+                .then(Commands.argument("radius", IntegerArgumentType.integer(16, 8192))
+                    .executes(ctx -> execute(ctx.getSource(),
+                        IntegerArgumentType.getInteger(ctx, "radius"), 4, 16, 0, 0))
+                    .then(Commands.argument("step", IntegerArgumentType.integer(1, 64))
+                        .executes(ctx -> execute(ctx.getSource(),
+                            IntegerArgumentType.getInteger(ctx, "radius"),
+                            IntegerArgumentType.getInteger(ctx, "step"), 16, 0, 0))
+                        .then(Commands.argument("interval", IntegerArgumentType.integer(1, 128))
+                            .executes(ctx -> execute(ctx.getSource(),
+                                IntegerArgumentType.getInteger(ctx, "radius"),
+                                IntegerArgumentType.getInteger(ctx, "step"),
+                                IntegerArgumentType.getInteger(ctx, "interval"), 0, 0))
+                            .then(Commands.argument("centerX", IntegerArgumentType.integer())
+                                .then(Commands.argument("centerZ", IntegerArgumentType.integer())
+                                    .executes(ctx -> execute(ctx.getSource(),
+                                        IntegerArgumentType.getInteger(ctx, "radius"),
+                                        IntegerArgumentType.getInteger(ctx, "step"),
+                                        IntegerArgumentType.getInteger(ctx, "interval"),
+                                        IntegerArgumentType.getInteger(ctx, "centerX"),
+                                        IntegerArgumentType.getInteger(ctx, "centerZ"))))))))));
+    }
+
+    private static int execute(CommandSourceStack source, int radius, int step, int interval, int cx, int cz) {
+        ServerLevel level = source.getServer().overworld();
+        // 采样是重活（每列一次完整噪声列计算），放后台线程，避免卡死服务器 tick（Watchdog）
+        Thread worker = new Thread(() -> {
+            try {
+                int samples = WegenerMapDump.dump(level, radius, step, interval, cx, cz);
+            } catch (Exception e) {
+                com.mojang.logging.LogUtils.getLogger().error("[Wegener] 地图导出失败", e);
+            }
+        }, "wegener-map-dump");
+        worker.setDaemon(true);
+        worker.start();
+        source.sendSuccess(() -> Component.literal(String.format(
+            "[Wegener] 地图导出已启动（后台线程）：radius=%d step=%d interval=%d center=(%d,%d) -> %s",
+            radius, step, interval, cx, cz, WegenerMapDump.outputDirName())), false);
+        return com.mojang.brigadier.Command.SINGLE_SUCCESS;
+    }
+}

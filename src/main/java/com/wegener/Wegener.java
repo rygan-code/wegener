@@ -1,9 +1,11 @@
 package com.wegener;
 
 import com.mojang.logging.LogUtils;
+import com.wegener.debug.WegenerMapCommand;
 import com.wegener.worldgen.WegenerWorldGen;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.common.NeoForge;
 import org.slf4j.Logger;
 
 /**
@@ -21,6 +23,7 @@ public final class Wegener {
 
     public Wegener(IEventBus modEventBus) {
         WegenerWorldGen.CHUNK_GENERATORS.register(modEventBus);
+        NeoForge.EVENT_BUS.addListener(WegenerMapCommand::onRegisterCommands);
         LOGGER.info("Wegener (魏格纳) entry loaded — W0 vanilla chassis.");
     }
 }
