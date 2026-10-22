@@ -13,9 +13,10 @@
 | --- | --- |
 | 构建策略 | **香草底盘增量替换**（决策 [0027](decisions/0027-vanilla-chassis-incremental.md)）：W0 香草底盘 → W1 宏观地形 → W2 气候群系 → W3 水文 → W4 侵蚀材料 → W5 全链验收，每阶段游戏可运行、可 A/B 对比 |
 | 设计立场 | **一切模型/规范决定从第一性原理重新论证**（决策 [0028](decisions/0028-first-principles-design.md)）；SPEC 原则与尺度、D1–D11、实测教训保留，0001–0024 仅作参考 |
-| 源码 | **从零起点**：`src/` 仅最小骨架（入口 `Wegener.java`、`neoforge.mods.toml`、`pack.mcmeta`），无任何地形代码 |
+| 源码 | **W0 香草底盘已实现**（2026-10-22）：`WegenerChunkGenerator` 零覆盖继承 `NoiseBasedChunkGenerator`，注册 `wegener:wegener_noise`；预设 `wegener:wegener`（主世界用我方生成器，下界/末地照香草）并入 normal 标签（创建界面可见） |
 | 构建 | 最小 ModDevGradle 构建（MC 1.21.1 / NeoForge 21.1.250 / Java 21 / Gradle 8.9），`gradlew build --offline` 通过，产物 `wegener-0.1.0.jar` |
-| 地形链 R1–R7 | **全部未实现**；早期原型 的验收结论（冻结门禁数字、M1–M3 等）不描述本项目（决策0026） |
+| W0 验证 | **实测**：离线编译通过；专用服务器 `level-type=wegener:wegener` 完整生成出生区域并干净停机（本地 `run/logs/latest.log`，无 level-type 回落警告）；level.dat 落盘 `wegener:wegener_noise`。**推断**：同种子输出与香草一致（零覆盖继承，反编译源证据：`NoiseBasedChunkGenerator` 无新增随机源）。**待用户**：客户端创建世界界面选魏格纳世界类型做 in-game 确认 |
+| 地形链 R1–R7 | 底盘＝L5 香草行为；L0–L4 未实现（W1 起逐层接管）；早期原型 验收结论不描述本项目（0026/0028） |
 | Git | 分支 `main`；决策0026 清场重构后为本仓干净起点 |
 
 ## 文档体系（现行 vs 归档）
