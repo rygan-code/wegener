@@ -86,6 +86,7 @@ public final class MacroTerrain {
     static final int UNDULATION_OCTAVES = 3;
     static final double UNDULATION_CONT = 6, UNDULATION_OCEAN = 1.5; // 深海平原近平
     static final double MIN_HEIGHT = -80;
+    static final double MAX_HEIGHT = 680;    // SPEC 地形上限 380+余量（碰撞极值钳制，登记 D9）
     static final double SURFACE_TRANSITION = 8.0;
 
     private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
@@ -150,7 +151,7 @@ public final class MacroTerrain {
 
         h += noise(seed ^ 0xD41CCL, cwx, cwz, UNDULATION_WAVELENGTH, UNDULATION_OCTAVES)
             * (crust >= CRUST_THRESHOLD ? UNDULATION_CONT : UNDULATION_OCEAN);
-        return Math.max(MIN_HEIGHT, h);
+        return Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h));  // 0045: clamp 到 SPEC 地形带
     }
 
     // ===== 地壳场 =====

@@ -38,3 +38,30 @@ neoForge {
         }
     }
 }
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// ===== W1 门禁（决策0045：探针 Gradle 化）=====
+// 运行: ./gradlew offlineCheck  或单独 ./gradlew w1Check
+tasks.register('w1Check', JavaExec) {
+    description = 'W1 宏观地形门禁：多种子回归（陆地/板块数/前7份额/无周期/确定性）'
+    group = 'verification'
+    mainClass = 'com.wegener.terrain.MacroTerrainGate'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+    // 门禁失败 → 非零退出码 → 构建失败
+}
+
+tasks.register('offlineCheck') {
+    description = '全部离线检查（W1 门禁 + 构建）'
+    group = 'verification'
+    dependsOn 'build', 'w1Check'
+}
