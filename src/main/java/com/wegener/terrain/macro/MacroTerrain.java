@@ -28,7 +28,7 @@ public final class MacroTerrain {
     static final double ROUGH_WAVELENGTH = 10000;      // 海岸粗糙分区：简洁海岸/群岛破碎区
     static final int ROUGH_OCTAVES = 2;
     static final double ROUGH_DETAIL_MIN = 0.35, ROUGH_DETAIL_MAX = 1.65;
-    static final double PASSIVE_PAIR_CHANCE = 0.45;    // 被动板块对（无构造带宽、宽陆架）
+    static final double PASSIVE_PAIR_CHANCE = 0.20;      // 0046b：更多活动边界    // 0046b：活动边界更多    // 被动板块对（无构造带宽、宽陆架）
 
     // ===== 地壳场 =====
     static final double CRUST_WAVELENGTH = 4096;
@@ -63,23 +63,23 @@ public final class MacroTerrain {
     static final double POLARITY_LAND_BIAS = 0.08;     // 极性-地壳耦合（定性不定量：因果保留，方差让位于组织场）
     static final double FAULT_ROUGHNESS = 0.08;         // 断层粗糙度：边界=曲线而非直线（0044）
     static final double MIN_ANGLE_DIFF = Math.PI / 9.0;  // 最小父-子断层角差（20°，防薄片）
-    static final double PLATE_CONT_CHANCE = 0.40;      // 板块大陆极性概率（动力学用，与地壳场独立）
+    static final double PLATE_CONT_CHANCE = 0.50;      // 0046b：双陆碰撞概率 16%→25%      // 板块大陆极性概率（动力学用，与地壳场独立）
     static final double SUBDUCT_LIGHTER_BIAS = 0.80;   // 轻板块俯冲的先验概率
 
     // ===== 边界带空间宽度（固定格数，不再随权重放大，0031）=====
     static final double T_NARROW = 250;   // 海沟/裂谷/前渊
-    static final double T_MID = 900;      // 0046：450→900，山系加宽（修针尖峰）
+    static final double T_MID = 1400;     // 0046b：900→1400，山带再加宽
     static final double T_WIDE = 1300;    // 陆架塌缩（主动/被动边缘）
 
     // ===== 构造幅度 =====
-    static final double COLLISION_MIN = 200, COLLISION_MAX = 330;    // 仰冲侧山系
+    static final double COLLISION_MIN = 260, COLLISION_MAX = 430;    // 0046b：抬升（絮状占比不足）
     static final double FOREDEEP_MIN = 15, FOREDEEP_MAX = 30;        // 碰撞俯冲侧前渊
     static final double TRENCH_MIN = 50, TRENCH_MAX = 90;            // 海沟（深而窄、锋利）
-    static final double ARC_MIN = 120, ARC_MAX = 220;                // 火山弧（偏内陆侧）
+    static final double ARC_MIN = 180, ARC_MAX = 330;                // 0046b：弧抬升
     static final double RIDGE_TOP_MIN = 50, RIDGE_TOP_MAX = 55;
     static final double RIDGE_AXIAL_MIN = 10, RIDGE_AXIAL_MAX = 15;  // 轴部裂谷
     static final double SCARP_MIN = 8, SCARP_MAX = 20;
-    static final double TRANSFORM_CHANCE = 0.15;
+    static final double TRANSFORM_CHANCE = 0.08;        // 0046b：更多聚敛边界
     static final double RELIEF_SCALE_EXP = 0.5, RELIEF_SCALE_REF = 2048;
     static final double FAULT_WAVELENGTH = 150;
     static final double UNDULATION_WAVELENGTH = 700;
@@ -149,8 +149,11 @@ public final class MacroTerrain {
         double h = baseMix + (CONT_BASE - baseMix) * land01;
 
         if (hit.tn < 1.0 && !hit.passive) {
-            double scaleF = Math.pow(hit.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
-            h += relief(seed, hit, scaleF, pwx, pwz, h);
+            // 0046b：relief 在平滑域上取边界距离（山形完整，不被撕裂噪声撕碎）
+            double[] pwS = warpPlateSmooth(seed, x, z);
+            PlateHit hitS = plateAt(seed, pwS[0], pwS[1]);
+            double scaleF = Math.pow(hitS.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
+            h += relief(seed, hitS, scaleF, pwS[0], pwS[1], h);
         }
 
         h += noise(seed ^ 0xD41CCL, cwx, cwz, UNDULATION_WAVELENGTH, UNDULATION_OCTAVES)
@@ -195,6 +198,15 @@ public final class MacroTerrain {
             + TEAR1_AMP * noiseLinear(seed ^ 0xA5AFDL, x, z, TEAR1_WL)
             + TEAR2_AMP * noiseLinear(seed ^ 0xA6CD3L, x, z, TEAR2_WL)
             + TEAR3_AMP * noiseLinear(seed ^ 0xA7DE4L, x, z, TEAR3_WL);
+        return new double[] {wx, wz};
+    }
+
+    /** 0046b：平滑域（无撕裂）——板块归属用撕碎边界，relief 用平滑距离（山形完整）。 */
+    private static double[] warpPlateSmooth(long seed, double x, double z) {
+        double wx = x + ARC_AMP * noise(seed ^ 0xA0FA1L, x, z, ARC_WL, ARC_OCT)
+            + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
+        double wz = z + ARC_AMP * noise(seed ^ 0xA1EB2L, x, z, ARC_WL, ARC_OCT)
+            + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
         return new double[] {wx, wz};
     }
 
@@ -298,7 +310,7 @@ public final class MacroTerrain {
 
     private static double relief(long seed, PlateHit p, double scaleF, double wx, double wz, double hNow) {
         // 股束间断（0038）：λ600 走向门控 + λ150 破碎——连续长墙变断续山链段
-        double strand = smoothstep(0.06, 0.30, Math.abs(noise(seed ^ 0xE61F8L, wx, wz, STRAND_WL, 2)));
+        double strand = smoothstep(0.03, 0.18, Math.abs(noise(seed ^ 0xE61F8L, wx, wz, STRAND_WL, 2)));
         double fault = (0.5 + 0.5 * strand) * (0.7 + 0.6 * (noise(seed ^ 0xE51F7L, wx, wz, FAULT_WAVELENGTH, 2) * 0.5 + 0.5));
         int kind = p.bestCont == p.secondCont ? (p.bestCont ? 0 : 2) : 1;
         if (hash01(seed, p.pairKey, 7000) < TRANSFORM_CHANCE) {
@@ -311,7 +323,7 @@ public final class MacroTerrain {
             case 0: // 陆陆碰撞：仰冲侧窄高山系，俯冲侧前渊——不对称
                 if (!bestSubducts) {
                     return lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100))
-                        * scaleF * fault * bump(p.tm, 0.45, 0.55);  // 0046：中心外移+加宽
+                        * scaleF * fault * bump(p.tm, 0.35, 0.65);  // 0046b：中心回边界、全带宽
                 }
                 return -lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7150)) * bump(p.tn, 0.05, 0.10);
             case 1: // 俯冲：俯冲侧深窄海沟，仰冲侧火山弧（偏内陆）——安第斯型对峙
@@ -320,7 +332,7 @@ public final class MacroTerrain {
                         * scaleF * fault * bump(p.tn, 0.06, 0.08);
                 }
                 return lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300))
-                    * scaleF * fault * bump(p.tn, 0.50, 0.50);  // 0046：弧加宽
+                    * scaleF * fault * bump(p.tm, 0.35, 0.65);  // 0046b：弧=宽带山系（与碰撞一致）
             case 2: { // 洋中脊：陡边脊顶 + 轴部裂谷 + 沿界分段（转换断层感）
                 double top = lerp(RIDGE_TOP_MIN, RIDGE_TOP_MAX, hash01(seed, p.pairKey, 7400));
                 double crest = smoothstep(0.02, 0.12, p.tn) * (1.0 - smoothstep(0.45, 0.75, p.tn));
