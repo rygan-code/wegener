@@ -309,9 +309,9 @@ public final class MacroTerrain {
     // ===== 边界动力学（按板块对定型，整段稳定，0031）=====
 
     private static double relief(long seed, PlateHit p, double scaleF, double wx, double wz, double hNow) {
-        // 股束间断（0038）：λ600 走向门控 + λ150 破碎——连续长墙变断续山链段
-        double strand = smoothstep(0.03, 0.18, Math.abs(noise(seed ^ 0xE61F8L, wx, wz, STRAND_WL, 2)));
-        double fault = (0.5 + 0.5 * strand) * (0.7 + 0.6 * (noise(seed ^ 0xE51F7L, wx, wz, FAULT_WAVELENGTH, 2) * 0.5 + 0.5));
+        // 0046d：山系高度调制——低频 λ2000（山系级渐变），
+        // 去掉 λ600 strand 门控和 λ150 fault 打碎（它们把山切成 50-100 格碎片）
+        double fault = 0.75 + 0.5 * (noise(seed ^ 0xE51F7L, wx, wz, 2000, 2) * 0.5 + 0.5);
         int kind = p.bestCont == p.secondCont ? (p.bestCont ? 0 : 2) : 1;
         if (hash01(seed, p.pairKey, 7000) < TRANSFORM_CHANCE) {
             kind = 3;
