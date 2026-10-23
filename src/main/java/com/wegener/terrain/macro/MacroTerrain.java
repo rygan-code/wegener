@@ -36,8 +36,8 @@ public final class MacroTerrain {
     static final double CRUST_HIGH_WAVELENGTH = 128;   // 128→32（细节，受粗糙度分区调制）
     static final int CRUST_HIGH_OCTAVES = 3;
     static final double CRUST_LOW_WEIGHT = 0.7, CRUST_HIGH_WEIGHT = 0.3;
-    static final double CRUST_THRESHOLD = -0.04;      // 探针标定（多种子均值口径）
-    static final double SHELF_WIDTH = 0.06;            // 被动边缘陆架宽（最大值）
+    static final double CRUST_THRESHOLD = -0.055;      // 探针标定（多种子均值口径）
+    static final double SHELF_WIDTH = 0.12;           // 0046：0.06→0.12，陆架过渡带加倍（修断崖海岸）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
     static final double OCEAN_BASE = -42;
@@ -68,7 +68,7 @@ public final class MacroTerrain {
 
     // ===== 边界带空间宽度（固定格数，不再随权重放大，0031）=====
     static final double T_NARROW = 250;   // 海沟/裂谷/前渊
-    static final double T_MID = 450;      // 山系
+    static final double T_MID = 900;      // 0046：450→900，山系加宽（修针尖峰）
     static final double T_WIDE = 1300;    // 陆架塌缩（主动/被动边缘）
 
     // ===== 构造幅度 =====
@@ -134,7 +134,7 @@ public final class MacroTerrain {
 
         PlateHit hit = plateAt(seed, pwx, pwz);
         // 极性-地壳耦合（0033）：大陆地壳向大陆极性板块聚集——山脉/海沟/洋脊与海陆分布因果一致
-        double polarityEase = smoothstep(0.15, 0.85, hit.tw);
+        double polarityEase = smoothstep(0.30, 0.95, hit.tw);   // 0046：边界带内偏置归零（陆架过渡的空间载体）
         double crust = crust(seed, cwx, cwz) - regimeBias(seed, cwx, cwz)
             - (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase;
 
@@ -142,7 +142,11 @@ public final class MacroTerrain {
         double tw = hit.passive ? 1.0 : hit.tw;
         double shelf = SHELF_WIDTH * (0.12 + 0.88 * smoothstep(SHELF_COLLAPSE_NEAR, SHELF_COLLAPSE_FAR, tw));
         double land01 = clamp01((crust - CRUST_THRESHOLD) / shelf * 0.5 + 0.5);
-        double h = OCEAN_BASE + (CONT_BASE - OCEAN_BASE) * land01;
+        // 0046：大陆架空间过渡——边界附近大洋基面向大陆基面渐进（宽 ~T_WIDE），
+        // 修「跨边界瞬间从 -42 跳 73」的断崖海岸；被活动边界塌缩（安第斯型例外）
+        double shelfRamp = 1.0 - tw;   // 0=板内, 1=边界
+        double baseMix = OCEAN_BASE + (CONT_BASE - OCEAN_BASE) * 0.22 * shelfRamp;  // 边界处基面抬到大洋与大陆之间的浅海
+        double h = baseMix + (CONT_BASE - baseMix) * land01;
 
         if (hit.tn < 1.0 && !hit.passive) {
             double scaleF = Math.pow(hit.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
@@ -307,7 +311,7 @@ public final class MacroTerrain {
             case 0: // 陆陆碰撞：仰冲侧窄高山系，俯冲侧前渊——不对称
                 if (!bestSubducts) {
                     return lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100))
-                        * scaleF * fault * bump(p.tm, 0.30, 0.40);
+                        * scaleF * fault * bump(p.tm, 0.45, 0.55);  // 0046：中心外移+加宽
                 }
                 return -lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7150)) * bump(p.tn, 0.05, 0.10);
             case 1: // 俯冲：俯冲侧深窄海沟，仰冲侧火山弧（偏内陆）——安第斯型对峙
@@ -316,7 +320,7 @@ public final class MacroTerrain {
                         * scaleF * fault * bump(p.tn, 0.06, 0.08);
                 }
                 return lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300))
-                    * scaleF * fault * bump(p.tn, 0.45, 0.35);
+                    * scaleF * fault * bump(p.tn, 0.50, 0.50);  // 0046：弧加宽
             case 2: { // 洋中脊：陡边脊顶 + 轴部裂谷 + 沿界分段（转换断层感）
                 double top = lerp(RIDGE_TOP_MIN, RIDGE_TOP_MAX, hash01(seed, p.pairKey, 7400));
                 double crest = smoothstep(0.02, 0.12, p.tn) * (1.0 - smoothstep(0.45, 0.75, p.tn));
