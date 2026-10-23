@@ -54,10 +54,10 @@ public final class MacroTerrain {
     static final double ORIENT_WAVELENGTH = 16000;     // 区域走向场：统一空间度量（边界保持直线）
     static final int ORIENT_OCTAVES = 2;
     static final double ANISO_REG_MIN = 0.72;          // 区域度量椭圆度（统一施加，无圆弧）
-    static final double STRESS_WL = 15000;             // 区域应力场（0040：15000，走向更多回摆）
+    static final double STRESS_WL = 22000;             // 区域应力场（0041：放宽——15000 致面条化，0039 的 20000 最好）
     static final int STRESS_OCT = 2;
-    static final double STRESS_DEV = Math.PI / 6.0;    // 断层角对应力角的有界偏差（±30°）
-    static final double STRESS_INHERIT = 0.4;          // 子断层向父断层角拉近比例（断裂带跨胞传播）
+    static final double STRESS_DEV = Math.PI / 4.0;    // 断层角偏差（±45°，0041：打破平行面条）
+    static final double STRESS_INHERIT = 0.28;         // 子断层向父拉近（0041：降低——0.4 传播过强致面条）
     static final double ROUGH_PLATE_WL = 8000;         // 中频粗糙度分区（大凹凸；0040 双频段）
     static final double ROUGH_PLATE_MIN = 0.2, ROUGH_PLATE_MAX = 2.2;
     static final double ROUGH_FINE_WL = 2500;          // 细裂纹粗糙度分区（独立于中频）
