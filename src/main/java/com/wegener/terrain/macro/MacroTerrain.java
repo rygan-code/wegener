@@ -49,7 +49,7 @@ public final class MacroTerrain {
     static final double SPLIT_BELT_GAIN = 2.3;          // 活动带内分裂概率放大上限（带内深裂供计数）
     static final double SPLIT_NEARFAULT_BOOST = 1.10;   // 断层邻近分裂加成：变形带碎屑化（防级联过裂）
     static final double STRAND_WL = 600;                // 山链/海沟沿走向股束间断（治绝境长城）
-    static final double CHILD_OFFSET_FRAC = 0.22;       // 子代代表点沿法向偏移（保持分裂线穿胞内）
+    static final double CHILD_OFFSET_FRAC = 0.32;       // 0044：0.22→0.32，子代远离断层线（防薄片）
     static final double ROOT_JITTER_FRAC = 0.45;
     static final double ORIENT_WAVELENGTH = 48000;    // 0043：推大——消除走向特征尺度
     static final int ORIENT_OCTAVES = 2;
@@ -62,6 +62,7 @@ public final class MacroTerrain {
     static final double BELT_HALF_WIDTH = 0.28;       // 带半宽（|场值|域值，控制带宽）
     static final double POLARITY_LAND_BIAS = 0.08;     // 极性-地壳耦合（定性不定量：因果保留，方差让位于组织场）
     static final double FAULT_ROUGHNESS = 0.18;         // 断层粗糙度：边界=曲线而非直线（0044）
+    static final double MIN_ANGLE_DIFF = Math.PI / 9.0;  // 最小父-子断层角差（20°，防薄片）
     static final double PLATE_CONT_CHANCE = 0.40;      // 板块大陆极性概率（动力学用，与地壳场独立）
     static final double SUBDUCT_LIGHTER_BIAS = 0.80;   // 轻板块俯冲的先验概率
 
@@ -231,6 +232,7 @@ public final class MacroTerrain {
         long partner = secondRoot;
         double partnerScale = ROOT_LATTICE;
         boolean nearFault = false;                          // 上一层的断层邻近标记（变形带碎屑化）
+        double parentAng = Double.NaN;                      // 父断层角（0044 角度多样性）
         for (int d = 0; d < SPLIT_MAX_DEPTH; d++) {
             double p = Math.min(0.97, SPLIT_BASE_P[d] * (1.0 + SPLIT_BELT_GAIN * beltActivity(seed, px, pz)));
             if (nearFault && d >= 2) {                 // 仅深层碎屑化：巨板主体保住，边缘扇贝化
@@ -239,7 +241,16 @@ public final class MacroTerrain {
             if (hash01(seed, id, 3001) >= p) {
                 break;                                      // 不再分裂：叶子=板块
             }
-            double ang = Math.PI * hash01(seed, id, 3002);  // 断层法向角（扰动：任意角度直线）
+            double ang = Math.PI * hash01(seed, id, 3002);  // 断层法向角
+            // 角度多样性：与父角太近时降低分裂概率（防连续同向切薄片）
+            if (!Double.isNaN(parentAng)) {
+                double dAng = Math.abs(ang - parentAng);
+                dAng = Math.min(dAng, Math.PI - dAng);  // 归一到 [0, π/2]
+                if (dAng < MIN_ANGLE_DIFF) {
+                    p *= 0.3;  // 大幅降低同向分裂概率
+                }
+            }
+            parentAng = ang;
             double nx2 = Math.cos(ang), nz2 = Math.sin(ang);
             double side = (x - px) * nx2 + (z - pz) * nz2
                 + FAULT_ROUGHNESS * cell * noise(seed ^ id ^ 0xF5A3BL, x, z, cell * 0.12, 3);
