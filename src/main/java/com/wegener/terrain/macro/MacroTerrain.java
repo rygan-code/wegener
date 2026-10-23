@@ -240,7 +240,8 @@ public final class MacroTerrain {
             }
             double ang = Math.PI * hash01(seed, id, 3002);  // 断层法向角（扰动：任意角度直线）
             double nx2 = Math.cos(ang), nz2 = Math.sin(ang);
-            double side = (x - px) * nx2 + (z - pz) * nz2;
+            double side = (x - px) * nx2 + (z - pz) * nz2
+                + FAULT_ROUGHNESS * cell * noise(seed ^ id ^ 0xF5A3BL, x, z, cell * 0.12, 3);
             if (Math.abs(side) < faultDist) {               // 最近断层=本层（对侧=兄弟子树）
                 faultDist = Math.abs(side);
                 partner = id * 2 + (side >= 0 ? 0 : 1);
