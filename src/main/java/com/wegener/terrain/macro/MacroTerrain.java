@@ -36,10 +36,11 @@ public final class MacroTerrain {
     static final double CRUST_HIGH_WAVELENGTH = 128;   // 128→32（细节，受粗糙度分区调制）
     static final int CRUST_HIGH_OCTAVES = 3;
     static final double CRUST_LOW_WEIGHT = 0.7, CRUST_HIGH_WEIGHT = 0.3;
-    static final double CRUST_THRESHOLD = -0.055;      // 探针标定（多种子均值口径）
+    static final double CRUST_THRESHOLD = -0.075;      // 探针标定（多种子均值口径）
     static final double SHELF_WIDTH = 0.12;           // 0046：0.06→0.12，陆架过渡带加倍（修断崖海岸）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
+    static final double PLATEAU_AMP = 42, PLATEAU_WL = 3500;  // 0047：大陆高原场（基面 73±25）
     static final double OCEAN_BASE = -42;
 
     // ===== 板块镶嵌（0037：递归断层分裂——二维分形结构+扰动，用户方案）=====
@@ -146,7 +147,9 @@ public final class MacroTerrain {
         // 修「跨边界瞬间从 -42 跳 73」的断崖海岸；被活动边界塌缩（安第斯型例外）
         double shelfRamp = 1.0 - tw;   // 0=板内, 1=边界
         double baseMix = OCEAN_BASE + (CONT_BASE - OCEAN_BASE) * 0.22 * shelfRamp;  // 边界处基面抬到大洋与大陆之间的浅海
-        double h = baseMix + (CONT_BASE - baseMix) * land01;
+        double plateau = PLATEAU_AMP * noise(seed ^ 0xC7D8EL, cwx, cwz, PLATEAU_WL, 2);
+        double contBase = CONT_BASE + plateau;
+        double h = baseMix + (contBase - baseMix) * land01;
 
         // 0047：relief 在平滑域上取边界距离；门控用 tm（山带全宽）不用 tn（窄带）
         double[] pwS = warpPlateSmooth(seed, x, z);
