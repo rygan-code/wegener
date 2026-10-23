@@ -68,7 +68,7 @@ public final class MacroTerrain {
 
     // ===== 边界带空间宽度（固定格数，不再随权重放大，0031）=====
     static final double T_NARROW = 250;   // 海沟/裂谷/前渊
-    static final double T_MID = 1400;     // 0046b：900→1400，山带再加宽
+    static final double T_MID = 2200;     // 0047：1400→2200，山麓-主山-山前全带
     static final double T_WIDE = 1300;    // 陆架塌缩（主动/被动边缘）
 
     // ===== 构造幅度 =====
@@ -82,9 +82,9 @@ public final class MacroTerrain {
     static final double TRANSFORM_CHANCE = 0.08;        // 0046b：更多聚敛边界
     static final double RELIEF_SCALE_EXP = 0.5, RELIEF_SCALE_REF = 2048;
     static final double FAULT_WAVELENGTH = 150;
-    static final double UNDULATION_WAVELENGTH = 700;
+    static final double UNDULATION_WAVELENGTH = 1800;   // 0047：700→1800，缓坡丘陵尺度
     static final int UNDULATION_OCTAVES = 3;
-    static final double UNDULATION_CONT = 6, UNDULATION_OCEAN = 1.5; // 深海平原近平
+    static final double UNDULATION_CONT = 45, UNDULATION_OCEAN = 1.5; // 0047：±6→±45，板内丘陵高原（填 90-150 谱）
     static final double MIN_HEIGHT = -80;
     static final double MAX_HEIGHT = 680;    // SPEC 地形上限 380+余量（碰撞极值钳制，登记 D9）
     static final double SURFACE_TRANSITION = 8.0;
@@ -148,10 +148,10 @@ public final class MacroTerrain {
         double baseMix = OCEAN_BASE + (CONT_BASE - OCEAN_BASE) * 0.22 * shelfRamp;  // 边界处基面抬到大洋与大陆之间的浅海
         double h = baseMix + (CONT_BASE - baseMix) * land01;
 
-        if (hit.tn < 1.0 && !hit.passive) {
-            // 0046b：relief 在平滑域上取边界距离（山形完整，不被撕裂噪声撕碎）
-            double[] pwS = warpPlateSmooth(seed, x, z);
-            PlateHit hitS = plateAt(seed, pwS[0], pwS[1]);
+        // 0047：relief 在平滑域上取边界距离；门控用 tm（山带全宽）不用 tn（窄带）
+        double[] pwS = warpPlateSmooth(seed, x, z);
+        PlateHit hitS = plateAt(seed, pwS[0], pwS[1]);
+        if (hitS.tm < 1.0 && !hitS.passive) {
             double scaleF = Math.pow(hitS.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
             h += relief(seed, hitS, scaleF, pwS[0], pwS[1], h);
         }
@@ -323,7 +323,7 @@ public final class MacroTerrain {
             case 0: // 陆陆碰撞：仰冲侧窄高山系，俯冲侧前渊——不对称
                 if (!bestSubducts) {
                     return lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100))
-                        * scaleF * fault * bump(p.tm, 0.35, 0.65);  // 0046b：中心回边界、全带宽
+                        * scaleF * fault * bump(p.tm, 0.30, 0.70);  // 0047：全带宽山麓渐变
                 }
                 return -lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7150)) * bump(p.tn, 0.05, 0.10);
             case 1: // 俯冲：俯冲侧深窄海沟，仰冲侧火山弧（偏内陆）——安第斯型对峙
@@ -332,7 +332,7 @@ public final class MacroTerrain {
                         * scaleF * fault * bump(p.tn, 0.06, 0.08);
                 }
                 return lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300))
-                    * scaleF * fault * bump(p.tm, 0.35, 0.65);  // 0046b：弧=宽带山系（与碰撞一致）
+                    * scaleF * fault * bump(p.tm, 0.30, 0.70);  // 0047：弧=全带宽
             case 2: { // 洋中脊：陡边脊顶 + 轴部裂谷 + 沿界分段（转换断层感）
                 double top = lerp(RIDGE_TOP_MIN, RIDGE_TOP_MAX, hash01(seed, p.pairKey, 7400));
                 double crest = smoothstep(0.02, 0.12, p.tn) * (1.0 - smoothstep(0.45, 0.75, p.tn));
