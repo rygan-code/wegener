@@ -16,7 +16,7 @@ public final class MacroTerrain {
     // ===== 域扭曲（双场分离，0031）=====
     static final double WARP_PLATE_AMP = 500, WARP_PLATE_WL = 2048;   // 板块场中波弯曲
     static final int WARP_PLATE_OCT = 2;
-    static final double ARC_AMP = 2200, ARC_WL = 12000;               // 长波弧度：宏观弯曲（0039 波长加大）
+    static final double ARC_AMP = 2600, ARC_WL = 16000;               // 长波弧度（0040 加强：长条带大弧度弯曲）
     static final int ARC_OCT = 2;
     static final double WARP_CRUST_AMP = 1200, WARP_CRUST_WL = 1024;  // 地壳场：海岸分形
     static final int WARP_CRUST_OCT = 3;
@@ -54,12 +54,14 @@ public final class MacroTerrain {
     static final double ORIENT_WAVELENGTH = 16000;     // 区域走向场：统一空间度量（边界保持直线）
     static final int ORIENT_OCTAVES = 2;
     static final double ANISO_REG_MIN = 0.72;          // 区域度量椭圆度（统一施加，无圆弧）
-    static final double STRESS_WL = 20000;             // 区域应力场：断层取向的宏观基准（0039 方向性）
+    static final double STRESS_WL = 15000;             // 区域应力场（0040：15000，走向更多回摆）
     static final int STRESS_OCT = 2;
     static final double STRESS_DEV = Math.PI / 6.0;    // 断层角对应力角的有界偏差（±30°）
     static final double STRESS_INHERIT = 0.4;          // 子断层向父断层角拉近比例（断裂带跨胞传播）
-    static final double ROUGH_PLATE_WL = 8000;         // 边缘粗糙度分区（0039：有的平滑断层面有的碎屑带）
-    static final double ROUGH_PLATE_MIN = 0.3, ROUGH_PLATE_MAX = 1.8;
+    static final double ROUGH_PLATE_WL = 8000;         // 中频粗糙度分区（大凹凸；0040 双频段）
+    static final double ROUGH_PLATE_MIN = 0.2, ROUGH_PLATE_MAX = 2.2;
+    static final double ROUGH_FINE_WL = 2500;          // 细裂纹粗糙度分区（独立于中频）
+    static final double ROUGH_FINE_MIN = 0.25, ROUGH_FINE_MAX = 2.0;
     static final double TEAR1_AMP = 260, TEAR1_WL = 900;   // 撕裂三尺度（全线性插值=真折点，犬牙交错）
     static final double TEAR2_AMP = 130, TEAR2_WL = 280;
     static final double TEAR3_AMP = 60, TEAR3_WL = 90;
@@ -86,6 +88,9 @@ public final class MacroTerrain {
     static final double TRANSFORM_CHANCE = 0.15;
     static final double RELIEF_SCALE_EXP = 0.5, RELIEF_SCALE_REF = 2048;
     static final double FAULT_WAVELENGTH = 150;
+    static final double SUTURE_W = 500;              // 古缝合线半宽（巨板内部隐伏裂痕，0040）
+    static final double SUTURE_MIN = 3, SUTURE_MAX = 10;  // 缝合线幅度
+    static final double SUTURE_MIN_SCALE = 1500;     // 小于此尺度不留缝合线
     static final double UNDULATION_WAVELENGTH = 700;
     static final int UNDULATION_OCTAVES = 3;
     static final double UNDULATION_CONT = 6, UNDULATION_OCEAN = 1.5; // 深海平原近平
@@ -154,6 +159,14 @@ public final class MacroTerrain {
 
         h += noise(seed ^ 0xD41CCL, cwx, cwz, UNDULATION_WAVELENGTH, UNDULATION_OCTAVES)
             * (crust >= CRUST_THRESHOLD ? UNDULATION_CONT : UNDULATION_OCEAN);
+
+        // 古缝合线（0040）：巨板内部的隐伏裂痕——时脊时谷的淡线状起伏，沿未分裂胞元的应力取向
+        if (hit.sutureDist < SUTURE_W) {
+            double amp = lerp(SUTURE_MIN, SUTURE_MAX, hash01(seed, hit.sutureKey, 9001));
+            double sign = hash01(seed, hit.sutureKey, 9002) < 0.5 ? -1.0 : 1.0;
+            double fade = 1.0 - hit.sutureDist / SUTURE_W;
+            h += sign * amp * fade * faultFactorForSuture(seed, pwx, pwz);
+        }
         return Math.max(MIN_HEIGHT, h);
     }
 
@@ -180,22 +193,27 @@ public final class MacroTerrain {
         long pairKey;         // 板块对键（类型/极性沿界稳定）
         boolean bestCont, secondCont, bestLighter, passive;
         long key;             // 终端板块键（探针）
+        double sutureDist = Double.MAX_VALUE;  // 古缝合线距离（0040：未分裂胞元的隐伏断层）
+        long sutureKey;
+        double sutureScale;
     }
 
     /** 统一板块域扭曲（平滑长波 + 线性插值撕裂），height/plateKey/crustValue 共用。 */
     private static double[] warpPlate(long seed, double x, double z) {
-        double rough = lerp(ROUGH_PLATE_MIN, ROUGH_PLATE_MAX,
+        double roughM = lerp(ROUGH_PLATE_MIN, ROUGH_PLATE_MAX,
             0.5 + 0.5 * noise(seed ^ 0xA8EF5L, x, z, ROUGH_PLATE_WL, 2));
+        double roughF = lerp(ROUGH_FINE_MIN, ROUGH_FINE_MAX,
+            0.5 + 0.5 * noise(seed ^ 0xA9FA6L, x, z, ROUGH_FINE_WL, 2));
         double wx = x + ARC_AMP * noise(seed ^ 0xA0FA1L, x, z, ARC_WL, ARC_OCT)
             + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
-            + rough * TEAR1_AMP * noiseLinear(seed ^ 0xA39FBL, x, z, TEAR1_WL)
-            + rough * TEAR2_AMP * noiseLinear(seed ^ 0xA49FCL, x, z, TEAR2_WL)
-            + rough * TEAR3_AMP * noiseLinear(seed ^ 0xA6BFEL, x, z, TEAR3_WL);
+            + roughM * TEAR1_AMP * noiseLinear(seed ^ 0xA39FBL, x, z, TEAR1_WL)
+            + roughF * TEAR2_AMP * noiseLinear(seed ^ 0xA49FCL, x, z, TEAR2_WL)
+            + roughF * roughF * TEAR3_AMP * noiseLinear(seed ^ 0xA6BFEL, x, z, TEAR3_WL);
         double wz = z + ARC_AMP * noise(seed ^ 0xA1EB2L, x, z, ARC_WL, ARC_OCT)
             + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
-            + rough * TEAR1_AMP * noiseLinear(seed ^ 0xA5AFDL, x, z, TEAR1_WL)
-            + rough * TEAR2_AMP * noiseLinear(seed ^ 0xA6CD3L, x, z, TEAR2_WL)
-            + rough * TEAR3_AMP * noiseLinear(seed ^ 0xA7DE4L, x, z, TEAR3_WL);
+            + roughM * TEAR1_AMP * noiseLinear(seed ^ 0xA5AFDL, x, z, TEAR1_WL)
+            + roughF * TEAR2_AMP * noiseLinear(seed ^ 0xA6CD3L, x, z, TEAR2_WL)
+            + roughF * roughF * TEAR3_AMP * noiseLinear(seed ^ 0xA7DE4L, x, z, TEAR3_WL);
         return new double[] {wx, wz};
     }
 
@@ -239,31 +257,27 @@ public final class MacroTerrain {
         double partnerScale = ROOT_LATTICE;
         boolean nearFault = false;                          // 上一层的断层邻近标记（变形带碎屑化）
         double parentAng = Double.NaN;                      // 父断层角（断裂带跨胞传播，0039）
+        PlateHit hit0 = new PlateHit();
         for (int d = 0; d < SPLIT_MAX_DEPTH; d++) {
             double p = Math.min(0.97, SPLIT_BASE_P[d] * (1.0 + SPLIT_BELT_GAIN * beltActivity(seed, px, pz)));
             if (nearFault && d >= 2) {                 // 仅深层碎屑化：巨板主体保住，边缘扇贝化
                 p = Math.min(0.97, p * SPLIT_NEARFAULT_BOOST);
             }
             if (hash01(seed, id, 3001) >= p) {
+                if (cell >= SUTURE_MIN_SCALE) {             // 古缝合线：未分裂胞元的隐伏断层（0040）
+                    double sang = faultAngle(seed, id, px, pz, parentAng);
+                    double sd = Math.abs((x - px) * Math.cos(sang) + (z - pz) * Math.sin(sang));
+                    if (sd < hit0.sutureDist) {
+                        hit0.sutureDist = sd;
+                        hit0.sutureKey = id;
+                        hit0.sutureScale = cell;
+                    }
+                }
                 break;                                      // 不再分裂：叶子=板块
             }
             // 断层取向（0039 方向性）：区域应力角 + ±30° 有界偏差 + 父断层继承——
             // 局部断层近平行（狭长板块/平行微板块条带），边界链成贯穿性长线理
-            double stressAng = Math.atan2(
-                noise(seed ^ 0xB1B2CL, px, pz, STRESS_WL, STRESS_OCT),
-                noise(seed ^ 0xB2C3DL, px, pz, STRESS_WL, STRESS_OCT));
-            double dev = (hash01(seed, id, 3002) - 0.5) * 2.0 * STRESS_DEV;
-            double ang = stressAng + dev;
-            if (!Double.isNaN(parentAng)) {                 // 子断层向父拉近：断裂带跨胞元传播
-                double delta = ang - parentAng;
-                while (delta > Math.PI) {
-                    delta -= 2.0 * Math.PI;
-                }
-                while (delta < -Math.PI) {
-                    delta += 2.0 * Math.PI;
-                }
-                ang = parentAng + (1.0 - STRESS_INHERIT) * delta;
-            }
+            double ang = faultAngle(seed, id, px, pz, parentAng);
             parentAng = ang;
             double nx2 = Math.cos(ang), nz2 = Math.sin(ang);
             double side = (x - px) * nx2 + (z - pz) * nz2;
@@ -280,7 +294,7 @@ public final class MacroTerrain {
             cell *= 0.5;
         }
 
-        PlateHit hit = new PlateHit();
+        PlateHit hit = hit0;
         hit.tn = Math.min(1.0, faultDist / T_NARROW);       // 到断层面的真实距离
         hit.tm = Math.min(1.0, faultDist / T_MID);
         hit.tw = Math.min(1.0, faultDist / T_WIDE);
@@ -292,6 +306,26 @@ public final class MacroTerrain {
         hit.key = id;
         hit.passive = hash01(seed, hit.pairKey, 7001) < PASSIVE_PAIR_CHANCE;
         return hit;
+    }
+
+    /** 断层取向：区域应力角+±30°有界偏差+父继承（0039/0040 共用）。 */
+    private static double faultAngle(long seed, long id, double px, double pz, double parentAng) {
+        double stressAng = Math.atan2(
+            noise(seed ^ 0xB1B2CL, px, pz, STRESS_WL, STRESS_OCT),
+            noise(seed ^ 0xB2C3DL, px, pz, STRESS_WL, STRESS_OCT));
+        double dev = (hash01(seed, id, 3002) - 0.5) * 2.0 * STRESS_DEV;
+        double ang = stressAng + dev;
+        if (!Double.isNaN(parentAng)) {
+            double delta = ang - parentAng;
+            while (delta > Math.PI) {
+                delta -= 2.0 * Math.PI;
+            }
+            while (delta < -Math.PI) {
+                delta += 2.0 * Math.PI;
+            }
+            ang = parentAng + (1.0 - STRESS_INHERIT) * delta;
+        }
+        return ang;
     }
 
     private static boolean polarity(long seed, long plateId) {
@@ -344,6 +378,11 @@ public final class MacroTerrain {
                     * scaleF * fault * bump(p.tn, 0.15, 0.2);
             }
         }
+    }
+
+    private static double faultFactorForSuture(long seed, double wx, double wz) {
+        double strand = smoothstep(0.10, 0.35, Math.abs(noise(seed ^ 0xE72F9L, wx, wz, 900, 2)));
+        return 0.4 + 0.6 * strand;
     }
 
     private static double bump(double t, double c, double w) {
