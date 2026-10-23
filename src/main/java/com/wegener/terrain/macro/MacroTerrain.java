@@ -61,7 +61,7 @@ public final class MacroTerrain {
     static final int ACTIVITY_OCTAVES = 2;
     static final double BELT_HALF_WIDTH = 0.28;       // 带半宽（|场值|域值，控制带宽）
     static final double POLARITY_LAND_BIAS = 0.08;     // 极性-地壳耦合（定性不定量：因果保留，方差让位于组织场）
-    static final double FAULT_ROUGHNESS = 0.18;         // 断层粗糙度：边界=曲线而非直线（0044）
+    static final double FAULT_ROUGHNESS = 0.08;         // 断层粗糙度：边界=曲线而非直线（0044）
     static final double MIN_ANGLE_DIFF = Math.PI / 9.0;  // 最小父-子断层角差（20°，防薄片）
     static final double PLATE_CONT_CHANCE = 0.40;      // 板块大陆极性概率（动力学用，与地壳场独立）
     static final double SUBDUCT_LIGHTER_BIAS = 0.80;   // 轻板块俯冲的先验概率
@@ -253,7 +253,7 @@ public final class MacroTerrain {
             parentAng = ang;
             double nx2 = Math.cos(ang), nz2 = Math.sin(ang);
             double side = (x - px) * nx2 + (z - pz) * nz2
-                + FAULT_ROUGHNESS * cell * noise(seed ^ id ^ 0xF5A3BL, x, z, cell * 0.12, 3);
+                + FAULT_ROUGHNESS * cell * noise(seed ^ id ^ 0xF5A3BL, x, z, cell * 0.25, 3);
             if (Math.abs(side) < faultDist) {               // 最近断层=本层（对侧=兄弟子树）
                 faultDist = Math.abs(side);
                 partner = id * 2 + (side >= 0 ? 0 : 1);
