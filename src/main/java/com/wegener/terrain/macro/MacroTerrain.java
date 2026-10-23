@@ -168,10 +168,13 @@ public final class MacroTerrain {
 
     private static double crust(long seed, double x, double z) {
         double low = noise(seed ^ 0xC3A5L, x, z, CRUST_WAVELENGTH, CRUST_LOW_OCTAVES);
-        double rough = noise(seed ^ 0xC4B6DL, x, z, ROUGH_WAVELENGTH, ROUGH_OCTAVES) * 0.5 + 0.5; // 0..1
+        double rough = noise(seed ^ 0xC4B6DL, x, z, ROUGH_WAVELENGTH, ROUGH_OCTAVES) * 0.5 + 0.5;
         double detailScale = lerp(ROUGH_DETAIL_MIN, ROUGH_DETAIL_MAX, rough);
         double high = noise(seed ^ 0xC5C7EL, x, z, CRUST_HIGH_WAVELENGTH, CRUST_HIGH_OCTAVES);
-        return CRUST_LOW_WEIGHT * low + CRUST_HIGH_WEIGHT * detailScale * high;
+        // 0048：海岸平滑——阈值附近高频衰减（|low|<0.12 时 detail→0），
+        // 高频只在远海/内陆起作用 → 海岸线由低频主导（大块曲折，不絮状）
+        double coastFade = smoothstep(0.05, 0.12, Math.abs(low));
+        return CRUST_LOW_WEIGHT * low + CRUST_HIGH_WEIGHT * detailScale * coastFade * high;
     }
 
     /** 区域海陆组织偏置：大陆群（偏陆）与宽阔洋盆（偏洋）的万格尺度分异。 */
@@ -325,8 +328,9 @@ public final class MacroTerrain {
         switch (kind) {
             case 0: // 陆陆碰撞：仰冲侧窄高山系，俯冲侧前渊——不对称
                 if (!bestSubducts) {
+                    double ridge = ridgedNoise(seed, wx, wz, 900, 4);  // 0048：山脊线（主脊+支脊）
                     return lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100))
-                        * scaleF * fault * bump(p.tm, 0.30, 0.70);  // 0047：全带宽山麓渐变
+                        * scaleF * fault * ridge * bump(p.tm, 0.30, 0.70);
                 }
                 return -lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7150)) * bump(p.tn, 0.05, 0.10);
             case 1: // 俯冲：俯冲侧深窄海沟，仰冲侧火山弧（偏内陆）——安第斯型对峙
@@ -334,8 +338,9 @@ public final class MacroTerrain {
                     return -lerp(TRENCH_MIN, TRENCH_MAX, hash01(seed, p.pairKey, 7200))
                         * scaleF * fault * bump(p.tn, 0.06, 0.08);
                 }
+                double ridgeA = ridgedNoise(seed, wx, wz, 700, 4);   // 0048：弧脊线
                 return lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300))
-                    * scaleF * fault * bump(p.tm, 0.30, 0.70);  // 0047：弧=全带宽
+                    * scaleF * fault * ridgeA * bump(p.tm, 0.30, 0.70);
             case 2: { // 洋中脊：陡边脊顶 + 轴部裂谷 + 沿界分段（转换断层感）
                 double top = lerp(RIDGE_TOP_MIN, RIDGE_TOP_MAX, hash01(seed, p.pairKey, 7400));
                 double crest = smoothstep(0.02, 0.12, p.tn) * (1.0 - smoothstep(0.45, 0.75, p.tn));
@@ -394,6 +399,26 @@ public final class MacroTerrain {
         double v00 = lattice(os, gx, gz), v10 = lattice(os, gx + 1, gz);
         double v01 = lattice(os, gx, gz + 1), v11 = lattice(os, gx + 1, gz + 1);
         return (v00 + (v10 - v00) * fx + (v01 - v00) * fz + (v00 - v10 - v01 + v11) * fx * fz) * 2.0 - 1.0;
+    }
+
+    /** 脊线噪声（0048）：1-|noise| 多倍频——山脊尖、谷地宽，山的内部结构。 */
+    private static double ridgedNoise(long seed, double x, double z, double wl, int oct) {
+        double sum = 0, amp = 1, norm = 0;
+        for (int o = 0; o < oct; o++) {
+            long os = mix(seed, 8888L + o);
+            double gx = Math.floor(x / wl), gz = Math.floor(z / wl);
+            double fx = smooth(x / wl - gx), fz = smooth(z / wl - gz);
+            double v00 = lattice(os, gx, gz), v10 = lattice(os, gx + 1, gz);
+            double v01 = lattice(os, gx, gz + 1), v11 = lattice(os, gx + 1, gz + 1);
+            double n = lerp(lerp(v00, v10, fx), lerp(v01, v11, fx), fz) * 2.0 - 1.0;
+            double ridge = 1.0 - Math.abs(n);   // 脊线
+            ridge *= ridge;                       // 锐化
+            sum += amp * ridge;
+            norm += amp;
+            amp *= 0.55;
+            wl *= 0.5;
+        }
+        return sum / norm;   // 0..1，脊线处=1
     }
 
     private static double smooth(double t) {
