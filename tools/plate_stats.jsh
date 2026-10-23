@@ -10,7 +10,7 @@ double landSum = 0; int plateSum = 0; double top7Sum = 0; double corrSum = 0;
 for (long SEED : SEEDS) {
 MacroTerrain.bindSeed(SEED);
 
-int N = 600; double STEP = 40.0, ORG = -12000.0;   // 中心完整 24000² 窗口
+int N = 1000; double STEP = 50.0, ORG = -25000.0;   // 中心完整 50000² 窗口
 double[][] h = new double[N][N]; long[][] pk = new long[N][N];
 for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) {
     double x = ORG + i * STEP, z = ORG + j * STEP;

@@ -43,21 +43,21 @@ public final class MacroTerrain {
     static final double OCEAN_BASE = -42;
 
     // ===== 板块镶嵌（0037：递归断层分裂——二维分形结构+扰动，用户方案）=====
-    static final double ROOT_LATTICE = 12800;           // 根层粗 Voronoi 胞元尺度
-    static final int SPLIT_MAX_DEPTH = 7;               // 最大分裂深度（最小板块 ~100 格）
-    static final double[] SPLIT_BASE_P = {0.50, 0.62, 0.42, 0.24, 0.13, 0.07, 0.03, 0.01}; // p0=不分裂概率的补：整根巨板（安静）；带内深裂（计数）
+    static final double ROOT_LATTICE = 25600;           // 0043：2× 原根——周期推到 25600（80000²下~3周期 vs 原6.3）
+    static final int SPLIT_MAX_DEPTH = 10;              // 0043：加深（前3层超板块必然分裂，实际板块从第4层起）
+    static final double[] SPLIT_BASE_P = {0.97, 0.25, 0.45, 0.30, 0.15, 0.08, 0.04, 0.02, 0.01, 0.005, 0.003}; // 0043：[0]=强制分裂(25600→12800)，[1+]原谱平移
     static final double SPLIT_BELT_GAIN = 2.3;          // 活动带内分裂概率放大上限（带内深裂供计数）
     static final double SPLIT_NEARFAULT_BOOST = 1.10;   // 断层邻近分裂加成：变形带碎屑化（防级联过裂）
     static final double STRAND_WL = 600;                // 山链/海沟沿走向股束间断（治绝境长城）
     static final double CHILD_OFFSET_FRAC = 0.22;       // 子代代表点沿法向偏移（保持分裂线穿胞内）
     static final double ROOT_JITTER_FRAC = 0.45;
-    static final double ORIENT_WAVELENGTH = 16000;     // 区域走向场：统一空间度量（边界保持直线）
+    static final double ORIENT_WAVELENGTH = 48000;    // 0043：推大——消除走向特征尺度
     static final int ORIENT_OCTAVES = 2;
     static final double ANISO_REG_MIN = 0.72;          // 区域度量椭圆度（统一施加，无圆弧）
     static final double TEAR1_AMP = 260, TEAR1_WL = 900;   // 撕裂三尺度（全线性插值=真折点，犬牙交错）
     static final double TEAR2_AMP = 130, TEAR2_WL = 280;
     static final double TEAR3_AMP = 60, TEAR3_WL = 90;
-    static final double ACTIVITY_WAVELENGTH = 12000;  // 活动带场（0036：零等值线=蜿蜒构造带）
+    static final double ACTIVITY_WAVELENGTH = 48000;  // 0043：推大——消除碎裂带特征间距
     static final int ACTIVITY_OCTAVES = 2;
     static final double BELT_HALF_WIDTH = 0.28;       // 带半宽（|场值|域值，控制带宽）
     static final double POLARITY_LAND_BIAS = 0.08;     // 极性-地壳耦合（定性不定量：因果保留，方差让位于组织场）
