@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MacroTerrain {
 
     // ===== 域扭曲（双场分离，0031）=====
-    static final double WARP_PLATE_AMP = 500, WARP_PLATE_WL = 2048;   // 板块场中波弯曲
+    static final double WARP_PLATE_AMP = 1500, WARP_PLATE_WL = 2048;   // 板块场中波弯曲
     static final int WARP_PLATE_OCT = 2;
     static final double ARC_AMP = 2200, ARC_WL = 9000;                // 长波弧度：俯冲带/海沟的弧形基因（0038）
     static final int ARC_OCT = 2;
