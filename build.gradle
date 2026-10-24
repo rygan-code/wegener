@@ -60,6 +60,15 @@ tasks.register('w1Check', JavaExec) {
     // 门禁失败 → 非零退出码 → 构建失败
 }
 
+// 运行: ./gradlew w2Check
+tasks.register('w2Check', JavaExec) {
+    description = 'W2 气候门禁：纬度单调/雪线标定/雨影成立/群系-气候一致/P6'
+    group = 'verification'
+    mainClass = 'com.wegener.climate.W2ClimateGate'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+}
+
 tasks.register('offlineCheck') {
     description = '全部离线检查（W1 门禁 + 构建）'
     group = 'verification'

@@ -44,11 +44,12 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     }
 
     /** W1（决策0029 §三）：ChunkMap 在构造时先建 RandomState 再调 createState，先于任何区块生成；
-     *  此处绑定宏观地形的世界种子。单主世界假设已登记。 */
+     *  此处绑定宏观地形与气候的世界种子。单主世界假设已登记。 */
     @Override
     public ChunkGeneratorStructureState createState(HolderLookup<StructureSet> structureSetLookup,
                                                     RandomState randomState, long seed) {
         MacroTerrain.bindSeed(seed);
+        com.wegener.climate.MacroClimate.bindSeed(seed);   // W2：气候与地形同种子生命周期
         return super.createState(structureSetLookup, randomState, seed);
     }
 }

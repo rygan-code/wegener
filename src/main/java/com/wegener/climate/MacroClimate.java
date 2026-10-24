@@ -1,0 +1,189 @@
+package com.wegener.climate;
+
+import com.wegener.terrain.macro.MacroTerrain;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * W2 气候层（决策0055）：在宏观地形上计算的纯函数气候场（SPEC §3.4/§5.3——屏障已存在，迎风/背风成立）。
+ *
+ * <p>温度 = 纬度（周期 24000，赤道→极地 12000 = 4 主带 × 3000，三角波对称）线性 28→−25°C
+ * − 递减率 6°C/100格（标定至 W1 高程谱：温带雪线 ≈ h250、极地海平面雪原；SPEC 雪线 140 为
+ * 早期原型旧标尺，重标登记 D5）。
+ * 降水 = 纬度带（ITCZ 湿-副热带干-温带湿-极地干）× 迎风水分行进：沿上风方向 6144 格逐格结算
+ * （陆上地形抬升耗水、海上补水 0.15/格）——雨影在山后成立。风带：信风/西风/极风（纯纬向，W2 近似）。</p>
+ *
+ * <p>性能：256 格粗格缓存（ConcurrentHashMap，确定性重算，超限清空）——群系查询为每 quart 一次，
+ * 命中路径 = 哈希查找 + 分类。纯函数 (种子,x,z)→气候；种子与 MacroTerrain 同生命周期绑定（P6）。</p>
+ */
+public final class MacroClimate {
+
+    // ===== 纬度与温度（SPEC §3.4）=====
+    static final double LAT_PERIOD = 24000;   // 纬度周期：赤道 z≡0 mod 24000，极地 z≡12000
+    static final double T_EQUATOR = 28, T_POLE = -25;
+    static final double LAPSE_PER_BLOCK = 0.06;      // 6°C/100格（重标定：温带雪线 h≈250）
+    static final double TEMP_NOISE_AMP = 2.0, TEMP_NOISE_WL = 1024;   // 有机边界（不破单调：±2 < 带间差）
+
+    // ===== 降水 =====
+    static final double PRECIP_NOISE_AMP = 0.08, PRECIP_NOISE_WL = 1536;
+    static final int WIND_CELLS = 24;                // 上风行进 24×256 = 6144 格
+    static final double MOIST_RECHARGE = 0.15;       // 海上每格补水
+    static final double ORO_DEPLETE_PER_BLOCK = 0.0022;  // 陆上抬升耗水（每格高差）
+    static final double ORO_LOCAL_LIFT_PER_BLOCK = 0.004;  // 本格迎风坡增量
+
+    // ===== 粗格缓存 =====
+    static final int CELL = 256;
+    static final int CACHE_MAX = 400_000;            // 超限清空（确定性重算，P6 不受影响）
+    private static final ConcurrentHashMap<Long, Cell> CELLS = new ConcurrentHashMap<>();
+    private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
+
+    /** 粗格气候：h=地表高程，t=地表温度°C，p=降水 0..1。 */
+    static final class Cell {
+        final double h, t, p;
+        Cell(double h, double t, double p) { this.h = h; this.t = t; this.p = p; }
+    }
+
+    private MacroClimate() {}
+
+    public static void bindSeed(long seed) {
+        BOUND_SEED.set(seed);
+    }
+
+    static long seed() {
+        long s = BOUND_SEED.get();
+        if (s == Long.MIN_VALUE) {
+            throw new IllegalStateException("MacroClimate 种子未绑定"); // P5
+        }
+        return s;
+    }
+
+    /** 纬度 0=赤道 1=极地（三角波，周期 24000）。 */
+    public static double latitude01(double z) {
+        double t = Math.floorMod((long) z, (long) LAT_PERIOD);
+        return Math.abs(t - LAT_PERIOD * 0.5) / (LAT_PERIOD * 0.5);
+    }
+
+    /** 主导风向的上风单位向量（纯纬向：信风从东、西风从西、极风从东；W2 近似）。 */
+    /** 主导风向的上风单位向量（纯纬向：信风从东、西风从西、极风从东；W2 近似；探针/门禁用）。 */
+    public static double upwindXPublic(double lat01) {
+        return upwindX(lat01);
+    }
+
+    static double upwindX(double lat01) {
+        boolean tropical = lat01 < 0.375, polar = lat01 > 0.625;
+        return (tropical || polar) ? 1.0 : -1.0;   // 信风/极风：风从 +x 来（向西吹）；西风：从 −x 来
+    }
+
+    /** 纬度带基准降水（ITCZ 1.0 → 副热带 0.3 → 温带 0.75 → 极地 0.3）。 */
+    static double latitudePrecip(double lat01) {
+        return 0.55 + 0.45 * Math.cos(lat01 * Math.PI * 4.0)   // 四峰：赤道/温带湿，副热带/极地干
+            - 0.25 * Math.exp(-Math.pow((lat01 - 0.5) * 6.0, 2));  // 副极地小谷
+    }
+
+    /** 地表温度（°C，含递减与小噪声）。 */
+    public static double temperature(double x, double z) {
+        long seed = seed();
+        double lat = latitude01(z);
+        double base = T_EQUATOR + (T_POLE - T_EQUATOR) * lat;
+        double h = MacroTerrain.height(x, z);
+        double noise = TEMP_NOISE_AMP * valueNoise(seed ^ 0xC11A7L, x, z, TEMP_NOISE_WL);
+        return base - LAPSE_PER_BLOCK * Math.max(0, h - 63) + noise;
+    }
+
+    /** 降水（0..1，纬度带 × 迎风水分 + 本格迎风坡增量）。 */
+    public static double precipitation(double x, double z) {
+        long seed = seed();
+        double lat = latitude01(z);
+        Cell c = cell(cellX(x), cellZ(z));
+        double lift = Math.max(0, c.h - cell(cellX(x) + (int) Math.signum(upwindX(lat)), cellZ(z)).h);
+        double noise = PRECIP_NOISE_AMP * valueNoise(seed ^ 0xC11B3L, x, z, PRECIP_NOISE_WL);
+        return clamp01(latitudePrecip(lat) * (0.25 + 0.75 * c.p) + ORO_LOCAL_LIFT_PER_BLOCK * lift + noise);
+    }
+
+    /** 地表高程（地形层透传）。 */
+    public static double surfaceHeight(double x, double z) {
+        return MacroTerrain.height(x, z);
+    }
+
+    /** 局部陡度 0..1（±128 格邻域最大高差 / 120 归一——海岸石滩与山地判定用）。 */
+    public static double steepness(double x, double z) {
+        double h = MacroTerrain.height(x, z);
+        double m = 0;
+        for (int d = 0; d < 4; d++) {
+            double a = d * Math.PI / 2;
+            m = Math.max(m, Math.abs(MacroTerrain.height(x + Math.cos(a) * 128, z + Math.sin(a) * 128) - h));
+        }
+        return Math.min(1, m / 120);
+    }
+
+    /** 气候区（分类主体在 ClimateZone.classify——离线可测）。 */
+    public static ClimateZone classify(double x, double z) {
+        return ClimateZone.classify(temperature(x, z), precipitation(x, z), surfaceHeight(x, z), steepness(x, z));
+    }
+
+    // ===== 粗格缓存与水分行进 =====
+
+    static int cellX(double x) { return (int) Math.floor(x / CELL); }
+    static int cellZ(double z) { return (int) Math.floor(z / CELL); }
+
+    static Cell cell(int cx, int cz) {
+        if (CELLS.size() > CACHE_MAX) {
+            CELLS.clear();   // 确定性重算
+        }
+        return CELLS.computeIfAbsent(key(cx, cz), k -> computeCell(cx, cz));
+    }
+
+    static long key(int cx, int cz) {
+        return ((long) cz << 32) ^ (cx & 0xFFFFFFFFL);
+    }
+
+    /** 粗格：h=地表高程（格心），moisture=上风行进后的剩余水分 0..1。 */
+    private static Cell computeCell(int cx, int cz) {
+        double hx = cx * CELL + CELL * 0.5, hz = cz * CELL + CELL * 0.5;
+        double h = MacroTerrain.height(hx, hz);
+        double lat = latitude01(hz);
+        double upwind = upwindX(lat);
+        double moisture = 1.0;
+        double prevH = h;
+        for (int i = 1; i <= WIND_CELLS; i++) {
+            double sx = hx + upwind * i * CELL;   // 向上风行进（初写误作减号——雨影反向，D5 gate 实证）
+            double sh = MacroTerrain.height(sx, hz);
+            if (sh < 63) {
+                moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
+            } else {
+                moisture -= ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
+                moisture = Math.max(0, moisture);
+            }
+            prevH = sh;
+        }
+        return new Cell(h, 0, clamp01(moisture));   // t 存 0：温度按查询点实时算（含 x,z 噪声）
+    }
+
+    // ===== 基元 =====
+
+    private static double clamp01(double v) {
+        return v < 0 ? 0 : Math.min(1, v);
+    }
+
+    /** 简单值噪声（双线性哈希格点，±amp 由调用方乘）。 */
+    static double valueNoise(long seed, double x, double z, double wl) {
+        double gx = Math.floor(x / wl), gz = Math.floor(z / wl);
+        double fx = smooth(x / wl - gx), fz = smooth(z / wl - gz);
+        double v00 = hash01(seed, (long) gx, (long) gz), v10 = hash01(seed, (long) gx + 1, (long) gz);
+        double v01 = hash01(seed, (long) gx, (long) gz + 1), v11 = hash01(seed, (long) gx + 1, (long) gz + 1);
+        double a = v00 + (v10 - v00) * fx, b = v01 + (v11 - v01) * fx;
+        return (a + (b - a) * fz) * 2.0 - 1.0;
+    }
+
+    private static double smooth(double t) {
+        return t * t * (3 - 2 * t);
+    }
+
+    static double hash01(long seed, long a, long b) {
+        long h = seed * 0x9E3779B97F4A7C15L + a * 0xBF58476D1CE4E5B9L + b;
+        h ^= h >>> 30; h *= 0x94D049BB133111EBL;
+        h ^= h >>> 27; h *= 0xBF58476D1CE4E5B9L;
+        return (h >>> 11) * (1.0 / (1L << 53));   // 无符号 11 位右移归一到 [0,1)（初写漏掉此步，噪声幅度 ×2^11）
+    }
+}

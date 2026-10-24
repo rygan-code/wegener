@@ -24,7 +24,8 @@ public final class Wegener {
     public Wegener(IEventBus modEventBus) {
         WegenerWorldGen.CHUNK_GENERATORS.register(modEventBus);
         WegenerWorldGen.DENSITY_FUNCTION_TYPES.register(modEventBus);
+        WegenerWorldGen.BIOME_SOURCES.register(modEventBus);
         NeoForge.EVENT_BUS.addListener(WegenerMapCommand::onRegisterCommands);
-        LOGGER.info("Wegener (魏格纳) entry loaded — W0 vanilla chassis.");
+        LOGGER.info("Wegener (魏格纳) entry loaded — W2 climate biome source.");
     }
 }

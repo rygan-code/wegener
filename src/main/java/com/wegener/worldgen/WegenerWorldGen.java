@@ -5,11 +5,12 @@ import com.wegener.Wegener;
 import java.util.function.Supplier;
 import net.minecraft.core.registries.Registries;
 import com.wegener.terrain.macro.WegenerMacroDensity;
+import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
-/** 世界生成注册入口（W0：仅底盘生成器）。 */
+/** 世界生成注册入口（W0 底盘 + W2 气候群系源）。 */
 public final class WegenerWorldGen {
 
     public static final DeferredRegister<MapCodec<? extends ChunkGenerator>> CHUNK_GENERATORS =
@@ -23,6 +24,12 @@ public final class WegenerWorldGen {
 
     public static final Supplier<MapCodec<WegenerMacroDensity>> MACRO_HEIGHT =
         DENSITY_FUNCTION_TYPES.register("macro_height", () -> WegenerMacroDensity.CODEC.codec());
+
+    public static final DeferredRegister<MapCodec<? extends BiomeSource>> BIOME_SOURCES =
+        DeferredRegister.create(Registries.BIOME_SOURCE, Wegener.MODID);
+
+    public static final Supplier<MapCodec<WegenerBiomeSource>> CLIMATE =
+        BIOME_SOURCES.register("climate", () -> WegenerBiomeSource.CODEC);
 
     private WegenerWorldGen() {}
 }

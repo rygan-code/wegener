@@ -5,8 +5,37 @@
       "generator": {
         "type": "wegener:wegener_noise",
         "biome_source": {
-          "type": "minecraft:multi_noise",
-          "preset": "minecraft:overworld"
+          "type": "wegener:climate",
+          "biomes": [
+            "minecraft:warm_ocean",
+            "minecraft:lukewarm_ocean",
+            "minecraft:ocean",
+            "minecraft:cold_ocean",
+            "minecraft:frozen_ocean",
+            "minecraft:deep_lukewarm_ocean",
+            "minecraft:deep_ocean",
+            "minecraft:deep_cold_ocean",
+            "minecraft:deep_frozen_ocean",
+            "minecraft:jungle",
+            "minecraft:savanna",
+            "minecraft:desert",
+            "minecraft:swamp",
+            "minecraft:plains",
+            "minecraft:birch_forest",
+            "minecraft:forest",
+            "minecraft:dark_forest",
+            "minecraft:taiga",
+            "minecraft:snowy_taiga",
+            "minecraft:snowy_plains",
+            "minecraft:beach",
+            "minecraft:snowy_beach",
+            "minecraft:stony_shore",
+            "minecraft:windswept_hills",
+            "minecraft:stony_peaks",
+            "minecraft:snowy_slopes",
+            "minecraft:jagged_peaks",
+            "minecraft:frozen_peaks"
+          ]
         },
         "settings": "wegener:overworld"
       }
