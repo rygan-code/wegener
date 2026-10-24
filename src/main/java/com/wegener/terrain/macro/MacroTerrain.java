@@ -9,6 +9,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * 分形地壳场（海陆之形）+ 单层重尾各向异性 Voronoi 板块镶嵌（无周期、幂律尺寸）→
  * 按板块对定型的边界动力学（碰撞/俯冲/洋脊/走滑，俯冲极性整段稳定，构造幅度
  * ∝√板块尺度、固定空间宽度窄带）+ 主动/被动边缘（陆架按边界接近度塌缩）。
+ * 0050：山系内部脊线在断层坐标系下各向异性生成（平行断层=山成带不成斑）；
+ * 深海压平（洋壳正异常不再造浅台地）；小板块山门控（治同心圆残留）；
+ * 海平面附近起伏阻尼（浪蚀平面代理）。
  * 纯函数 (种子,x,z)→高程；全部常量登记 PARAMETERS「W1」。</p>
  */
 public final class MacroTerrain {
@@ -18,25 +21,23 @@ public final class MacroTerrain {
     static final int WARP_PLATE_OCT = 2;
     static final double ARC_AMP = 2200, ARC_WL = 9000;                // 长波弧度：俯冲带/海沟的弧形基因（0038）
     static final int ARC_OCT = 2;
-    static final double WARP_CRUST_AMP = 1200, WARP_CRUST_WL = 1024;  // 地壳场：海岸分形
-    static final int WARP_CRUST_OCT = 3;
+    static final double WARP_CRUST_AMP = 1200, WARP_CRUST_WL = 1024;  // 地壳场：海岸分形（0050b：3→2 倍频，λ256 扭曲是碎屑岛源）
+    static final int WARP_CRUST_OCT = 2;
     static final double PERSISTENCE = 0.58;
 
     // ===== 区域分异场（0032：打破全图统计均质）=====
     static final double REGIME_WAVELENGTH = 12000, REGIME_LAND_BIAS = 0.14; // 海陆组织：大陆群/宽洋盆（承担陆地预算，方差小）
     static final int REGIME_OCTAVES = 2;
-    static final double ROUGH_WAVELENGTH = 10000;      // 海岸粗糙分区：简洁海岸/群岛破碎区
-    static final int ROUGH_OCTAVES = 2;
-    static final double ROUGH_DETAIL_MIN = 0.35, ROUGH_DETAIL_MAX = 1.65;
-    static final double PASSIVE_PAIR_CHANCE = 0.20;      // 0046b：更多活动边界    // 0046b：活动边界更多    // 被动板块对（无构造带宽、宽陆架）
+    static final double PASSIVE_PAIR_CHANCE = 0.20;      // 被动板块对（无构造带宽、宽陆架）
 
     // ===== 地壳场 =====
+    // 0050b：海陆判定只允许 λ≥1024 慢场参与。任何短波长成分（λ512/256/128，含域扭曲的
+    // 高倍频）都能在被动陆缘的穿陆带内独立跨越出水线 → 碎屑岛雾（三轮修复实证）。
+    // 海岸粗糙度（峡湾/群岛）是浪蚀过程，属 W4 侵蚀层职责，登记为推迟项（D9）。
     static final double CRUST_WAVELENGTH = 4096;
-    static final int CRUST_LOW_OCTAVES = 5;            // 4096→256（大轮廓）
-    static final double CRUST_HIGH_WAVELENGTH = 128;   // 128→32（细节，受粗糙度分区调制）
-    static final int CRUST_HIGH_OCTAVES = 3;
-    static final double CRUST_LOW_WEIGHT = 0.7, CRUST_HIGH_WEIGHT = 0.3;
-    static final double CRUST_THRESHOLD = -0.075;      // 探针标定（多种子均值口径）
+    static final int CRUST_COARSE_OCTAVES = 3;         // 4096→1024（海岸主形态）
+    static final double CRUST_LOW_WEIGHT = 0.7;
+    static final double CRUST_THRESHOLD = -0.13;     // 0050c 重标定（8种子均值 44.0%，D5 探针 /tmp/sweep.jsh）
     static final double SHELF_WIDTH = 0.12;           // 0046：0.06→0.12，陆架过渡带加倍（修断崖海岸）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
@@ -55,9 +56,6 @@ public final class MacroTerrain {
     static final double ORIENT_WAVELENGTH = 48000;    // 0043：推大——消除走向特征尺度
     static final int ORIENT_OCTAVES = 2;
     static final double ANISO_REG_MIN = 0.72;          // 区域度量椭圆度（统一施加，无圆弧）
-    static final double TEAR1_AMP = 260, TEAR1_WL = 900;   // 撕裂三尺度（全线性插值=真折点，犬牙交错）
-    static final double TEAR2_AMP = 130, TEAR2_WL = 280;
-    static final double TEAR3_AMP = 60, TEAR3_WL = 90;
     static final double ACTIVITY_WAVELENGTH = 48000;  // 0043：推大——消除碎裂带特征间距
     static final int ACTIVITY_OCTAVES = 2;
     static final double BELT_HALF_WIDTH = 0.28;       // 带半宽（|场值|域值，控制带宽）
@@ -87,12 +85,25 @@ public final class MacroTerrain {
     static final double FAULT_WAVELENGTH = 150;
     static final double UNDULATION_WAVELENGTH = 1800;   // 0047：700→1800，缓坡丘陵尺度
     static final int UNDULATION_OCTAVES = 3;
-    static final double UNDULATION_CONT = 45, UNDULATION_OCEAN = 1.5; // 0047：±6→±45，板内丘陵高原（填 90-150 谱）
+    static final double UNDULATION_CONT = 45;           // 0047：板内丘陵高原（填 90-150 谱）
+    static final double BELT_LAND_GATE_RISE = 9.0;      // 0050b：山带门控在海平面上的渐升宽度（海下严格 0→无穿海尖点）
     static final double MIN_HEIGHT = -80;
     static final double MAX_HEIGHT = 680;    // SPEC 地形上限 380+余量（碰撞极值钳制，登记 D9）
     static final double SURFACE_TRANSITION = 8.0;
 
+    // ===== 山系化与海岸形态（0050）=====
+    static final double RANGE_ALONG_WL = 2800, RANGE_ACROSS_WL = 230;  // 碰撞山系内部脊线：平行断层走向（≈12:1 伸长）
+    static final double ARC_ALONG_WL = 2200, ARC_ACROSS_WL = 200;      // 火山弧内部脊线
+    static final double MTN_PLATE_MIN = 700, MTN_PLATE_MAX = 1400;     // 小板块不出山带（治整胞同心隆升残留）
+    static final double SEA_LEVEL = 63.0;                              // 原版对照
+    static final double UNDULATION_SEA_CAP = 0.8;                      // 0050b：海侧起伏幅度 ≤ CAP×(63−h)——残差永不刺穿海平面（浪蚀平面代理，登记 D9）
+    static final double UNDULATION_COAST_BAND = 64.0;                  // 陆侧 tanh 渐升带宽（海岸平原）
+
     private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
+
+    // 探针分解钩子（tools 诊断用；生产恒 false，无代价）
+    static volatile boolean TRACE = false;
+    static final double[] LAST = new double[4];   // 0=base, 1=relief, 2=und, 3=final
 
     private MacroTerrain() {}
 
@@ -105,17 +116,17 @@ public final class MacroTerrain {
         long seed = requireSeed();
         double wx = x + WARP_CRUST_AMP * noise(seed ^ 0xB28EFL, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double wz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
-        double[] pw = warpPlate(seed, x, z);
+        double[] pw = warpPlateSmooth(seed, x, z);   // 0050b：与 height 同域（D6）
         PlateHit hit = plateAt(seed, pw[0], pw[1]);
         double polarityEase = smoothstep(0.15, 0.85, hit.tw);
-        return crust(seed, wx, wz) - regimeBias(seed, wx, wz)
-            - (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase;
+        return crust(seed, wx, wz, regimeBias(seed, wx, wz)
+            + (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase);
     }
 
     /** 探针钩子：终端板块键。 */
     public static long plateKey(double x, double z) {
         long seed = requireSeed();
-        double[] pw = warpPlate(seed, x, z);
+        double[] pw = warpPlateSmooth(seed, x, z);   // 0050b：与 height 同域（D6）
         return plateAt(seed, pw[0], pw[1]).key;
     }
 
@@ -129,8 +140,9 @@ public final class MacroTerrain {
 
     public static double height(double x, double z) {
         long seed = requireSeed();
-        // 双域扭曲：板块场温和长波（边界局部近直），地壳场强扭曲（海岸分形）
-        double[] pw = warpPlate(seed, x, z);
+        // 0050b：单一平滑板块域（D6）——撕裂域的 λ90 抖动会经 tw/polarityEase/shelfRamp
+        // 在边界带内制造海平面附近的碎屑岛；边界锯齿由 FAULT_ROUGHNESS（0044）承担
+        double[] pw = warpPlateSmooth(seed, x, z);
         double pwx = pw[0], pwz = pw[1];
         double cwx = x + WARP_CRUST_AMP * noise(seed ^ 0xB28EFL, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double cwz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
@@ -138,13 +150,17 @@ public final class MacroTerrain {
         PlateHit hit = plateAt(seed, pwx, pwz);
         // 极性-地壳耦合（0033）：大陆地壳向大陆极性板块聚集——山脉/海沟/洋脊与海陆分布因果一致
         double polarityEase = smoothstep(0.30, 0.95, hit.tw);   // 0046：边界带内偏置归零（陆架过渡的空间载体）
-        double crust = crust(seed, cwx, cwz) - regimeBias(seed, cwx, cwz)
-            - (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase;
+        double crust = crust(seed, cwx, cwz, regimeBias(seed, cwx, cwz)
+            + (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase);
 
         // 主动/被动边缘：仅活动边界塌缩陆架（安第斯型直插海沟）；被动板块对（大西洋型）宽架
         double tw = hit.passive ? 1.0 : hit.tw;
         double shelf = SHELF_WIDTH * (0.12 + 0.88 * smoothstep(SHELF_COLLAPSE_NEAR, SHELF_COLLAPSE_FAR, tw));
         double land01 = clamp01((crust - CRUST_THRESHOLD) / shelf * 0.5 + 0.5);
+        if (crust < CRUST_THRESHOLD) {
+            double l = land01;
+            land01 = l * l * l;   // 0050：深海压平——洋壳正异常不再部分混入大陆基面（云雾状浅台地来源）
+        }
         // 0046：大陆架空间过渡——边界附近大洋基面向大陆基面渐进（宽 ~T_WIDE），
         // 修「跨边界瞬间从 -42 跳 73」的断崖海岸；被活动边界塌缩（安第斯型例外）
         double shelfRamp = 1.0 - tw;   // 0=板内, 1=边界
@@ -152,31 +168,36 @@ public final class MacroTerrain {
         double plateau = PLATEAU_AMP * noise(seed ^ 0xC7D8EL, cwx, cwz, PLATEAU_WL, 2);
         double contBase = CONT_BASE + plateau;
         double h = baseMix + (contBase - baseMix) * land01;
+        if (TRACE) LAST[0] = h;
 
-        // 0047：relief 在平滑域上取边界距离；门控用 tm（山带全宽）不用 tn（窄带）
-        double[] pwS = warpPlateSmooth(seed, x, z);
-        PlateHit hitS = plateAt(seed, pwS[0], pwS[1]);
-        if (!hitS.passive) {   // 0049：应力穿透全板块（不再限制在山带内）
-            double scaleF = Math.pow(hitS.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
-            h += relief(seed, hitS, scaleF, pwS[0], pwS[1], h);
+        // 0047：relief 在同一平滑域上取边界距离；门控用 tm（山带全宽）不用 tn（窄带）
+        if (!hit.passive) {   // 0049：应力穿透全板块（不再限制在山带内）
+            double scaleF = Math.pow(hit.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
+            h += relief(seed, hit, scaleF, pwx, pwz, h);
+            if (TRACE) LAST[1] = h - LAST[0];
         }
 
-        h += noise(seed ^ 0xD41CCL, cwx, cwz, UNDULATION_WAVELENGTH, UNDULATION_OCTAVES)
-            * (crust >= CRUST_THRESHOLD ? UNDULATION_CONT : UNDULATION_OCEAN);
+        // 0050c：起伏幅度单一公式——海平面死区 V 形包络（两侧对称：amp ≤ CAP×|h−63|）：
+        // 海平面处严格 0（浪蚀平原，贴海平原不被切成陆地纸屑/潟湖纸屑），
+        // 陆侧渐升到完整丘陵（W4 侵蚀前的 W1 近似，登记 D9）
+        double tUnd = (h - SEA_LEVEL) / UNDULATION_COAST_BAND;
+        double undAmp = UNDULATION_CONT * 0.5 * (1.0 + Math.tanh(tUnd));
+        undAmp = Math.min(undAmp, UNDULATION_SEA_CAP * Math.abs(h - SEA_LEVEL));
+        h += noise(seed ^ 0xD41CCL, cwx, cwz, UNDULATION_WAVELENGTH, UNDULATION_OCTAVES) * undAmp;
+        // 0050c：贴面去抖——|h−63|<1.5 的滩阶按 land01 归属吸附（仅 solid 陆壳向上，
+        // 边缘浅滩向下——贴海平原的掩膜闪烁是碎屑岛末源）
+        if (Math.abs(h - SEA_LEVEL) < 1.5) {
+            h = land01 > 0.625 ? SEA_LEVEL + 1.5 : SEA_LEVEL - 1.5;
+        }
+        if (TRACE) { LAST[2] = h - LAST[0] - LAST[1]; LAST[3] = h; }
         return Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h));  // 0045: clamp 到 SPEC 地形带
     }
 
     // ===== 地壳场 =====
 
-    private static double crust(long seed, double x, double z) {
-        double low = noise(seed ^ 0xC3A5L, x, z, CRUST_WAVELENGTH, CRUST_LOW_OCTAVES);
-        double rough = noise(seed ^ 0xC4B6DL, x, z, ROUGH_WAVELENGTH, ROUGH_OCTAVES) * 0.5 + 0.5;
-        double detailScale = lerp(ROUGH_DETAIL_MIN, ROUGH_DETAIL_MAX, rough);
-        double high = noise(seed ^ 0xC5C7EL, x, z, CRUST_HIGH_WAVELENGTH, CRUST_HIGH_OCTAVES);
-        // 0048：海岸平滑——阈值附近高频衰减（|low|<0.12 时 detail→0），
-        // 高频只在远海/内陆起作用 → 海岸线由低频主导（大块曲折，不絮状）
-        double coastFade = smoothstep(0.05, 0.12, Math.abs(low));
-        return CRUST_LOW_WEIGHT * low + CRUST_HIGH_WEIGHT * detailScale * coastFade * high;
+    private static double crust(long seed, double x, double z, double slowBias) {
+        // 0050b：纯慢场（λ4096→1024）——短波长成分全部移除（碎屑岛雾三轮实证，D7/D9）
+        return CRUST_LOW_WEIGHT * noise(seed ^ 0xC3A5L, x, z, CRUST_WAVELENGTH, CRUST_COARSE_OCTAVES) - slowBias;
     }
 
     /** 区域海陆组织偏置：大陆群（偏陆）与宽阔洋盆（偏洋）的万格尺度分异。 */
@@ -193,24 +214,10 @@ public final class MacroTerrain {
         boolean bestCont, secondCont, bestLighter, passive;
         long key;             // 终端板块键（探针）
         double faultDist;     // 到最近断层的距离（0049 应力穿透用）
+        double alongAxis;     // 断层坐标系沿轴坐标（0050：山系脊线平行断层）
     }
 
-    /** 统一板块域扭曲（平滑长波 + 线性插值撕裂），height/plateKey/crustValue 共用。 */
-    private static double[] warpPlate(long seed, double x, double z) {
-        double wx = x + ARC_AMP * noise(seed ^ 0xA0FA1L, x, z, ARC_WL, ARC_OCT)
-            + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
-            + TEAR1_AMP * noiseLinear(seed ^ 0xA39FBL, x, z, TEAR1_WL)
-            + TEAR2_AMP * noiseLinear(seed ^ 0xA49FCL, x, z, TEAR2_WL)
-            + TEAR3_AMP * noiseLinear(seed ^ 0xA6BFEL, x, z, TEAR3_WL);
-        double wz = z + ARC_AMP * noise(seed ^ 0xA1EB2L, x, z, ARC_WL, ARC_OCT)
-            + WARP_PLATE_AMP * noise(seed ^ 0xA28EFL, x, z, WARP_PLATE_WL, WARP_PLATE_OCT)
-            + TEAR1_AMP * noiseLinear(seed ^ 0xA5AFDL, x, z, TEAR1_WL)
-            + TEAR2_AMP * noiseLinear(seed ^ 0xA6CD3L, x, z, TEAR2_WL)
-            + TEAR3_AMP * noiseLinear(seed ^ 0xA7DE4L, x, z, TEAR3_WL);
-        return new double[] {wx, wz};
-    }
-
-    /** 0046b：平滑域（无撕裂）——板块归属用撕碎边界，relief 用平滑距离（山形完整）。 */
+    /** 0050b：唯一板块域扭曲（平滑长波；撕裂域已随其 λ90 碎屑源一并退役，D6）。 */
     private static double[] warpPlateSmooth(long seed, double x, double z) {
         double wx = x + ARC_AMP * noise(seed ^ 0xA0FA1L, x, z, ARC_WL, ARC_OCT)
             + WARP_PLATE_AMP * noise(seed ^ 0xA17E9L, x, z, WARP_PLATE_WL, WARP_PLATE_OCT);
@@ -228,7 +235,7 @@ public final class MacroTerrain {
     private static PlateHit plateAt(long seed, double x, double z) {
         // 根层：粗抖动等权 Voronoi（边界=任意角度直线，非轴对齐）
         double bestDist = Double.MAX_VALUE, secondDist = Double.MAX_VALUE;
-        double bestX = 0, bestZ = 0;
+        double bestX = 0, bestZ = 0, secondX = 0, secondZ = 0;
         long bestRoot = 0, secondRoot = 0;
         long cx = (long) Math.floor(x / ROOT_LATTICE);
         long cz = (long) Math.floor(z / ROOT_LATTICE);
@@ -242,12 +249,20 @@ public final class MacroTerrain {
                 double ddx = x - sx, ddz = z - sz;
                 double d = Math.sqrt(ddx * ddx + ddz * ddz);
                 if (d < bestDist) {
-                    secondDist = bestDist; secondRoot = bestRoot;
+                    secondDist = bestDist; secondRoot = bestRoot; secondX = bestX; secondZ = bestZ;
                     bestDist = d; bestX = sx; bestZ = sz; bestRoot = mix(pack(200, gx), pack(240, gz));
                 } else if (d < secondDist) {
-                    secondDist = d; secondRoot = mix(pack(200, gx), pack(240, gz));
+                    secondDist = d; secondRoot = mix(pack(200, gx), pack(240, gz)); secondX = sx; secondZ = sz;
                 }
             }
+        }
+        // 根层沿轴（0050）：最近断层=Voronoi 边，切向=两站点连线的垂向
+        double alongAxis = 0;
+        double ndx = secondX - bestX, ndz = secondZ - bestZ;
+        double nl = Math.sqrt(ndx * ndx + ndz * ndz);
+        if (nl > 1e-9) {
+            double tx = -ndz / nl, tz = ndx / nl;
+            alongAxis = (x - (bestX + secondX) * 0.5) * tx + (z - (bestZ + secondZ) * 0.5) * tz;
         }
 
         // 递归断层分裂（0037）：每层一条哈希角度/位置的直线断层把胞元劈两半；
@@ -278,10 +293,14 @@ public final class MacroTerrain {
             }
             parentAng = ang;
             double nx2 = Math.cos(ang), nz2 = Math.sin(ang);
+            // 0050b：粗糙度单倍频 + λ400 下限——多倍频下深层小胞元的最短波长(λ25)曾让断层线
+            // 以碎屑尺度扭动，海沟/前渊窄带沿海岸把陆地切成纸屑
             double side = (x - px) * nx2 + (z - pz) * nz2
-                + FAULT_ROUGHNESS * cell * noise(seed ^ id ^ 0xF5A3BL, x, z, cell * 0.25, 3);
+                + FAULT_ROUGHNESS * cell * noise(seed ^ id ^ 0xF5A3BL, x, z, Math.max(cell * 0.25, 400.0), 1);
             if (Math.abs(side) < faultDist) {               // 最近断层=本层（对侧=兄弟子树）
                 faultDist = Math.abs(side);
+                double tx = -nz2, tz = nx2;
+                alongAxis = (x - px) * tx + (z - pz) * tz;  // 0050：断层坐标系沿轴（脊线走向）
                 partner = id * 2 + (side >= 0 ? 0 : 1);
                 partnerScale = cell;
             }
@@ -295,6 +314,7 @@ public final class MacroTerrain {
 
         PlateHit hit = new PlateHit();
         hit.faultDist = faultDist;
+        hit.alongAxis = alongAxis;
         hit.tn = Math.min(1.0, faultDist / T_NARROW);       // 到断层面的真实距离
         hit.tm = Math.min(1.0, faultDist / T_MID);
         hit.tw = Math.min(1.0, faultDist / T_WIDE);
@@ -332,38 +352,46 @@ public final class MacroTerrain {
         switch (kind) {
             case 0: // 陆陆碰撞：仰冲侧窄高山系，俯冲侧前渊——不对称
                 if (!bestSubducts) {
-                    double ridge = ridgedNoise(seed, wx, wz, 900, 4);
+                    // 0050：各向异性脊线噪声（断层坐标系）——脊线平行断层，山成带不成斑
+                    double ridge = ridgedNoiseAniso(seed, p.alongAxis, p.faultDist, RANGE_ALONG_WL, RANGE_ACROSS_WL, 4);
                     double carry = stressCarry(p.faultDist, p.scale);  // 0049：应力向板块内部衰减传递
-                    return lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100))
-                        * scaleF * fault * ridge * bump(p.tm, 0.30, 0.70) * (1.0 - carry)
-                        + lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100))
-                        * scaleF * 0.35 * carry;  // 远端：高原化残余（非零）
+                    double mtn = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050：小板块不出山带
+                    double landGate = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b：海下严格 0（无穿海尖点）
+                    double amp = lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100));
+                    return amp * scaleF * fault * mtn * landGate * (ridge * bump(p.tm, 0.30, 0.70) * (1.0 - carry)
+                        + 0.16 * carry);  // 远端：高原化残余（同门控，陆上限）
                 }
                 return -lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7150)) * bump(p.tn, 0.05, 0.10);
             case 1: // 俯冲：俯冲侧深窄海沟，仰冲侧火山弧（偏内陆）——安第斯型对峙
                 if (bestSubducts) {
+                    // 0050c：海沟带 35→90 格宽（bump 0.06/0.08→0.08/0.12）——窄于采样步长时
+                    // 斜切海岸产生混叠，把岬角切成单格碎片；90 格仍在真实海沟量级
                     return -lerp(TRENCH_MIN, TRENCH_MAX, hash01(seed, p.pairKey, 7200))
-                        * scaleF * fault * bump(p.tn, 0.06, 0.08);
+                        * scaleF * fault * bump(p.tn, 0.08, 0.12);
                 }
-                double ridgeA = ridgedNoise(seed, wx, wz, 700, 4);
+                double ridgeA = ridgedNoiseAniso(seed, p.alongAxis, p.faultDist, ARC_ALONG_WL, ARC_ACROSS_WL, 4);
                 double carryA = stressCarry(p.faultDist, p.scale);
-                return lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300))
-                    * scaleF * fault * ridgeA * bump(p.tm, 0.30, 0.70) * (1.0 - carryA)
-                    + lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300))
-                    * scaleF * 0.30 * carryA;
+                double mtnA = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);
+                double landGateA = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b
+                double ampA = lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300));
+                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA * bump(p.tm, 0.30, 0.70) * (1.0 - carryA)
+                    + 0.14 * carryA);
             case 2: { // 洋中脊：陡边脊顶 + 轴部裂谷 + 沿界分段（转换断层感）
+                double mtnR = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050b：微洋块不出环形脊（治小圆圈）
                 double top = lerp(RIDGE_TOP_MIN, RIDGE_TOP_MAX, hash01(seed, p.pairKey, 7400));
                 double crest = smoothstep(0.02, 0.12, p.tn) * (1.0 - smoothstep(0.45, 0.75, p.tn));
                 double segment = 0.55 + 0.45 * smoothstep(0.0, 0.2,
                     Math.abs(noise(seed ^ 0xF62E8L, wx, wz, 400, 2)));
                 double axial = -lerp(RIDGE_AXIAL_MIN, RIDGE_AXIAL_MAX, hash01(seed, p.pairKey, 7450))
                     * bump(p.tn, 0.0, 0.05);
-                return (top - hNow) * crest * segment + axial;
+                return ((top - hNow) * crest * segment + axial) * mtnR;
             }
             default: { // 走滑
                 double sign = hash01(seed, p.pairKey, 7500) < 0.5 ? -1.0 : 1.0;
-                return sign * lerp(SCARP_MIN, SCARP_MAX, hash01(seed, p.pairKey, 7600))
-                    * scaleF * fault * bump(p.tn, 0.15, 0.2);
+                double scarp = lerp(SCARP_MIN, SCARP_MAX, hash01(seed, p.pairKey, 7600)) * scaleF * fault;
+                double landGateT = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b：正断层崖海上不出尖点
+                double v = sign * scarp * bump(p.tn, 0.15, 0.2);
+                return v > 0 ? v * landGateT : v;
             }
         }
     }
@@ -401,23 +429,14 @@ public final class MacroTerrain {
         return hash01(seed, (long) (gx * 3129871.0) ^ (long) gz, (long) gz * 116129781L ^ (long) gx);
     }
 
-    /** 线性插值值噪声：一阶不连续，用于边界撕裂（真折角而非圆滑弯）。 */
-    private static double noiseLinear(long seed, double x, double z, double wl) {
-        long os = mix(seed, 4242L);
-        double gx = Math.floor(x / wl), gz = Math.floor(z / wl);
-        double fx = x / wl - gx, fz = z / wl - gz;
-        double v00 = lattice(os, gx, gz), v10 = lattice(os, gx + 1, gz);
-        double v01 = lattice(os, gx, gz + 1), v11 = lattice(os, gx + 1, gz + 1);
-        return (v00 + (v10 - v00) * fx + (v01 - v00) * fz + (v00 - v10 - v01 + v11) * fx * fz) * 2.0 - 1.0;
-    }
-
-    /** 脊线噪声（0048）：1-|noise| 多倍频——山脊尖、谷地宽，山的内部结构。 */
-    private static double ridgedNoise(long seed, double x, double z, double wl, int oct) {
-        double sum = 0, amp = 1, norm = 0;
+    /** 各向异性脊线噪声（0050）：域沿断层走向拉伸——脊线平行断层，山系成带不成斑。
+     *  along=断层坐标系沿轴，across=垂直断层距离（与 faultDist 同源）。 */
+    private static double ridgedNoiseAniso(long seed, double along, double across, double wlAlong, double wlAcross, int oct) {
+        double sum = 0, amp = 1, norm = 0, la = wlAlong, lc = wlAcross;
         for (int o = 0; o < oct; o++) {
             long os = mix(seed, 8888L + o);
-            double gx = Math.floor(x / wl), gz = Math.floor(z / wl);
-            double fx = smooth(x / wl - gx), fz = smooth(z / wl - gz);
+            double gx = Math.floor(along / la), gz = Math.floor(across / lc);
+            double fx = smooth(along / la - gx), fz = smooth(across / lc - gz);
             double v00 = lattice(os, gx, gz), v10 = lattice(os, gx + 1, gz);
             double v01 = lattice(os, gx, gz + 1), v11 = lattice(os, gx + 1, gz + 1);
             double n = lerp(lerp(v00, v10, fx), lerp(v01, v11, fx), fz) * 2.0 - 1.0;
@@ -426,7 +445,8 @@ public final class MacroTerrain {
             sum += amp * ridge;
             norm += amp;
             amp *= 0.55;
-            wl *= 0.5;
+            la *= 0.5;
+            lc *= 0.5;
         }
         return sum / norm;   // 0..1，脊线处=1
     }
