@@ -37,7 +37,7 @@ public final class MacroTerrain {
     static final double CRUST_WAVELENGTH = 4096;
     static final int CRUST_COARSE_OCTAVES = 3;         // 4096→1024（海岸主形态）
     static final double CRUST_LOW_WEIGHT = 0.7;
-    static final double CRUST_THRESHOLD = -0.13;     // 0050c 重标定（8种子均值 44.0%，D5 探针 /tmp/sweep.jsh）
+    static final double CRUST_THRESHOLD = -0.10;     // 0052 重标定（大陆化增陆后回带：8种子均值 40.8%，D5 探针 tools/land_probe.jsh）
     static final double SHELF_WIDTH = 0.12;           // 0046：0.06→0.12，陆架过渡带加倍（修断崖海岸）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
@@ -77,7 +77,8 @@ public final class MacroTerrain {
     static final double FOREDEEP_MIN = 15, FOREDEEP_MAX = 30;        // 碰撞俯冲侧前渊
     static final double TRENCH_MIN = 50, TRENCH_MAX = 90;            // 海沟（深而窄、锋利）
     static final double ARC_MIN = 210, ARC_MAX = 370;                // 0051：180/330→210/370（同上）
-    static final double RIDGE_TOP_MIN = 50, RIDGE_TOP_MAX = 55;
+    static final double RIDGE_TOP_MIN = 14, RIDGE_TOP_MAX = 26;   // 0052：50/55→14/26——脊顶水深 37-49（≈真实 2000-2500m），不再贴海面
+    static final double RIDGE_FLANK_WL = 650;                     // 0052：脊翼专属归一化（T_NARROW 的 2.6×）——宽缓双翼替代窄堤坝
     static final double RIDGE_AXIAL_MIN = 10, RIDGE_AXIAL_MAX = 15;  // 轴部裂谷
     static final double SCARP_MIN = 8, SCARP_MAX = 20;
     static final double TRANSFORM_CHANCE = 0.08;        // 0046b：更多聚敛边界
@@ -86,7 +87,7 @@ public final class MacroTerrain {
     static final double UNDULATION_WAVELENGTH = 1800;   // 0047：700→1800，缓坡丘陵尺度
     static final int UNDULATION_OCTAVES = 3;
     static final double UNDULATION_CONT = 45;           // 板内丘陵（W4 侵蚀前的构造骨架值；丘陵谱带受 V 形包络结构性压制，登记 D9→W4）
-    static final double BELT_LAND_GATE_RISE = 9.0;      // 0050b：山带门控在海平面上的渐升宽度（海下严格 0→无穿海尖点）
+    static final double BELT_LAND_GATE_RISE = 24.0;     // 0052：9→24——海岸带山体渐升更缓（叠加 0052c 宽 shelf 治刀切海岸）
     static final double MIN_HEIGHT = -80;
     static final double MAX_HEIGHT = 680;    // SPEC 地形上限 380+余量（碰撞极值钳制，登记 D9）
     static final double SURFACE_TRANSITION = 8.0;
@@ -102,6 +103,15 @@ public final class MacroTerrain {
     static final double RIDGE_PERSISTENCE = 0.45;                      // 主脊支配（0.55→0.45：次脊让位，主次分明）
     static final double IMBRICATE_ROT_1 = Math.toRadians(22), IMBRICATE_ROT_2 = Math.toRadians(-16);  // 次脊斜交角（叠瓦状逆冲席/背冲席）
     static final double TRENCH_LAND_FADE = 25.0;                       // 海沟在陆基上的衰减带宽（陆上→前陆洼陷，治圈闭圆湖）
+
+    // ===== 造山带大陆化（0052，用户第四轮批评：造山被独立海陆场吞掉→平行海岸断崖）=====
+    // 因果链单向（D1 无环）：plateAt（不依赖地壳）→ 带型/极性 → 地壳偏置 → 海陆 → 高程。
+    // 缝合带=已闭合洋盆（陆壳）；陆壳仰冲侧=安第斯（陆）；洋壳仰冲侧=列岛弧（窄带强偏置成岛链）；
+    // 俯冲侧反偏置=海沟外隆保持洋壳。海岸不再切穿山带核部——治「山被海吞」的刀切线。
+    static final double ORO_SUTURE_BIAS = 0.55;    // 陆陆缝合带全带宽大陆化（核部成陆率 ~97%——缝合带=已闭合洋盆，山链不再被海切段）
+    static final double ORO_ARC_BIAS = 0.36;       // 陆壳仰冲侧（安第斯型）弧带大陆化（前弧归零，弧核 fd≈900）
+    static final double ORO_FOREARC_BIAS = 0.15;   // 0052d：前弧压制（弧侧断层带短暂偏洋——沿海平原/前弧海的载体，隔开海沟与山弧）
+    static final double ORO_TRENCH_BIAS = 0.15;    // 俯冲侧反偏置：抑制陆壳越过断层（海沟深度由 relief 海沟支承担，不靠地壳压深）
 
     private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
 
@@ -124,7 +134,8 @@ public final class MacroTerrain {
         PlateHit hit = plateAt(seed, pw[0], pw[1]);
         double polarityEase = smoothstep(0.15, 0.85, hit.tw);
         return crust(seed, wx, wz, regimeBias(seed, wx, wz)
-            + (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase);
+            + (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase
+            - orogenicCrustBias(seed, hit));   // 0052a：与 height 同一偏置（D6）
     }
 
     /** 探针钩子：终端板块键。 */
@@ -132,6 +143,31 @@ public final class MacroTerrain {
         long seed = requireSeed();
         double[] pw = warpPlateSmooth(seed, x, z);   // 0050b：与 height 同域（D6）
         return plateAt(seed, pw[0], pw[1]).key;
+    }
+
+    /** 探针钩子（0052 诊断）：板块对边界类型（-1 被动 / 0 碰撞 / 1 俯冲 / 2 洋中脊 / 3 走滑）。 */
+    public static int plateKind(double x, double z) {
+        long seed = requireSeed();
+        double[] pw = warpPlateSmooth(seed, x, z);
+        PlateHit hit = plateAt(seed, pw[0], pw[1]);
+        return hit.passive ? -1 : pairKind(seed, hit);
+    }
+
+    /** 探针钩子（0052 诊断）：到最近断层的距离（格）。 */
+    public static double faultDist(double x, double z) {
+        long seed = requireSeed();
+        double[] pw = warpPlateSmooth(seed, x, z);
+        return plateAt(seed, pw[0], pw[1]).faultDist;
+    }
+
+    /** 探针钩子（0052 诊断）：基面（relief/起伏叠加前，LAST[0]）。 */
+    public static double baseValue(double x, double z) {
+        boolean prev = TRACE;
+        TRACE = true;
+        double h = height(x, z);
+        double base = LAST[0];
+        TRACE = prev;
+        return base;
     }
 
     private static long requireSeed() {
@@ -154,12 +190,15 @@ public final class MacroTerrain {
         PlateHit hit = plateAt(seed, pwx, pwz);
         // 极性-地壳耦合（0033）：大陆地壳向大陆极性板块聚集——山脉/海沟/洋脊与海陆分布因果一致
         double polarityEase = smoothstep(0.30, 0.95, hit.tw);   // 0046：边界带内偏置归零（陆架过渡的空间载体）
+        // 0052a：造山带大陆化——构造极性反馈到地壳场（缝合带=陆壳；治「造山被独立海陆场吞掉→断崖海岸」）
         double crust = crust(seed, cwx, cwz, regimeBias(seed, cwx, cwz)
-            + (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase);
+            + (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase
+            - orogenicCrustBias(seed, hit));
 
-        // 主动/被动边缘：仅活动边界塌缩陆架（安第斯型直插海沟）；被动板块对（大西洋型）宽架
+        // 主动/被动边缘：活动边界窄架（安第斯型）、被动板块对（大西洋型）宽架。
+        // 0052c：地板 0.12→0.42——原极窄架（0.0144）叠山门控形成平行海岸刀切线；活动陆缘留窄但非墙的过渡
         double tw = hit.passive ? 1.0 : hit.tw;
-        double shelf = SHELF_WIDTH * (0.12 + 0.88 * smoothstep(SHELF_COLLAPSE_NEAR, SHELF_COLLAPSE_FAR, tw));
+        double shelf = SHELF_WIDTH * (0.42 + 0.58 * smoothstep(SHELF_COLLAPSE_NEAR, SHELF_COLLAPSE_FAR, tw));
         double land01 = clamp01((crust - CRUST_THRESHOLD) / shelf * 0.5 + 0.5);
         if (crust < CRUST_THRESHOLD) {
             double l = land01;
@@ -342,17 +381,59 @@ public final class MacroTerrain {
 
     // ===== 边界动力学（按板块对定型，整段稳定，0031）=====
 
-    private static double relief(long seed, PlateHit p, double scaleF, double wx, double wz, double hNow) {
-        // 0046d：山系高度调制——低频 λ2000（山系级渐变），
-        // 去掉 λ600 strand 门控和 λ150 fault 打碎（它们把山切成 50-100 格碎片）
-        double fault = 0.75 + 0.5 * (noise(seed ^ 0xE51F7L, wx, wz, 2000, 2) * 0.5 + 0.5);
+    /** 0052：板块对边界类型（relief 与造山带大陆化共用判定，D6 单一真相）。 */
+    private static int pairKind(long seed, PlateHit p) {
         int kind = p.bestCont == p.secondCont ? (p.bestCont ? 0 : 2) : 1;
         if (hash01(seed, p.pairKey, 7000) < TRANSFORM_CHANCE) {
             kind = 3;
         }
-        // 俯冲/仰冲极性：板块对哈希稳定（轻板块俯冲有先验偏置）
-        boolean bestSubducts = hash01(seed, p.pairKey, 7050)
+        return kind;
+    }
+
+    /** 0052：俯冲极性（板块对哈希稳定；轻板块俯冲先验）——最近板块是否为俯冲侧。 */
+    private static boolean subducts(long seed, PlateHit p) {
+        return hash01(seed, p.pairKey, 7050)
             < (p.bestLighter ? SUBDUCT_LIGHTER_BIAS : 1.0 - SUBDUCT_LIGHTER_BIAS);
+    }
+
+    /**
+     * 0052a 造山带大陆化：构造极性单遍反馈到地壳场。因果链（D1 无环）：
+     * plateAt（不依赖地壳）→ 带型/极性 → 地壳偏置 → 海陆 → 高程。
+     * 缝合带（陆陆）两侧大陆化；仰冲侧按弧下地壳定型——陆壳→安第斯型连续大陆化，
+     * 洋壳→窄带强偏置成岛链（弧幅度经 landGate 只在成陆段出山）；
+     * 俯冲侧反偏置保洋（海沟-外隆带）。偏置在断层线归零（tm→0）——跨断层不产生地壳阶跃。
+     */
+    private static double orogenicCrustBias(long seed, PlateHit p) {
+        if (p.passive) {
+            return 0;
+        }
+        switch (pairKind(seed, p)) {
+            case 0:  // 陆陆缝合带：全幅平顶；衰减用 faultDist 宽窗（1800→3200）——衰减带成陆率渐降，
+                // 海岸落在山麓丘陵带（foot 尾），不与山核（fd<1230）相邻
+                return ORO_SUTURE_BIAS * (1.0 - smoothstep(1800.0, 3200.0, p.faultDist));
+            case 1:
+                if (subducts(seed, p)) {
+                    return -ORO_TRENCH_BIAS * bump(p.tm, 0.30, 0.55);   // 俯冲侧：海沟-外隆保持洋壳
+                }
+                if (!p.bestCont) {
+                    return 0;   // 洋壳仰冲侧不出岛弧——火山岛弧为 W4 递延项（D9 已登记）
+                }
+                // 0052d 安第斯型：前弧（fd<440）压制偏洋 → 弧带（fd 440-1650）大陆化；
+                // 山弧核（arcProfile tm0.52 ≈ fd 1150）排在典型海岸带（fd 600-950）之外 → 前弧-沿海平原缓冲
+                return -ORO_FOREARC_BIAS * (1.0 - smoothstep(0.05, 0.40, p.tm))
+                    + ORO_ARC_BIAS * smoothstep(0.20, 0.50, p.tm) * (1.0 - smoothstep(0.70, 1.00, p.tm));
+            default:  // 洋中脊/走滑：维持海陆场（陆上脊=裂谷谷地，海上脊=洋中脊）
+                return 0;
+        }
+    }
+
+
+    private static double relief(long seed, PlateHit p, double scaleF, double wx, double wz, double hNow) {
+        // 0046d：山系高度调制——低频 λ2000（山系级渐变），
+        // 去掉 λ600 strand 门控和 λ150 fault 打碎（它们把山切成 50-100 格碎片）
+        double fault = 0.75 + 0.5 * (noise(seed ^ 0xE51F7L, wx, wz, 2000, 2) * 0.5 + 0.5);
+        int kind = pairKind(seed, p);          // 0052：与造山带大陆化共用判定（D6）
+        boolean bestSubducts = subducts(seed, p);
         switch (kind) {
             case 0: // 陆陆碰撞：仰冲侧窄高山系，俯冲侧前渊——不对称
                 if (!bestSubducts) {
@@ -383,17 +464,20 @@ public final class MacroTerrain {
                 double mtnA = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);
                 double landGateA = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b
                 double ampA = lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300));
-                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA * orogenyProfile(p.tm) * (1.0 - carryA)
+                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA * arcProfile(p.tm) * (1.0 - carryA)
                     + 0.14 * carryA);
-            case 2: { // 洋中脊：陡边脊顶 + 轴部裂谷 + 沿界分段（转换断层感）
-                double mtnR = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050b：微洋块不出环形脊（治小圆圈）
+            case 2: { // 洋中脊（0052b 重塑）：宽缓双翼 + 沿走向脊顶起伏 + 轴部裂谷——
+                // 原 190 格宽/97 格高的「等高堤坝」改为 ~470 格宽缓隆起、脊顶水下 37-49（真实 2000-2500m）
+                double mtnR = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050b：微洋块不出环形脊
+                double tnR = p.faultDist / RIDGE_FLANK_WL;                       // 脊专属归一化（2.6× T_NARROW）
                 double top = lerp(RIDGE_TOP_MIN, RIDGE_TOP_MAX, hash01(seed, p.pairKey, 7400));
-                double crest = smoothstep(0.02, 0.12, p.tn) * (1.0 - smoothstep(0.45, 0.75, p.tn));
+                double hMod = 0.75 + 0.4 * noise(seed ^ 0xF73A1L, p.alongAxis, 0.0, 2800, 2);  // 脊顶沿走向起伏
+                double crest = smoothstep(0.03, 0.25, tnR) * (1.0 - smoothstep(0.30, 0.72, tnR));
                 double segment = 0.55 + 0.45 * smoothstep(0.0, 0.2,
-                    Math.abs(noise(seed ^ 0xF62E8L, wx, wz, 400, 2)));
+                    Math.abs(noise(seed ^ 0xF62E8L, wx, wz, 650, 2)));           // 0052：λ400→650（分段更长，脊成体系）
                 double axial = -lerp(RIDGE_AXIAL_MIN, RIDGE_AXIAL_MAX, hash01(seed, p.pairKey, 7450))
-                    * bump(p.tn, 0.0, 0.05);
-                return ((top - hNow) * crest * segment + axial) * mtnR;
+                    * bump(tnR, 0.0, 0.06);                                      // 轴部裂谷 ~40 格
+                return ((top - hNow) * crest * hMod * segment + axial) * mtnR;
             }
             default: { // 走滑
                 double sign = hash01(seed, p.pairKey, 7500) < 0.5 ? -1.0 : 1.0;
@@ -476,6 +560,14 @@ public final class MacroTerrain {
     private static double orogenyProfile(double tm) {
         double core = bump(tm, 0.30, 0.26);                                       // 主山体：靠断层侧窄陡（弧前）
         double foot = 0.50 * bump(tm, 0.66, 0.44) * smoothstep(0.25, 0.40, tm);   // 山麓：远侧长缓尾（弧后/前陆）
+        return Math.max(core, foot);
+    }
+
+    /** 0052d：火山弧剖面——弧核外推至海岸带之外（tm 0.52 ≈ fd 1150）。
+     *  前弧-沿海平原（fd 0-850）无山弧：隔开海沟与山弧（治跨断层刀切跳变，安第斯真实几何）。 */
+    private static double arcProfile(double tm) {
+        double core = bump(tm, 0.52, 0.16);                                       // 弧核：fd 790-1510，峰 1150
+        double foot = 0.50 * bump(tm, 0.78, 0.36) * smoothstep(0.35, 0.50, tm);   // 弧后缓尾
         return Math.max(core, foot);
     }
 
