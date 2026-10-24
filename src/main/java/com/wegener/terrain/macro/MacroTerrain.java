@@ -21,7 +21,7 @@ public final class MacroTerrain {
     static final int WARP_PLATE_OCT = 2;
     static final double ARC_AMP = 2200, ARC_WL = 9000;                // 长波弧度：俯冲带/海沟的弧形基因（0038）
     static final int ARC_OCT = 2;
-    static final double WARP_CRUST_AMP = 1200, WARP_CRUST_WL = 1024;  // 地壳场：海岸分形（0050b：3→2 倍频，λ256 扭曲是碎屑岛源）
+    static final double WARP_CRUST_AMP = 1200, WARP_CRUST_WL = 2048;  // 0053d：1024→2048——λ512 倍频把海岸在 1km 尺度撕成海岬/港湾链（用户"碎岛感"批评；λ512-1024 岸线粗糙属 W4 浪蚀，D9）
     static final int WARP_CRUST_OCT = 2;
     static final double PERSISTENCE = 0.58;
 
@@ -39,7 +39,7 @@ public final class MacroTerrain {
     static final double CONT_MIN_SCALE = 800, CONT_MAX_SCALE = 3200; // 碎板陆壳概率按尺度衰减（碎板=洋壳残片为主）
     static final double CONT_CORE = 0.42;       // 陆核地壳值（板内恒 > 阈值）
     static final double OCEAN_CORE = -0.35;     // 洋板地壳基值（+纹理后仍 < 阈值——洋板无陆）
-    static final double CRUST_TEX_AMP = 0.18, CRUST_TEX_WL = 2048;   // 海岸纹理噪声（海岸摆动 ~0.13×陆核半径）
+    static final double CRUST_TEX_AMP = 0.08, CRUST_TEX_WL = 2048;   // 0053d：0.18→0.08——纹理幅度超过陆架过渡宽（0.10-0.24），海岸游移 ±780 格成群岛感；km 级粗糙归 W4
     static final int CRUST_TEX_OCT = 2;
     static final double BLOB_R_MIN = 2.20, BLOB_R_MAX = 3.20;       // 陆核半径 / 名义 cell（大 R 覆盖整板；海岸由断层减薄带裁决）
     static final double BLOB_R_FLOOR = 11000;                         // 陆核半径绝对地板（中板位点漂移 ~4-5k 需兜底）
