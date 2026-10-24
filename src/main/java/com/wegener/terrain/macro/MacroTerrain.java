@@ -25,19 +25,26 @@ public final class MacroTerrain {
     static final int WARP_CRUST_OCT = 2;
     static final double PERSISTENCE = 0.58;
 
-    // ===== 区域分异场（0032：打破全图统计均质）=====
-    static final double REGIME_WAVELENGTH = 12000, REGIME_LAND_BIAS = 0.14; // 海陆组织：大陆群/宽洋盆（承担陆地预算，方差小）
+    // ===== 区域分异场（0032→0053 改道）=====
+    static final double REGIME_WAVELENGTH = 9000; // 0053：组织场不再直接偏置地壳——改经根胞概率驱动板块陆壳（大陆群经由板块兑现）
     static final int REGIME_OCTAVES = 2;
     static final double PASSIVE_PAIR_CHANCE = 0.20;      // 被动板块对（无构造带宽、宽陆架）
 
-    // ===== 地壳场 =====
-    // 0050b：海陆判定只允许 λ≥1024 慢场参与。任何短波长成分（λ512/256/128，含域扭曲的
-    // 高倍频）都能在被动陆缘的穿陆带内独立跨越出水线 → 碎屑岛雾（三轮修复实证）。
-    // 海岸粗糙度（峡湾/群岛）是浪蚀过程，属 W4 侵蚀层职责，登记为推迟项（D9）。
-    static final double CRUST_WAVELENGTH = 4096;
-    static final int CRUST_COARSE_OCTAVES = 3;         // 4096→1024（海岸主形态）
-    static final double CRUST_LOW_WEIGHT = 0.7;
-    static final double CRUST_THRESHOLD = -0.10;     // 0052 重标定（大陆化增陆后回带：8种子均值 40.8%，D5 探针 tools/land_probe.jsh）
+    // ===== 地壳场（0053：板块携带——用户裁定方向 A）=====
+    // 旧慢场（0.7×λ4096 噪声 − 组织/极性偏置）退役：海陆与板块仅 ±0.08 弱耦合，大陆不随板块走
+    // （D5 实测：板块内陆地占比无陆洋之分、30.8% 洋中脊穿陆、环形圈闭湖群）。现在：
+    // 陆板 = 板内连贯陆核（边缘 falloff = 板内被动陆缘，大西洋型海岸）；洋板 = 深洋值
+    // （结构上不可成陆，太平洋型）。海岸纹理仍守 λ≥1024 慢场纪律（0050b，防碎屑岛雾）。
+    static final double CONT_PROB_MIN = 0.78, CONT_PROB_MAX = 0.98;  // 根站点陆壳概率场范围（λ12000 组织场经此兑现；标定 D5）
+    static final double CONT_MIN_SCALE = 800, CONT_MAX_SCALE = 3200; // 碎板陆壳概率按尺度衰减（碎板=洋壳残片为主）
+    static final double CONT_CORE = 0.42;       // 陆核地壳值（板内恒 > 阈值）
+    static final double OCEAN_CORE = -0.35;     // 洋板地壳基值（+纹理后仍 < 阈值——洋板无陆）
+    static final double CRUST_TEX_AMP = 0.18, CRUST_TEX_WL = 1536;   // 海岸纹理噪声（海岸摆动 ~0.13×陆核半径）
+    static final int CRUST_TEX_OCT = 2;
+    static final double BLOB_R_MIN = 2.20, BLOB_R_MAX = 3.20;       // 陆核半径 / 名义 cell（大 R 覆盖整板；海岸由断层减薄带裁决）
+    static final double BLOB_R_FLOOR = 11000;                         // 陆核半径绝对地板（中板位点漂移 ~4-5k 需兜底）
+    static final double BLOB_EDGE_IN = 0.84, BLOB_EDGE_OUT = 1.25;  // 陆核边缘 falloff 带（板内被动陆缘，宽 ~0.3R）
+    static final double CRUST_THRESHOLD = -0.16;     // 0052 重标定（大陆化增陆后回带：8种子均值 40.8%，D5 探针 tools/land_probe.jsh）
     static final double SHELF_WIDTH = 0.12;           // 0046：0.06→0.12，陆架过渡带加倍（修断崖海岸）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
@@ -59,10 +66,8 @@ public final class MacroTerrain {
     static final double ACTIVITY_WAVELENGTH = 48000;  // 0043：推大——消除碎裂带特征间距
     static final int ACTIVITY_OCTAVES = 2;
     static final double BELT_HALF_WIDTH = 0.28;       // 带半宽（|场值|域值，控制带宽）
-    static final double POLARITY_LAND_BIAS = 0.08;     // 极性-地壳耦合（定性不定量：因果保留，方差让位于组织场）
     static final double FAULT_ROUGHNESS = 0.08;         // 断层粗糙度：边界=曲线而非直线（0044）
     static final double MIN_ANGLE_DIFF = Math.PI / 9.0;  // 最小父-子断层角差（20°，防薄片）
-    static final double PLATE_CONT_CHANCE = 0.50;      // 0046b：双陆碰撞概率 16%→25%      // 板块大陆极性概率（动力学用，与地壳场独立）
     static final double SUBDUCT_LIGHTER_BIAS = 0.80;   // 轻板块俯冲的先验概率
 
     // ===== 边界带空间宽度（固定格数，不再随权重放大，0031）=====
@@ -125,17 +130,14 @@ public final class MacroTerrain {
         BOUND_SEED.set(seed);
     }
 
-    /** 探针钩子（plate_stats.jsh）：有效地壳值（含组织偏置与极性耦合，与 height 阈值判定一致）。 */
+    /** 探针钩子（plate_stats.jsh）：有效地壳值（板块携带陆核 + 造山大陆化，与 height 阈值判定一致，D6）。 */
     public static double crustValue(double x, double z) {
         long seed = requireSeed();
         double wx = x + WARP_CRUST_AMP * noise(seed ^ 0xB28EFL, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double wz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double[] pw = warpPlateSmooth(seed, x, z);   // 0050b：与 height 同域（D6）
         PlateHit hit = plateAt(seed, pw[0], pw[1]);
-        double polarityEase = smoothstep(0.15, 0.85, hit.tw);
-        return crust(seed, wx, wz, regimeBias(seed, wx, wz)
-            + (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase
-            - orogenicCrustBias(seed, hit));   // 0052a：与 height 同一偏置（D6）
+        return plateCrust(seed, hit, wx, wz) - orogenicCrustBias(seed, hit);   // 0053：与 height 同一式（D6）
     }
 
     /** 探针钩子：终端板块键。 */
@@ -153,11 +155,26 @@ public final class MacroTerrain {
         return hit.passive ? -1 : pairKind(seed, hit);
     }
 
-    /** 探针钩子（0052 诊断）：到最近断层的距离（格）。 */
+    /** 探针钩子（0053 诊断）：到最近断层的距离（格）。 */
     public static double faultDist(double x, double z) {
         long seed = requireSeed();
         double[] pw = warpPlateSmooth(seed, x, z);
         return plateAt(seed, pw[0], pw[1]).faultDist;
+    }
+
+    /** 探针钩子（0053 诊断）：所在板块是否携带陆壳（payload）。 */
+    public static boolean contPayload(double x, double z) {
+        long seed = requireSeed();
+        double[] pw = warpPlateSmooth(seed, x, z);
+        return plateAt(seed, pw[0], pw[1]).bestCont;
+    }
+
+    /** 探针钩子（0053 诊断）：板块锚点与尺度 [centerX, centerZ, scale]。 */
+    public static double[] plateAnchor(double x, double z) {
+        long seed = requireSeed();
+        double[] pw = warpPlateSmooth(seed, x, z);
+        PlateHit h = plateAt(seed, pw[0], pw[1]);
+        return new double[] {h.centerX, h.centerZ, h.scale};
     }
 
     /** 探针钩子（0052 诊断）：基面（relief/起伏叠加前，LAST[0]）。 */
@@ -188,12 +205,9 @@ public final class MacroTerrain {
         double cwz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
 
         PlateHit hit = plateAt(seed, pwx, pwz);
-        // 极性-地壳耦合（0033）：大陆地壳向大陆极性板块聚集——山脉/海沟/洋脊与海陆分布因果一致
-        double polarityEase = smoothstep(0.30, 0.95, hit.tw);   // 0046：边界带内偏置归零（陆架过渡的空间载体）
-        // 0052a：造山带大陆化——构造极性反馈到地壳场（缝合带=陆壳；治「造山被独立海陆场吞掉→断崖海岸」）
-        double crust = crust(seed, cwx, cwz, regimeBias(seed, cwx, cwz)
-            + (hit.bestCont ? -1.0 : 1.0) * POLARITY_LAND_BIAS * polarityEase
-            - orogenicCrustBias(seed, hit));
+        // 0053：地壳由板块携带（用户方向 A）——陆板=板内连贯陆核+被动陆缘，洋板=深洋；
+        // 0052 造山大陆化保留（缝合带/弧带在板块载荷之上加固边界陆壳）
+        double crust = plateCrust(seed, hit, cwx, cwz) - orogenicCrustBias(seed, hit);
 
         // 主动/被动边缘：活动边界窄架（安第斯型）、被动板块对（大西洋型）宽架。
         // 0052c：地板 0.12→0.42——原极窄架（0.0144）叠山门控形成平行海岸刀切线；活动陆缘留窄但非墙的过渡
@@ -236,16 +250,23 @@ public final class MacroTerrain {
         return Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h));  // 0045: clamp 到 SPEC 地形带
     }
 
-    // ===== 地壳场 =====
+    // ===== 地壳场（0053：板块携带）=====
 
-    private static double crust(long seed, double x, double z, double slowBias) {
-        // 0050b：纯慢场（λ4096→1024）——短波长成分全部移除（碎屑岛雾三轮实证，D7/D9）
-        return CRUST_LOW_WEIGHT * noise(seed ^ 0xC3A5L, x, z, CRUST_WAVELENGTH, CRUST_COARSE_OCTAVES) - slowBias;
-    }
-
-    /** 区域海陆组织偏置：大陆群（偏陆）与宽阔洋盆（偏洋）的万格尺度分异。 */
-    private static double regimeBias(long seed, double x, double z) {
-        return REGIME_LAND_BIAS * noise(seed ^ 0xD5E8FL, x, z, REGIME_WAVELENGTH, REGIME_OCTAVES);
+    /** 0053：板块携带的地壳场。陆板 = 陆核（位点锚定、大 R 覆盖整板）× 断层减薄（大陆向
+     *  活动边界减薄——海岸退到板内，被动陆缘；安第斯弧带由 0052 +0.36 弧偏置重新造陆，
+     *  缝合带 +0.55 压过减薄——三者经同一 crust 标量组合）；洋板 = 深洋基值（结构上无陆）。
+     *  距离取在 WARP_CRUST 扭曲域 → 海岸继承分形摆动（D6：纹理域与旧慢场一致）。 */
+    private static double plateCrust(long seed, PlateHit p, double cwx, double cwz) {
+        double tex = CRUST_TEX_AMP * noise(seed ^ 0xC3A5L, cwx, cwz, CRUST_TEX_WL, CRUST_TEX_OCT);
+        if (!p.bestCont) {
+            return OCEAN_CORE + tex;
+        }
+        double r = p.scale * lerp(BLOB_R_MIN, BLOB_R_MAX, hash01(seed, p.key, 7912));
+        r = Math.max(r, BLOB_R_FLOOR + 0.5 * p.scale);   // 位点漂移是 ~4-5k 的绝对量（首层 0.32×12800 主导）——中板需绝对地板兜底
+        double d = Math.hypot(cwx - p.centerX, cwz - p.centerZ) / r;
+        double thin = smoothstep(0.0, Math.min(0.25 * p.scale, 1600.0), p.faultDist);  // 断层减薄带
+        double core = (1.0 - smoothstep(BLOB_EDGE_IN, BLOB_EDGE_OUT, d)) * thin;
+        return lerp(OCEAN_CORE, CONT_CORE, core) + tex;
     }
 
     // ===== 板块镶嵌 =====
@@ -258,6 +279,7 @@ public final class MacroTerrain {
         long key;             // 终端板块键（探针）
         double faultDist;     // 到最近断层的距离（0049 应力穿透用）
         double alongAxis;     // 断层坐标系沿轴坐标（0050：山系脊线平行断层）
+        double centerX, centerZ;  // 0053：陆核锚点（递归位点；同板块收敛一致）
     }
 
     /** 0050b：唯一板块域扭曲（平滑长波；撕裂域已随其 λ90 碎屑源一并退役，D6）。 */
@@ -355,24 +377,40 @@ public final class MacroTerrain {
             cell *= 0.5;
         }
 
-        PlateHit hit = new PlateHit();
-        hit.faultDist = faultDist;
+        // 0053：陆核锚点=递归位点（同板块收敛一致、~80% 落板内但贴断层角）。路径半空间的
+        // 投影定心已两试皆败（根尺度 25600 的推/夹权重远超实际半板宽，板内率 80%→6%/21%）。
+        // 定案：贴角偏移由大 R 吸收（陆核覆盖整板），海岸位置改由断层减薄（plateCrust 内
+        // core×smoothstep(faultDist)）+ 0052 造山偏置共同裁决，不依赖锚点居中。
+        PlateHit hit = new PlateHit();        hit.faultDist = faultDist;
         hit.alongAxis = alongAxis;
         hit.tn = Math.min(1.0, faultDist / T_NARROW);       // 到断层面的真实距离
         hit.tm = Math.min(1.0, faultDist / T_MID);
         hit.tw = Math.min(1.0, faultDist / T_WIDE);
         hit.scale = cell;                                   // 叶子尺度（板块尺寸）
         hit.pairKey = id ^ partner;
-        hit.bestCont = polarity(seed, id);
-        hit.secondCont = polarity(seed, partner);
+        hit.centerX = px; hit.centerZ = pz;                 // 0053：陆核锚点=递归位点
+        // 0053：陆壳货物 payload——概率取自板块**根站点坐标**的 λ12000 概率场（组织场经板块兑现）。
+        // 一致性：概率场必须按板块属性而非查询点位置采样——域扭曲会让同板块的点跨根格点边界
+        // （实测 cz 翻转→p 跳变→payload 板内翻转）。根站点 bestX/bestZ 是板块恒同坐标：
+        // 深分裂兄弟共享本站点；根边界对侧=secondX/secondZ（对侧板内自算亦得同站点）。
+        double smallGate = smoothstep(CONT_MIN_SCALE, CONT_MAX_SCALE, cell);  // 碎板多为洋壳残片
+        hit.bestCont = payload(seed, id, bestX, bestZ, smallGate);
+        hit.secondCont = payload(seed, partner,
+            partner == secondRoot ? secondX : bestX,
+            partner == secondRoot ? secondZ : bestZ, smallGate);
         hit.bestLighter = cell < partnerScale;              // 叶子比断层胞元小=轻（俯冲先验）
         hit.key = id;
         hit.passive = hash01(seed, hit.pairKey, 7001) < PASSIVE_PAIR_CHANCE;
         return hit;
     }
 
-    private static boolean polarity(long seed, long plateId) {
-        return hash01(seed, plateId, 55) < PLATE_CONT_CHANCE;
+    /** 0053：板块陆壳货物——id 哈希 × 根站点概率场（λ12000 组织场在此兑现：大陆群=概率相关区）。
+     *  取代 0033 极性掷硬币：概率沿根站点空间相关 → 相邻板块倾向同类载荷 → 复合大陆/连片大洋。
+     *  smallGate：碎板（scale<CONT_MAX_SCALE）多为洋壳残片，概率按尺度衰减。 */
+    private static boolean payload(long seed, long plateId, double siteX, double siteZ, double smallGate) {
+        double p = (CONT_PROB_MIN + (CONT_PROB_MAX - CONT_PROB_MIN)
+            * (0.5 + 0.5 * noise(seed ^ 0xD5E8FL, siteX, siteZ, REGIME_WAVELENGTH, REGIME_OCTAVES))) * smallGate;
+        return hash01(seed, plateId, 7900) < p;
     }
 
     private static long pack(int level, long cell) {
