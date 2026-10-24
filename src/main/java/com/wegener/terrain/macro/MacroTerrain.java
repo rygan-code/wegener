@@ -73,10 +73,10 @@ public final class MacroTerrain {
     static final double T_WIDE = 1300;    // 陆架塌缩（主动/被动边缘）
 
     // ===== 构造幅度 =====
-    static final double COLLISION_MIN = 260, COLLISION_MAX = 430;    // 0046b：抬升（絮状占比不足）
+    static final double COLLISION_MIN = 300, COLLISION_MAX = 480;    // 0051：260/430→300/480（不对称剖面收窄后的幅度回补）
     static final double FOREDEEP_MIN = 15, FOREDEEP_MAX = 30;        // 碰撞俯冲侧前渊
     static final double TRENCH_MIN = 50, TRENCH_MAX = 90;            // 海沟（深而窄、锋利）
-    static final double ARC_MIN = 180, ARC_MAX = 330;                // 0046b：弧抬升
+    static final double ARC_MIN = 210, ARC_MAX = 370;                // 0051：180/330→210/370（同上）
     static final double RIDGE_TOP_MIN = 50, RIDGE_TOP_MAX = 55;
     static final double RIDGE_AXIAL_MIN = 10, RIDGE_AXIAL_MAX = 15;  // 轴部裂谷
     static final double SCARP_MIN = 8, SCARP_MAX = 20;
@@ -85,7 +85,7 @@ public final class MacroTerrain {
     static final double FAULT_WAVELENGTH = 150;
     static final double UNDULATION_WAVELENGTH = 1800;   // 0047：700→1800，缓坡丘陵尺度
     static final int UNDULATION_OCTAVES = 3;
-    static final double UNDULATION_CONT = 45;           // 0047：板内丘陵高原（填 90-150 谱）
+    static final double UNDULATION_CONT = 45;           // 板内丘陵（W4 侵蚀前的构造骨架值；丘陵谱带受 V 形包络结构性压制，登记 D9→W4）
     static final double BELT_LAND_GATE_RISE = 9.0;      // 0050b：山带门控在海平面上的渐升宽度（海下严格 0→无穿海尖点）
     static final double MIN_HEIGHT = -80;
     static final double MAX_HEIGHT = 680;    // SPEC 地形上限 380+余量（碰撞极值钳制，登记 D9）
@@ -96,8 +96,12 @@ public final class MacroTerrain {
     static final double ARC_ALONG_WL = 2200, ARC_ACROSS_WL = 200;      // 火山弧内部脊线
     static final double MTN_PLATE_MIN = 700, MTN_PLATE_MAX = 1400;     // 小板块不出山带（治整胞同心隆升残留）
     static final double SEA_LEVEL = 63.0;                              // 原版对照
-    static final double UNDULATION_SEA_CAP = 0.8;                      // 0050b：海侧起伏幅度 ≤ CAP×(63−h)——残差永不刺穿海平面（浪蚀平面代理，登记 D9）
+    static final double UNDULATION_SEA_CAP = 1.0;                      // 0051：0.8→1.0——amp ≤ |h−63|，触线由贴面吸附裁决（仍无穿海尖点）；放宽丘陵带
     static final double UNDULATION_COAST_BAND = 64.0;                  // 陆侧 tanh 渐升带宽（海岸平原）
+    // ===== 山系内部结构（0051，用户第三轮批评：指纹平行/奥利奥对称/圈闭海沟）=====
+    static final double RIDGE_PERSISTENCE = 0.45;                      // 主脊支配（0.55→0.45：次脊让位，主次分明）
+    static final double IMBRICATE_ROT_1 = Math.toRadians(22), IMBRICATE_ROT_2 = Math.toRadians(-16);  // 次脊斜交角（叠瓦状逆冲席/背冲席）
+    static final double TRENCH_LAND_FADE = 25.0;                       // 海沟在陆基上的衰减带宽（陆上→前陆洼陷，治圈闭圆湖）
 
     private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
 
@@ -358,7 +362,7 @@ public final class MacroTerrain {
                     double mtn = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050：小板块不出山带
                     double landGate = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b：海下严格 0（无穿海尖点）
                     double amp = lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100));
-                    return amp * scaleF * fault * mtn * landGate * (ridge * bump(p.tm, 0.30, 0.70) * (1.0 - carry)
+                    return amp * scaleF * fault * mtn * landGate * (ridge * orogenyProfile(p.tm) * (1.0 - carry)
                         + 0.16 * carry);  // 远端：高原化残余（同门控，陆上限）
                 }
                 return -lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7150)) * bump(p.tn, 0.05, 0.10);
@@ -366,15 +370,20 @@ public final class MacroTerrain {
                 if (bestSubducts) {
                     // 0050c：海沟带 35→90 格宽（bump 0.06/0.08→0.08/0.12）——窄于采样步长时
                     // 斜切海岸产生混叠，把岬角切成单格碎片；90 格仍在真实海沟量级
-                    return -lerp(TRENCH_MIN, TRENCH_MAX, hash01(seed, p.pairKey, 7200))
-                        * scaleF * fault * bump(p.tn, 0.08, 0.12);
+                    // 0051：海沟只在海洋基面上全幅发育；陆基上衰减为前陆洼陷（FOREDEEP 级）——
+                    // 内陆圈闭的深海沟曾被环形山脊包成无出口圆湖（用户批评 #2 靶眼）
+                    double marineGate = 1.0 - smoothstep(SEA_LEVEL, SEA_LEVEL + TRENCH_LAND_FADE, hNow);
+                    double trench = lerp(TRENCH_MIN, TRENCH_MAX, hash01(seed, p.pairKey, 7200));
+                    double foredeep = lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7250));
+                    double depth = trench * marineGate + foredeep * (1.0 - marineGate);
+                    return -depth * scaleF * fault * bump(p.tn, 0.08, 0.12);
                 }
                 double ridgeA = ridgedNoiseAniso(seed, p.alongAxis, p.faultDist, ARC_ALONG_WL, ARC_ACROSS_WL, 4);
                 double carryA = stressCarry(p.faultDist, p.scale);
                 double mtnA = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);
                 double landGateA = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b
                 double ampA = lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300));
-                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA * bump(p.tm, 0.30, 0.70) * (1.0 - carryA)
+                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA * orogenyProfile(p.tm) * (1.0 - carryA)
                     + 0.14 * carryA);
             case 2: { // 洋中脊：陡边脊顶 + 轴部裂谷 + 沿界分段（转换断层感）
                 double mtnR = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050b：微洋块不出环形脊（治小圆圈）
@@ -429,14 +438,25 @@ public final class MacroTerrain {
         return hash01(seed, (long) (gx * 3129871.0) ^ (long) gz, (long) gz * 116129781L ^ (long) gx);
     }
 
-    /** 各向异性脊线噪声（0050）：域沿断层走向拉伸——脊线平行断层，山系成带不成斑。
-     *  along=断层坐标系沿轴，across=垂直断层距离（与 faultDist 同源）。 */
+    /** 各向异性脊线噪声（0050/0051）：域沿断层走向拉伸——脊线平行断层，山系成带不成斑。
+     *  0051：次级倍频逐级斜交（叠瓦状逆冲席 +22°/背冲席 −16°）——打破完美平行的指纹感，
+     *  persistence 0.55→0.45 让主脊支配（主次分明的山脊结构）。 */
     private static double ridgedNoiseAniso(long seed, double along, double across, double wlAlong, double wlAcross, int oct) {
         double sum = 0, amp = 1, norm = 0, la = wlAlong, lc = wlAcross;
         for (int o = 0; o < oct; o++) {
             long os = mix(seed, 8888L + o);
-            double gx = Math.floor(along / la), gz = Math.floor(across / lc);
-            double fx = smooth(along / la - gx), fz = smooth(across / lc - gz);
+            double al = along, ac = across;
+            if (o == 1) {          // 0051：次脊斜交（逆冲席前缘）
+                double c = Math.cos(IMBRICATE_ROT_1), s = Math.sin(IMBRICATE_ROT_1);
+                al = along * c - across * s;
+                ac = along * s + across * c;
+            } else if (o == 2) {   // 0051：三级脊反斜交（背冲席）
+                double c = Math.cos(IMBRICATE_ROT_2), s = Math.sin(IMBRICATE_ROT_2);
+                al = along * c - across * s;
+                ac = along * s + across * c;
+            }
+            double gx = Math.floor(al / la), gz = Math.floor(ac / lc);
+            double fx = smooth(al / la - gx), fz = smooth(ac / lc - gz);
             double v00 = lattice(os, gx, gz), v10 = lattice(os, gx + 1, gz);
             double v01 = lattice(os, gx, gz + 1), v11 = lattice(os, gx + 1, gz + 1);
             double n = lerp(lerp(v00, v10, fx), lerp(v01, v11, fx), fz) * 2.0 - 1.0;
@@ -444,11 +464,19 @@ public final class MacroTerrain {
             ridge *= ridge;                       // 锐化
             sum += amp * ridge;
             norm += amp;
-            amp *= 0.55;
+            amp *= RIDGE_PERSISTENCE;
             la *= 0.5;
             lc *= 0.5;
         }
         return sum / norm;   // 0..1，脊线处=1
+    }
+
+    /** 0051：不对称山带横向剖面——弧前（靠断层）陡起，弧后（板内）长缓尾（山麓带）。
+     *  治「奥利奥」对称膨胀与「平原→陡山」生硬过渡（用户批评 #4/#5：断块山不对称+山麓渐变）。 */
+    private static double orogenyProfile(double tm) {
+        double core = bump(tm, 0.30, 0.26);                                       // 主山体：靠断层侧窄陡（弧前）
+        double foot = 0.50 * bump(tm, 0.66, 0.44) * smoothstep(0.25, 0.40, tm);   // 山麓：远侧长缓尾（弧后/前陆）
+        return Math.max(core, foot);
     }
 
     /** 0049：应力穿透——0=山带核部（bump主导），1=板内远端（高原残余）。 */
