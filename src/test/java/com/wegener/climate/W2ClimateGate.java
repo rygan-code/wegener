@@ -140,6 +140,73 @@ public final class W2ClimateGate {
             tropicalBad, snowyBad, badRate, badRate < 1.0 ? "[PASS]" : "[FAIL]");
         if (badRate >= 1.0) failures.add(String.format("群系-气候违例率 %.2f%%", badRate));
 
+        // 4b) 大陆性梯度（0055b）：温带带内，沿海（距海<1500）vs 深内陆（距海>8000）降水差
+        double coastP = 0, inlandP = 0; int cn = 0, in = 0;
+        MacroTerrain.bindSeed(2115L);
+        MacroClimate.bindSeed(2115L);
+        for (int j = 0; j < N; j += 2) {
+            for (int i = 0; i < N; i += 2) {
+                double x = ORG + i * STEP, z = ORG + j * STEP;
+                double lat = MacroClimate.latitude01(z);
+                if (lat < 0.35 || lat > 0.60) continue;   // 温带（避开副热带干旱带混淆）
+                double h = MacroClimate.surfaceHeight(x, z);
+                if (h < 66 || h >= 180) continue;         // 低地，避开山地雨影
+                double upwind = MacroClimate.upwindXPublic(lat);
+                boolean seaUpwind = MacroClimate.surfaceHeight(x + upwind * 700, z) < 63
+                    && MacroClimate.surfaceHeight(x + upwind * 1400, z) < 63;
+                boolean landDeepUpwind = true;
+                for (int k = 6; k <= 24; k++) {
+                    if (MacroClimate.surfaceHeight(x - upwind * k * 256, z) < 63) { landDeepUpwind = false; break; }
+                }
+                boolean landDeep = landDeepUpwind;
+                for (int k = 6; k <= 24; k++) {
+                    if (MacroClimate.surfaceHeight(x + upwind * k * 256, z) < 63) { landDeep = false; break; }
+                }
+                // 迎风海岸（沿海但背风无海）vs 深内陆（两向 6000+ 无海）——初版混合两岸把梯度平均掉了（D5）
+                if (seaUpwind && !landDeepUpwind == false) { }
+                if (seaUpwind && landDeepUpwind) { coastP += MacroClimate.precipitation(x, z); cn++; }
+                else if (landDeep) { inlandP += MacroClimate.precipitation(x, z); in++; }
+            }
+        }
+        double contDelta = cn > 0 && in > 0 ? (coastP / cn - inlandP / in) : 0;
+        System.out.printf("大陆性    沿海n=%d P=%.2f 深内陆n=%d P=%.2f ΔP=%.2f %s%n",
+            cn, cn > 0 ? coastP / cn : 0, in, in > 0 ? inlandP / in : 0, contDelta,
+            (cn >= 10 && in >= 10 && contDelta > 0.10) ? "[PASS]" : "[FAIL]");
+        if (!(cn >= 10 && in >= 10 && contDelta > 0.10)) failures.add(String.format("大陆性梯度 ΔP=%.2f (n=%d/%d)", contDelta, cn, in));
+
+        // 4c) 信风岸不对称（0055b）：热带带内，迎风海岸（上风紧邻海）vs 背风海岸（下风紧邻海）
+        double windwardP = 0, leewardP = 0; int wn = 0, ln = 0;
+        for (int j = 0; j < N; j += 2) {
+            for (int i = 0; i < N; i += 2) {
+                double x = ORG + i * STEP, z = ORG + j * STEP;
+                double lat = MacroClimate.latitude01(z);
+                if (lat >= 0.35) continue;                 // 信风带
+                double h = MacroClimate.surfaceHeight(x, z);
+                if (h < 66 || h >= 180) continue;
+                double upwind = MacroClimate.upwindXPublic(lat);
+                boolean seaUpwind = MacroClimate.surfaceHeight(x + upwind * 600, z) < 63
+                    && MacroClimate.surfaceHeight(x + upwind * 1200, z) < 63;
+                boolean seaDownwind = MacroClimate.surfaceHeight(x - upwind * 600, z) < 63
+                    && MacroClimate.surfaceHeight(x - upwind * 1200, z) < 63;
+                // 宽陆要求：迎风侧 5000 内无海（窄陆峡两侧都湿——初版曾把陆峡当背风岸，D5 transect 实证）
+                boolean landDeepUpwind = true;
+                for (int k = 3; k <= 20; k++) {
+                    if (MacroClimate.surfaceHeight(x + upwind * k * 256, z) < 63) { landDeepUpwind = false; break; }
+                }
+                boolean landDeepDownwind = true;
+                for (int k = 3; k <= 20; k++) {
+                    if (MacroClimate.surfaceHeight(x - upwind * k * 256, z) < 63) { landDeepDownwind = false; break; }
+                }
+                if (seaUpwind && landDeepDownwind) { windwardP += MacroClimate.precipitation(x, z); wn++; }
+                if (seaDownwind && landDeepUpwind) { leewardP += MacroClimate.precipitation(x, z); ln++; }
+            }
+        }
+        double tradeDelta = wn > 0 && ln > 0 ? (windwardP / wn - leewardP / ln) : 0;
+        System.out.printf("信风岸    迎风岸n=%d P=%.2f 背风岸n=%d P=%.2f ΔP=%.2f %s%n",
+            wn, wn > 0 ? windwardP / wn : 0, ln, ln > 0 ? leewardP / ln : 0, tradeDelta,
+            (wn >= 15 && ln >= 15 && tradeDelta > 0.08) ? "[PASS]" : "[FAIL]");
+        if (!(wn >= 15 && ln >= 15 && tradeDelta > 0.08)) failures.add(String.format("信风岸不对称 ΔP=%.2f (n=%d/%d)", tradeDelta, wn, ln));
+
         // 5) P6 确定性
         MacroTerrain.bindSeed(2115L);
         MacroClimate.bindSeed(2115L);
@@ -157,5 +224,19 @@ public final class W2ClimateGate {
             System.out.println("W2 门禁失败项: " + failures);
             System.exit(1);
         }
+    }
+
+    /** 距最近海洋的距离（±x 双向粗探，上限 16000；门禁用）。 */
+    static double oceanDist(double x, double z) {
+        double best = 16000;
+        for (int dir = -1; dir <= 1; dir += 2) {
+            for (int i = 1; i <= 62; i++) {
+                if (MacroClimate.surfaceHeight(x + dir * i * 256, z) < 63) {
+                    best = Math.min(best, i * 256.0);
+                    break;
+                }
+            }
+        }
+        return best;
     }
 }

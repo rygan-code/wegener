@@ -27,8 +27,9 @@ public final class MacroClimate {
 
     // ===== 降水 =====
     static final double PRECIP_NOISE_AMP = 0.08, PRECIP_NOISE_WL = 1536;
-    static final int WIND_CELLS = 24;                // 上风行进 24×256 = 6144 格
+    static final int WIND_CELLS = 64;                // 0055b：24→64（16384 格=大陆宽度级；短行进够不到远海）
     static final double MOIST_RECHARGE = 0.15;       // 海上每格补水
+    static final double LAND_RAINOUT = 0.022;        // 0055b：陆上基础降水损耗/格——大陆性的载体（湿气团随距海衰减；平坦陆地原永不缺水）
     static final double ORO_DEPLETE_PER_BLOCK = 0.0022;  // 陆上抬升耗水（每格高差）
     static final double ORO_LOCAL_LIFT_PER_BLOCK = 0.004;  // 本格迎风坡增量
 
@@ -48,6 +49,7 @@ public final class MacroClimate {
 
     public static void bindSeed(long seed) {
         BOUND_SEED.set(seed);
+        CELLS.clear();   // 0055b：缓存必须随种子失效——多种子进程（门禁/探针）曾读到跨种子陈旧水分（D5 实证 ΔP 塌缩）
     }
 
     static long seed() {
@@ -75,10 +77,12 @@ public final class MacroClimate {
         return (tropical || polar) ? 1.0 : -1.0;   // 信风/极风：风从 +x 来（向西吹）；西风：从 −x 来
     }
 
-    /** 纬度带基准降水（ITCZ 1.0 → 副热带 0.3 → 温带 0.75 → 极地 0.3）。 */
+    /** 纬度带基准降水（赤道/温带湿，副热带/亚极地干，极地荒漠锥化——cos 四峰在极点取峰值曾让极地最湿，D5 实证雪针叶环带）。 */
     static double latitudePrecip(double lat01) {
-        return 0.55 + 0.45 * Math.cos(lat01 * Math.PI * 4.0)   // 四峰：赤道/温带湿，副热带/极地干
+        double p = 0.55 + 0.45 * Math.cos(lat01 * Math.PI * 4.0)   // 赤道/温带湿，副热带/亚极地干
             - 0.25 * Math.exp(-Math.pow((lat01 - 0.5) * 6.0, 2));  // 副极地小谷
+        double t = Math.min(1, Math.max(0, (lat01 - 0.80) / 0.20));
+        return p * (1 - 0.85 * t * t * (3 - 2 * t));               // 极地锥化到 15%（极地荒漠）
     }
 
     /** 地表温度（°C，含递减与小噪声）。 */
@@ -138,13 +142,15 @@ public final class MacroClimate {
         return ((long) cz << 32) ^ (cx & 0xFFFFFFFFL);
     }
 
-    /** 粗格：h=地表高程（格心），moisture=上风行进后的剩余水分 0..1。 */
+    /** 粗格：h=地表高程（格心），moisture=上风行进后的剩余水分 0..1。
+     *  0055b：初值 1.0→0——湿气必须从海上挣来（原设计让板内永远满载，大陆性与信风东湿西干均被吞）；
+     *  陆上基础损耗 LAND_RAINOUT/格（大陆性梯度）+ 抬升耗水（雨影）；海上补水。 */
     private static Cell computeCell(int cx, int cz) {
         double hx = cx * CELL + CELL * 0.5, hz = cz * CELL + CELL * 0.5;
         double h = MacroTerrain.height(hx, hz);
         double lat = latitude01(hz);
         double upwind = upwindX(lat);
-        double moisture = 1.0;
+        double moisture = 0.0;
         double prevH = h;
         for (int i = 1; i <= WIND_CELLS; i++) {
             double sx = hx + upwind * i * CELL;   // 向上风行进（初写误作减号——雨影反向，D5 gate 实证）
@@ -152,7 +158,7 @@ public final class MacroClimate {
             if (sh < 63) {
                 moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
             } else {
-                moisture -= ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
+                moisture -= LAND_RAINOUT + ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
                 moisture = Math.max(0, moisture);
             }
             prevH = sh;
