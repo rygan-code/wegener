@@ -10,7 +10,7 @@ import java.util.Map;
  * W1 宏观地形门禁（决策0045 收尾）：多种子回归，口径=50000² 窗口。
  * Gradle 任务 {@code w1Check}（JavaExec）；任一断言失败 → System.exit(1)。
  *
- * <p>指标（SPEC §4.1，决策0043 口径）：陆地 35–45%、板块 40–55、前7份额 60–90%、
+ * <p>指标（SPEC §4.1，决策0043 口径）：陆地 35–45%、板块 15–32（0054 大板块重标）、前7份额 60–90%、
  * 无周期 |r|<0.15。种子集与 D4 标定集一致。</p>
  */
 public final class MacroTerrainGate {
@@ -78,7 +78,7 @@ public final class MacroTerrainGate {
 
         System.out.printf("== W1 门禁读数（%d 种子均值）==%n", s);
         System.out.printf("陆地占比  %.1f%%   （带 35-45）%s%n", land, band(land >= 35 && land <= 45));
-        System.out.printf("板块数    %d      （带 40-55）%s%n", plates, band(plates >= 40 && plates <= 55));
+        System.out.printf("板块数    %d      （带 15-32，0054 重标：大板块谱）%s%n", plates, band(plates >= 15 && plates <= 32));
         System.out.printf("前7份额   %.1f%%   （带 60-90）%s%n", top7, band(top7 >= 60 && top7 <= 90));
         System.out.printf("无周期    %.3f    （<0.15）%s%n", corr, band(corr < 0.15));
         System.out.printf("高程范围  %.0f..%.0f（-80..700）%s%n", minH, maxH, band(minH >= -80 && maxH <= 700));
@@ -99,7 +99,7 @@ public final class MacroTerrainGate {
         if (land < 35 || land > 45) {
             failures.add(String.format("陆地 %.1f%% 出带", land));
         }
-        if (plates < 40 || plates > 55) {
+        if (plates < 15 || plates > 32) {
             failures.add(String.format("板块 %d 出带", plates));
         }
         if (top7 < 60 || top7 > 90) {

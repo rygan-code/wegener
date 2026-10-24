@@ -35,7 +35,7 @@ public final class MacroTerrain {
     // （D5 实测：板块内陆地占比无陆洋之分、30.8% 洋中脊穿陆、环形圈闭湖群）。现在：
     // 陆板 = 板内连贯陆核（边缘 falloff = 板内被动陆缘，大西洋型海岸）；洋板 = 深洋值
     // （结构上不可成陆，太平洋型）。海岸纹理仍守 λ≥1024 慢场纪律（0050b，防碎屑岛雾）。
-    static final double CONT_PROB_MIN = 0.50, CONT_PROB_MAX = 0.85;  // 根站点陆壳概率场范围（λ12000 组织场经此兑现；标定 D5）
+    static final double CONT_PROB_MIN = 0.38, CONT_PROB_MAX = 0.72;  // 根站点陆壳概率场范围（λ12000 组织场经此兑现；标定 D5）
     static final double CONT_MIN_SCALE = 800, CONT_MAX_SCALE = 3200; // 碎板陆壳概率按尺度衰减（碎板=洋壳残片为主）
     static final double CONT_CORE = 0.42;       // 陆核地壳值（板内恒 > 阈值）
     static final double OCEAN_CORE = -0.35;     // 洋板地壳基值（+纹理后仍 < 阈值——洋板无陆）
@@ -54,8 +54,8 @@ public final class MacroTerrain {
     // ===== 板块镶嵌（0037：递归断层分裂——二维分形结构+扰动，用户方案）=====
     static final double ROOT_LATTICE = 25600;           // 0043：2× 原根——周期推到 25600（80000²下~3周期 vs 原6.3）
     static final int SPLIT_MAX_DEPTH = 10;              // 0043：加深（前3层超板块必然分裂，实际板块从第4层起）
-    static final double[] SPLIT_BASE_P = {0.97, 0.25, 0.45, 0.30, 0.15, 0.08, 0.04, 0.02, 0.01, 0.005, 0.003}; // 0043：[0]=强制分裂(25600→12800)，[1+]原谱平移
-    static final double SPLIT_BELT_GAIN = 2.3;          // 活动带内分裂概率放大上限（带内深裂供计数）
+    static final double[] SPLIT_BASE_P = {0.97, 0.15, 0.30, 0.18, 0.09, 0.045, 0.022, 0.011, 0.006, 0.003, 0.002}; // 0054：深层谱↓0.4×——板中位4400≈山带宽，山被误读为"板内"（用户#1/#4）；巨板优先
+    static final double SPLIT_BELT_GAIN = 1.5;          // 0054：2.3→1.5——活动带碎屑化保留但不再把带内撕到生物群系尺度
     static final double SPLIT_NEARFAULT_BOOST = 1.10;   // 断层邻近分裂加成：变形带碎屑化（防级联过裂）
     static final double STRAND_WL = 600;                // 山链/海沟沿走向股束间断（治绝境长城）
     static final double CHILD_OFFSET_FRAC = 0.32;       // 0044：0.22→0.32，子代远离断层线（防薄片）
@@ -74,6 +74,7 @@ public final class MacroTerrain {
     static final double T_NARROW = 250;   // 海沟/裂谷/前渊
     static final double T_MID = 2200;     // 山带核部（bump 的中心区）
     static final double STRESS_DECAY = 4500;   // 0049：应力衰减尺度——边界力穿透板块内部
+    static final double EPEIROGENIC_MAX = 60;  // 0054：高原化残余上限（青藏级抬升≈+60；常数高原不再随板块 scaleF 放大——大板板内曾 +240 成白山）
     static final double STRESS_FLOOR = 0.06;   // 远处残余（古缝合带/板块整体隆升的底）
     static final double T_WIDE = 1300;    // 陆架塌缩（主动/被动边缘）
 
@@ -491,8 +492,8 @@ public final class MacroTerrain {
                     double mtn = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050：小板块不出山带
                     double landGate = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b：海下严格 0（无穿海尖点）
                     double amp = lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100));
-                    return amp * scaleF * fault * mtn * landGate * (ridge * orogenyProfile(p.tm) * (1.0 - carry)
-                        + 0.16 * carry);  // 远端：高原化残余（同门控，陆上限）
+                    return amp * scaleF * fault * mtn * landGate * ridge * orogenyProfile(p.tm) * (1.0 - carry)
+                        + EPEIROGENIC_MAX * carry * landGate;  // 0054：高原化残余剥离 scaleF（大板板内曾 +240 白山级）——epeirogenic 不随构造幅度放大
                 }
                 return -lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7150)) * bump(p.tn, 0.05, 0.10);
             case 1: // 俯冲：俯冲侧深窄海沟，仰冲侧火山弧（偏内陆）——安第斯型对峙
@@ -512,8 +513,8 @@ public final class MacroTerrain {
                 double mtnA = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);
                 double landGateA = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b
                 double ampA = lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300));
-                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA * arcProfile(p.tm) * (1.0 - carryA)
-                    + 0.14 * carryA);
+                return ampA * scaleF * fault * mtnA * landGateA * ridgeA * arcProfile(p.tm) * (1.0 - carryA)
+                    + EPEIROGENIC_MAX * 0.9 * carryA * landGateA;  // 0054：同 case0——高原化剥离 scaleF
             case 2: { // 洋中脊（0052b 重塑）：宽缓双翼 + 沿走向脊顶起伏 + 轴部裂谷——
                 // 原 190 格宽/97 格高的「等高堤坝」改为 ~470 格宽缓隆起、脊顶水下 37-49（真实 2000-2500m）
                 double mtnR = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050b：微洋块不出环形脊
