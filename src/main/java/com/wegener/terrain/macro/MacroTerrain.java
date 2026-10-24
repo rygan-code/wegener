@@ -35,7 +35,7 @@ public final class MacroTerrain {
     // （D5 实测：板块内陆地占比无陆洋之分、30.8% 洋中脊穿陆、环形圈闭湖群）。现在：
     // 陆板 = 板内连贯陆核（边缘 falloff = 板内被动陆缘，大西洋型海岸）；洋板 = 深洋值
     // （结构上不可成陆，太平洋型）。海岸纹理仍守 λ≥1024 慢场纪律（0050b，防碎屑岛雾）。
-    static final double CONT_PROB_MIN = 0.78, CONT_PROB_MAX = 0.98;  // 根站点陆壳概率场范围（λ12000 组织场经此兑现；标定 D5）
+    static final double CONT_PROB_MIN = 0.50, CONT_PROB_MAX = 0.85;  // 根站点陆壳概率场范围（λ12000 组织场经此兑现；标定 D5）
     static final double CONT_MIN_SCALE = 800, CONT_MAX_SCALE = 3200; // 碎板陆壳概率按尺度衰减（碎板=洋壳残片为主）
     static final double CONT_CORE = 0.42;       // 陆核地壳值（板内恒 > 阈值）
     static final double OCEAN_CORE = -0.35;     // 洋板地壳基值（+纹理后仍 < 阈值——洋板无陆）
@@ -44,7 +44,7 @@ public final class MacroTerrain {
     static final double BLOB_R_MIN = 2.20, BLOB_R_MAX = 3.20;       // 陆核半径 / 名义 cell（大 R 覆盖整板；海岸由断层减薄带裁决）
     static final double BLOB_R_FLOOR = 11000;                         // 陆核半径绝对地板（中板位点漂移 ~4-5k 需兜底）
     static final double BLOB_EDGE_IN = 0.84, BLOB_EDGE_OUT = 1.25;  // 陆核边缘 falloff 带（板内被动陆缘，宽 ~0.3R）
-    static final double CRUST_THRESHOLD = -0.16;     // 0052 重标定（大陆化增陆后回带：8种子均值 40.8%，D5 探针 tools/land_probe.jsh）
+    static final double CRUST_THRESHOLD = -0.10;     // 0052 重标定（大陆化增陆后回带：8种子均值 40.8%，D5 探针 tools/land_probe.jsh）
     static final double SHELF_WIDTH = 0.12;           // 0046：0.06→0.12，陆架过渡带加倍（修断崖海岸）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
@@ -137,7 +137,7 @@ public final class MacroTerrain {
         double wz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double[] pw = warpPlateSmooth(seed, x, z);   // 0050b：与 height 同域（D6）
         PlateHit hit = plateAt(seed, pw[0], pw[1]);
-        return plateCrust(seed, hit, wx, wz) - orogenicCrustBias(seed, hit);   // 0053：与 height 同一式（D6）
+        return plateCrust(seed, hit, wx, wz) + orogenicCrustBias(seed, hit);   // 0053b：与 height 同式同向（D6；正偏置=大陆化）
     }
 
     /** 探针钩子：终端板块键。 */
@@ -205,9 +205,10 @@ public final class MacroTerrain {
         double cwz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
 
         PlateHit hit = plateAt(seed, pwx, pwz);
-        // 0053：地壳由板块携带（用户方向 A）——陆板=板内连贯陆核+被动陆缘，洋板=深洋；
-        // 0052 造山大陆化保留（缝合带/弧带在板块载荷之上加固边界陆壳）
-        double crust = plateCrust(seed, hit, cwx, cwz) - orogenicCrustBias(seed, hit);
+        // 0053b 修正：造山偏置方向。0052 语义 = 偏置**加**到地壳（正=大陆化）；0053 首写误作减号，
+        // 缝合带核部 90% 落深渊值（D5 signcheck：陆壳仅 2.7%），山体靠 relief 在衰减带硬拔成碎块
+        // （用户批评「缝合莫名抬升一块」）。阈值 −0.16 是围绕反号系统标定的，随本修复重标。
+        double crust = plateCrust(seed, hit, cwx, cwz) + orogenicCrustBias(seed, hit);
 
         // 主动/被动边缘：活动边界窄架（安第斯型）、被动板块对（大西洋型）宽架。
         // 0052c：地板 0.12→0.42——原极窄架（0.0144）叠山门控形成平行海岸刀切线；活动陆缘留窄但非墙的过渡
