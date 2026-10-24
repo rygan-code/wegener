@@ -69,7 +69,9 @@ public final class MacroTerrain {
 
     // ===== 边界带空间宽度（固定格数，不再随权重放大，0031）=====
     static final double T_NARROW = 250;   // 海沟/裂谷/前渊
-    static final double T_MID = 2200;     // 0047：1400→2200，山麓-主山-山前全带
+    static final double T_MID = 2200;     // 山带核部（bump 的中心区）
+    static final double STRESS_DECAY = 4500;   // 0049：应力衰减尺度——边界力穿透板块内部
+    static final double STRESS_FLOOR = 0.06;   // 远处残余（古缝合带/板块整体隆升的底）
     static final double T_WIDE = 1300;    // 陆架塌缩（主动/被动边缘）
 
     // ===== 构造幅度 =====
@@ -154,7 +156,7 @@ public final class MacroTerrain {
         // 0047：relief 在平滑域上取边界距离；门控用 tm（山带全宽）不用 tn（窄带）
         double[] pwS = warpPlateSmooth(seed, x, z);
         PlateHit hitS = plateAt(seed, pwS[0], pwS[1]);
-        if (hitS.tm < 1.0 && !hitS.passive) {
+        if (!hitS.passive) {   // 0049：应力穿透全板块（不再限制在山带内）
             double scaleF = Math.pow(hitS.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
             h += relief(seed, hitS, scaleF, pwS[0], pwS[1], h);
         }
@@ -190,6 +192,7 @@ public final class MacroTerrain {
         long pairKey;         // 板块对键（类型/极性沿界稳定）
         boolean bestCont, secondCont, bestLighter, passive;
         long key;             // 终端板块键（探针）
+        double faultDist;     // 到最近断层的距离（0049 应力穿透用）
     }
 
     /** 统一板块域扭曲（平滑长波 + 线性插值撕裂），height/plateKey/crustValue 共用。 */
@@ -291,6 +294,7 @@ public final class MacroTerrain {
         }
 
         PlateHit hit = new PlateHit();
+        hit.faultDist = faultDist;
         hit.tn = Math.min(1.0, faultDist / T_NARROW);       // 到断层面的真实距离
         hit.tm = Math.min(1.0, faultDist / T_MID);
         hit.tw = Math.min(1.0, faultDist / T_WIDE);
@@ -328,9 +332,12 @@ public final class MacroTerrain {
         switch (kind) {
             case 0: // 陆陆碰撞：仰冲侧窄高山系，俯冲侧前渊——不对称
                 if (!bestSubducts) {
-                    double ridge = ridgedNoise(seed, wx, wz, 900, 4);  // 0048：山脊线（主脊+支脊）
+                    double ridge = ridgedNoise(seed, wx, wz, 900, 4);
+                    double carry = stressCarry(p.faultDist, p.scale);  // 0049：应力向板块内部衰减传递
                     return lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100))
-                        * scaleF * fault * ridge * bump(p.tm, 0.30, 0.70);
+                        * scaleF * fault * ridge * bump(p.tm, 0.30, 0.70) * (1.0 - carry)
+                        + lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100))
+                        * scaleF * 0.35 * carry;  // 远端：高原化残余（非零）
                 }
                 return -lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7150)) * bump(p.tn, 0.05, 0.10);
             case 1: // 俯冲：俯冲侧深窄海沟，仰冲侧火山弧（偏内陆）——安第斯型对峙
@@ -338,9 +345,12 @@ public final class MacroTerrain {
                     return -lerp(TRENCH_MIN, TRENCH_MAX, hash01(seed, p.pairKey, 7200))
                         * scaleF * fault * bump(p.tn, 0.06, 0.08);
                 }
-                double ridgeA = ridgedNoise(seed, wx, wz, 700, 4);   // 0048：弧脊线
+                double ridgeA = ridgedNoise(seed, wx, wz, 700, 4);
+                double carryA = stressCarry(p.faultDist, p.scale);
                 return lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300))
-                    * scaleF * fault * ridgeA * bump(p.tm, 0.30, 0.70);
+                    * scaleF * fault * ridgeA * bump(p.tm, 0.30, 0.70) * (1.0 - carryA)
+                    + lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300))
+                    * scaleF * 0.30 * carryA;
             case 2: { // 洋中脊：陡边脊顶 + 轴部裂谷 + 沿界分段（转换断层感）
                 double top = lerp(RIDGE_TOP_MIN, RIDGE_TOP_MAX, hash01(seed, p.pairKey, 7400));
                 double crest = smoothstep(0.02, 0.12, p.tn) * (1.0 - smoothstep(0.45, 0.75, p.tn));
@@ -419,6 +429,13 @@ public final class MacroTerrain {
             wl *= 0.5;
         }
         return sum / norm;   // 0..1，脊线处=1
+    }
+
+    /** 0049：应力穿透——0=山带核部（bump主导），1=板内远端（高原残余）。 */
+    private static double stressCarry(double faultDist, double plateScale) {
+        double decay = STRESS_DECAY * Math.min(1.0, plateScale / 12800.0);  // 0049b：衰减∝板块尺度
+        if (faultDist <= T_MID) return 0.0;
+        return Math.min(1.0, 1.0 - Math.exp(-(faultDist - T_MID) / decay)) + STRESS_FLOOR * Math.min(1.0, faultDist / decay);
     }
 
     private static double smooth(double t) {
