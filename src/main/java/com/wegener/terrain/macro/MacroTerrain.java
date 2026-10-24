@@ -39,7 +39,7 @@ public final class MacroTerrain {
     static final double CONT_MIN_SCALE = 800, CONT_MAX_SCALE = 3200; // 碎板陆壳概率按尺度衰减（碎板=洋壳残片为主）
     static final double CONT_CORE = 0.42;       // 陆核地壳值（板内恒 > 阈值）
     static final double OCEAN_CORE = -0.35;     // 洋板地壳基值（+纹理后仍 < 阈值——洋板无陆）
-    static final double CRUST_TEX_AMP = 0.18, CRUST_TEX_WL = 1536;   // 海岸纹理噪声（海岸摆动 ~0.13×陆核半径）
+    static final double CRUST_TEX_AMP = 0.18, CRUST_TEX_WL = 2048;   // 海岸纹理噪声（海岸摆动 ~0.13×陆核半径）
     static final int CRUST_TEX_OCT = 2;
     static final double BLOB_R_MIN = 2.20, BLOB_R_MAX = 3.20;       // 陆核半径 / 名义 cell（大 R 覆盖整板；海岸由断层减薄带裁决）
     static final double BLOB_R_FLOOR = 11000;                         // 陆核半径绝对地板（中板位点漂移 ~4-5k 需兜底）
@@ -185,6 +185,15 @@ public final class MacroTerrain {
         double base = LAST[0];
         TRACE = prev;
         return base;
+    }
+
+    /** 探针钩子（0053c 诊断）：分量 [base, relief, und, final]（同一次 height 的 TRACE 分解）。 */
+    public static double[] lastComponents(double x, double z) {
+        boolean prev = TRACE;
+        TRACE = true;
+        height(x, z);
+        TRACE = prev;
+        return new double[] {LAST[0], LAST[1], LAST[2], LAST[3]};
     }
 
     private static long requireSeed() {
