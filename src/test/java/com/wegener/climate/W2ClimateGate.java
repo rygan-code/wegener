@@ -128,9 +128,13 @@ public final class W2ClimateGate {
                     ClimateZone zone = MacroClimate.classify(x, z);
                     double lat = MacroClimate.latitude01(z);
                     total++;
-                    if ((zone == ClimateZone.JUNGLE || zone == ClimateZone.SAVANNA || zone == ClimateZone.DESERT)
+                    if ((zone == ClimateZone.JUNGLE || zone == ClimateZone.SAVANNA || zone == ClimateZone.DESERT
+                        || zone == ClimateZone.BAMBOO_JUNGLE || zone == ClimateZone.SPARSE_JUNGLE
+                        || zone == ClimateZone.SAVANNA_PLATEAU || zone == ClimateZone.WINDSWEPT_SAVANNA
+                        || zone == ClimateZone.BADLANDS || zone == ClimateZone.ERODED_BADLANDS
+                        || zone == ClimateZone.WOODED_BADLANDS || zone == ClimateZone.MANGROVE_SWAMP)
                         && lat > 0.45) tropicalBad++;
-                    if ((zone == ClimateZone.SNOWY_PLAINS || zone == ClimateZone.SNOWY_TAIGA)
+                    if ((zone == ClimateZone.SNOWY_PLAINS || zone == ClimateZone.SNOWY_TAIGA || zone == ClimateZone.ICE_SPIKES)
                         && lat < 0.35 && h < 120) snowyBad++;
                 }
             }
@@ -176,6 +180,18 @@ public final class W2ClimateGate {
             tn3, tn3 > 0 ? tropWind / tn3 : 0, tn3 > 0 ? tropLee / tn3 : 0, tradeDelta,
             (tn3 >= 5 && tradeDelta > 0.05) ? "[PASS]" : "[FAIL]");
         if (!(tn3 >= 5 && tradeDelta > 0.05)) failures.add(String.format("信风岸(宽陆) ΔP=%.2f n=%d", tradeDelta, tn3));
+
+        // 4d) 调色板多样性（0056）：全图去重气候区 ≥ 30（变体维度生效证据）
+        var seen = new java.util.HashSet<ClimateZone>();
+        MacroTerrain.bindSeed(2115L);
+        MacroClimate.bindSeed(2115L);
+        for (int j = 0; j < N; j += 2) {
+            for (int i = 0; i < N; i += 2) {
+                seen.add(MacroClimate.classify(ORG + i * STEP, ORG + j * STEP));
+            }
+        }
+        System.out.printf("调色板    去重群系 %d/47 %s%n", seen.size(), seen.size() >= 30 ? "[PASS]" : "[FAIL]");
+        if (seen.size() < 30) failures.add("群系多样性不足: " + seen.size());
 
         // 5) P6 确定性
         MacroTerrain.bindSeed(2115L);

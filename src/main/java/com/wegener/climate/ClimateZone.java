@@ -1,8 +1,9 @@
 package com.wegener.climate;
 
 /**
- * W2 气候-群系分类（决策0055）：(温度, 降水, 高程, 陡度) → 气候区 → 香草群系（映射表在 WegenerBiomeSource）。
- * 纯函数、离线可测（不依赖 MC 注册表）。阈值标定至 W1 高程谱（海平面 63，平原 ~100，山 250-480）。
+ * W2 气候-群系分类（决策0055/0056）：(温度, 降水, 高程, 陡度, 区系变体) → 气候区 → 香草群系。
+ * 纯函数、离线可测。0056：regionVariant（λ7000 生物地理噪声）在**同色系内**选择区系变体
+ * （竹林/繁花/原始林/恶地…——植物区系界代理）；变体阈值只切同族群系（D7：多阈值交线必产细碎三角）。
  */
 public enum ClimateZone {
     // 海洋（按温度与深度）
@@ -17,22 +18,41 @@ public enum ClimateZone {
     DEEP_FROZEN_OCEAN("minecraft:deep_frozen_ocean"),
     // 低地
     JUNGLE("minecraft:jungle"),
+    BAMBOO_JUNGLE("minecraft:bamboo_jungle"),
+    SPARSE_JUNGLE("minecraft:sparse_jungle"),
     SAVANNA("minecraft:savanna"),
+    SAVANNA_PLATEAU("minecraft:savanna_plateau"),
+    WINDSWEPT_SAVANNA("minecraft:windswept_savanna"),
     DESERT("minecraft:desert"),
+    BADLANDS("minecraft:badlands"),
+    WOODED_BADLANDS("minecraft:wooded_badlands"),
+    ERODED_BADLANDS("minecraft:eroded_badlands"),
     SWAMP("minecraft:swamp"),
+    MANGROVE_SWAMP("minecraft:mangrove_swamp"),
     PLAINS("minecraft:plains"),
+    SUNFLOWER_PLAINS("minecraft:sunflower_plains"),
     BIRCH_FOREST("minecraft:birch_forest"),
+    OLD_GROWTH_BIRCH_FOREST("minecraft:old_growth_birch_forest"),
     FOREST("minecraft:forest"),
+    FLOWER_FOREST("minecraft:flower_forest"),
     DARK_FOREST("minecraft:dark_forest"),
     TAIGA("minecraft:taiga"),
+    OLD_GROWTH_PINE_TAIGA("minecraft:old_growth_pine_taiga"),
+    OLD_GROWTH_SPRUCE_TAIGA("minecraft:old_growth_spruce_taiga"),
     SNOWY_TAIGA("minecraft:snowy_taiga"),
     SNOWY_PLAINS("minecraft:snowy_plains"),
+    ICE_SPIKES("minecraft:ice_spikes"),
+    // 山麓与山地
+    MEADOW("minecraft:meadow"),
+    CHERRY_GROVE("minecraft:cherry_grove"),
+    GROVE("minecraft:grove"),
     // 海岸
     BEACH("minecraft:beach"),
     SNOWY_BEACH("minecraft:snowy_beach"),
     STONY_SHORE("minecraft:stony_shore"),
-    // 山地
     WINDSWEPT_HILLS("minecraft:windswept_hills"),
+    WINDSWEPT_GRAVELLY_HILLS("minecraft:windswept_gravelly_hills"),
+    WINDSWEPT_FOREST("minecraft:windswept_forest"),
     STONY_PEAKS("minecraft:stony_peaks"),
     SNOWY_SLOPES("minecraft:snowy_slopes"),
     JAGGED_PEAKS("minecraft:jagged_peaks"),
@@ -47,15 +67,15 @@ public enum ClimateZone {
     /** 海洋按温度带与深度。 */
     static ClimateZone ocean(double t, double h) {
         boolean deep = h < -30;
-        if (t > 20) return deep ? LUKEWARM_OCEAN : WARM_OCEAN;   // 暖洋无 deep 变体（香草口径）
+        if (t > 20) return deep ? LUKEWARM_OCEAN : WARM_OCEAN;
         if (t > 12) return deep ? DEEP_LUKEWARM_OCEAN : LUKEWARM_OCEAN;
         if (t > 4) return deep ? DEEP_OCEAN : OCEAN;
         if (t > -2) return deep ? DEEP_COLD_OCEAN : COLD_OCEAN;
         return deep ? DEEP_FROZEN_OCEAN : FROZEN_OCEAN;
     }
 
-    /** 分类主体：t=地表温度°C（含递减），p=降水 0..1，h=地表高程，steep=局部陡度 0..1。 */
-    public static ClimateZone classify(double t, double p, double h, double steep) {
+    /** 分类主体：t=地表温度°C（含递减），p=降水 0..1，h=地表高程，steep=局部陡度 0..1，v=区系变体 0..1。 */
+    public static ClimateZone classify(double t, double p, double h, double steep, double v) {
         if (h < 63) {
             return ocean(t, h);
         }
@@ -64,31 +84,68 @@ public enum ClimateZone {
             if (steep > 0.45) return STONY_SHORE;
             return t < -2 ? SNOWY_BEACH : BEACH;
         }
-        // 山地带：高山按温度（递减后）裁决——极地海平面即雪原，温带高山雪线 ~250，赤道仅极峰
+        // 山麓过渡带（130..220，山地带之下）：草甸/樱花/雪林线——同色系族内变体
+        if (h >= 130 && h < 220) {
+            if (t >= -8 && t < 0 && p >= 0.45) return GROVE;                    // 雪线下的针叶林线（南泰加林型）
+            if (t >= 3 && p >= 0.6 && v > 0.72) return MEADOW;                  // 温湿山麓草甸
+            if (t >= 3 && t < 14 && p >= 0.3 && p < 0.6 && v > 0.90) return CHERRY_GROVE;  // 稀有：丘陵樱原
+        }
+        // 山地带（≥220）
         if (h >= 220) {
             if (t < -8) return h >= 340 ? (p > 0.5 ? FROZEN_PEAKS : JAGGED_PEAKS) : SNOWY_SLOPES;
             if (t < -3) return h >= 340 ? JAGGED_PEAKS : SNOWY_SLOPES;
             if (t < 3) return h >= 300 ? STONY_PEAKS : WINDSWEPT_HILLS;
-            return h >= 300 ? STONY_PEAKS : (p > 0.5 ? FOREST : WINDSWEPT_HILLS);
+            if (h >= 300) return STONY_PEAKS;
+            if (p > 0.5) return v > 0.6 ? WINDSWEPT_FOREST : FOREST;
+            if (p > 0.3) return v > 0.85 ? WINDSWEPT_GRAVELLY_HILLS : WINDSWEPT_HILLS;
+            return WINDSWEPT_HILLS;
         }
-        // 低地：先湿地特判，后温度-降水矩阵
+        // 低地：湿地特判
         if (p >= 0.8 && h < 82 && t >= 10 && t <= 24) {
-            return SWAMP;
+            return t >= 21 && v > 0.55 ? MANGROVE_SWAMP : SWAMP;
         }
+        // 热带
         if (t >= 22) {
-            if (p >= 0.7) return JUNGLE;
-            return p >= 0.35 ? SAVANNA : DESERT;
+            if (p >= 0.7) return v > 0.85 ? BAMBOO_JUNGLE : JUNGLE;
+            if (p >= 0.55) return SPARSE_JUNGLE;
+            if (p >= 0.35) {
+                if (steep > 0.42 && p < 0.5) return WINDSWEPT_SAVANNA;
+                if (h >= 110 && v > 0.72) return SAVANNA_PLATEAU;
+                return SAVANNA;
+            }
+            return desertFamily(p, steep, v);
         }
+        // 暖温带（10..22）
         if (t >= 10) {
             if (p >= 0.85) return DARK_FOREST;
-            if (p >= 0.55) return FOREST;
-            if (p >= 0.3) return t >= 16 ? PLAINS : BIRCH_FOREST;
-            return t >= 15 ? DESERT : PLAINS;
+            if (p >= 0.55) return v > 0.90 ? FLOWER_FOREST : FOREST;
+            if (p >= 0.3) {
+                if (t >= 15 && v > 0.88) return SUNFLOWER_PLAINS;
+                return t >= 16 ? PLAINS : BIRCH_FOREST;
+            }
+            return t >= 15 ? desertFamily(p, steep, v) : PLAINS;
         }
+        // 冷温带（0..10）
         if (t >= 0) {
-            if (p >= 0.55) return TAIGA;
-            return p >= 0.3 ? BIRCH_FOREST : PLAINS;   // 0055d：冷温带白桦/森林合并（T=5 子分带与 P=0.30 交线曾切出孤立森林点，用户"散点"批评）
+            if (p >= 0.55) {
+                if (v > 0.85) return OLD_GROWTH_PINE_TAIGA;
+                if (v < 0.12) return OLD_GROWTH_SPRUCE_TAIGA;
+                return TAIGA;
+            }
+            if (p >= 0.3) return v < 0.15 ? OLD_GROWTH_BIRCH_FOREST : BIRCH_FOREST;
+            return PLAINS;
         }
-        return p >= 0.45 ? SNOWY_TAIGA : SNOWY_PLAINS;
+        // 极地带
+        if (p >= 0.45) return SNOWY_TAIGA;
+        return t < -14 && v > 0.92 ? ICE_SPIKES : SNOWY_PLAINS;
+    }
+
+    /** 热带-副热带干旱族：区系变体选恶地三兄弟（恶地=干热台地侵蚀地貌）。 */
+    static ClimateZone desertFamily(double p, double steep, double v) {
+        if (v > 0.75) {
+            if (steep > 0.35) return ERODED_BADLANDS;
+            return p > 0.2 ? WOODED_BADLANDS : BADLANDS;
+        }
+        return DESERT;
     }
 }

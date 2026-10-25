@@ -125,7 +125,13 @@ public final class MacroClimate {
 
     /** 气候区（分类主体在 ClimateZone.classify——离线可测）。 */
     public static ClimateZone classify(double x, double z) {
-        return ClimateZone.classify(temperature(x, z), precipitation(x, z), surfaceHeight(x, z), steepness(x, z));
+        return ClimateZone.classify(temperature(x, z), precipitation(x, z), surfaceHeight(x, z),
+            steepness(x, z), regionVariant(x, z));
+    }
+
+    /** 006 生物地理区域噪声 [0,1)（λ7000——同气候带内的区系变体选择：植物区系界代理；变体只在同色系内切换，D7 散点教训）。 */
+    public static double regionVariant(double x, double z) {
+        return clamp01(0.5 + 0.5 * valueNoise(seed() ^ 0xC11C5L, x, z, 7000));
     }
 
     // ===== 粗格缓存与水分行进 =====
