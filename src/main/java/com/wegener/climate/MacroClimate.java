@@ -144,7 +144,7 @@ public final class MacroClimate {
      *  0056c：高程/陡度输入用平滑场（cellBilinear）——精确高程在地形噪声下于深度阈值（−30）和
      *  山地带阈值附近抖动，曾产深洋变体孤点 745 个/石岸 646 个（用户"散点"批评）。地形渲染层不受影响。 */
     public static ClimateZone classify(double x, double z) {
-        double[] sm = cellBilinear(x, z);
+        double[] sm = smoothedClassification(x, z);
         double t = temperature(x, z) + LAPSE_PER_BLOCK * Math.max(0, surfaceHeight(x, z) - 63)
                  - LAPSE_PER_BLOCK * Math.max(0, sm[0] - 63);   // 温度换算到平滑高程（公开接口保持精确高程口径）
         double steep = 0;
@@ -170,6 +170,20 @@ public final class MacroClimate {
             CELLS.clear();   // 确定性重算
         }
         return CELLS.computeIfAbsent(key(cx, cz), k -> computeCell(cx, cz));
+    }
+
+    /** 0059：分类专用高程——512 格帐篷滤波（4×bilinear 平均）。山地阈值带（130/220）在 256 尺度
+     *  起伏下被频繁穿越，切割山地的垂向群系带曾碎成椒盐（用户"山地嘈杂"批评）；真实山地的
+     *  植被带跟随区域海拔而非每条山肋。 */
+    static double[] smoothedClassification(double x, double z) {
+        double hSum = 0;
+        for (int a = 0; a < 2; a++) {
+            for (int b = 0; b < 2; b++) {
+                hSum += cellBilinear(x + a * CELL, z + b * CELL)[0];
+            }
+        }
+        double[] c = cellBilinear(x, z);
+        return new double[] {hSum * 0.25, c[1]};
     }
 
     /** 双线性插值粗格采样 → [h, m]（格心对齐；4 邻格查询，命中路径仍为哈希查找）。 */
