@@ -46,6 +46,9 @@ public enum ClimateZone {
     MEADOW("minecraft:meadow"),
     CHERRY_GROVE("minecraft:cherry_grove"),
     GROVE("minecraft:grove"),
+    // 水面（0061）
+    RIVER("minecraft:river"),
+    FROZEN_RIVER("minecraft:frozen_river"),
     // 海岸
     BEACH("minecraft:beach"),
     SNOWY_BEACH("minecraft:snowy_beach"),

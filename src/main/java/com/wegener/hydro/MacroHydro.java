@@ -1,0 +1,359 @@
+package com.wegener.hydro;
+
+import com.wegener.climate.MacroClimate;
+import com.wegener.terrain.macro.MacroTerrain;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.PriorityQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * W3 水系骨架（决策0061，方案 A）：粗格（256）D8 汇流树 + priority-flood 湖 + 纯函数河槽。
+ *
+ * <p>按需流域求解器（记忆化）：D8 最陡下降（哈希平局）→ 终点（海洋，或洼地 →
+ * priority-flood：优先队列由低到高泛洪，邻接海洋=外流湖（湖面=溢流高度），队列耗尽=内流湖
+ * （湖面=最高填充）；盆地均值降水 &lt; DRY_LAKE_P → 干盐湖（保留几何、不填水））。
+ * 流量 Q = Σ 上游格降水（记忆化迭代递推，沿格乘性蒸发衰减——干旱格最多 EVAP_MAX）。
+ * 河面沿程由下游约束单调（瀑布=跳变，MAX_DROP/格 封顶）；河槽=抛物线最小剖面（谷形/扇/三角洲归 W4）。</p>
+ *
+ * <p>纯函数 (种子,x,z)；与 MacroTerrain/MacroClimate 同种子生命周期（createState 绑定）。
+ * 气候/水网在未雕刻地形 height₁ 上算（D6）；finalHeight 仅供密度函数与灌水。</p>
+ */
+public final class MacroHydro {
+
+    static final int CELL = 512;   // 0061b：256→512——W1 线状谷地（前渊/裂谷 25-150 宽）窄于 256 格，D8 在均质斜面上散成平行细流（37% 格零上游）；粗格并流
+    static final double SEA = 63.0;
+    static final double RIVER_Q = 10.0;          // 成河最小累积流量
+    static final double DRY_LAKE_P = 0.10;       // 干盐湖阈值（盆地均值降水）
+    static final double EVAP_MAX = 0.04;         // 干旱格沿程蒸发衰减（乘性）
+    static final double WIDTH_BASE = 3, WIDTH_PER_Q = 1.1;
+    static final double DEPTH_BASE = 1.5, DEPTH_PER_Q = 0.35;
+    static final double MAX_DROP = 30.0;         // 单格水面最大落差（瀑布封顶）
+    static final double MEANDER_WL = 600, MEANDER_AMP = 60;
+    static final int CACHE_MAX = 300_000;
+    static final double AREA_UNIT = (512.0 * 512.0) / (256.0 * 256.0);   // 0061b：512 格的面积系数（Q 语义不变）
+    static final int LAKE_CELL_CAP = 24000;      // 泛洪格数兜底
+
+    /** 粗格水文状态。dir：0-7 下游邻；-1 海洋汇；-2 湖汇。 */
+    static final class HCell {
+        final int dir;
+        final double q;         // 累积流量
+        final double level;     // 水面（河/湖；干盐湖=几何填充高度但 dryLake）
+        final boolean river;    // Q≥阈值（含终于湖的河段）
+        final boolean lake;     // 湖格
+        final boolean dryLake;  // 干盐湖（不填水）
+        HCell(int dir, double q, double level, boolean river, boolean lake, boolean dryLake) {
+            this.dir = dir; this.q = q; this.level = level; this.river = river;
+            this.lake = lake; this.dryLake = dryLake;
+        }
+    }
+
+    private static final ConcurrentHashMap<Long, HCell> CELLS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, Double> Q = new ConcurrentHashMap<>();
+    private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
+
+    private MacroHydro() {}
+
+    public static void bindSeed(long seed) {
+        BOUND_SEED.set(seed);
+        CELLS.clear();
+        Q.clear();
+    }
+
+    static long seed() {
+        long s = BOUND_SEED.get();
+        if (s == Long.MIN_VALUE) throw new IllegalStateException("MacroHydro 种子未绑定"); // P5
+        return s;
+    }
+
+    // ===== 公开查询 =====
+
+    /** 最终地形高程（密度函数/灌水用）：height₁ 与河槽剖面的最小值。 */
+    public static double finalHeight(double x, double z) {
+        double h1 = MacroTerrain.height(x, z);
+        Channel ch = channelAt(x, z);
+        if (ch == null) return h1;
+        double t = Math.min(1, ch.dist / ch.width);
+        return Math.min(h1, ch.level - ch.depth * (1 - t * t));
+    }
+
+    /** 水面（河/湖），无水返回 NaN。 */
+    public static double waterLevel(double x, double z) {
+        HCell c = cell(cellX(x), cellZ(z));
+        if (c.lake) {
+            if (c.dryLake) return Double.NaN;
+            return MacroTerrain.height(x, z) < c.level ? c.level : Double.NaN;
+        }
+        Channel ch = channelAt(x, z);
+        if (ch == null || ch.dist > ch.width) return Double.NaN;   // 仅槽内
+        return MacroTerrain.height(x, z) > ch.level - ch.depth * 0.99 ? ch.level : Double.NaN;
+    }
+
+    /** 河廊归一距离（绿洲带用；2=远离河）。 */
+    public static double riverProximity(double x, double z) {
+        Channel ch = channelAt(x, z);
+        return ch == null ? 2 : Math.min(2, ch.dist / ch.width);
+    }
+
+    static final class Channel {
+        double dist, width, level, depth;
+    }
+
+    /** 本列河槽：遍历本格+8 邻格河段取最近（含蜿蜒侧摆）。 */
+    static Channel channelAt(double x, double z) {
+        int cx = cellX(x), cz = cellZ(z);
+        Channel best = null;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                HCell c = cell(cx + dx, cz + dz);
+                if (!c.river) continue;
+                double d = distToSegment(x, z, cx + dx, cz + dz, c);
+                if (best == null || d < best.dist) {
+                    best = new Channel();
+                    best.dist = d;
+                    best.width = WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(Math.max(0, c.q));
+                    best.depth = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(Math.max(0, c.q));
+                    best.level = c.level;
+                }
+            }
+        }
+        return best == null || best.dist > best.width * 2.5 ? null : best;
+    }
+
+    /** 列到河段（本格心→下游格心，含侧摆）的距离。 */
+    static double distToSegment(double x, double z, int cx, int cz, HCell c) {
+        double ax = cellCenter(cx), az = cellCenter(cz);
+        if (c.dir < 0 || c.dir > 7) return Math.hypot(x - ax, z - az);
+        int[] nb = NEIGHBORS[c.dir];
+        double bx = cellCenter(cx + nb[0]), bz = cellCenter(cz + nb[1]);
+        double mx = (ax + bx) / 2, mz = (az + bz) / 2;
+        double ox = meander(mx, mz + 7.3), oz = meander(mx + 11.1, mz);
+        ax += ox; bx += ox; az += oz; bz += oz;
+        double dx = bx - ax, dz = bz - az;
+        double len2 = dx * dx + dz * dz;
+        double t = len2 < 1e-9 ? 0 : Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2));
+        return Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+    }
+
+    static double meander(double x, double z) {
+        return MEANDER_AMP * valueNoise(seed() ^ 0x61EAL, x, z, MEANDER_WL);
+    }
+
+    static double cellCenter(int c) { return c * CELL + CELL * 0.5; }
+    static int cellX(double x) { return (int) Math.floor(x / CELL); }
+    static int cellZ(double z) { return (int) Math.floor(z / CELL); }
+
+    /** 探针钩子（W3 门禁/渲染）：所在粗格水文 [dir, q, level, river(1/0), lake, dry]。 */
+    public static double[] cellInfo(double x, double z) {
+        HCell c = cell(cellX(x), cellZ(z));
+        return new double[] {c.dir, c.q, Double.isNaN(c.level) ? Double.NaN : c.level,
+            c.river ? 1 : 0, c.lake ? 1 : 0, c.dryLake ? 1 : 0};
+    }
+
+    // ===== 求解器 =====
+
+    static final int[][] NEIGHBORS = {
+        {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}
+    };
+
+    static long key(int cx, int cz) { return ((long) cz << 32) ^ (cx & 0xFFFFFFFFL); }
+
+    static HCell cell(int cx, int cz) {
+        HCell c = CELLS.get(key(cx, cz));
+        if (c != null) return c;
+        if (CELLS.size() > CACHE_MAX) { CELLS.clear(); Q.clear(); }   // 确定性重算
+        return solve(cx, cz);
+    }
+
+    private static HCell solve(int cx, int cz) {
+        double h = height(cx, cz);
+        if (h < SEA) return store(new HCell(-1, 0, SEA, false, false, false), cx, cz);
+        int dir = d8(cx, cz, h);
+        if (dir < 0) return solvePit(cx, cz);
+        HCell down = descend(cx + NEIGHBORS[dir][0], cz + NEIGHBORS[dir][1]);
+        double q = flow(cx, cz);
+        boolean river = q >= RIVER_Q;
+        double level = Double.NaN;
+        if (river) {
+            double downLevel = down.lake ? down.level : (down.dir == -1 ? SEA : down.level);
+            if (Double.isNaN(downLevel)) downLevel = h;   // 干盐湖下游：以本格地形为基
+            level = Math.min(h, downLevel + MAX_DROP);
+        }
+        return store(new HCell(dir, q, level, river, false, false), cx, cz);
+    }
+
+    /** 下行至已解终点（防环：>512 步按海处理——极平地形罕见兜底）。 */
+    static HCell descend(int cx, int cz) {
+        for (int steps = 0; steps < 512; steps++) {
+            HCell c = CELLS.get(key(cx, cz));
+            if (c != null) return c;
+            double h = height(cx, cz);
+            if (h < SEA) return store(new HCell(-1, 0, SEA, false, false, false), cx, cz);
+            int dir = d8(cx, cz, h);
+            if (dir < 0) return solvePit(cx, cz);
+            cx += NEIGHBORS[dir][0];
+            cz += NEIGHBORS[dir][1];
+        }
+        return store(new HCell(-1, 0, SEA, false, false, false), cx, cz);
+    }
+
+    /** D8 主选：最陡下降，哈希平局，无下降 -1。 */
+    static int d8(int cx, int cz, double h) {
+        int dir = -1;
+        double best = 1e-9;
+        double tbA = 0;
+        for (int d = 0; d < 8; d++) {
+            int nx = cx + NEIGHBORS[d][0], nz = cz + NEIGHBORS[d][1];
+            double drop = (h - height(nx, nz)) / (d % 2 == 0 ? 1 : Math.sqrt(2));
+            if (drop > best) { best = drop; dir = d; tbA = tieBreak(nx, nz); }
+            else if (dir >= 0 && drop > 0 && Math.abs(drop - best) < 1e-9) {
+                double tb = tieBreak(nx, nz);
+                if (tb > tbA) { dir = d; best = drop; tbA = tb; }
+            }
+        }
+        return dir;
+    }
+
+    static double tieBreak(int x, int z) {
+        return hash01(seed() ^ 0x61EL, x, z);
+    }
+
+    /** 洼地：priority-flood。外流湖=邻海时泛洪水位（溢流高度）；内流湖=最高填充。 */
+    static HCell solvePit(int cx, int cz) {
+        var pq = new PriorityQueue<double[]>((a, b) -> Double.compare(a[2], b[2]));   // {x, z, fill}
+        var flooded = new HashMap<Long, Boolean>();
+        double spill = Double.NaN, maxFill = height(cx, cz), pSum = precip(cx, cz);
+        int pN = 1;
+        boolean ocean = false;
+        pq.add(new double[]{cx, cz, maxFill});
+        flooded.put(key(cx, cz), true);
+        while (!pq.isEmpty()) {
+            double[] e = pq.poll();
+            int ex = (int) e[0], ez = (int) e[1];
+            double fill = e[2];
+            for (int d = 0; d < 8; d++) {
+                int nx = ex + NEIGHBORS[d][0], nz = ez + NEIGHBORS[d][1];
+                long k = key(nx, nz);
+                if (flooded.containsKey(k)) continue;
+                double nh = height(nx, nz);
+                // 溢流鞍点（0061b 修正）：未淹没且低于当前水位的邻格 = 水从鞍点自行流走——
+                // 泛洪只应淹没盆地本体，继续爬会把整条下游河谷淹成湖（ASCII 实证 50% 陆地成 L）
+                if (nh < fill) { spill = fill; break; }
+                if (nh < SEA) { ocean = true; spill = fill; break; }
+                flooded.put(k, true);
+                pSum += precip(nx, nz); pN++;
+                double nf = Math.max(nh, fill);
+                maxFill = Math.max(maxFill, nf);
+                if (flooded.size() > LAKE_CELL_CAP) { spill = fill; break; }
+                pq.add(new double[]{nx, nz, nf});
+            }
+            if (!Double.isNaN(spill)) break;
+        }
+        double level = Double.isNaN(spill) ? maxFill : spill;   // 内流（无鞍点、封顶耗尽）=最高填充
+        boolean dry = pSum / Math.max(1, pN) < DRY_LAKE_P;
+        for (long k : flooded.keySet()) {
+            if (CELLS.containsKey(k)) continue;
+            int lx = (int) k, lz = (int) (k >> 32);
+            CELLS.putIfAbsent(k, new HCell(-2, 0, level, false, true, dry));
+        }
+        return CELLS.get(key(cx, cz));
+    }
+
+    /** 流量（记忆化迭代 DFS）：Q(c) = P(c)·衰减 + Σ Q(上游)·衰减。 */
+    static double flow(int cx, int cz) {
+        long root = key(cx, cz);
+        Double cached = Q.get(root);
+        if (cached != null) return cached;
+        if (CELLS.size() > CACHE_MAX) { CELLS.clear(); Q.clear(); }
+        Deque<long[]> stack = new ArrayDeque<>();
+        Map<Long, Boolean> onStack = new HashMap<>();
+        stack.push(new long[]{cx, cz, 0});
+        while (!stack.isEmpty()) {
+            long[] e = stack.pop();
+            int x = (int) e[0], z = (int) e[1];
+            long k = key(x, z);
+            if (e[2] == 1) {   // 合并：只吸收真正流向本格的邻格流量（初版漏方向检查→Q 指数爆炸，D5 实证 qMax=3e15）
+                double p = precip(x, z) * AREA_UNIT;   // 面积归一：Q 保持 256 格降水单位语义
+                double decay = 1 - EVAP_MAX * Math.max(0, Math.min(1, (0.4 - p) / 0.4));
+                double q = p * decay;
+                for (int d = 0; d < 8; d++) {
+                    int ux = x + NEIGHBORS[d][0], uz = z + NEIGHBORS[d][1];
+                    Double uq = Q.get(key(ux, uz));
+                    if (uq != null && flowsInto(ux, uz, x, z)) q += uq * decay;
+                }
+                Q.put(k, q);
+                onStack.remove(k);
+                continue;
+            }
+            if (onStack.containsKey(k) || Q.containsKey(k)) continue;
+            onStack.put(k, true);
+            stack.push(new long[]{x, z, 1});
+            for (int d = 0; d < 8; d++) {
+                int ux = x + NEIGHBORS[d][0], uz = z + NEIGHBORS[d][1];
+                if (Q.containsKey(key(ux, uz)) || onStack.containsKey(key(ux, uz))) continue;
+                if (upstreamOf(ux, uz, x, z)) stack.push(new long[]{ux, uz, 0});
+            }
+        }
+        Double q = Q.get(root);
+        return q == null ? precip(cx, cz) : q;
+    }
+
+    /** (ux,uz) 是否经 D8 流向 (x,z)（其自身流量未解时才展开——已解格由合并阶段吸收）。 */
+    static boolean upstreamOf(int ux, int uz, int x, int z) {
+        if (Q.containsKey(key(ux, uz))) return false;
+        return flowsInto(ux, uz, x, z);
+    }
+
+    /** (ux,uz) 的 D8 指向 (x,z)？ */
+    static boolean flowsInto(int ux, int uz, int x, int z) {
+        double h = height(ux, uz);
+        if (h < SEA) return false;
+        int d = d8(ux, uz, h);
+        return d >= 0 && ux + NEIGHBORS[d][0] == x && uz + NEIGHBORS[d][1] == z;
+    }
+
+    /** 粗格高程：水网专用强平滑（0061b——512 平滑仍带 λ3500 高原噪声：每 ~7 格一坑全被湖截胡。
+     *  3×3@±768 九点均值 ≈1.5km 尺度——保留构造坡（山带/陆缘），抹平中尺度过坎。 */
+    static double height(int cx, int cz) {
+        double x = cellCenter(cx), z = cellCenter(cz);
+        double sum = 0;
+        for (int a = -1; a <= 1; a++) {
+            for (int b = -1; b <= 1; b++) {
+                sum += MacroClimate.smoothedHeight(x + a * 768, z + b * 768);
+            }
+        }
+        return sum / 9;
+    }
+
+    static double precip(int cx, int cz) {
+        return MacroClimate.precipitation(cellCenter(cx), cellCenter(cz));
+    }
+
+    static HCell store(HCell c, int cx, int cz) {
+        CELLS.putIfAbsent(key(cx, cz), c);
+        return c;
+    }
+
+    // ===== 基元 =====
+
+    static double hash01(long seed, long a, long b) {
+        long h = seed * 0x9E3779B97F4A7C15L + a * 0xBF58476D1CE4E5B9L + b;
+        h ^= h >>> 30; h *= 0x94D049BB133111EBL;
+        h ^= h >>> 27; h *= 0xBF58476D1CE4E5B9L;
+        return (h >>> 11) * (1.0 / (1L << 53));
+    }
+
+    static double valueNoise(long seed, double x, double z, double wl) {
+        double gx = Math.floor(x / wl), gz = Math.floor(z / wl);
+        double fx = smooth(x / wl - gx), fz = smooth(z / wl - gz);
+        double v00 = hash01(seed, (long) gx, (long) gz), v10 = hash01(seed, (long) gx + 1, (long) gz);
+        double v01 = hash01(seed, (long) gx, (long) gz + 1), v11 = hash01(seed, (long) gx + 1, (long) gz + 1);
+        double a = v00 + (v10 - v00) * fx, b = v01 + (v11 - v01) * fx;
+        return (a + (b - a) * fz) * 2.0 - 1.0;
+    }
+
+    static double smooth(double t) { return t * t * (3 - 2 * t); }
+}

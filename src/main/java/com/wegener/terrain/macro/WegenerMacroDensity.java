@@ -37,7 +37,7 @@ public final class WegenerMacroDensity implements DensityFunction {
 
     @Override
     public double compute(FunctionContext context) {
-        double h = MacroTerrain.height(context.blockX(), context.blockZ());
+        double h = com.wegener.hydro.MacroHydro.finalHeight(context.blockX(), context.blockZ());   // 0061：河槽进入地形
         double d = (h - context.blockY()) / MacroTerrain.SURFACE_TRANSITION;
         return Math.max(-1.0, Math.min(1.0, d));
     }

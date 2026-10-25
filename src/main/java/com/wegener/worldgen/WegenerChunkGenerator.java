@@ -45,11 +45,37 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
     /** W1（决策0029 §三）：ChunkMap 在构造时先建 RandomState 再调 createState，先于任何区块生成；
      *  此处绑定宏观地形与气候的世界种子。单主世界假设已登记。 */
+    /** 0061：河湖灌水后处理——地形（含河槽）灌注后，把 ≥ 海平面的河/湖水面填为水。 */
+    @Override
+    public void buildSurface(net.minecraft.server.level.WorldGenRegion level,
+                             net.minecraft.world.level.StructureManager structureManager,
+                             net.minecraft.world.level.levelgen.RandomState randomState,
+                             net.minecraft.world.level.chunk.ChunkAccess chunk) {
+        super.buildSurface(level, structureManager, randomState, chunk);
+        var pos = chunk.getPos();
+        net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int x = pos.getMinBlockX() + lx, z = pos.getMinBlockZ() + lz;
+                double wl = com.wegener.hydro.MacroHydro.waterLevel(x + 0.5, z + 0.5);
+                if (Double.isNaN(wl) || wl < 63.0) continue;   // <海平面 由底盘海填充
+                int top = (int) Math.floor(wl);
+                for (int y = Math.min(top, level.getMaxBuildHeight() - 2); y >= level.getMinBuildHeight(); y--) {
+                    bp.set(x, y, z);
+                    var st = chunk.getBlockState(bp);
+                    if (st.isAir()) chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.WATER.defaultBlockState(), false);
+                    else break;   // 遇实体（河床/岸）停止
+                }
+            }
+        }
+    }
+
     @Override
     public ChunkGeneratorStructureState createState(HolderLookup<StructureSet> structureSetLookup,
                                                     RandomState randomState, long seed) {
         MacroTerrain.bindSeed(seed);
         com.wegener.climate.MacroClimate.bindSeed(seed);   // W2：气候与地形同种子生命周期
+        com.wegener.hydro.MacroHydro.bindSeed(seed);       // W3：水系同生命周期
         return super.createState(structureSetLookup, randomState, seed);
     }
 }

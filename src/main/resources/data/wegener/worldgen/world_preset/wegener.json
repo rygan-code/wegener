@@ -53,7 +53,9 @@
             "minecraft:stony_peaks",
             "minecraft:snowy_slopes",
             "minecraft:jagged_peaks",
-            "minecraft:frozen_peaks"
+            "minecraft:frozen_peaks",
+            "minecraft:river",
+            "minecraft:frozen_river"
           ]
         },
         "settings": "wegener:overworld"

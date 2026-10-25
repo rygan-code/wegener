@@ -144,6 +144,11 @@ public final class MacroClimate {
      *  0056c：高程/陡度输入用平滑场（cellBilinear）——精确高程在地形噪声下于深度阈值（−30）和
      *  山地带阈值附近抖动，曾产深洋变体孤点 745 个/石岸 646 个（用户"散点"批评）。地形渲染层不受影响。 */
     public static ClimateZone classify(double x, double z) {
+        // 0061：水系覆盖——水柱→河/冻河；河廊加成→干旱区绿洲带（P→水网→群系单向，无环）
+        double wl = com.wegener.hydro.MacroHydro.waterLevel(x, z);
+        if (!Double.isNaN(wl)) {
+            return temperature(x, z) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+        }
         double[] sm = smoothedClassification(x, z);
         double t = temperature(x, z) + LAPSE_PER_BLOCK * Math.max(0, surfaceHeight(x, z) - 63)
                  - LAPSE_PER_BLOCK * Math.max(0, sm[0] - 63);   // 温度换算到平滑高程（公开接口保持精确高程口径）
@@ -152,7 +157,13 @@ public final class MacroClimate {
             double dx = d == 0 ? CELL : 0, dz = d == 0 ? 0 : CELL;
             steep = Math.max(steep, Math.abs(sm[0] - cellBilinear(x + dx, z + dz)[0]));
         }
-        return ClimateZone.classify(t, precipitation(x, z), sm[0], Math.min(1, steep / 120), regionVariant(x, z));
+        double p = precipitation(x, z);
+        // 绿洲带：河廊归一距离 <1.4 时湿润加成（尼罗河型绿廊）
+        double prox = com.wegener.hydro.MacroHydro.riverProximity(x, z);
+        if (prox < 1.4 && p < 0.45) {
+            p = Math.min(0.45, p + 0.22 * (1 - prox / 1.4));
+        }
+        return ClimateZone.classify(t, p, sm[0], Math.min(1, steep / 120), regionVariant(x, z));
     }
 
     /** 006 生物地理区域噪声 [0,1)（λ7000——同气候带内的区系变体选择：植物区系界代理；变体只在同色系内切换，D7 散点教训）。 */
@@ -175,6 +186,12 @@ public final class MacroClimate {
     /** 0059：分类专用高程——512 格帐篷滤波（4×bilinear 平均）。山地阈值带（130/220）在 256 尺度
      *  起伏下被频繁穿越，切割山地的垂向群系带曾碎成椒盐（用户"山地嘈杂"批评）；真实山地的
      *  植被带跟随区域海拔而非每条山肋。 */
+    /** 0061b：公开平滑高程（512 帐篷滤波，与群系分类同面）——水网 D8/湖泛洪在此面上算
+     *  （原始高程的 λ450 起伏曾把流向场碎成随机迷宫：水流数格入洼，汇水区 ~20 格，湖泊成汤）。 */
+    public static double smoothedHeight(double x, double z) {
+        return smoothedClassification(x, z)[0];
+    }
+
     static double[] smoothedClassification(double x, double z) {
         double hSum = 0;
         for (int a = 0; a < 2; a++) {

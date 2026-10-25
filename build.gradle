@@ -61,6 +61,14 @@ tasks.register('w1Check', JavaExec) {
 }
 
 // 运行: ./gradlew w2Check
+tasks.register('w3Check', JavaExec) {
+    description = 'W3 水系门禁：重力/树形/干旱无河/湖面平/闭合盆地/河密度/P6'
+    group = 'verification'
+    mainClass = 'com.wegener.hydro.W3HydroGate'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+}
+
 tasks.register('w2Check', JavaExec) {
     description = 'W2 气候门禁：纬度单调/雪线标定/雨影成立/群系-气候一致/P6'
     group = 'verification'
