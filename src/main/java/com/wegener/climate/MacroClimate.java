@@ -95,14 +95,16 @@ public final class MacroClimate {
         return base - LAPSE_PER_BLOCK * Math.max(0, h - 63) + noise;
     }
 
-    /** 降水（0..1，纬度带 × 迎风水分 + 本格迎风坡增量）。 */
+    /** 降水（0..1，纬度带 × 迎风水分 + 本格迎风坡增量）。
+     *  0055c：粗格场双线性插值——分段常数曾在群系边界产生 256 格锯齿台阶（用户批评；D5 剖面实证 P 每 256 格一跳）。 */
     public static double precipitation(double x, double z) {
         long seed = seed();
         double lat = latitude01(z);
-        Cell c = cell(cellX(x), cellZ(z));
-        double lift = Math.max(0, c.h - cell(cellX(x) + (int) Math.signum(upwindX(lat)), cellZ(z)).h);
+        double[] here = cellBilinear(x, z);
+        double[] prev = cellBilinear(x + upwindX(lat) * CELL, z);   // 上风格（风从 upwind 方向来；初写误作减号——lift 增益错发背风坡）
+        double lift = Math.max(0, here[0] - prev[0]);
         double noise = PRECIP_NOISE_AMP * valueNoise(seed ^ 0xC11B3L, x, z, PRECIP_NOISE_WL);
-        return clamp01(latitudePrecip(lat) * (0.25 + 0.75 * c.p) + ORO_LOCAL_LIFT_PER_BLOCK * lift + noise);
+        return clamp01(latitudePrecip(lat) * (0.25 + 0.75 * here[1]) + ORO_LOCAL_LIFT_PER_BLOCK * lift + noise);
     }
 
     /** 地表高程（地形层透传）。 */
@@ -136,6 +138,17 @@ public final class MacroClimate {
             CELLS.clear();   // 确定性重算
         }
         return CELLS.computeIfAbsent(key(cx, cz), k -> computeCell(cx, cz));
+    }
+
+    /** 双线性插值粗格采样 → [h, m]（格心对齐；4 邻格查询，命中路径仍为哈希查找）。 */
+    static double[] cellBilinear(double x, double z) {
+        double fx = x / CELL - 0.5, fz = z / CELL - 0.5;   // 格心坐标系
+        int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
+        double tx = fx - cx, tz = fz - cz;
+        Cell c00 = cell(cx, cz), c10 = cell(cx + 1, cz), c01 = cell(cx, cz + 1), c11 = cell(cx + 1, cz + 1);
+        double m0 = c00.p + (c10.p - c00.p) * tx, m1 = c01.p + (c11.p - c01.p) * tx;
+        double h0 = c00.h + (c10.h - c00.h) * tx, h1 = c01.h + (c11.h - c01.h) * tx;
+        return new double[] {h0 + (h1 - h0) * tz, m0 + (m1 - m0) * tz};
     }
 
     static long key(int cx, int cz) {
