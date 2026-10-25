@@ -74,7 +74,19 @@ public final class MacroClimate {
 
     static double upwindX(double lat01) {
         boolean tropical = lat01 < 0.375, polar = lat01 > 0.625;
-        return (tropical || polar) ? 1.0 : -1.0;   // 信风/极风：风从 +x 来（向西吹）；西风：从 −x 来
+        return (tropical || polar) ? 1.0 : -1.0;   // 带外（兼容旧探针）
+    }
+
+    /** 006c：连续风向矢量（信风 θ0 → 西风 θπ → 极风 θ2π，经副热带高压/极锋带平滑旋转）——
+     *  硬切换曾在 lat01=0.375/0.625 产生全图降水跳线（|ΔP|≈0.33，用户"奇怪的线"）。 */
+    static double[] windUpwind(double lat01) {
+        double theta;
+        if (lat01 <= 0.325) theta = 0;
+        else if (lat01 < 0.425) theta = Math.PI * (lat01 - 0.325) / 0.10;
+        else if (lat01 <= 0.575) theta = Math.PI;
+        else if (lat01 < 0.675) theta = Math.PI + Math.PI * (lat01 - 0.575) / 0.10;
+        else theta = 2 * Math.PI;
+        return new double[] {Math.cos(theta), Math.sin(theta)};
     }
 
     /** 纬度带基准降水（赤道/温带湿，副热带/亚极地干，极地荒漠锥化——cos 四峰在极点取峰值曾让极地最湿，D5 实证雪针叶环带）。 */
@@ -100,8 +112,9 @@ public final class MacroClimate {
     public static double precipitation(double x, double z) {
         long seed = seed();
         double lat = latitude01(z);
+        double[] wind = windUpwind(lat);
         double[] here = cellBilinear(x, z);
-        double[] prev = cellBilinear(x + upwindX(lat) * CELL, z);   // 上风格（风从 upwind 方向来；初写误作减号——lift 增益错发背风坡）
+        double[] prev = cellBilinear(x + wind[0] * CELL, z + wind[1] * CELL);   // 上风格（沿风向矢量）
         double lift = Math.max(0, here[0] - prev[0]);
         double noise = PRECIP_NOISE_AMP * valueNoise(seed ^ 0xC11B3L, x, z, PRECIP_NOISE_WL);
         return clamp01(latitudePrecip(lat) * (0.25 + 0.75 * here[1]) + ORO_LOCAL_LIFT_PER_BLOCK * lift + noise);
@@ -123,10 +136,19 @@ public final class MacroClimate {
         return Math.min(1, m / 120);
     }
 
-    /** 气候区（分类主体在 ClimateZone.classify——离线可测）。 */
+    /** 气候区（分类主体在 ClimateZone.classify——离线可测）。
+     *  0056c：高程/陡度输入用平滑场（cellBilinear）——精确高程在地形噪声下于深度阈值（−30）和
+     *  山地带阈值附近抖动，曾产深洋变体孤点 745 个/石岸 646 个（用户"散点"批评）。地形渲染层不受影响。 */
     public static ClimateZone classify(double x, double z) {
-        return ClimateZone.classify(temperature(x, z), precipitation(x, z), surfaceHeight(x, z),
-            steepness(x, z), regionVariant(x, z));
+        double[] sm = cellBilinear(x, z);
+        double t = temperature(x, z) + LAPSE_PER_BLOCK * Math.max(0, surfaceHeight(x, z) - 63)
+                 - LAPSE_PER_BLOCK * Math.max(0, sm[0] - 63);   // 温度换算到平滑高程（公开接口保持精确高程口径）
+        double steep = 0;
+        for (int d = 0; d < 2; d++) {
+            double dx = d == 0 ? CELL : 0, dz = d == 0 ? 0 : CELL;
+            steep = Math.max(steep, Math.abs(sm[0] - cellBilinear(x + dx, z + dz)[0]));
+        }
+        return ClimateZone.classify(t, precipitation(x, z), sm[0], Math.min(1, steep / 120), regionVariant(x, z));
     }
 
     /** 006 生物地理区域噪声 [0,1)（λ7000——同气候带内的区系变体选择：植物区系界代理；变体只在同色系内切换，D7 散点教训）。 */
@@ -168,17 +190,18 @@ public final class MacroClimate {
         double hx = cx * CELL + CELL * 0.5, hz = cz * CELL + CELL * 0.5;
         double h = MacroTerrain.height(hx, hz);
         double lat = latitude01(hz);
-        double upwind = upwindX(lat);
-        // 0056b：三线平均（z±256）——单线行进曾让格间水分跳动 ±0.1-0.2（各线穿越的丘陵不同），
+        double[] wind = windUpwind(lat);
+        double ux = wind[0], uz = wind[1];
+        // 0056b：三线平均（垂直于风向 ±128）——单线行进曾让格间水分跳动 ±0.1-0.2（各线穿越的丘陵不同），
         // 冷温带双阈值区（0.30/0.55）的群系边界成指状交错（用户"碎片化"批评）
         double moistureSum = 0;
         for (int line = -1; line <= 1; line++) {
-            double z2 = hz + line * CELL * 0.5;   // 0056b：±128（±256 曾把海岸蜿蜒的湿线混进来——温带整陆信号被稀释）
+            double lx = hx - uz * line * CELL * 0.5, lz = hz + ux * line * CELL * 0.5;   // 垂直风向偏移
             double moisture = 0.0;
-            double prevH = MacroTerrain.height(hx, z2);
+            double prevH = MacroTerrain.height(lx, lz);
             for (int i = 1; i <= WIND_CELLS; i++) {
-                double sx = hx + upwind * i * CELL;   // 向上风行进（初写误作减号——雨影反向，D5 gate 实证）
-                double sh = MacroTerrain.height(sx, z2);
+                double sx = lx + ux * i * CELL, sz = lz + uz * i * CELL;   // 沿上风矢量行进
+                double sh = MacroTerrain.height(sx, sz);
                 if (sh < 63) {
                     moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
                 } else {

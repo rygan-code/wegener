@@ -81,7 +81,7 @@ public enum ClimateZone {
         }
         // 海岸带（63..66）：陡岸石质，冷岸雪滩
         if (h < 66) {
-            if (steep > 0.45) return STONY_SHORE;
+            if (steep > 0.55) return STONY_SHORE;   // 0056c：平滑场下再收紧——石岸抖动曾 646 个孤点
             return t < -2 ? SNOWY_BEACH : BEACH;
         }
         // 山麓过渡带（130..220，山地带之下）：草甸/樱花/雪林线——同色系族内变体
