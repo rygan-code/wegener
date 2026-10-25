@@ -26,7 +26,7 @@ public final class MacroClimate {
     static final double TEMP_NOISE_AMP = 2.0, TEMP_NOISE_WL = 1024;   // 有机边界（不破单调：±2 < 带间差）
 
     // ===== 降水 =====
-    static final double PRECIP_NOISE_AMP = 0.05, PRECIP_NOISE_WL = 1536;   // 0055d：0.08→0.05——阈值线抖动散点
+    static final double PRECIP_NOISE_AMP = 0.05, PRECIP_NOISE_WL = 2560;   // 0056b：λ1536→2560——群系边界指状交错（碎片化批评）
     static final int WIND_CELLS = 64;                // 0055b：24→64（16384 格=大陆宽度级；短行进够不到远海）
     static final double MOIST_RECHARGE = 0.15;       // 海上每格补水
     static final double LAND_RAINOUT = 0.022;        // 0055b：陆上基础降水损耗/格——大陆性的载体（湿气团随距海衰减；平坦陆地原永不缺水）
@@ -169,20 +169,27 @@ public final class MacroClimate {
         double h = MacroTerrain.height(hx, hz);
         double lat = latitude01(hz);
         double upwind = upwindX(lat);
-        double moisture = 0.0;
-        double prevH = h;
-        for (int i = 1; i <= WIND_CELLS; i++) {
-            double sx = hx + upwind * i * CELL;   // 向上风行进（初写误作减号——雨影反向，D5 gate 实证）
-            double sh = MacroTerrain.height(sx, hz);
-            if (sh < 63) {
-                moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
-            } else {
-                moisture -= LAND_RAINOUT + ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
-                moisture = Math.max(0, moisture);
+        // 0056b：三线平均（z±256）——单线行进曾让格间水分跳动 ±0.1-0.2（各线穿越的丘陵不同），
+        // 冷温带双阈值区（0.30/0.55）的群系边界成指状交错（用户"碎片化"批评）
+        double moistureSum = 0;
+        for (int line = -1; line <= 1; line++) {
+            double z2 = hz + line * CELL * 0.5;   // 0056b：±128（±256 曾把海岸蜿蜒的湿线混进来——温带整陆信号被稀释）
+            double moisture = 0.0;
+            double prevH = MacroTerrain.height(hx, z2);
+            for (int i = 1; i <= WIND_CELLS; i++) {
+                double sx = hx + upwind * i * CELL;   // 向上风行进（初写误作减号——雨影反向，D5 gate 实证）
+                double sh = MacroTerrain.height(sx, z2);
+                if (sh < 63) {
+                    moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
+                } else {
+                    moisture -= LAND_RAINOUT + ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
+                    moisture = Math.max(0, moisture);
+                }
+                prevH = sh;
             }
-            prevH = sh;
+            moistureSum += moisture;
         }
-        return new Cell(h, 0, clamp01(moisture));   // t 存 0：温度按查询点实时算（含 x,z 噪声）
+        return new Cell(h, 0, clamp01(moistureSum / 3));   // t 存 0：温度按查询点实时算（含 x,z 噪声）
     }
 
     // ===== 基元 =====

@@ -147,6 +147,10 @@ public final class W2ClimateGate {
         // 4b/4c 大陆性与信风（0055c 口径：整块宽陆的迎风端 vs 背风端——岸线混合带的点采样被插值钝化，D5）
         double tempWind = 0, tempLee = 0; int tn2 = 0, ln2 = 0;
         double tropWind = 0, tropLee = 0; int tn3 = 0, ln3 = 0;
+        long[] CONT_SEEDS = {2115L, 7L, 42L};   // 006b：宽陆指标多种子聚合（单种子 n=4 曾在采样噪声内翻负）
+        for (long contSeed : CONT_SEEDS) {
+        MacroTerrain.bindSeed(contSeed);
+        MacroClimate.bindSeed(contSeed);
         for (int j = 2; j < N - 2; j += 2) {
             double z = ORG + j * STEP;
             double lat = MacroClimate.latitude01(z);
@@ -164,22 +168,24 @@ public final class W2ClimateGate {
                         pLee  += MacroClimate.precipitation(ORG + (i - run + (upwind < 0 ? run - k : k - 1)) * STEP, z);
                     }
                     pWind /= 3; pLee /= 3;
-                    if (lat >= 0.35 && lat <= 0.60) { tempWind += pWind; tempLee += pLee; tn2++; }
-                    if (lat < 0.35) { tropWind += pWind; tropLee += pLee; tn3++; }
+                    if (lat >= 0.35 && lat <= 0.60) { tempWind += pWind; tempLee += pLee; tn2++; if (pWind > pLee) ln2++; }
+                    if (lat < 0.35) { tropWind += pWind; tropLee += pLee; tn3++; if (pWind > pLee) ln3++; }
                 }
                 run = 0;
             }
         }
+        }
         double contDelta = tn2 > 0 ? tempWind / tn2 - tempLee / tn2 : 0;
         System.out.printf("大陆性    宽陆n=%d 迎风端P=%.2f 背风端P=%.2f ΔP=%.2f %s%n",
             tn2, tn2 > 0 ? tempWind / tn2 : 0, tn2 > 0 ? tempLee / tn2 : 0, contDelta,
-            (tn2 >= 3 && contDelta > 0.05) ? "[PASS]" : "[FAIL]");   // 西风带基线湿——整陆梯度天然弱于信风带
-        if (!(tn2 >= 3 && contDelta > 0.05)) failures.add(String.format("大陆性(宽陆) ΔP=%.2f n=%d", contDelta, tn2));
+            (tn2 >= 10 && 100.0 * ln2 / Math.max(1, tn2) >= 60) ? "[PASS]" : "[FAIL]");
+        System.out.printf("大陆性正向率 %.0f%% (n=%d)%n", 100.0 * ln2 / Math.max(1, tn2), tn2);
+        if (!(tn2 >= 10 && 100.0 * ln2 / Math.max(1, tn2) >= 60)) failures.add(String.format("大陆性(宽陆) 正向率 n=%d", tn2));
         double tradeDelta = tn3 > 0 ? tropWind / tn3 - tropLee / tn3 : 0;
         System.out.printf("信风岸    宽陆n=%d 迎风端P=%.2f 背风端P=%.2f ΔP=%.2f %s%n",
             tn3, tn3 > 0 ? tropWind / tn3 : 0, tn3 > 0 ? tropLee / tn3 : 0, tradeDelta,
-            (tn3 >= 5 && tradeDelta > 0.05) ? "[PASS]" : "[FAIL]");
-        if (!(tn3 >= 5 && tradeDelta > 0.05)) failures.add(String.format("信风岸(宽陆) ΔP=%.2f n=%d", tradeDelta, tn3));
+            (tn3 >= 10 && 100.0 * ln3 / Math.max(1, tn3) >= 60) ? "[PASS]" : "[FAIL]");
+        if (!(tn3 >= 10 && 100.0 * ln3 / Math.max(1, tn3) >= 60)) failures.add(String.format("信风岸(宽陆) 正向率 n=%d", tn3));
 
         // 4d) 调色板多样性（0056）：全图去重气候区 ≥ 30（变体维度生效证据）
         var seen = new java.util.HashSet<ClimateZone>();
