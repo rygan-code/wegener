@@ -93,7 +93,8 @@ public final class MacroClimate {
     /** 纬度带基准降水（赤道/温带湿，副热带/亚极地干，极地荒漠锥化——cos 四峰在极点取峰值曾让极地最湿，D5 实证雪针叶环带）。 */
     static double latitudePrecip(double lat01) {
         double p = 0.55 + 0.45 * Math.cos(lat01 * Math.PI * 4.0)   // 赤道/温带湿，副热带/亚极地干
-            - 0.25 * Math.exp(-Math.pow((lat01 - 0.5) * 6.0, 2));  // 副极地小谷
+            - 0.25 * Math.exp(-Math.pow((lat01 - 0.5) * 6.0, 2))   // 副极地小谷
+            + 0.30 * Math.exp(-Math.pow((lat01 - 0.75) * 8.0, 2)); // 0058：副极地降水肩——真实 60-70° 低温低蒸发，泰加林覆盖（cos 干谷曾压到 0.19 使雪泰加不可达）
         double t = Math.min(1, Math.max(0, (lat01 - 0.80) / 0.20));
         return p * (1 - 0.85 * t * t * (3 - 2 * t));               // 极地锥化到 15%（极地荒漠）
     }

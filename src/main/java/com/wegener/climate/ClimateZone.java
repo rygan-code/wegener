@@ -87,6 +87,7 @@ public enum ClimateZone {
         // 山麓过渡带（130..220，山地带之下）：草甸/樱花/雪林线——同色系族内变体
         if (h >= 130 && h < 220) {
             if (t >= -8 && t < 0 && p >= 0.45) return GROVE;                    // 雪线下的针叶林线（南泰加林型）
+            if (t < 0 && p >= 0.30) return SNOWY_TAIGA;                          // 0058：寒带山地=泰加林覆盖（斯堪的纳维亚/阿尔泰型）
             if (t >= 3 && p >= 0.6 && v > 0.72) return MEADOW;                  // 温湿山麓草甸
             if (t >= 3 && t < 14 && p >= 0.3 && p < 0.6 && v > 0.90) return CHERRY_GROVE;  // 稀有：丘陵樱原
         }
@@ -135,9 +136,12 @@ public enum ClimateZone {
             if (p >= 0.3) return v < 0.15 ? OLD_GROWTH_BIRCH_FOREST : BIRCH_FOREST;
             return PLAINS;
         }
-        // 极地带
-        if (p >= 0.45) return SNOWY_TAIGA;
-        return t < -14 && v > 0.92 ? ICE_SPIKES : SNOWY_PLAINS;
+        // 副极地/极地带（0058：泰加林主导副极地——真实地球最大陆地群系；P≥0.45 在极地锥化后曾不可达，
+        // 寒带陆地 95% 是雪原单一色）
+        if (t >= -10) {
+            return p >= 0.30 ? SNOWY_TAIGA : SNOWY_PLAINS;   // 副极地：湿=雪泰加（真实西伯利亚型），干=苔原草原
+        }
+        return t < -12 && v > 0.88 ? ICE_SPIKES : SNOWY_PLAINS;   // 极地：雪原 + 冰刺（区系稀有）
     }
 
     /** 热带-副热带干旱族：区系变体选恶地三兄弟（恶地=干热台地侵蚀地貌）。 */
