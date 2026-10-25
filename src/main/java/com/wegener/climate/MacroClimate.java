@@ -22,6 +22,7 @@ public final class MacroClimate {
     // ===== 纬度与温度（SPEC §3.4）=====
     static final double LAT_PERIOD = 24000;   // 纬度周期：赤道 z≡0 mod 24000，极地 z≡12000
     static final double T_EQUATOR = 28, T_POLE = -25;
+    static final double TEMP_LAT_POWER = 1.5;   // 0057：温度-纬度幂曲线（线性曾使寒带占 47%）
     static final double LAPSE_PER_BLOCK = 0.06;      // 6°C/100格（重标定：温带雪线 h≈250）
     static final double TEMP_NOISE_AMP = 2.0, TEMP_NOISE_WL = 1024;   // 有机边界（不破单调：±2 < 带间差）
 
@@ -101,7 +102,9 @@ public final class MacroClimate {
     public static double temperature(double x, double z) {
         long seed = seed();
         double lat = latitude01(z);
-        double base = T_EQUATOR + (T_POLE - T_EQUATOR) * lat;
+        double base = T_EQUATOR + (T_POLE - T_EQUATOR) * Math.pow(lat, TEMP_LAT_POWER);
+        // 0057：线性→幂 1.5（用户"寒带减少一点"）——线性 T<0 占 47%，幂曲线 34%（≈真实地球年均零下纬度占比；
+        // 辐射-纬度关系本身凸形：赤道端平、极地端陡）
         double h = MacroTerrain.height(x, z);
         double noise = TEMP_NOISE_AMP * valueNoise(seed ^ 0xC11A7L, x, z, TEMP_NOISE_WL);
         return base - LAPSE_PER_BLOCK * Math.max(0, h - 63) + noise;
