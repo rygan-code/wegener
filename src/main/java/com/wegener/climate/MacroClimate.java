@@ -26,7 +26,7 @@ public final class MacroClimate {
     static final double TEMP_NOISE_AMP = 2.0, TEMP_NOISE_WL = 1024;   // 有机边界（不破单调：±2 < 带间差）
 
     // ===== 降水 =====
-    static final double PRECIP_NOISE_AMP = 0.08, PRECIP_NOISE_WL = 1536;
+    static final double PRECIP_NOISE_AMP = 0.05, PRECIP_NOISE_WL = 1536;   // 0055d：0.08→0.05——阈值线抖动散点
     static final int WIND_CELLS = 64;                // 0055b：24→64（16384 格=大陆宽度级；短行进够不到远海）
     static final double MOIST_RECHARGE = 0.15;       // 海上每格补水
     static final double LAND_RAINOUT = 0.022;        // 0055b：陆上基础降水损耗/格——大陆性的载体（湿气团随距海衰减；平坦陆地原永不缺水）

@@ -87,8 +87,7 @@ public enum ClimateZone {
         }
         if (t >= 0) {
             if (p >= 0.55) return TAIGA;
-            if (p >= 0.3) return t >= 5 ? FOREST : BIRCH_FOREST;
-            return PLAINS;
+            return p >= 0.3 ? BIRCH_FOREST : PLAINS;   // 0055d：冷温带白桦/森林合并（T=5 子分带与 P=0.30 交线曾切出孤立森林点，用户"散点"批评）
         }
         return p >= 0.45 ? SNOWY_TAIGA : SNOWY_PLAINS;
     }
