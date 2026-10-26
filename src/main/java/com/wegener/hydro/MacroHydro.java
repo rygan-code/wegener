@@ -32,7 +32,7 @@ public final class MacroHydro {
     static final double WIDTH_BASE = 3, WIDTH_PER_Q = 1.1;
     static final double DEPTH_BASE = 1.5, DEPTH_PER_Q = 0.35;
     static final double MAX_DROP = 30.0;         // 单格水面最大落差（瀑布封顶）
-    static final double MEANDER_WL = 600, MEANDER_AMP = 60;
+    static final double MEANDER_WL = 1400, MEANDER_AMP = 180;   // 0061c：60/600→180/1400（原幅度 12% 格距近直线；按投影点连续位移）
     static final int CACHE_MAX = 300_000;
     static final double AREA_UNIT = (512.0 * 512.0) / (256.0 * 256.0);   // 0061b：512 格的面积系数（Q 语义不变）
     static final int LAKE_CELL_CAP = 24000;      // 泛洪格数兜底
@@ -82,14 +82,25 @@ public final class MacroHydro {
 
     /** 水面（河/湖），无水返回 NaN。 */
     public static double waterLevel(double x, double z) {
+        double h1 = MacroTerrain.height(x, z);
         HCell c = cell(cellX(x), cellZ(z));
-        if (c.lake) {
-            if (c.dryLake) return Double.NaN;
-            return MacroTerrain.height(x, z) < c.level ? c.level : Double.NaN;
+        // 0061c：湖岸连续——本列地形低于任一邻近湖格的湖面即为湖（原整格掩码曾产 512 方块湖边）
+        double lakeLevel = Double.NaN;
+        if (c.lake && !c.dryLake) {
+            lakeLevel = c.level;
+        } else {
+            int cx = cellX(x), cz = cellZ(z);
+            for (int dz = -1; dz <= 1 && Double.isNaN(lakeLevel); dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    HCell n = cell(cx + dx, cz + dz);
+                    if (n.lake && !n.dryLake && h1 < n.level) { lakeLevel = n.level; break; }
+                }
+            }
         }
+        if (!Double.isNaN(lakeLevel)) return h1 < lakeLevel ? lakeLevel : Double.NaN;
         Channel ch = channelAt(x, z);
         if (ch == null || ch.dist > ch.width) return Double.NaN;   // 仅槽内
-        return MacroTerrain.height(x, z) > ch.level - ch.depth * 0.99 ? ch.level : Double.NaN;
+        return h1 > ch.level - ch.depth * 0.99 ? ch.level : Double.NaN;
     }
 
     /** 河廊归一距离（绿洲带用；2=远离河）。 */
@@ -110,32 +121,43 @@ public final class MacroHydro {
             for (int dx = -1; dx <= 1; dx++) {
                 HCell c = cell(cx + dx, cz + dz);
                 if (!c.river) continue;
-                double d = distToSegment(x, z, cx + dx, cz + dz, c);
-                if (best == null || d < best.dist) {
+                double[] dt = distAndT(x, z, cx + dx, cz + dz, c);
+                if (best == null || dt[0] < best.dist) {
+                    // 0061c：参数沿段向下游格线性插值（原按格分段常数——河宽/水位每 512 格跳变，毛刺来源）
+                    double qUp = Math.max(0, c.q), qDown = qUp, levelUp = c.level, levelDown = c.level;
+                    if (c.dir >= 0 && c.dir <= 7) {
+                        HCell dn = cell(cx + dx + NEIGHBORS[c.dir][0], cz + dz + NEIGHBORS[c.dir][1]);
+                        if (dn.river) { qDown = Math.max(0, dn.q); levelDown = dn.level; }
+                    }
+                    double q = qUp + (qDown - qUp) * dt[1];
                     best = new Channel();
-                    best.dist = d;
-                    best.width = WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(Math.max(0, c.q));
-                    best.depth = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(Math.max(0, c.q));
-                    best.level = c.level;
+                    best.dist = dt[0];
+                    best.width = WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(q);
+                    best.depth = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(q);
+                    best.level = levelUp + (levelDown - levelUp) * dt[1];
                 }
             }
         }
         return best == null || best.dist > best.width * 2.5 ? null : best;
     }
 
-    /** 列到河段（本格心→下游格心，含侧摆）的距离。 */
-    static double distToSegment(double x, double z, int cx, int cz, HCell c) {
+    /** 列到河段（本格心→下游格心）的距离 + 沿段参数。
+     *  0061c：侧摆按投影点连续位移（原按段中点分段常数——折线感/方形感来源之一）。 */
+    static double[] distAndT(double x, double z, int cx, int cz, HCell c) {
         double ax = cellCenter(cx), az = cellCenter(cz);
-        if (c.dir < 0 || c.dir > 7) return Math.hypot(x - ax, z - az);
+        if (c.dir < 0 || c.dir > 7) return new double[]{Math.hypot(x - ax, z - az), 0};
         int[] nb = NEIGHBORS[c.dir];
         double bx = cellCenter(cx + nb[0]), bz = cellCenter(cz + nb[1]);
-        double mx = (ax + bx) / 2, mz = (az + bz) / 2;
-        double ox = meander(mx, mz + 7.3), oz = meander(mx + 11.1, mz);
-        ax += ox; bx += ox; az += oz; bz += oz;
         double dx = bx - ax, dz = bz - az;
         double len2 = dx * dx + dz * dz;
         double t = len2 < 1e-9 ? 0 : Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2));
-        return Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+        double px = ax + dx * t, pz = az + dz * t;
+        double ox = meander(px, pz + 7.3), oz = meander(px + 11.1, pz);
+        return new double[]{Math.hypot(x - (px + ox), z - (pz + oz)), t};
+    }
+
+    static double distToSegment(double x, double z, int cx, int cz, HCell c) {
+        return distAndT(x, z, cx, cz, c)[0];
     }
 
     static double meander(double x, double z) {
