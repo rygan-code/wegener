@@ -28,7 +28,8 @@ public final class MacroHydro {
     static final double SEA = 63.0;
     static final double RIVER_Q = 4.0;           // 0061h：5.5→4——网再密（亚马逊级河网密度）
     static final double ARID_RIVER_EXTRA = 9.0;
-    static final double MTN_SUPPRESS = 30.0;   // 0063c：原始地形比水网面高出此值=山峰→不成河   // 0061h：干旱格附加门槛（p=0 时需 q≥13——常流河不吃干河床）
+    static final double MTN_SUPPRESS = 30.0;
+    static final double INCISE_PER_Q = 0.3;   // 0063f：下切系数（水位随√Q 降低——大河优先切深谷）   // 0063c：原始地形比水网面高出此值=山峰→不成河   // 0061h：干旱格附加门槛（p=0 时需 q≥13——常流河不吃干河床）
     static final double DRY_LAKE_P = 0.10;       // 干盐湖阈值（盆地均值降水）
     static final double EVAP_MAX = 0.04;         // 干旱格沿程蒸发衰减（乘性）
     static final double WIDTH_BASE = 3, WIDTH_PER_Q = 2.2;   // 0061f：1.1→2.2——河更醒目（q=16→宽12；q=50→宽19）
@@ -234,8 +235,12 @@ public final class MacroHydro {
         double level = Double.NaN;
         if (river) {
             double downLevel = down.lake ? down.level : (down.dir == -1 ? SEA : down.level);
-            if (Double.isNaN(downLevel)) downLevel = h;   // 干盐湖下游：以本格地形为基
+            if (Double.isNaN(downLevel)) downLevel = h;
             level = Math.min(h, downLevel + MAX_DROP);
+            // 0063f 两遍迭代·下切：Q 大的河格把水网面高程往下拉（√Q 比例）——
+            // 大河谷更深→吸引更多水→正反馈（治平行/短河互斥：主河道在这步赢过竞争谷）
+            double incision = INCISE_PER_Q * Math.sqrt(Math.max(0, q));
+            level = Math.max(SEA, level - incision);
         }
         return store(new HCell(dir, q, level, river, false, false), cx, cz);
     }

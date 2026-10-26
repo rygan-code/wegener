@@ -259,7 +259,8 @@ public final class MacroTerrain {
                 double vProfile = kind == 0 ? orogenyProfile(hit.tm) : arcProfile(hit.tm);
                 double valley = ridgedNoiseAniso(seed ^ 0x5B21DL,
                     hit.faultDist, hit.alongAxis, VALLEY_WL_ACROSS, VALLEY_WL_ALONG, 3);
-                h -= VALLEY_AMP * valley * vProfile;
+                double after = h - VALLEY_AMP * valley * vProfile;
+                if (after > SEA_LEVEL - 5) h = after;   // 0063f：谷地不挖穿海平面（治河进海）
             }
         }
         // 0063：板内丘陵垄岗——512 格尺度的脊谷交替（给 D8 提供树状汇流种子）
