@@ -84,20 +84,18 @@ public final class MacroHydro {
     public static double waterLevel(double x, double z) {
         double h1 = MacroTerrain.height(x, z);
         HCell c = cell(cellX(x), cellZ(z));
-        // 0061d：湖岸连续——9×9 搜索（±1 邻曾不够：平缓湖岸上原始等高线可漂到平滑面等高线外
-        // ±40/0.01≈4000 格，超出即被裁成方块边——用户实证）。取满足 h1<level 的最近湖面。
-        double lakeLevel = Double.NaN;
+        // 0061e：湖岸终极方案——丢掩码丢搜索半径（9×9 环曾在半径处裁出直线断层，用户实证）。
+        // 判据 = 本格 D8 流向链的终点：终于湖（同流域）且 h1<湖面 → 水下。流域内真地形湖，无界连续。
         int cx = cellX(x), cz = cellZ(z);
-        for (int r = 0; r <= 4 && Double.isNaN(lakeLevel); r++) {
-            for (int dz = -r; dz <= r && Double.isNaN(lakeLevel); dz++) {
-                for (int dx = -r; dx <= r; dx++) {
-                    if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;   // 环
-                    HCell n = cell(cx + dx, cz + dz);
-                    if (n.lake && !n.dryLake && h1 < n.level) { lakeLevel = n.level; break; }
-                }
-            }
+        HCell t = c;
+        for (int steps = 0; steps < 512 && t.dir >= 0; steps++) {
+            int d = t.dir;   // 先取方向再前进（曾先前进后取——坐标与链分家，D5）
+            cx += NEIGHBORS[d][0];
+            cz += NEIGHBORS[d][1];
+            t = cell(cx, cz);
         }
-        if (!Double.isNaN(lakeLevel)) return lakeLevel;
+        if (t.lake && !t.dryLake && h1 < t.level) return t.level;
+        if (c.lake && !c.dryLake && h1 < c.level) return c.level;   // 本格即湖
         Channel ch = channelAt(x, z);
         if (ch == null || ch.dist > ch.width) return Double.NaN;   // 仅槽内
         return h1 > ch.level - ch.depth * 0.99 ? ch.level : Double.NaN;
