@@ -84,20 +84,20 @@ public final class MacroHydro {
     public static double waterLevel(double x, double z) {
         double h1 = MacroTerrain.height(x, z);
         HCell c = cell(cellX(x), cellZ(z));
-        // 0061c：湖岸连续——本列地形低于任一邻近湖格的湖面即为湖（原整格掩码曾产 512 方块湖边）
+        // 0061d：湖岸连续——9×9 搜索（±1 邻曾不够：平缓湖岸上原始等高线可漂到平滑面等高线外
+        // ±40/0.01≈4000 格，超出即被裁成方块边——用户实证）。取满足 h1<level 的最近湖面。
         double lakeLevel = Double.NaN;
-        if (c.lake && !c.dryLake) {
-            lakeLevel = c.level;
-        } else {
-            int cx = cellX(x), cz = cellZ(z);
-            for (int dz = -1; dz <= 1 && Double.isNaN(lakeLevel); dz++) {
-                for (int dx = -1; dx <= 1; dx++) {
+        int cx = cellX(x), cz = cellZ(z);
+        for (int r = 0; r <= 4 && Double.isNaN(lakeLevel); r++) {
+            for (int dz = -r; dz <= r && Double.isNaN(lakeLevel); dz++) {
+                for (int dx = -r; dx <= r; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;   // 环
                     HCell n = cell(cx + dx, cz + dz);
                     if (n.lake && !n.dryLake && h1 < n.level) { lakeLevel = n.level; break; }
                 }
             }
         }
-        if (!Double.isNaN(lakeLevel)) return h1 < lakeLevel ? lakeLevel : Double.NaN;
+        if (!Double.isNaN(lakeLevel)) return lakeLevel;
         Channel ch = channelAt(x, z);
         if (ch == null || ch.dist > ch.width) return Double.NaN;   // 仅槽内
         return h1 > ch.level - ch.depth * 0.99 ? ch.level : Double.NaN;
