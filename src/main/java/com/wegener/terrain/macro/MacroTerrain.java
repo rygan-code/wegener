@@ -44,7 +44,7 @@ public final class MacroTerrain {
     static final double BLOB_R_MIN = 2.20, BLOB_R_MAX = 3.20;       // 陆核半径 / 名义 cell（大 R 覆盖整板；海岸由断层减薄带裁决）
     static final double BLOB_R_FLOOR = 11000;                         // 陆核半径绝对地板（中板位点漂移 ~4-5k 需兜底）
     static final double BLOB_EDGE_IN = 0.84, BLOB_EDGE_OUT = 1.25;  // 陆核边缘 falloff 带（板内被动陆缘，宽 ~0.3R）
-    static final double CRUST_THRESHOLD = -0.10;     // 0052 重标定（大陆化增陆后回带：8种子均值 40.8%，D5 探针 tools/land_probe.jsh）
+    static final double CRUST_THRESHOLD = -0.13;     // 0052 重标定（大陆化增陆后回带：8种子均值 40.8%，D5 探针 tools/land_probe.jsh）
     static final double SHELF_WIDTH = 0.12;           // 0046：0.06→0.12，陆架过渡带加倍（修断崖海岸）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
@@ -106,10 +106,10 @@ public final class MacroTerrain {
     static final double UNDULATION_SEA_CAP = 1.0;                      // 0051：0.8→1.0——amp ≤ |h−63|，触线由贴面吸附裁决（仍无穿海尖点）；放宽丘陵带
     static final double UNDULATION_COAST_BAND = 64.0;                  // 陆侧 tanh 渐升带宽（海岸平原）
     // ===== 造山带支脊与丘陵垄岗（0063）=====
-    static final double SUBRIDGE_AMP = 55;
+    static final double SUBRIDGE_AMP = 90;
     static final double SUBRIDGE_WL_ALONG = 1600;
     static final double SUBRIDGE_WL_ACROSS = 400;
-    static final double HILLS_AMP = 35;
+    static final double HILLS_AMP = 65;
     static final double HILLS_WL = 1100;
     static final int HILLS_OCT = 2;
     // ===== 山系内部结构（0051，用户第三轮批评：指纹平行/奥利奥对称/圈闭海沟）=====
@@ -524,7 +524,7 @@ public final class MacroTerrain {
                 double ampA = lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300));
                 double subRidgeA = ridgedNoiseAniso(seed ^ 0x5B22EL,
                     p.faultDist, p.alongAxis, SUBRIDGE_WL_ACROSS, SUBRIDGE_WL_ALONG, 3);
-                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA + 0.25 * subRidgeA)
+                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA + 0.6 * subRidgeA)
                     * arcProfile(p.tm) * (1.0 - carryA)
                     + EPEIROGENIC_MAX * 0.9 * carryA * landGateA;
             case 2: { // 洋中脊（0052b 重塑）：宽缓双翼 + 沿走向脊顶起伏 + 轴部裂谷——
