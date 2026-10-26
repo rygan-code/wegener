@@ -106,9 +106,9 @@ public final class MacroTerrain {
     static final double UNDULATION_SEA_CAP = 1.0;                      // 0051：0.8→1.0——amp ≤ |h−63|，触线由贴面吸附裁决（仍无穿海尖点）；放宽丘陵带
     static final double UNDULATION_COAST_BAND = 64.0;                  // 陆侧 tanh 渐升带宽（海岸平原）
     // ===== 造山带支脊与丘陵垄岗（0063）=====
-    static final double SUBRIDGE_AMP = 90;
-    static final double SUBRIDGE_WL_ALONG = 1600;
-    static final double SUBRIDGE_WL_ACROSS = 400;
+    static final double VALLEY_AMP = 70;
+    static final double VALLEY_WL_ALONG = 1600;
+    static final double VALLEY_WL_ACROSS = 500;
     static final double HILLS_AMP = 65;
     static final double HILLS_WL = 1100;
     static final int HILLS_OCT = 2;
@@ -252,6 +252,16 @@ public final class MacroTerrain {
             if (TRACE) LAST[1] = h - LAST[0];
         }
 
+        // 0063e：造山带谷地网络——独立层，从地形面往下挖（谷吸引汇流，不阻断河道）
+        if (!hit.passive) {
+            int kind = pairKind(seed, hit);
+            if (kind == 0 || kind == 1) {
+                double vProfile = kind == 0 ? orogenyProfile(hit.tm) : arcProfile(hit.tm);
+                double valley = ridgedNoiseAniso(seed ^ 0x5B21DL,
+                    hit.faultDist, hit.alongAxis, VALLEY_WL_ACROSS, VALLEY_WL_ALONG, 3);
+                h -= VALLEY_AMP * valley * vProfile;
+            }
+        }
         // 0063：板内丘陵垄岗——512 格尺度的脊谷交替（给 D8 提供树状汇流种子）
         h += HILLS_AMP * noise(seed ^ 0x5B23FL, cwx, cwz, HILLS_WL, HILLS_OCT);
         // 0050c：起伏幅度单一公式——海平面死区 V 形包络（两侧对称：amp ≤ CAP×|h−63|）：
@@ -523,8 +533,8 @@ public final class MacroTerrain {
                 double landGateA = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b
                 double ampA = lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300));
                 double subRidgeA = ridgedNoiseAniso(seed ^ 0x5B22EL,
-                    p.faultDist, p.alongAxis, SUBRIDGE_WL_ACROSS, SUBRIDGE_WL_ALONG, 3);
-                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA + 0.6 * subRidgeA)
+                    p.faultDist, p.alongAxis, VALLEY_WL_ACROSS, VALLEY_WL_ALONG, 3);
+                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA - 0.35 * subRidgeA)
                     * arcProfile(p.tm) * (1.0 - carryA)
                     + EPEIROGENIC_MAX * 0.9 * carryA * landGateA;
             case 2: { // 洋中脊（0052b 重塑）：宽缓双翼 + 沿走向脊顶起伏 + 轴部裂谷——
