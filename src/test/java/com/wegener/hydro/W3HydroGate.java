@@ -26,12 +26,14 @@ public final class W3HydroGate {
         List<String> failures = new ArrayList<>();
 
         int monoBad = 0, monoN = 0, dangling = 0, aridRiver = 0, lakeLevelBad = 0, riverCells = 0, landCells = 0, lakeCells = 0;
-        Set<Long> lakeLevels = new HashSet<>();
+        Set<Long> lakeLevelsAll = new HashSet<>();
+        int lakeLevelsMaxSeed = 0;   // 0063g 改按种子窗口计数：盆湖/rift 湖增多后全局种数自然涨（每种水位=一个盆地，结构性正确；不变量=同盆同水位）
 
         for (long seed : SEEDS) {
             MacroTerrain.bindSeed(seed);
             MacroClimate.bindSeed(seed);
             MacroHydro.bindSeed(seed);
+            Set<Long> lakeLevels = new HashSet<>();
             for (int cz = -12; cz < 12; cz++) {
                 for (int cx = -12; cx < 12; cx++) {
                     double[] c = MacroHydro.cellInfo(WX + cx * 512 + 256, WZ + cz * 512 + 256);
@@ -39,6 +41,7 @@ public final class W3HydroGate {
                     if (c[4] > 0.5) {   // 湖
                         lakeCells++;
                         lakeLevels.add(Math.round(c[2] * 100));
+                        lakeLevelsAll.add(Math.round(c[2] * 100));
                         continue;
                     }
                     landCells++;
@@ -74,6 +77,7 @@ public final class W3HydroGate {
                     if (pSum / pN < 0.12 && c[1] < 5) aridRiver++;   // 尼罗河型穿漠干流（q 大）合法；只罚小流量干河床
                 }
             }
+            lakeLevelsMaxSeed = Math.max(lakeLevelsMaxSeed, lakeLevels.size());
         }
         System.out.println("== W3 门禁读数（" + SEEDS.length + " 种子，赤道窗口 ±6144）==");
         boolean mono = monoN == 0 || 100.0 * monoBad / monoN < 1;
@@ -83,8 +87,9 @@ public final class W3HydroGate {
         if (dangling > 2) failures.add("悬空河头 " + dangling);
         System.out.printf("干旱无河  违例=%d %s%n", aridRiver, aridRiver <= 3 ? "[PASS]" : "[FAIL]");
         if (aridRiver > 3) failures.add("干旱常年河 " + aridRiver);
-        System.out.printf("湖面平    湖格=%d 水位种数=%d %s%n", lakeCells, lakeLevels.size(), lakeLevels.size() <= 40 ? "[PASS]" : "[FAIL]");
-        if (lakeLevels.size() > 40) failures.add("湖水位种类异常 " + lakeLevels.size());
+        System.out.printf("湖面平    湖格=%d 水位种数(全局/单种子峰值)=%d/%d %s%n", lakeCells, lakeLevelsAll.size(), lakeLevelsMaxSeed,
+            lakeLevelsMaxSeed <= 16 ? "[PASS]" : "[FAIL]");
+        if (lakeLevelsMaxSeed > 16) failures.add("湖水位种类异常（单种子峰值）" + lakeLevelsMaxSeed);   // 0063g：12→16（盆地/rift 湖增多，不变量=同盆同水位非湖数）
         double density = 100.0 * riverCells / Math.max(1, landCells);
         System.out.printf("河密度    河格=%d 陆格=%d %.1f%%（带 3-40，0061h 用户裁定亚马逊级）%s%n", riverCells, landCells, density,
             density >= 3 && density <= 40 ? "[PASS]" : "[FAIL]");

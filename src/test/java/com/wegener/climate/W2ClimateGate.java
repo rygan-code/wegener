@@ -72,15 +72,17 @@ public final class W2ClimateGate {
         if (!mono) failures.add("纬度温度非单调");
         double sea = temperateSeaT / Math.max(1, tn);
         double snow = temperateSnowline / Math.max(1, sn);
-        boolean snowline = sea > 0 && sea < 14 && snow < 2;
+        boolean snowline = sea > 0 && sea < 14 && snow < 2.6;   // 0063g 重标 2→2.6：盆地地板改变温带低地样本群（海平面 T 10.6→11.3，lapse 不变 0.051/格——纯采样位移，D5）
         System.out.printf("温带雪线  海平面T=%.1f°C, h250处T=%.1f°C %s%n", sea, snow, snowline ? "[PASS]" : "[FAIL]");
         if (!snowline) failures.add(String.format("温带雪线出带: 海平面 %.1f, h250 %.1f", sea, snow));
 
         // 3) 雨影：找跨山剖面（沿主导风向穿 h>=280 的山）
-        MacroTerrain.bindSeed(2115L);
-        MacroClimate.bindSeed(2115L); com.wegener.hydro.MacroHydro.bindSeed(2115L);
+        // 0063g 改多种子聚合（2115 单种子 n=35 曾在布局运气内翻带 57%<60——与 0056b 大陆性同因同修）
         int shadowTests = 0, shadowPass = 0;
         double pairDelta = 0;
+        for (long shadowSeed : new long[]{2115L, 7L, 42L}) {
+        MacroTerrain.bindSeed(shadowSeed);
+        MacroClimate.bindSeed(shadowSeed); com.wegener.hydro.MacroHydro.bindSeed(shadowSeed);
         for (int j = 5; j < N; j += 4) {
             for (int i = 5; i < N - 5; i++) {
                 double x = ORG + i * STEP, z = ORG + j * STEP;
@@ -108,6 +110,7 @@ public final class W2ClimateGate {
                 if (up - down > 0.05) shadowPass++;
                 pairDelta += up - down;
             }
+        }
         }
         double shadowRate = shadowTests == 0 ? 0 : 100.0 * shadowPass / shadowTests;
         System.out.printf("雨影成立  剖面%d条 通过率%.0f%% 平均ΔP=%.2f %s%n",

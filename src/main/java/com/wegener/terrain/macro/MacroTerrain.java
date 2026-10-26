@@ -35,7 +35,7 @@ public final class MacroTerrain {
     // （D5 实测：板块内陆地占比无陆洋之分、30.8% 洋中脊穿陆、环形圈闭湖群）。现在：
     // 陆板 = 板内连贯陆核（边缘 falloff = 板内被动陆缘，大西洋型海岸）；洋板 = 深洋值
     // （结构上不可成陆，太平洋型）。海岸纹理仍守 λ≥1024 慢场纪律（0050b，防碎屑岛雾）。
-    static final double CONT_PROB_MIN = 0.38, CONT_PROB_MAX = 0.72;  // 根站点陆壳概率场范围（λ12000 组织场经此兑现；标定 D5）
+    static final double CONT_PROB_MIN = 0.31, CONT_PROB_MAX = 0.65;  // 根站点陆壳概率场范围（λ12000 组织场经此兑现；标定 D5）
     static final double CONT_MIN_SCALE = 800, CONT_MAX_SCALE = 3200; // 碎板陆壳概率按尺度衰减（碎板=洋壳残片为主）
     static final double CONT_CORE = 0.42;       // 陆核地壳值（板内恒 > 阈值）
     static final double OCEAN_CORE = -0.35;     // 洋板地壳基值（+纹理后仍 < 阈值——洋板无陆）
@@ -44,7 +44,7 @@ public final class MacroTerrain {
     static final double BLOB_R_MIN = 2.20, BLOB_R_MAX = 3.20;       // 陆核半径 / 名义 cell（大 R 覆盖整板；海岸由断层减薄带裁决）
     static final double BLOB_R_FLOOR = 11000;                         // 陆核半径绝对地板（中板位点漂移 ~4-5k 需兜底）
     static final double BLOB_EDGE_IN = 0.84, BLOB_EDGE_OUT = 1.25;  // 陆核边缘 falloff 带（板内被动陆缘，宽 ~0.3R）
-    static final double CRUST_THRESHOLD = -0.19;     // 0052 重标定（大陆化增陆后回带：8种子均值 40.8%，D5 探针 tools/land_probe.jsh）
+    static final double CRUST_THRESHOLD = -0.19;    // 0052 重标定（大陆化增陆后回带：8种子均值 40.8%，D5 探针 tools/land_probe.jsh）；0063g 未动（盆地地板接管海岸后阈值与陆地解耦，回陆杠杆=CONT_PROB）
     static final double SHELF_WIDTH = 0.12;           // 0046：0.06→0.12，陆架过渡带加倍（修断崖海岸）
     static final double SHELF_COLLAPSE_NEAR = 0.25, SHELF_COLLAPSE_FAR = 0.85; // 主动边缘塌缩带
     static final double CONT_BASE = 73;
@@ -112,6 +112,24 @@ public final class MacroTerrain {
     static final double HILLS_AMP = 65;
     static final double HILLS_WL = 1100;
     static final int HILLS_OCT = 2;
+    // ===== 板内倾斜盆地（0063g：倾斜半管=轴槽收拢+沿轴单向倾斜+沉积平化）=====
+    // 治河短/分叉少/平行流的共同根因：大陆内部原为「平基面+零均值噪声」——分水岭随机
+    // 居中、干流被中途截断（0063f 残留：最长干流 2048）。v1 纯倾斜面实测不收敛：每条河
+    // 垂直海岸直奔入海（平行排水，断因=海）。v2 亚马逊解构=前陆盆地轴部河：
+    // 盆地板 = 沿轴单向倾斜（整盆东流）× 垂轴 V 形轴槽（两侧汇入轴向）——干流=轴长≈板长。
+    // 低陆面（plateau 低地=沉积盆地载体）混合到该面；高地（山地/盾地）不混合、丘陵保留
+    // ——「屏障+整盆东流」在屏障恰好位于高端的板块涌现。沉积盖层平滑：平原残余丘陵/
+    // 起伏压到 BASIN_RESIDUAL（盆地填平=丘陵谱带填充，D9 清账）。
+    static final double BASIN_FLOOR_MIN = 66.0;        // 盆地板低端口径（出海口基面，恒>海平面）
+    static final double BASIN_TILT_MIN = 55, BASIN_TILT_MAX = 100;  // 沿轴板端到端落差（哈希）
+    static final double BASIN_TROUGH_MIN = 20, BASIN_TROUGH_MAX = 42;  // 轴槽深度（V 形收拢；哈希）
+    static final double BASIN_HALF_FRAC = 0.36;        // 沿轴倾斜名义半宽 / 板块尺度（端部斜坡延伸）
+    static final double BASIN_TROUGH_HALF = 0.32;      // 轴槽半宽 / 板块尺度（V 壁到此抬满）
+    static final double BASIN_GATE_LO = 88.0, BASIN_GATE_HI = 125.0;  // 平原门（丘陵前高程带）
+    static final double BASIN_CORR_IN = 0.10, BASIN_CORR_OUT = 0.22;  // 轴廊半宽/板块尺度（干流切穿盾地拱）
+    static final double BASIN_FLAT = 0.94;             // 地板混合强度（盖层换盖——残余须≪坡度信号）
+    static final double BASIN_RESIDUAL = 0.02;         // 平原残余起伏系数（近零地板=无坑平原，坑即泛洪大湖）
+    static final double BASIN_SCALE_MIN = 1600, BASIN_SCALE_MAX = 3600;  // 小板块不出盆地
     // ===== 山系内部结构（0051，用户第三轮批评：指纹平行/奥利奥对称/圈闭海沟）=====
     static final double RIDGE_PERSISTENCE = 0.45;                      // 主脊支配（0.55→0.45：次脊让位，主次分明）
     static final double IMBRICATE_ROT_1 = Math.toRadians(22), IMBRICATE_ROT_2 = Math.toRadians(-16);  // 次脊斜交角（叠瓦状逆冲席/背冲席）
@@ -131,6 +149,7 @@ public final class MacroTerrain {
     // 探针分解钩子（tools 诊断用；生产恒 false，无代价）
     static volatile boolean TRACE = false;
     static final double[] LAST = new double[4];   // 0=base, 1=relief, 2=und, 3=final
+    static final double[] LASTB = new double[2];  // 0063g 探针：0=basinMix, 1=plain 门
 
     private MacroTerrain() {}
 
@@ -204,6 +223,15 @@ public final class MacroTerrain {
         return new double[] {LAST[0], LAST[1], LAST[2], LAST[3]};
     }
 
+    /** 探针钩子（0063g 诊断）：[basinMix, plain 门]（同一次 height 的 TRACE 分解）。 */
+    public static double[] lastBasin(double x, double z) {
+        boolean prev = TRACE;
+        TRACE = true;
+        height(x, z);
+        TRACE = prev;
+        return new double[] {LASTB[0], LASTB[1]};
+    }
+
     private static long requireSeed() {
         long seed = BOUND_SEED.get();
         if (seed == Long.MIN_VALUE) {
@@ -243,15 +271,58 @@ public final class MacroTerrain {
         double plateau = PLATEAU_AMP * noise(seed ^ 0xC7D8EL, cwx, cwz, PLATEAU_WL, 2);
         double contBase = CONT_BASE + plateau;
         double h = baseMix + (contBase - baseMix) * land01;
+        double hBase = h;   // 0063g：基面（盆地平原门的 gateH 组成分；不可用 LAST[0]——那是 TRACE 专用槽，生产恒 false 会读到陈旧值）
         if (TRACE) LAST[0] = h;
 
         // 0047：relief 在同一平滑域上取边界距离；门控用 tm（山带全宽）不用 tn（窄带）
+        double reliefEnv = 0.0;   // 0063g：relief 平滑包络（幅度×剖面，无脊线/断股噪声——盆地平原门控用）
         if (!hit.passive) {   // 0049：应力穿透全板块（不再限制在山带内）
             double scaleF = Math.pow(hit.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
-            h += relief(seed, hit, scaleF, pwx, pwz, h);
+            double[] rel = relief(seed, hit, scaleF, pwx, pwz, h);
+            h += rel[0];
+            reliefEnv = rel[1];
             if (TRACE) LAST[1] = h - LAST[0];
         }
 
+        // 0063g：板内倾斜盆地面——整盆单向坡度。门=低陆面（plateau 低地）×陆壳；
+        // 高地（山地 relief/盾地 plateau 高地）不混合。方向/幅度按板块键哈希：板内
+        // 恒定（跨查询点无缝），跨板边界随 land01 门自然衰减（无刀切跳变，D1 无环）。
+        double basinMix = 0.0, basinPlain = 0.0;
+        if (hit.bestCont) {
+            double scaleGate = smoothstep(BASIN_SCALE_MIN, BASIN_SCALE_MAX, hit.scale);
+            if (scaleGate > 0.0) {
+                double theta = 2.0 * Math.PI * hash01(seed, hit.key, 7801);
+                double amp = lerp(BASIN_TILT_MIN, BASIN_TILT_MAX, hash01(seed, hit.key, 7800));
+                double trough = lerp(BASIN_TROUGH_MIN, BASIN_TROUGH_MAX, hash01(seed, hit.key, 7802));
+                double ct = Math.cos(theta), st = Math.sin(theta);
+                double du = (pwx - hit.centerX) * ct + (pwz - hit.centerZ) * st;   // 沿轴坐标
+                double dv = -(pwx - hit.centerX) * st + (pwz - hit.centerZ) * ct;  // 垂轴坐标
+                double adv = Math.abs(dv);
+                double s = Math.max(-0.3, Math.min(1.3, du / (BASIN_HALF_FRAC * hit.scale)));
+                double vc = Math.min(1.0, adv / (BASIN_TROUGH_HALF * hit.scale));
+                // 平原门（低陆面=plateau 低地）∪ 轴廊（干流走廊以沉积充填切穿盾地拱——
+                // 治轴上坝湖链：槽轴穿 plateau 高地时被坝成湖串，廊内地板接管）。
+                // 0063g 关键：门控看 relief 平滑包络而非 h——山脊纹理（λ230 ridged）曾让
+                // 门在相邻 512 格间 0↔1 翻转，地板/山地斑驳交错成 ±80 新噪声源（D5 断面实证）
+                double gateH = hBase + reliefEnv;
+                // 0063g 陆架门：平原=板内相——land01 平滑阶跃（沉积平原不到海岸，陆架剖面
+                // 0046/0052 不被地板抬出水；全陆面线性门曾把陆地占比推出 49.7%>带 45）
+                double inland = smoothstep(0.55, 0.82, land01);
+                double plain = inland * (1.0 - smoothstep(BASIN_GATE_LO, BASIN_GATE_HI, gateH)) * scaleGate;
+                double corridor = inland
+                    * (1.0 - smoothstep(BASIN_CORR_IN * hit.scale, BASIN_CORR_OUT * hit.scale, adv))
+                    * (1.0 - smoothstep(140.0, 220.0, gateH)) * scaleGate;
+                plain = Math.max(plain, corridor);
+                basinPlain = plain;
+                if (TRACE) { LASTB[0] = 0; LASTB[1] = plain; }
+                if (plain > 0.0) {
+                    double floorH = BASIN_FLOOR_MIN + amp * 0.5 * (1.0 + s) + trough * vc;
+                    basinMix = BASIN_FLAT * plain;
+                    h = lerp(h, floorH, basinMix);
+                    if (TRACE) LASTB[0] = basinMix;
+                }
+            }
+        }
         // 0063e：造山带谷地网络——独立层，从地形面往下挖（谷吸引汇流，不阻断河道）
         if (!hit.passive) {
             int kind = pairKind(seed, hit);
@@ -259,18 +330,22 @@ public final class MacroTerrain {
                 double vProfile = kind == 0 ? orogenyProfile(hit.tm) : arcProfile(hit.tm);
                 double valley = ridgedNoiseAniso(seed ^ 0x5B21DL,
                     hit.faultDist, hit.alongAxis, VALLEY_WL_ACROSS, VALLEY_WL_ALONG, 3);
-                double after = h - VALLEY_AMP * valley * vProfile;
+                // 0063g：盆地板覆盖处谷地按平原度衰减（平原的汇流结构改由轴槽承担；
+                // 谷地层保留在山带/盾地——λ500 ridged 在平原=对 D8 的主噪声源，D5 分解实证）
+                double after = h - VALLEY_AMP * valley * vProfile * (1.0 - 0.90 * basinPlain);
                 if (after > SEA_LEVEL - 5) h = after;   // 0063f：谷地不挖穿海平面（治河进海）
             }
         }
-        // 0063：板内丘陵垄岗——512 格尺度的脊谷交替（给 D8 提供树状汇流种子）
-        h += HILLS_AMP * noise(seed ^ 0x5B23FL, cwx, cwz, HILLS_WL, HILLS_OCT);
+        // 0063：板内丘陵垄岗——512 格尺度的脊谷交替（给 D8 提供树状汇流种子）；
+        // 0063g：盆地内压到 BASIN_RESIDUAL（沉积盖层平滑——平原上坡度信号让位给倾斜面）
+        double basinKeep = 1.0 - (1.0 - BASIN_RESIDUAL) * basinMix;
+        h += HILLS_AMP * basinKeep * noise(seed ^ 0x5B23FL, cwx, cwz, HILLS_WL, HILLS_OCT);
         // 0050c：起伏幅度单一公式——海平面死区 V 形包络（两侧对称：amp ≤ CAP×|h−63|）：
         // 海平面处严格 0（浪蚀平原，贴海平原不被切成陆地纸屑/潟湖纸屑），
         // 陆侧渐升到完整丘陵（W4 侵蚀前的 W1 近似，登记 D9）
         double tUnd = (h - SEA_LEVEL) / UNDULATION_COAST_BAND;
         double undAmp = UNDULATION_CONT * 0.5 * (1.0 + Math.tanh(tUnd));
-        undAmp = Math.min(undAmp, UNDULATION_SEA_CAP * Math.abs(h - SEA_LEVEL));
+        undAmp = Math.min(undAmp, UNDULATION_SEA_CAP * Math.abs(h - SEA_LEVEL)) * basinKeep;
         h += noise(seed ^ 0xD41CCL, cwx, cwz, UNDULATION_WAVELENGTH, UNDULATION_OCTAVES) * undAmp;
         // 0050c：贴面去抖——|h−63|<1.5 的滩阶按 land01 归属吸附（仅 solid 陆壳向上，
         // 边缘浅滩向下——贴海平原的掩膜闪烁是碎屑岛末源）
@@ -497,7 +572,9 @@ public final class MacroTerrain {
     }
 
 
-    private static double relief(long seed, PlateHit p, double scaleF, double wx, double wz, double hNow) {
+    /** relief 返回 [带噪声值, 平滑包络]（0063g：包络=幅度×剖面×门，无脊线/断股噪声——
+     *  盆地平原门控用；山脊纹理在 512 格尺度 ±100 跳变，门控看它会斑驳翻转）。 */
+    private static double[] relief(long seed, PlateHit p, double scaleF, double wx, double wz, double hNow) {
         // 0046d：山系高度调制——低频 λ2000（山系级渐变），
         // 去掉 λ600 strand 门控和 λ150 fault 打碎（它们把山切成 50-100 格碎片）
         double fault = 0.75 + 0.5 * (noise(seed ^ 0xE51F7L, wx, wz, 2000, 2) * 0.5 + 0.5);
@@ -512,10 +589,12 @@ public final class MacroTerrain {
                     double mtn = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050：小板块不出山带
                     double landGate = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b：海下严格 0（无穿海尖点）
                     double amp = lerp(COLLISION_MIN, COLLISION_MAX, hash01(seed, p.pairKey, 7100));
-                    return amp * scaleF * fault * mtn * landGate * ridge * orogenyProfile(p.tm) * (1.0 - carry)
-                        + EPEIROGENIC_MAX * carry * landGate;  // 0054：高原化残余剥离 scaleF（大板板内曾 +240 白山级）——epeirogenic 不随构造幅度放大
+                    double body = amp * scaleF * mtn * landGate * orogenyProfile(p.tm) * (1.0 - carry);
+                    double epe = EPEIROGENIC_MAX * carry * landGate;  // 0054：高原化残余剥离 scaleF（大板板内曾 +240 白山级）——epeirogenic 不随构造幅度放大
+                    return new double[] {body * fault * ridge + epe, body + epe};
                 }
-                return -lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7150)) * bump(p.tn, 0.05, 0.10);
+                double foredeep = -lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7150)) * bump(p.tn, 0.05, 0.10);
+                return new double[] {foredeep, Math.min(0, foredeep)};
             case 1: // 俯冲：俯冲侧深窄海沟，仰冲侧火山弧（偏内陆）——安第斯型对峙
                 if (bestSubducts) {
                     // 0050c：海沟带 35→90 格宽（bump 0.06/0.08→0.08/0.12）——窄于采样步长时
@@ -524,9 +603,10 @@ public final class MacroTerrain {
                     // 内陆圈闭的深海沟曾被环形山脊包成无出口圆湖（用户批评 #2 靶眼）
                     double marineGate = 1.0 - smoothstep(SEA_LEVEL, SEA_LEVEL + TRENCH_LAND_FADE, hNow);
                     double trench = lerp(TRENCH_MIN, TRENCH_MAX, hash01(seed, p.pairKey, 7200));
-                    double foredeep = lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7250));
-                    double depth = trench * marineGate + foredeep * (1.0 - marineGate);
-                    return -depth * scaleF * fault * bump(p.tn, 0.08, 0.12);
+                    double fd = lerp(FOREDEEP_MIN, FOREDEEP_MAX, hash01(seed, p.pairKey, 7250));
+                    double depth = trench * marineGate + fd * (1.0 - marineGate);
+                    double v = -depth * scaleF * fault * bump(p.tn, 0.08, 0.12);
+                    return new double[] {v, Math.min(0, v)};
                 }
                 double ridgeA = ridgedNoiseAniso(seed, p.alongAxis, p.faultDist, ARC_ALONG_WL, ARC_ACROSS_WL, 4);
                 double carryA = stressCarry(p.faultDist, p.scale);
@@ -535,9 +615,9 @@ public final class MacroTerrain {
                 double ampA = lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300));
                 double subRidgeA = ridgedNoiseAniso(seed ^ 0x5B22EL,
                     p.faultDist, p.alongAxis, VALLEY_WL_ACROSS, VALLEY_WL_ALONG, 3);
-                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA - 0.35 * subRidgeA)
-                    * arcProfile(p.tm) * (1.0 - carryA)
-                    + EPEIROGENIC_MAX * 0.9 * carryA * landGateA;
+                double bodyA = ampA * scaleF * mtnA * landGateA * arcProfile(p.tm) * (1.0 - carryA);
+                double epeA = EPEIROGENIC_MAX * 0.9 * carryA * landGateA;
+                return new double[] {bodyA * fault * (ridgeA - 0.35 * subRidgeA) + epeA, bodyA * 0.83 + epeA};
             case 2: { // 洋中脊（0052b 重塑）：宽缓双翼 + 沿走向脊顶起伏 + 轴部裂谷——
                 // 原 190 格宽/97 格高的「等高堤坝」改为 ~470 格宽缓隆起、脊顶水下 37-49（真实 2000-2500m）
                 double mtnR = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050b：微洋块不出环形脊
@@ -549,14 +629,16 @@ public final class MacroTerrain {
                     Math.abs(noise(seed ^ 0xF62E8L, wx, wz, 650, 2)));           // 0052：λ400→650（分段更长，脊成体系）
                 double axial = -lerp(RIDGE_AXIAL_MIN, RIDGE_AXIAL_MAX, hash01(seed, p.pairKey, 7450))
                     * bump(tnR, 0.0, 0.06);                                      // 轴部裂谷 ~40 格
-                return ((top - hNow) * crest * hMod * segment + axial) * mtnR;
+                double v2 = ((top - hNow) * crest * hMod * segment + axial) * mtnR;
+                return new double[] {v2, 0.0};   // 洋脊在洋域（land01 门已抑制平原），包络 0
             }
             default: { // 走滑
                 double sign = hash01(seed, p.pairKey, 7500) < 0.5 ? -1.0 : 1.0;
                 double scarp = lerp(SCARP_MIN, SCARP_MAX, hash01(seed, p.pairKey, 7600)) * scaleF * fault;
                 double landGateT = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b：正断层崖海上不出尖点
                 double v = sign * scarp * bump(p.tn, 0.15, 0.2);
-                return v > 0 ? v * landGateT : v;
+                v = v > 0 ? v * landGateT : v;
+                return new double[] {v, Math.max(0, v)};
             }
         }
     }

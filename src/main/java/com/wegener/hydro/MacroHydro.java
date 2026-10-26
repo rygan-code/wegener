@@ -241,6 +241,9 @@ public final class MacroHydro {
             // 大河谷更深→吸引更多水→正反馈（治平行/短河互斥：主河道在这步赢过竞争谷）
             double incision = INCISE_PER_Q * Math.sqrt(Math.max(0, q));
             level = Math.max(SEA, level - incision);
+            // 0063g：汇口顶托（backwater）——水位不得低于受水水面（河/湖）。下切反馈曾把
+            // q≈18 的大河切到入湖口湖面之下 0.1-3.5 格（重力伪上涌 2/178，D5 定位）
+            level = Math.max(level, downLevel);
         }
         return store(new HCell(dir, q, level, river, false, false), cx, cz);
     }
