@@ -365,17 +365,11 @@ public final class MacroHydro {
         return d >= 0 && ux + NEIGHBORS[d][0] == x && uz + NEIGHBORS[d][1] == z;
     }
 
-    /** 粗格高程：水网专用强平滑（0061b——512 平滑仍带 λ3500 高原噪声：每 ~7 格一坑全被湖截胡。
-     *  3×3@±768 九点均值 ≈1.5km 尺度——保留构造坡（山带/陆缘），抹平中尺度过坎。 */
+    /** 粗格高程：气候层 512 平滑面（0062c：原 3×3@±768 重平滑曾把地形压成斜面——
+     *  平行流 52%、山上河 100%。溢流鞍点终止已独立治湖泊汤，重平滑不再必要。
+     *  512 面保留谷地结构（树状汇流）与山峰（山上不生河）。 */
     static double height(int cx, int cz) {
-        double x = cellCenter(cx), z = cellCenter(cz);
-        double sum = 0;
-        for (int a = -1; a <= 1; a++) {
-            for (int b = -1; b <= 1; b++) {
-                sum += MacroClimate.smoothedHeight(x + a * 768, z + b * 768);
-            }
-        }
-        return sum / 9;
+        return MacroClimate.smoothedHeight(cellCenter(cx), cellCenter(cz));
     }
 
     static double precip(int cx, int cz) {
