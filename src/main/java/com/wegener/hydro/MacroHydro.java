@@ -26,7 +26,7 @@ public final class MacroHydro {
 
     static final int CELL = 512;   // 0061b：256→512——W1 线状谷地（前渊/裂谷 25-150 宽）窄于 256 格，D8 在均质斜面上散成平行细流（37% 格零上游）；粗格并流
     static final double SEA = 63.0;
-    static final double RIVER_Q = 10.0;          // 成河最小累积流量
+    static final double RIVER_Q = 5.5;           // 0061g：10→5.5——头wr河准入（网更密；原门槛需 4+ 格湿汇水）
     static final double DRY_LAKE_P = 0.10;       // 干盐湖阈值（盆地均值降水）
     static final double EVAP_MAX = 0.04;         // 干旱格沿程蒸发衰减（乘性）
     static final double WIDTH_BASE = 3, WIDTH_PER_Q = 2.2;   // 0061f：1.1→2.2——河更醒目（q=16→宽12；q=50→宽19）
@@ -163,7 +163,9 @@ public final class MacroHydro {
     }
 
     static double meander(double x, double z) {
-        return MEANDER_AMP * valueNoise(seed() ^ 0x61EAL, x, z, MEANDER_WL);
+        // 0061g：双频蜿蜒——大弯 λ1600±150 + 小弯 λ560±50（单频曾显平直）
+        return 150 * valueNoise(seed() ^ 0x61EAL, x, z, 1600)
+             + 50 * valueNoise(seed() ^ 0x61EBL, x, z, 560);
     }
 
     static double cellCenter(int c) { return c * CELL + CELL * 0.5; }
