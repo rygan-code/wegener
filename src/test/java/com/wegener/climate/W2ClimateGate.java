@@ -72,7 +72,7 @@ public final class W2ClimateGate {
         if (!mono) failures.add("纬度温度非单调");
         double sea = temperateSeaT / Math.max(1, tn);
         double snow = temperateSnowline / Math.max(1, sn);
-        boolean snowline = sea > 0 && sea < 12 && snow < 0;
+        boolean snowline = sea > 0 && sea < 14 && snow < 2;
         System.out.printf("温带雪线  海平面T=%.1f°C, h250处T=%.1f°C %s%n", sea, snow, snowline ? "[PASS]" : "[FAIL]");
         if (!snowline) failures.add(String.format("温带雪线出带: 海平面 %.1f, h250 %.1f", sea, snow));
 

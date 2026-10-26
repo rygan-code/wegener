@@ -105,6 +105,13 @@ public final class MacroTerrain {
     static final double SEA_LEVEL = 63.0;                              // 原版对照
     static final double UNDULATION_SEA_CAP = 1.0;                      // 0051：0.8→1.0——amp ≤ |h−63|，触线由贴面吸附裁决（仍无穿海尖点）；放宽丘陵带
     static final double UNDULATION_COAST_BAND = 64.0;                  // 陆侧 tanh 渐升带宽（海岸平原）
+    // ===== 造山带支脊与丘陵垄岗（0063）=====
+    static final double SUBRIDGE_AMP = 55;
+    static final double SUBRIDGE_WL_ALONG = 1600;
+    static final double SUBRIDGE_WL_ACROSS = 400;
+    static final double HILLS_AMP = 35;
+    static final double HILLS_WL = 1100;
+    static final int HILLS_OCT = 2;
     // ===== 山系内部结构（0051，用户第三轮批评：指纹平行/奥利奥对称/圈闭海沟）=====
     static final double RIDGE_PERSISTENCE = 0.45;                      // 主脊支配（0.55→0.45：次脊让位，主次分明）
     static final double IMBRICATE_ROT_1 = Math.toRadians(22), IMBRICATE_ROT_2 = Math.toRadians(-16);  // 次脊斜交角（叠瓦状逆冲席/背冲席）
@@ -245,6 +252,8 @@ public final class MacroTerrain {
             if (TRACE) LAST[1] = h - LAST[0];
         }
 
+        // 0063：板内丘陵垄岗——512 格尺度的脊谷交替（给 D8 提供树状汇流种子）
+        h += HILLS_AMP * noise(seed ^ 0x5B23FL, cwx, cwz, HILLS_WL, HILLS_OCT);
         // 0050c：起伏幅度单一公式——海平面死区 V 形包络（两侧对称：amp ≤ CAP×|h−63|）：
         // 海平面处严格 0（浪蚀平原，贴海平原不被切成陆地纸屑/潟湖纸屑），
         // 陆侧渐升到完整丘陵（W4 侵蚀前的 W1 近似，登记 D9）
@@ -513,8 +522,11 @@ public final class MacroTerrain {
                 double mtnA = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);
                 double landGateA = smoothstep(SEA_LEVEL, SEA_LEVEL + BELT_LAND_GATE_RISE, hNow);  // 0050b
                 double ampA = lerp(ARC_MIN, ARC_MAX, hash01(seed, p.pairKey, 7300));
-                return ampA * scaleF * fault * mtnA * landGateA * ridgeA * arcProfile(p.tm) * (1.0 - carryA)
-                    + EPEIROGENIC_MAX * 0.9 * carryA * landGateA;  // 0054：同 case0——高原化剥离 scaleF
+                double subRidgeA = ridgedNoiseAniso(seed ^ 0x5B22EL,
+                    p.faultDist, p.alongAxis, SUBRIDGE_WL_ACROSS, SUBRIDGE_WL_ALONG, 3);
+                return ampA * scaleF * fault * mtnA * landGateA * (ridgeA + 0.25 * subRidgeA)
+                    * arcProfile(p.tm) * (1.0 - carryA)
+                    + EPEIROGENIC_MAX * 0.9 * carryA * landGateA;
             case 2: { // 洋中脊（0052b 重塑）：宽缓双翼 + 沿走向脊顶起伏 + 轴部裂谷——
                 // 原 190 格宽/97 格高的「等高堤坝」改为 ~470 格宽缓隆起、脊顶水下 37-49（真实 2000-2500m）
                 double mtnR = smoothstep(MTN_PLATE_MIN, MTN_PLATE_MAX, p.scale);  // 0050b：微洋块不出环形脊
