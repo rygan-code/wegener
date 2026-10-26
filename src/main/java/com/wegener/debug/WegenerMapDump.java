@@ -25,11 +25,14 @@ import net.minecraft.world.level.levelgen.RandomState;
 
 /**
  * W0+ 调试工具：用本项目自己的生成管线采样，导出
- * ① 生物群系分布图 ② 海拔等高线图（标注水体）。
+ * ① 生物群系分布图 ② 海拔等高线图（标注水体）③ 水文图（河道/湖=灌水同源查询）④ 板块图（键色+边界类型）。
  *
  * <p>采样来源：底盘 {@link NoiseBasedChunkGenerator#getBaseHeight}（OCEAN_FLOOR_WG，
  * 即水下也取真地形）与 {@code BiomeSource#getNoiseBiome}；W1+ 替换层后本工具
- * 自动反映新行为（对生成器的假设以 instanceof 显式失败，不补造，P5）。</p>
+ * 自动反映新行为（对生成器的假设以 instanceof 显式失败，不补造，P5）。
+ * 0063g：③④ 视图——MacroHydro.waterLevel 即 buildSurface 灌水判定本身（河道/湖岸
+ * 连续真形）；MacroTerrain.plateKey/plateKind 即板块镶嵌探针（边界=相邻键变化处，
+ * 颜色=边界动力学类型）。</p>
  */
 public final class WegenerMapDump {
 
@@ -66,6 +69,11 @@ public final class WegenerMapDump {
         int[][] heights = new int[size][size];
         Holder<Biome>[][] biomes = new Holder[size][size];
         int[][] colors = new int[size][size];
+        long[][] plateKeys = new long[size][size];
+        int[][] plateKinds = new int[size][size];
+        double[][] waterLv = new double[size][size];
+        boolean[][] lakeCell = new boolean[size][size];
+        boolean[][] riverCell = new boolean[size][size];
         int progressStep = Math.max(1, size / 10);
         for (int j = 0; j < size; j++) {
             if (j % progressStep == 0) {
@@ -80,6 +88,13 @@ public final class WegenerMapDump {
                 Holder<Biome> holder = generator.getBiomeSource().getNoiseBiome(gx >> 2, quartY, gz >> 2, randomState.sampler());
                 biomes[j][i] = holder;
                 colors[j][i] = biomeColor(holder, gx, gz);
+                // 0063g：③④ 视图采样（与生成管线同源：plateKey/plateKind=板块镶嵌，waterLevel=灌水判定）
+                plateKeys[j][i] = com.wegener.terrain.macro.MacroTerrain.plateKey(gx, gz);
+                plateKinds[j][i] = com.wegener.terrain.macro.MacroTerrain.plateKind(gx, gz);
+                waterLv[j][i] = com.wegener.hydro.MacroHydro.waterLevel(gx, gz);
+                double[] ci = com.wegener.hydro.MacroHydro.cellInfo(gx, gz);
+                riverCell[j][i] = ci[3] > 0.5;
+                lakeCell[j][i] = ci[4] > 0.5;
             }
         }
 
@@ -87,6 +102,8 @@ public final class WegenerMapDump {
         String tag = "s" + seed + "-r" + radius + "-st" + step + "-i" + interval + "-c" + centerX + "_" + centerZ;
         writePng(OUT_DIR.resolve("biome-" + tag + ".png"), renderBiomes(colors));
         writePng(OUT_DIR.resolve("height-" + tag + ".png"), renderHeights(heights, seaLevel, interval));
+        writePng(OUT_DIR.resolve("hydro-" + tag + ".png"), renderHydro(heights, waterLv, riverCell, lakeCell, biomes, seaLevel));
+        writePng(OUT_DIR.resolve("plates-" + tag + ".png"), renderPlates(plateKeys, plateKinds));
         writeLegend(OUT_DIR.resolve("legend-biome-" + tag + ".txt"), biomes, level);
 
         int samples = size * size;
@@ -168,6 +185,66 @@ public final class WegenerMapDump {
 
     private static boolean crossesInterval(int a, int b, int interval) {
         return Math.floorDiv(a, interval) != Math.floorDiv(b, interval);
+    }
+
+    /**
+     * 0063g 水文图：底=浅化的海/陆（让水系突出）；深蓝=常流河道（waterLevel 非空且非湖格——
+     * 即 buildSurface 灌水判定的连续真形，含蜿蜒）；冰蓝=冻河段；湖蓝=湖；淡蓝底=河格网络范围
+     * （512 水网格粒度——小于采样步的支流仍可见）。
+     */
+    private static BufferedImage renderHydro(int[][] heights, double[][] waterLv, boolean[][] riverCell,
+                                             boolean[][] lakeCell, Holder<Biome>[][] biomes, int seaLevel) {
+        int size = heights.length;
+        BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+        for (int j = 0; j < size; j++) {
+            for (int i = 0; i < size; i++) {
+                int h = heights[j][i];
+                int rgb = h < seaLevel ? lighten(waterColor(seaLevel - h), 0.55f) : rgb(216, 213, 197);
+                if (riverCell[j][i] && !lakeCell[j][i]) {
+                    rgb = blend(rgb, rgb(120, 170, 230), 0.45f);   // 河格网络淡底
+                }
+                if (!Double.isNaN(waterLv[j][i])) {
+                    String path = biomes[j][i].unwrapKey().map(k -> k.location().getPath()).orElse("");
+                    if (lakeCell[j][i]) {
+                        rgb = rgb(45, 135, 190);                   // 湖
+                    } else if (path.contains("frozen")) {
+                        rgb = rgb(150, 202, 228);                  // 冻河
+                    } else {
+                        rgb = rgb(20, 70, 200);                    // 常流河
+                    }
+                }
+                img.setRGB(i, j, rgb);
+            }
+        }
+        return img;
+    }
+
+    /** 0063g 板块图：板块键着色马赛克；边界像素按边界动力学类型着色（碰撞红/俯冲橙/洋脊青/走滑紫/被动灰）。 */
+    private static BufferedImage renderPlates(long[][] plateKeys, int[][] plateKinds) {
+        int size = plateKeys.length;
+        BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+        for (int j = 0; j < size; j++) {
+            for (int i = 0; i < size; i++) {
+                long k = plateKeys[j][i];
+                int c = rgb((int) ((k >>> 40) & 0xFF), (int) ((k >>> 24) & 0xFF), (int) ((k >>> 8) & 0xFF));
+                boolean edge = (i + 1 < size && plateKeys[j][i + 1] != k) || (j + 1 < size && plateKeys[j + 1][i] != k);
+                if (edge) {
+                    c = switch (plateKinds[j][i]) {
+                        case 0 -> rgb(200, 30, 30);    // 陆陆碰撞（缝合带）
+                        case 1 -> rgb(240, 140, 30);   // 俯冲（海沟-弧）
+                        case 2 -> rgb(30, 190, 200);   // 洋中脊
+                        case 3 -> rgb(170, 60, 200);   // 走滑
+                        default -> rgb(120, 120, 120); // 被动陆缘
+                    };
+                }
+                img.setRGB(i, j, c);
+            }
+        }
+        return img;
+    }
+
+    private static int blend(int c0, int c1, float t) {
+        return lerp(c0, c1, t);
     }
 
     private static int waterColor(int depth) {
