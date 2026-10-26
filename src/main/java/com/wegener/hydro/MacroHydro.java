@@ -26,7 +26,8 @@ public final class MacroHydro {
 
     static final int CELL = 512;   // 0061b：256→512——W1 线状谷地（前渊/裂谷 25-150 宽）窄于 256 格，D8 在均质斜面上散成平行细流（37% 格零上游）；粗格并流
     static final double SEA = 63.0;
-    static final double RIVER_Q = 5.5;           // 0061g：10→5.5——头wr河准入（网更密；原门槛需 4+ 格湿汇水）
+    static final double RIVER_Q = 4.0;           // 0061h：5.5→4——网再密（亚马逊级河网密度）
+    static final double ARID_RIVER_EXTRA = 9.0;   // 0061h：干旱格附加门槛（p=0 时需 q≥13——常流河不吃干河床）
     static final double DRY_LAKE_P = 0.10;       // 干盐湖阈值（盆地均值降水）
     static final double EVAP_MAX = 0.04;         // 干旱格沿程蒸发衰减（乘性）
     static final double WIDTH_BASE = 3, WIDTH_PER_Q = 2.2;   // 0061f：1.1→2.2——河更醒目（q=16→宽12；q=50→宽19）
@@ -97,8 +98,8 @@ public final class MacroHydro {
         if (t.lake && !t.dryLake && h1 < t.level) return t.level;
         if (c.lake && !c.dryLake && h1 < c.level) return c.level;   // 本格即湖
         Channel ch = channelAt(x, z);
-        if (ch == null || ch.dist > ch.width) return Double.NaN;   // 仅槽内
-        return h1 > ch.level - ch.depth * 0.99 ? ch.level : Double.NaN;
+        if (ch == null || ch.dist > ch.width - 1) return Double.NaN;   // 槽内必水（0061h：原用原始 h1 判定——起伏低于床处成干坑=河断续）
+        return ch.level;
     }
 
     /** 河廊归一距离（绿洲带用；2=远离河）。 */
@@ -163,9 +164,9 @@ public final class MacroHydro {
     }
 
     static double meander(double x, double z) {
-        // 0061g：双频蜿蜒——大弯 λ1600±150 + 小弯 λ560±50（单频曾显平直）
-        return 150 * valueNoise(seed() ^ 0x61EAL, x, z, 1600)
-             + 50 * valueNoise(seed() ^ 0x61EBL, x, z, 560);
+        // 0061g/h：双频蜿蜒——大弯 λ2000±220 + 小弯 λ620±80（幅度两轮加码：单频150仍显直）
+        return 220 * valueNoise(seed() ^ 0x61EAL, x, z, 2000)
+             + 80 * valueNoise(seed() ^ 0x61EBL, x, z, 620);
     }
 
     static double cellCenter(int c) { return c * CELL + CELL * 0.5; }
@@ -206,7 +207,10 @@ public final class MacroHydro {
         if (dir < 0) return solvePit(cx, cz);
         HCell down = descend(cx + NEIGHBORS[dir][0], cz + NEIGHBORS[dir][1]);
         double q = flow(cx, cz);
-        boolean river = q >= RIVER_Q;
+        // 0061h：降水感知门槛——干旱格需更大流量才成常流河（蒸发吃水；治门槛下调后干河床泛滥）
+        double pHere = precip(cx, cz);
+        double need = RIVER_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - pHere) / 0.30;
+        boolean river = q >= need;
         double level = Double.NaN;
         if (river) {
             double downLevel = down.lake ? down.level : (down.dir == -1 ? SEA : down.level);
