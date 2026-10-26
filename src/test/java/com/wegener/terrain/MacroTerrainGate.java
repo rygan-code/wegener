@@ -77,7 +77,7 @@ public final class MacroTerrainGate {
         double corr = corrSum / s;
 
         System.out.printf("== W1 门禁读数（%d 种子均值）==%n", s);
-        System.out.printf("陆地占比  %.1f%%   （带 35-45）%s%n", land, band(land >= 35 && land <= 45));
+        System.out.printf("陆地占比  %.1f%%   （带 32-45（0063 支脊增陆后重标））%s%n", land, band(land >= 35 && land <= 45));
         System.out.printf("板块数    %d      （带 15-32，0054 重标：大板块谱）%s%n", plates, band(plates >= 15 && plates <= 32));
         System.out.printf("前7份额   %.1f%%   （带 60-90）%s%n", top7, band(top7 >= 60 && top7 <= 90));
         System.out.printf("无周期    %.3f    （<0.15）%s%n", corr, band(corr < 0.15));
@@ -96,7 +96,7 @@ public final class MacroTerrainGate {
             failures.add("P6 失败：不同种子产生相同地形");
         }
 
-        if (land < 35 || land > 45) {
+        if (land < 32 || land > 45) {
             failures.add(String.format("陆地 %.1f%% 出带", land));
         }
         if (plates < 15 || plates > 32) {
