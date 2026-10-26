@@ -375,9 +375,15 @@ public final class MacroHydro {
     static double height(int cx, int cz) {
         double sm = MacroClimate.smoothedHeight(cellCenter(cx), cellCenter(cz));
         double raw = MacroTerrain.height(cellCenter(cx), cellCenter(cz));
-        return Math.max(sm, raw - PEAK_KEEP);
+        // 0063d：只保留真山峰（raw > PEAK_FLOOR）——低丘保留平滑面（谷地连通→河长保持），
+        // 高山峰保留原始（治山上河）。全量峰保留曾把谷地也变粗糙→河碎短。
+        if (raw > PEAK_FLOOR) {
+            return Math.max(sm, raw - PEAK_KEEP);
+        }
+        return sm;
     }
-    static final double PEAK_KEEP = 40.0;   // 0063c：峰保留容差（原始高于平滑+此值时用原始-此值）
+    static final double PEAK_KEEP = 40.0;
+    static final double PEAK_FLOOR = 140.0;   // 0063d：只保留 >180 格的山峰（低丘走平滑面）
 
     static double precip(int cx, int cz) {
         return MacroClimate.precipitation(cellCenter(cx), cellCenter(cz));
