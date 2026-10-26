@@ -27,7 +27,8 @@ public final class MacroHydro {
     static final int CELL = 512;   // 0061b：256→512——W1 线状谷地（前渊/裂谷 25-150 宽）窄于 256 格，D8 在均质斜面上散成平行细流（37% 格零上游）；粗格并流
     static final double SEA = 63.0;
     static final double RIVER_Q = 4.0;           // 0061h：5.5→4——网再密（亚马逊级河网密度）
-    static final double ARID_RIVER_EXTRA = 9.0;   // 0061h：干旱格附加门槛（p=0 时需 q≥13——常流河不吃干河床）
+    static final double ARID_RIVER_EXTRA = 9.0;
+    static final double MTN_SUPPRESS = 30.0;   // 0063c：原始地形比水网面高出此值=山峰→不成河   // 0061h：干旱格附加门槛（p=0 时需 q≥13——常流河不吃干河床）
     static final double DRY_LAKE_P = 0.10;       // 干盐湖阈值（盆地均值降水）
     static final double EVAP_MAX = 0.04;         // 干旱格沿程蒸发衰减（乘性）
     static final double WIDTH_BASE = 3, WIDTH_PER_Q = 2.2;   // 0061f：1.1→2.2——河更醒目（q=16→宽12；q=50→宽19）
@@ -225,7 +226,11 @@ public final class MacroHydro {
         // 0061h：降水感知门槛——干旱格需更大流量才成常流河（蒸发吃水；治门槛下调后干河床泛滥）
         double pHere = precip(cx, cz);
         double need = RIVER_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - pHere) / 0.30;
-        boolean river = q >= need;
+        // 0063c：山上河治——原始地形远高于平滑面时不成河（平滑面曾把 400 格山峰铲到 200，
+        // D8 不知道那里是山 → 河骑在山脊上走）
+        double rawH = MacroTerrain.height(cellCenter(cx), cellCenter(cz));
+        boolean peak = rawH > h + MTN_SUPPRESS;   // 原始地形比水网面高出 >MTN_SUPPRESS 格=山峰
+        boolean river = q >= need && !peak;
         double level = Double.NaN;
         if (river) {
             double downLevel = down.lake ? down.level : (down.dir == -1 ? SEA : down.level);
@@ -365,12 +370,14 @@ public final class MacroHydro {
         return d >= 0 && ux + NEIGHBORS[d][0] == x && uz + NEIGHBORS[d][1] == z;
     }
 
-    /** 粗格高程：气候层 512 平滑面（0062c：原 3×3@±768 重平滑曾把地形压成斜面——
-     *  平行流 52%、山上河 100%。溢流鞍点终止已独立治湖泊汤，重平滑不再必要。
-     *  512 面保留谷地结构（树状汇流）与山峰（山上不生河）。 */
+    /** 粗格高程：平滑面 + 峰保留（0063c：max(平滑, 原始-PEAK_KEEP)——平滑面曾把 400 格山峰
+     *  铲到 200 → D8 不知道是山 → 河骑山脊。峰保留让 D8 看到真山峰，同时谷地仍由平滑面提供）。 */
     static double height(int cx, int cz) {
-        return MacroClimate.smoothedHeight(cellCenter(cx), cellCenter(cz));
+        double sm = MacroClimate.smoothedHeight(cellCenter(cx), cellCenter(cz));
+        double raw = MacroTerrain.height(cellCenter(cx), cellCenter(cz));
+        return Math.max(sm, raw - PEAK_KEEP);
     }
+    static final double PEAK_KEEP = 40.0;   // 0063c：峰保留容差（原始高于平滑+此值时用原始-此值）
 
     static double precip(int cx, int cz) {
         return MacroClimate.precipitation(cellCenter(cx), cellCenter(cz));
