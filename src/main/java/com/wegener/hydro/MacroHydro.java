@@ -29,10 +29,10 @@ public final class MacroHydro {
     static final double RIVER_Q = 10.0;          // 成河最小累积流量
     static final double DRY_LAKE_P = 0.10;       // 干盐湖阈值（盆地均值降水）
     static final double EVAP_MAX = 0.04;         // 干旱格沿程蒸发衰减（乘性）
-    static final double WIDTH_BASE = 3, WIDTH_PER_Q = 1.1;
+    static final double WIDTH_BASE = 3, WIDTH_PER_Q = 2.2;   // 0061f：1.1→2.2——河更醒目（q=16→宽12；q=50→宽19）
     static final double DEPTH_BASE = 1.5, DEPTH_PER_Q = 0.35;
     static final double MAX_DROP = 30.0;         // 单格水面最大落差（瀑布封顶）
-    static final double MEANDER_WL = 1400, MEANDER_AMP = 180;   // 0061c：60/600→180/1400（原幅度 12% 格距近直线；按投影点连续位移）
+    static final double MEANDER_WL = 1400, MEANDER_AMP = 130;   // 0061f：域扭曲式（连续无缝）；幅度 130
     static final int CACHE_MAX = 300_000;
     static final double AREA_UNIT = (512.0 * 512.0) / (256.0 * 256.0);   // 0061b：512 格的面积系数（Q 语义不变）
     static final int LAKE_CELL_CAP = 24000;      // 泛洪格数兜底
@@ -109,6 +109,9 @@ public final class MacroHydro {
 
     static final class Channel {
         double dist, width, level, depth;
+        @Override public String toString() {
+            return String.format("d=%.0f w=%.1f lvl=%.1f", dist, width, level);
+        }
     }
 
     /** 本列河槽：遍历本格+8 邻格河段取最近（含蜿蜒侧摆）。 */
@@ -142,16 +145,17 @@ public final class MacroHydro {
     /** 列到河段（本格心→下游格心）的距离 + 沿段参数。
      *  0061c：侧摆按投影点连续位移（原按段中点分段常数——折线感/方形感来源之一）。 */
     static double[] distAndT(double x, double z, int cx, int cz, HCell c) {
+        // 0061f：蜿蜒=连续向量场扭曲查询点（与地形域扭曲同构）——原按段独立位移，
+        // 相邻段偏移不同致段间裂缝、河断成珠串（D5 横截面实证：格心距槽 15>宽 7.5）
+        double wx = x - meander(x, z + 7.3), wz = z - meander(x + 11.1, z);
         double ax = cellCenter(cx), az = cellCenter(cz);
-        if (c.dir < 0 || c.dir > 7) return new double[]{Math.hypot(x - ax, z - az), 0};
+        if (c.dir < 0 || c.dir > 7) return new double[]{Math.hypot(wx - ax, wz - az), 0};
         int[] nb = NEIGHBORS[c.dir];
         double bx = cellCenter(cx + nb[0]), bz = cellCenter(cz + nb[1]);
         double dx = bx - ax, dz = bz - az;
         double len2 = dx * dx + dz * dz;
-        double t = len2 < 1e-9 ? 0 : Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2));
-        double px = ax + dx * t, pz = az + dz * t;
-        double ox = meander(px, pz + 7.3), oz = meander(px + 11.1, pz);
-        return new double[]{Math.hypot(x - (px + ox), z - (pz + oz)), t};
+        double t = len2 < 1e-9 ? 0 : Math.max(0, Math.min(1, ((wx - ax) * dx + (wz - az) * dz) / len2));
+        return new double[]{Math.hypot(wx - (ax + dx * t), wz - (az + dz * t)), t};
     }
 
     static double distToSegment(double x, double z, int cx, int cz, HCell c) {
@@ -171,6 +175,11 @@ public final class MacroHydro {
         HCell c = cell(cellX(x), cellZ(z));
         return new double[] {c.dir, c.q, Double.isNaN(c.level) ? Double.NaN : c.level,
             c.river ? 1 : 0, c.lake ? 1 : 0, c.dryLake ? 1 : 0};
+    }
+
+    /** 探针：本列河槽（null=无）。 */
+    public static Object channelAtPublic(double x, double z) {
+        return channelAt(x, z);
     }
 
     // ===== 求解器 =====
