@@ -72,13 +72,25 @@ public final class MacroHydro {
 
     // ===== 公开查询 =====
 
-    /** 最终地形高程（密度函数/灌水用）：height₁ 与河槽剖面的最小值。 */
+    /** 最终地形高程（密度函数/灌水用）：height₁ 与河谷剖面的最小值。
+     *  0062：抛物线最小河槽 → 流量定律河谷（V 谷+泛滥平原）：谷深 ∝√Q（下切），
+     *  槽外接泛滥平原平坦带（FP_W∝√Q），再外谷壁 33° 休止角升至原地形。 */
     public static double finalHeight(double x, double z) {
         double h1 = MacroTerrain.height(x, z);
         Channel ch = channelAt(x, z);
         if (ch == null) return h1;
-        double t = Math.min(1, ch.dist / ch.width);
-        return Math.min(h1, ch.level - ch.depth * (1 - t * t));
+        double fpW = ch.width * 2.2;                       // 泛滥平原半宽
+        double valleyW = ch.width + fpW + ch.depth / 0.649; // 谷壁顶=原地形交点
+        if (ch.dist <= ch.width) {
+            double t = ch.dist / ch.width;
+            return Math.min(h1, ch.level - ch.depth * (1 - t * t));   // 河槽（抛物线）
+        }
+        if (ch.dist <= fpW) {
+            return Math.min(h1, ch.level);                 // 泛滥平原（平）
+        }
+        double vt = (ch.dist - fpW) / (valleyW - fpW);
+        double wall = ch.fjord ? Math.pow(Math.max(0, vt), 0.45) : vt * vt;   // 峡湾 U 形谷壁
+        return Math.min(h1, ch.level + (h1 - ch.level) * wall);
     }
 
     /** 水面（河/湖），无水返回 NaN。 */
@@ -110,6 +122,7 @@ public final class MacroHydro {
 
     static final class Channel {
         double dist, width, level, depth;
+        boolean fjord;   // 0062：峡湾段（寒带近海 U 谷）
         @Override public String toString() {
             return String.format("d=%.0f w=%.1f lvl=%.1f", dist, width, level);
         }
@@ -137,6 +150,8 @@ public final class MacroHydro {
                     best.width = WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(q);
                     best.depth = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(q);
                     best.level = levelUp + (levelDown - levelUp) * dt[1];
+                    best.fjord = best.level < SEA + 40
+                        && com.wegener.climate.MacroClimate.temperature(x, z) < -2;   // 0062：峡湾
                 }
             }
         }

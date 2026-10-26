@@ -76,6 +76,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         MacroTerrain.bindSeed(seed);
         com.wegener.climate.MacroClimate.bindSeed(seed);   // W2：气候与地形同种子生命周期
         com.wegener.hydro.MacroHydro.bindSeed(seed);       // W3：水系同生命周期
+        com.wegener.erosion.MacroErosion.bindSeed(seed);   // W4：侵蚀缓存失效
         return super.createState(structureSetLookup, randomState, seed);
     }
 }
