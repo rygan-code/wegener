@@ -27,10 +27,10 @@ public final class WegenerMapCommand {
             .requires(source -> source.hasPermission(2))
             .then(Commands.literal("map")
                 .executes(ctx -> execute(ctx.getSource(), 512, 4, 16, 0, 0))
-                .then(Commands.argument("radius", IntegerArgumentType.integer(16, 8192))
+                .then(Commands.argument("radius", IntegerArgumentType.integer(16, 30000))   // 0063h：8192→30000（50000² 全窗口总览；MAX_SAMPLES 4M 兜底）
                     .executes(ctx -> execute(ctx.getSource(),
                         IntegerArgumentType.getInteger(ctx, "radius"), 4, 16, 0, 0))
-                    .then(Commands.argument("step", IntegerArgumentType.integer(1, 64))
+                    .then(Commands.argument("step", IntegerArgumentType.integer(1, 256))   // 0063h：64→256（全窗口粗步总览）
                         .executes(ctx -> execute(ctx.getSource(),
                             IntegerArgumentType.getInteger(ctx, "radius"),
                             IntegerArgumentType.getInteger(ctx, "step"), 16, 0, 0))
