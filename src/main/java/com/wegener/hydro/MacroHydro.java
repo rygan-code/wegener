@@ -116,13 +116,19 @@ public final class MacroHydro {
         }
         if (t.lake && !t.dryLake && h1 < t.level) return t.level;
         if (c.lake && !c.dryLake && h1 < c.level) return c.level;   // 本格即湖
-        // 0063h 溢流池：outlet 格低于邻湖水面的像素=湖面到溢流等高线的自然延伸
-        // （0061e 链终点法在此截断——该格链终于海，湖-河间曾隔 ~250 格旱带，像素实证 0% 接触）
-        if (c.river && c.outlet) {
+        // 0063j 湖岸延伸（治湖-河视觉断裂+512 格岸台阶）：邻湖水位高于本格地形的像素=湖盆
+        // 岸缘（物理：低于湖面的相邻地形属于湖盆——出流口/缓岸皆然）。读实时 CELLS、无旗标
+        // 无顺序依赖（替代 0063h 的 outlet 旗标方案——该方案被求解顺序打得时有时无）
+        {
+            double lakeMax = Double.NaN;
             for (int u = 0; u < 8; u++) {
                 HCell nb = CELLS.get(key(cx + NEIGHBORS[u][0], cz + NEIGHBORS[u][1]));
-                if (nb != null && nb.lake && !nb.dryLake && h1 < nb.level) return nb.level;
+                if (nb != null && nb.lake && !nb.dryLake
+                    && (Double.isNaN(lakeMax) || nb.level > lakeMax)) {
+                    lakeMax = nb.level;
+                }
             }
+            if (!Double.isNaN(lakeMax) && h1 < lakeMax) return lakeMax;
         }
         Channel ch = channelAt(x, z);
         if (ch == null || ch.dist > ch.width - 1) return Double.NaN;   // 槽内必水（0061h：原用原始 h1 判定——起伏低于床处成干坑=河断续）
@@ -182,7 +188,9 @@ public final class MacroHydro {
         // 相邻段偏移不同致段间裂缝、河断成珠串（D5 横截面实证：格心距槽 15>宽 7.5）
         double wx = x - meander(x, z + 7.3), wz = z - meander(x + 11.1, z);
         double ax = cellCenter(cx), az = cellCenter(cz);
-        if (c.outlet) {
+        // 0063j：实时邻湖判定（替代 outlet 旗标——旗标被求解顺序打得时有时无）。湖面高于
+        // 本格的邻湖 → 渠段起点延伸进湖格心（湖-河渠道接触；条件与水位延伸同源，序无关）
+        {
             double hHere = height(cx, cz);
             for (int u = 0; u < 8; u++) {
                 HCell nb = CELLS.get(key(cx + NEIGHBORS[u][0], cz + NEIGHBORS[u][1]));
@@ -207,9 +215,11 @@ public final class MacroHydro {
     }
 
     static double meander(double x, double z) {
-        // 0061g/h：双频蜿蜒——大弯 λ2000±220 + 小弯 λ620±80（幅度两轮加码：单频150仍显直）
-        return 220 * valueNoise(seed() ^ 0x61EAL, x, z, 2000)
-             + 80 * valueNoise(seed() ^ 0x61EBL, x, z, 620);
+        // 0061g/h：双频——大弯 λ2000 + 小弯 λ620；0063j：三频（用户"平地不够弯"）——
+        // 平原大摆幅 λ5200 + 中弯 λ2200 + 小弯 λ640，总幅 ≤420（channelAt 3×3 胞窗安全上限）
+        return 70 * valueNoise(seed() ^ 0x61ECL, x, z, 5200)
+             + 240 * valueNoise(seed() ^ 0x61EAL, x, z, 2200)
+             + 110 * valueNoise(seed() ^ 0x61EBL, x, z, 640);
     }
 
     static double cellCenter(int c) { return c * CELL + CELL * 0.5; }

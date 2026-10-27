@@ -158,6 +158,12 @@ public final class MacroClimate {
             steep = Math.max(steep, Math.abs(sm[0] - cellBilinear(x + dx, z + dz)[0]));
         }
         double p = precipitation(x, z);
+        // 0063j 中尺度群系马赛克（用户"4096² 只见少数群系"游戏性批评）：同气候带内加温湿斑块
+        // 噪声（λ600/λ760——真实 MC 的群系拼片尺度 100-300 格）。幅度守门：不出带（T±1.6°C /
+        // P±0.07 只在分类树邻近枝间切换——森林↔花木↔桦木、平原↔灌丛，D7 散点教训不跨色系族）；
+        // 不进水文（precip() 供 Q/绿洲的原场不动，D6 单真值）
+        t += 3.2 * valueNoise(seed() ^ 0xC13F1L, x, z, 600);
+        p += 0.12 * valueNoise(seed() ^ 0xC13F2L, x, z, 760);
         // 绿洲带：河廊归一距离 <1.4 时湿润加成（尼罗河型绿廊）
         double prox = com.wegener.hydro.MacroHydro.riverProximity(x, z);
         if (prox < 1.4 && p < 0.45) {
