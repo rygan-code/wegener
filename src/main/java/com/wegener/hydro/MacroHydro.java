@@ -48,9 +48,13 @@ public final class MacroHydro {
         final boolean river;    // Q≥阈值（含终于湖的河段）
         final boolean lake;     // 湖格
         final boolean dryLake;  // 干盐湖（不填水）
+        final boolean outlet;   // 0063h 穿流湖岸受水格（渠道起点延伸进湖——否则湖-河间隔 ~250 格旱带，视觉不接触）
         HCell(int dir, double q, double level, boolean river, boolean lake, boolean dryLake) {
+            this(dir, q, level, river, lake, dryLake, false);
+        }
+        HCell(int dir, double q, double level, boolean river, boolean lake, boolean dryLake, boolean outlet) {
             this.dir = dir; this.q = q; this.level = level; this.river = river;
-            this.lake = lake; this.dryLake = dryLake;
+            this.lake = lake; this.dryLake = dryLake; this.outlet = outlet;
         }
     }
 
@@ -111,6 +115,14 @@ public final class MacroHydro {
         }
         if (t.lake && !t.dryLake && h1 < t.level) return t.level;
         if (c.lake && !c.dryLake && h1 < c.level) return c.level;   // 本格即湖
+        // 0063h 溢流池：outlet 格低于邻湖水面的像素=湖面到溢流等高线的自然延伸
+        // （0061e 链终点法在此截断——该格链终于海，湖-河间曾隔 ~250 格旱带，像素实证 0% 接触）
+        if (c.river && c.outlet) {
+            for (int u = 0; u < 8; u++) {
+                HCell nb = CELLS.get(key(cx + NEIGHBORS[u][0], cz + NEIGHBORS[u][1]));
+                if (nb != null && nb.lake && !nb.dryLake && h1 < nb.level) return nb.level;
+            }
+        }
         Channel ch = channelAt(x, z);
         if (ch == null || ch.dist > ch.width - 1) return Double.NaN;   // 槽内必水（0061h：原用原始 h1 判定——起伏低于床处成干坑=河断续）
         return ch.level;
@@ -161,12 +173,25 @@ public final class MacroHydro {
     }
 
     /** 列到河段（本格心→下游格心）的距离 + 沿段参数。
-     *  0061c：侧摆按投影点连续位移（原按段中点分段常数——折线感/方形感来源之一）。 */
+     *  0061c：侧摆按投影点连续位移（原按段中点分段常数——折线感/方形感来源之一）。
+     *  0063h：outlet 格段起点延伸进湖（湖面高于本格的邻湖格心）——否则渠道只画
+     *  本格心→下游，湖-河间隔 ~250 格旱带，穿流在图上不可见（像素实证 0% 接触）。 */
     static double[] distAndT(double x, double z, int cx, int cz, HCell c) {
         // 0061f：蜿蜒=连续向量场扭曲查询点（与地形域扭曲同构）——原按段独立位移，
         // 相邻段偏移不同致段间裂缝、河断成珠串（D5 横截面实证：格心距槽 15>宽 7.5）
         double wx = x - meander(x, z + 7.3), wz = z - meander(x + 11.1, z);
         double ax = cellCenter(cx), az = cellCenter(cz);
+        if (c.outlet) {
+            double hHere = height(cx, cz);
+            for (int u = 0; u < 8; u++) {
+                HCell nb = CELLS.get(key(cx + NEIGHBORS[u][0], cz + NEIGHBORS[u][1]));
+                if (nb != null && nb.lake && !nb.dryLake && nb.level > hHere) {
+                    ax = cellCenter(cx + NEIGHBORS[u][0]);
+                    az = cellCenter(cz + NEIGHBORS[u][1]);
+                    break;
+                }
+            }
+        }
         if (c.dir < 0 || c.dir > 7) return new double[]{Math.hypot(wx - ax, wz - az), 0};
         int[] nb = NEIGHBORS[c.dir];
         double bx = cellCenter(cx + nb[0]), bz = cellCenter(cz + nb[1]);
@@ -190,11 +215,11 @@ public final class MacroHydro {
     static int cellX(double x) { return (int) Math.floor(x / CELL); }
     static int cellZ(double z) { return (int) Math.floor(z / CELL); }
 
-    /** 探针钩子（W3 门禁/渲染）：所在粗格水文 [dir, q, level, river(1/0), lake, dry]。 */
+    /** 探针钩子（W3 门禁/渲染）：所在粗格水文 [dir, q, level, river(1/0), lake, dry, outlet]。 */
     public static double[] cellInfo(double x, double z) {
         HCell c = cell(cellX(x), cellZ(z));
         return new double[] {c.dir, c.q, Double.isNaN(c.level) ? Double.NaN : c.level,
-            c.river ? 1 : 0, c.lake ? 1 : 0, c.dryLake ? 1 : 0};
+            c.river ? 1 : 0, c.lake ? 1 : 0, c.dryLake ? 1 : 0, c.outlet ? 1 : 0};
     }
 
     /** 探针：本列河槽（null=无）。 */
@@ -245,7 +270,15 @@ public final class MacroHydro {
             // q≈18 的大河切到入湖口湖面之下 0.1-3.5 格（重力伪上涌 2/178，D5 定位）
             level = Math.max(level, downLevel);
         }
-        return store(new HCell(dir, q, level, river, false, false), cx, cz);
+        // 0063h：湖岸受水格（湖面高于本格的邻湖）打 outlet 标——渠道起点延伸进湖（视觉接触）
+        boolean outlet = false;
+        if (river) {
+            for (int u = 0; u < 8 && !outlet; u++) {
+                HCell nb = CELLS.get(key(cx + NEIGHBORS[u][0], cz + NEIGHBORS[u][1]));
+                if (nb != null && nb.lake && !nb.dryLake && nb.level > h) outlet = true;
+            }
+        }
+        return store(new HCell(dir, q, level, river, false, false, outlet), cx, cz);
     }
 
     /** 下行至已解终点（防环：>512 步按海处理——极平地形罕见兜底）。 */
@@ -330,6 +363,35 @@ public final class MacroHydro {
             if (CELLS.containsKey(k)) continue;
             int lx = (int) k, lz = (int) (k >> 32);
             CELLS.putIfAbsent(k, new HCell(-2, 0, level, false, true, dry));
+        }
+        // 0063h 可见穿流：湖岸受水格（低于湖面的陆格）重标为河——栅格序下它们常在湖之前
+        // 已解（旧 Q 不含湖泄流，river=false——实测 89890 湖像素仅 39 邻河）。不改 dir
+        // （无环可construct），q=旧值+湖泄流；未解格后续 solve 的 flow() 合并自然拿到泄流。
+        if (!dry) {
+            for (long k : flooded.keySet()) {
+                int fx = (int) k, fz = (int) (k >> 32);
+                for (int d = 0; d < 8; d++) {
+                    int nx = fx + NEIGHBORS[d][0], nz = fz + NEIGHBORS[d][1];
+                    long nk = key(nx, nz);
+                    if (flooded.containsKey(nk)) continue;
+                    HCell nb = CELLS.get(nk);
+                    if (nb == null || nb.lake) continue;   // 未解格（后续 solve 合并自然拿泄流）/湖格
+                    double nh = height(nx, nz);
+                    if (nh < SEA || nh >= level) continue;   // 只补低于湖面的岸侧受水格
+                    int dd = nb.dir >= 0 ? nb.dir : d8(nx, nz, nh);
+                    if (dd >= 0) {   // 自吞守卫：本格流向不得指回同湖
+                        HCell tgt = CELLS.get(key(nx + NEIGHBORS[dd][0], nz + NEIGHBORS[dd][1]));
+                        if (tgt != null && tgt.lake && Math.abs(tgt.level - level) < 0.01) continue;
+                    }
+                    // 湖前已解的河格也要升级（outlet 旗+并泄流——曾被 skip 漏打，样本(-6,10)全线干）
+                    double oldq = nb.river ? nb.q : (Q.get(nk) == null ? 0.0 : Q.get(nk));
+                    double q = oldq + lakeDischarge(fx, fz);
+                    double need = RIVER_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - precip(nx, nz)) / 0.30;
+                    if (!nb.river && q < need) continue;   // 已是河的格无条件升级
+                    CELLS.put(nk, new HCell(nb.dir, q, nb.level, true, false, false, true));
+                    Q.put(nk, q);
+                }
+            }
         }
         return CELLS.get(key(cx, cz));
     }
