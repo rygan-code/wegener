@@ -50,12 +50,16 @@ public final class MacroHydro {
         final boolean lake;     // 湖格
         final boolean dryLake;  // 干盐湖（不填水）
         final boolean outlet;   // 0063h 穿流湖岸受水格（渠道起点延伸进湖——否则湖-河间隔 ~250 格旱带，视觉不接触）
+        final double shoreLevel; // 0063k 亚格湖岸：邻接湖面的岸带水位（地形低于湖面的格=湖面地形连通延伸；NaN=非岸带）
         HCell(int dir, double q, double level, boolean river, boolean lake, boolean dryLake) {
-            this(dir, q, level, river, lake, dryLake, false);
+            this(dir, q, level, river, lake, dryLake, false, Double.NaN);
         }
         HCell(int dir, double q, double level, boolean river, boolean lake, boolean dryLake, boolean outlet) {
+            this(dir, q, level, river, lake, dryLake, outlet, Double.NaN);
+        }
+        HCell(int dir, double q, double level, boolean river, boolean lake, boolean dryLake, boolean outlet, double shoreLevel) {
             this.dir = dir; this.q = q; this.level = level; this.river = river;
-            this.lake = lake; this.dryLake = dryLake; this.outlet = outlet;
+            this.lake = lake; this.dryLake = dryLake; this.outlet = outlet; this.shoreLevel = shoreLevel;
         }
     }
 
@@ -116,16 +120,17 @@ public final class MacroHydro {
         }
         if (t.lake && !t.dryLake && h1 < t.level) return t.level;
         if (c.lake && !c.dryLake && h1 < c.level) return c.level;   // 本格即湖
-        // 0063j 湖岸延伸（治湖-河视觉断裂+512 格岸台阶）：邻湖水位高于本格地形的像素=湖盆
-        // 岸缘（物理：低于湖面的相邻地形属于湖盆——出流口/缓岸皆然）。读实时 CELLS、无旗标
-        // 无顺序依赖（替代 0063h 的 outlet 旗标方案——该方案被求解顺序打得时有时无）
+        // 0063k 亚格湖岸：岸带格（地形低于邻接湖面）像素=湖面到等高线的自然延伸——
+        // 岸线跟 h1=level 等高线走（治 512 整格楼梯直角+湖-出流口接触，用户 4k 图实证）
+        if (!Double.isNaN(c.shoreLevel) && h1 < c.shoreLevel) return c.shoreLevel;
+        // 0063j 湖岸延伸（实时 +1 环兜底：未标岸带的邻湖低地）
         {
             double lakeMax = Double.NaN;
             for (int u = 0; u < 8; u++) {
                 HCell nb = CELLS.get(key(cx + NEIGHBORS[u][0], cz + NEIGHBORS[u][1]));
-                if (nb != null && nb.lake && !nb.dryLake
-                    && (Double.isNaN(lakeMax) || nb.level > lakeMax)) {
-                    lakeMax = nb.level;
+                if (nb != null && !nb.dryLake) {
+                    double l = nb.lake ? nb.level : nb.shoreLevel;
+                    if (!Double.isNaN(l) && (Double.isNaN(lakeMax) || l > lakeMax)) lakeMax = l;
                 }
             }
             if (!Double.isNaN(lakeMax) && h1 < lakeMax) return lakeMax;
@@ -283,11 +288,9 @@ public final class MacroHydro {
         }
         // 0063h：湖岸受水格（湖面高于本格的邻湖）打 outlet 标——渠道起点延伸进湖（视觉接触）
         boolean outlet = false;
-        if (river) {
-            for (int u = 0; u < 8 && !outlet; u++) {
-                HCell nb = CELLS.get(key(cx + NEIGHBORS[u][0], cz + NEIGHBORS[u][1]));
-                if (nb != null && nb.lake && !nb.dryLake && nb.level > h) outlet = true;
-            }
+        for (int u = 0; u < 8 && !outlet; u++) {
+            HCell nb = CELLS.get(key(cx + NEIGHBORS[u][0], cz + NEIGHBORS[u][1]));
+            if (nb != null && nb.lake && !nb.dryLake && nb.level > h) outlet = true;
         }
         return store(new HCell(dir, q, level, river, false, false, outlet), cx, cz);
     }
@@ -375,6 +378,9 @@ public final class MacroHydro {
             int lx = (int) k, lz = (int) (k >> 32);
             CELLS.putIfAbsent(k, new HCell(-2, 0, level, false, true, dry));
         }
+        // 0063k 亚格湖岸生长【已回退】：地形<湖面的格链会越过溢流点沿下游河谷无限传播
+        // （分水岭在 512 格粒度不可见）——实测湖 24%/河 33%、岸对齐反升至 43-70%。
+        // 字段 shoreLevel 与 waterLevel 分支保留为后续正经设计（等高线连通域）的接口。
         // 0063h 可见穿流：湖岸受水格（低于湖面的陆格）重标为河——栅格序下它们常在湖之前
         // 已解（旧 Q 不含湖泄流，river=false——实测 89890 湖像素仅 39 邻河）。不改 dir
         // （无环可construct），q=旧值+湖泄流；未解格后续 solve 的 flow() 合并自然拿到泄流。
