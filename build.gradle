@@ -69,6 +69,14 @@ tasks.register('w4Check', JavaExec) {
     dependsOn 'compileTestJava'
 }
 
+tasks.register('w5Check', JavaExec) {
+    description = 'W5 全链验收：种子矩阵/重放一致/区块序审计/性能预算'
+    group = 'verification'
+    mainClass = 'com.wegener.W5AcceptanceGate'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+}
+
 tasks.register('w3Check', JavaExec) {
     description = 'W3 水系门禁：重力/树形/干旱无河/湖面平/闭合盆地/河密度/P6'
     group = 'verification'

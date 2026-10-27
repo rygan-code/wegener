@@ -51,10 +51,26 @@ public final class WegenerBiomeSource extends BiomeSource {
         return CODEC;
     }
 
+    // 0065 列记忆：classify 与 y 无关（列内统一），每区块 1536 次四分格查询同列同值
+    //——列记忆后 64 次/区块（D5 计时 25.8µs/次 × 1536 = 40ms/区块 → ~1.7ms）
+    private static final java.util.concurrent.ConcurrentHashMap<Long, ClimateZone> COLS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong BOUND = new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
+
     @Override
     public Holder<Biome> getNoiseBiome(int x, int y, int z, Climate.Sampler sampler) {
         // quart 坐标 → 世界格；气候按地表算（列内统一，与 W1 地形同源；sampler 不参与——我们不用香草气候）
-        ClimateZone zone = MacroClimate.classify(x * 4.0, z * 4.0);
+        long seed = MacroClimate.seed();
+        if (BOUND.get() != seed) {   // 种子切换→整表失效（与宏观层同生命周期）
+            COLS.clear();
+            BOUND.set(seed);
+        }
+        long k = ((long) z << 32) ^ (x & 0xFFFFFFFFL);
+        ClimateZone zone = COLS.get(k);
+        if (zone == null) {
+            zone = MacroClimate.classify(x * 4.0, z * 4.0);
+            if (COLS.size() > 400_000) COLS.clear();
+            COLS.put(k, zone);
+        }
         return byZone.getOrDefault(zone, fallback);
     }
 

@@ -67,7 +67,7 @@ public final class MacroErosion {
             return h;
         }
         double[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        for (int round = 0; round < 2; round++) {   // 0062b：两轮迭代——第二轮邻侧取侵蚀面（真正递归）
+        for (int round = 0; round < 1; round++) {   // 0065：撤第二轮迭代（0062b 的递归轮）——邻域网是密度热路径大头（116µs/列）；talus裙门禁下限 30% 余量重标定
             double lift = 0;
             for (double[] d : dirs) {
                 double hn = round == 0

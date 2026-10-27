@@ -67,6 +67,19 @@ public final class MacroHydro {
 
     private static final ConcurrentHashMap<Long, HCell> CELLS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, Double> Q = new ConcurrentHashMap<>();
+    // 0065 链终点缓存：格 → 其 D8 链终点湖水位（NaN=终点非湿湖）——原每查询走 100-500 步链
+    //（D5 计时：灌水/群系每调一遍）。0065 列缓存：finalHeight 4 格量化——talus 邻域网每列
+    // 对 ±96 邻做 ~20 次 finalHeight（channelAt ~10µs 全价），列缓存后 Erosion 362µs/列→数十µs
+    private static final ConcurrentHashMap<Long, Double> TERM = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, double[]> HCOLS = new ConcurrentHashMap<>();
+    private static final int HCOL_CACHE_MAX = 400_000;
+    // 0065 格高/格降水缓存：height(cx,cz) 是格常数——d8(9 次/调)/渠段延伸/solvePit/flowsInto
+    // 都在反复全价重算（D5：channelAt 22µs 的大头=延伸的 height()×9；全地形栈 7-10µs/次）
+    private static final ConcurrentHashMap<Long, double[]> CELLHP = new ConcurrentHashMap<>();
+    // 0065 河槽剖面列缓存：channelAt 是 (x,z) 连续但 ~8 格尺度平滑（蜿蜒 λ640）——4 格量化
+    // 后 deposit 的独立 profile 调用与密度列共享（10µs→0.2µs）
+    private static final ConcurrentHashMap<Long, Object> CHCOLS = new ConcurrentHashMap<>();
+    private static final int CHCOL_CACHE_MAX = 400_000;
     private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
 
     private MacroHydro() {}
@@ -75,6 +88,10 @@ public final class MacroHydro {
         BOUND_SEED.set(seed);
         CELLS.clear();
         Q.clear();
+        TERM.clear();
+        HCOLS.clear();
+        CELLHP.clear();
+        CHCOLS.clear();
         LakeShore.clear();
     }
 
@@ -92,6 +109,16 @@ public final class MacroHydro {
      *  0063m 湖床雕刻：湖面分量内床=水位−LAKE_DEPTH——平原幻湖（平滑场湖骑在 raw 地形上，
      *  0.1 格深锅穴）落地成真盆；近岸浅水成底。雕刻与灌水同判（lakeLevelAt），只加深不扩水面。 */
     public static double finalHeight(double x, double z) {
+        long k = ((long)(z * 4) << 32) ^ ((long)(x * 4) & 0xFFFFFFFFL);   // 0065：4 格量化列缓存
+        double[] cached = HCOLS.get(k);
+        if (cached != null) return cached[0];
+        double r = finalHeightUncached(x, z);
+        if (HCOLS.size() > HCOL_CACHE_MAX) HCOLS.clear();
+        HCOLS.put(k, new double[]{r});
+        return r;
+    }
+
+    static double finalHeightUncached(double x, double z) {
         double h1 = MacroTerrain.height(x, z);
         Channel ch = channelAt(x, z);
         double h;
@@ -178,8 +205,22 @@ public final class MacroHydro {
         }
     }
 
-    /** 本列河槽：遍历本格+8 邻格河段取最近（含蜿蜒侧摆）。 */
+    /** 本列河槽：遍历本格+8 邻格河段取最近（含蜿蜒侧摆）。0065：4 格量化列缓存。 */
     static Channel channelAt(double x, double z) {
+        long k = ((long)(z * 4) << 32) ^ ((long)(x * 4) & 0xFFFFFFFFL);
+        Object cached = CHCOLS.get(k);
+        if (cached instanceof Channel cc) return cc;
+        if (cached instanceof NullMark) return null;
+        Channel r = channelAtUncached(x, z);
+        if (CHCOLS.size() > CHCOL_CACHE_MAX) CHCOLS.clear();
+        CHCOLS.put(k, r != null ? r : NULL_MARK);
+        return r;
+    }
+
+    private static final NullMark NULL_MARK = new NullMark();
+    private static final class NullMark {}
+
+    static Channel channelAtUncached(double x, double z) {
         int cx = cellX(x), cz = cellZ(z);
         Channel best = null;
         for (int dz = -1; dz <= 1; dz++) {
@@ -304,7 +345,7 @@ public final class MacroHydro {
     static HCell cell(int cx, int cz) {
         HCell c = CELLS.get(key(cx, cz));
         if (c != null) return c;
-        if (CELLS.size() > CACHE_MAX) { CELLS.clear(); Q.clear(); }   // 确定性重算
+        if (CELLS.size() > CACHE_MAX) { CELLS.clear(); Q.clear(); TERM.clear(); HCOLS.clear(); CELLHP.clear(); CHCOLS.clear(); }   // 确定性重算
         return solve(cx, cz);
     }
 
@@ -658,14 +699,17 @@ public final class MacroHydro {
     /** 粗格高程：平滑面 + 峰保留（0063c：max(平滑, 原始-PEAK_KEEP)——平滑面曾把 400 格山峰
      *  铲到 200 → D8 不知道是山 → 河骑山脊。峰保留让 D8 看到真山峰，同时谷地仍由平滑面提供）。 */
     static double height(int cx, int cz) {
+        long k = key(cx, cz);
+        double[] cached = CELLHP.get(k);
+        if (cached != null) return cached[0];
         double sm = MacroClimate.smoothedHeight(cellCenter(cx), cellCenter(cz));
         double raw = MacroTerrain.height(cellCenter(cx), cellCenter(cz));
         // 0063d：只保留真山峰（raw > PEAK_FLOOR）——低丘保留平滑面（谷地连通→河长保持），
         // 高山峰保留原始（治山上河）。全量峰保留曾把谷地也变粗糙→河碎短。
-        if (raw > PEAK_FLOOR) {
-            return Math.max(sm, raw - PEAK_KEEP);
-        }
-        return sm;
+        double r = raw > PEAK_FLOOR ? Math.max(sm, raw - PEAK_KEEP) : sm;
+        if (CELLHP.size() > CACHE_MAX) CELLHP.clear();
+        CELLHP.put(k, new double[]{r});
+        return r;
     }
     static final double PEAK_KEEP = 40.0;
     static final double PEAK_FLOOR = 140.0;   // 0063d：只保留 >180 格的山峰（低丘走平滑面）

@@ -53,7 +53,7 @@ public final class MacroClimate {
         CELLS.clear();   // 0055b：缓存必须随种子失效——多种子进程（门禁/探针）曾读到跨种子陈旧水分（D5 实证 ΔP 塌缩）
     }
 
-    static long seed() {
+    public static long seed() {   // 0065：公开（BiomeSource 列记忆的种子失效判据）
         long s = BOUND_SEED.get();
         if (s == Long.MIN_VALUE) {
             throw new IllegalStateException("MacroClimate 种子未绑定"); // P5
