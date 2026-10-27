@@ -727,3 +727,12 @@ SPLIT_BASE_P 终值 {0.50, 0.55, 0.33, 0.13, 0.06, 0.03, 0.02, 0.01}；BELT_GAIN
 | 湖面深度测试 | waterLevel 湖分支用 finalHeight（床高）——回水淹没出流/入流河口段 | — | 地理常识（回水）+ D6（灌水可用 finalHeight） |
 
 验证：远湖（出流口间隙>32 格）15→6、贴+近率 56→79%（tools/shore_stats.jsh）；游戏内湖窗 biome 水掩码对拍 100.00%（四分相位 floor(v/4)*4 + classify 平滑海判口径）。
+
+**0063m 修订（级联合并+湖床雕刻，详见 [决策0063 §十](decisions/0063-w1-basin-tilt.md)）**：
+
+| 名称 | 含义 | 取值 | 来源类别 |
+|---|---|---|---|
+| 级联湖合并 | spillState 三态：受水链终于水面≥当前水位的湿湖=封堵（漫鞍并入，同链一水位）；flow 湖合并只并最高水位主导池；lakeDischarge 按水位重入门 | — | 算法（层次 priority-flood 的增量近似；全域版递延 D9） |
+| `LAKE_DEPTH` | 湖床雕刻深度（湖面分量内床=min(床, 水位−depth)——平原幻湖落地成真盆） | 6.0 | 地理常识（浅湖盆；河槽 DEPTH_BASE 的湖版） |
+
+验证：远湖 15→5/贴+近率 86%（tools/shore_stats.jsh）；w1~w4Check 全绿；游戏内湖窗对拍 100.00%（w1-0063m）；跨序三序对照 20/182=基线持平（tools/p6order.jsh）。
