@@ -32,6 +32,8 @@ public final class MacroHydro {
     static final double MTN_SUPPRESS = 30.0;
     static final double INCISE_PER_Q = 0.3;   // 0063f：下切系数（水位随√Q 降低——大河优先切深谷）   // 0063c：原始地形比水网面高出此值=山峰→不成河   // 0061h：干旱格附加门槛（p=0 时需 q≥13——常流河不吃干河床）
     static final double DRY_LAKE_P = 0.10;       // 干盐湖阈值（盆地均值降水）
+    static final double WASH_Q = 1.2;            // 0064 干河床门槛（q∈[WASH_Q,need) 且干旱）
+    static final double WASH_ARID = 0.20;        // 0064 干河床气候门（降水 < 此值才刻——湿区无干床）
     static final double EVAP_MAX = 0.04;         // 干旱格沿程蒸发衰减（乘性）
     static final double WIDTH_BASE = 1.2, WIDTH_PER_Q = 1.9;   // 0063i：3/2.2→1.2/1.9——溪流细（q=1.8→宽 ~3.7，q=4→5.0）；大河微收（q=50→14.6）
     static final double DEPTH_BASE = 1.5, DEPTH_PER_Q = 0.35;
@@ -50,12 +52,16 @@ public final class MacroHydro {
         final boolean lake;     // 湖格
         final boolean dryLake;  // 干盐湖（不填水）
         final boolean outlet;   // 0063h 穿流湖岸受水格（渠道起点延伸进湖——否则湖-河间隔 ~250 格旱带，视觉不接触）
+        final boolean wash;     // 0064 干河床（干旱亚门槛——刻床不灌水，绿洲沿床）
         HCell(int dir, double q, double level, boolean river, boolean lake, boolean dryLake) {
-            this(dir, q, level, river, lake, dryLake, false);
+            this(dir, q, level, river, lake, dryLake, false, false);
         }
         HCell(int dir, double q, double level, boolean river, boolean lake, boolean dryLake, boolean outlet) {
+            this(dir, q, level, river, lake, dryLake, outlet, false);
+        }
+        HCell(int dir, double q, double level, boolean river, boolean lake, boolean dryLake, boolean outlet, boolean wash) {
             this.dir = dir; this.q = q; this.level = level; this.river = river;
-            this.lake = lake; this.dryLake = dryLake; this.outlet = outlet;
+            this.lake = lake; this.dryLake = dryLake; this.outlet = outlet; this.wash = wash;
         }
     }
 
@@ -129,7 +135,7 @@ public final class MacroHydro {
         double lake = lakeLevelAt(x, z, bed);
         if (!Double.isNaN(lake)) return lake;
         Channel ch = channelAt(x, z);
-        if (ch == null || ch.dist > ch.width - 1) return Double.NaN;   // 槽内必水（0061h：原用原始 h1 判定——起伏低于床处成干坑=河断续）
+        if (ch == null || ch.wash || ch.dist > ch.width - 1) return Double.NaN;   // 槽内必水（0061h）；0064 wash 干床不灌水
         return ch.level;
     }
 
@@ -166,6 +172,7 @@ public final class MacroHydro {
     static final class Channel {
         double dist, width, level, depth;
         boolean fjord;   // 0062：峡湾段（寒带近海 U 谷）
+        boolean wash;    // 0064：干河床（刻床不灌水）
         @Override public String toString() {
             return String.format("d=%.0f w=%.1f lvl=%.1f", dist, width, level);
         }
@@ -178,9 +185,19 @@ public final class MacroHydro {
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 HCell c = cell(cx + dx, cz + dz);
-                if (!c.river) continue;
+                if (!c.river && !c.wash) continue;
                 double[] dt = distAndT(x, z, cx + dx, cz + dz, c);
                 if (best == null || dt[0] < best.dist) {
+                    if (c.wash && !c.river) {
+                        // 0064 干河床：窄浅刻床，水位=格高（无水），不插值（干床阶差可接受）
+                        best = new Channel();
+                        best.dist = dt[0];
+                        best.wash = true;
+                        best.width = 0.9 + 0.9 * Math.sqrt(Math.max(0, c.q));
+                        best.depth = 0.9 + 0.4 * Math.sqrt(Math.max(0, c.q));
+                        best.level = height(cx + dx, cz + dz);
+                        continue;
+                    }
                     // 0061c：参数沿段向下游格线性插值（原按格分段常数——河宽/水位每 512 格跳变，毛刺来源）
                     double qUp = Math.max(0, c.q), qDown = qUp, levelUp = c.level, levelDown = c.level;
                     if (c.dir >= 0 && c.dir <= 7) {
@@ -188,11 +205,15 @@ public final class MacroHydro {
                         if (dn.river) { qDown = Math.max(0, dn.q); levelDown = dn.level; }
                     }
                     double q = qUp + (qDown - qUp) * dt[1];
+                    // 0064 NaN 兜底：任一端水位 NaN（未解/重标残迹）时退到另一端/格高
+                    double lvU = Double.isNaN(levelUp) ? levelDown : levelUp;
+                    double lvD = Double.isNaN(levelDown) ? levelUp : levelDown;
+                    if (Double.isNaN(lvU) && Double.isNaN(lvD)) { lvU = lvD = height(cx + dx, cz + dz); }
                     best = new Channel();
                     best.dist = dt[0];
                     best.width = WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(q);
                     best.depth = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(q);
-                    best.level = levelUp + (levelDown - levelUp) * dt[1];
+                    best.level = Double.isNaN(lvU) || Double.isNaN(lvD) ? lvU : lvU + (lvD - lvU) * dt[1];
                     best.fjord = best.level < SEA + 40
                         && com.wegener.climate.MacroClimate.temperature(x, z) < -2;   // 0062：峡湾
                 }
@@ -260,6 +281,13 @@ public final class MacroHydro {
         return channelAt(x, z);
     }
 
+    /** 0064 公开河槽剖面（MacroErosion 沉积项/探针用）：[dist, width, level, depth, wash(1/0)]，无槽 null。 */
+    public static double[] channelProfile(double x, double z) {
+        Channel ch = channelAt(x, z);
+        if (ch == null) return null;
+        return new double[] {ch.dist, ch.width, ch.level, ch.depth, ch.wash ? 1 : 0};
+    }
+
     /** 探针（0063l D5 证据）：等高线连通域 [SHORE 缓存条数, 下降链执行次数]。 */
     public static double[] shoreInfo() {
         return LakeShore.info();
@@ -295,6 +323,8 @@ public final class MacroHydro {
         double rawH = MacroTerrain.height(cellCenter(cx), cellCenter(cz));
         boolean peak = rawH > h + MTN_SUPPRESS;   // 原始地形比水网面高出 >MTN_SUPPRESS 格=山峰
         boolean river = q >= need && !peak;
+        // 0064 干河床：干旱亚门槛（q 够几何刻床但不够常流——间歇性洪水冲沟；槽内不灌水）
+        boolean wash = !river && !peak && dir >= 0 && q >= WASH_Q && pHere < WASH_ARID;
         double level = Double.NaN;
         if (river) {
             double downLevel = down.lake ? down.level : (down.dir == -1 ? SEA : down.level);
@@ -314,7 +344,7 @@ public final class MacroHydro {
             HCell nb = CELLS.get(key(cx + NEIGHBORS[u][0], cz + NEIGHBORS[u][1]));
             if (nb != null && nb.lake && !nb.dryLake && nb.level > h) outlet = true;
         }
-        return store(new HCell(dir, q, level, river, false, false, outlet), cx, cz);
+        return store(new HCell(dir, q, level, river, false, false, outlet, wash), cx, cz);
     }
 
     /** 下行至已解终点（防环：>512 步按海处理——极平地形罕见兜底）。 */
@@ -364,7 +394,7 @@ public final class MacroHydro {
      *  0063m 级联湖合并【两弃案已回退】：①逆失效登记表 ②链内封堵（闩 +∞ 水位）——
      *  均过不了严格三序对照（14/182 差异；旧架构 0 差异）：互溢解析是不动点问题，增量
      *  单遍无解。残留=连通水体水位台阶（≤~2 格，亚格噪声鞍连通，512 粒度不可见）D9 入档。*/
-    static HCell solvePit(int cx, int cz) {
+    static synchronized HCell solvePit(int cx, int cz) {   // 0064：全局锁——合并的逐出/重存非线程安全，区块生成多线程并发曾互相逐出重泛洪（游戏挂起 D5）；记忆化保证锁只串行首触，锁内链式递归可重入自洽
         HCell owned = CELLS.get(key(cx, cz));
         if (owned != null) return owned;   // 坑已被早前泛洪占有（重叠盆）——不重复解
         long selfKey = key(cx, cz);
@@ -456,7 +486,10 @@ public final class MacroHydro {
                     double q = oldq + lakeDischarge(fx, fz);
                     double need = STREAM_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - precip(nx, nz)) / 0.30;
                     if (!nb.river && q < need) continue;   // 已是河的格无条件升级
-                    CELLS.put(nk, new HCell(nb.dir, q, nb.level, true, false, false, true));
+                    // 0064 修潜伏 NaN：重标干格（level=NaN）曾保留 NaN——channelAt 插值出
+                    // NaN 河槽剖面→finalHeight NaN（密度函数坏列）。出流水位=湖面（顶托下界）
+                    double lvl = Double.isNaN(nb.level) ? level : nb.level;
+                    CELLS.put(nk, new HCell(nb.dir, q, lvl, true, false, false, true));
                     Q.put(nk, q);
                 }
             }

@@ -4,14 +4,20 @@ import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.macro.MacroTerrain;
 
 /**
- * W4 侵蚀骨架（决策0062）：纯函数分层——在 W3 河槽面（height₃）之上施加山麓碎屑坡。
+ * W4 侵蚀与沉积（决策0062 骨架 + 0064 关闭轮）：纯函数分层——在 W3 河槽面（height₃）
+ * 之上施加沉积填方（冲积扇/三角洲）与山麓碎屑坡。
  *
- * <p>talus（热力侵蚀近似）：局部坡度超过岩屑休止角（TALUS_SLOPE=tan33°≈0.649）处，
- * 松散物质下行垫高低侧。实现为坡度钳制：对 64 格基线采样，若落差超限则把本列垫到
- * 「较高邻 − 基线×休止角」。两轮（±x、±z）取最大垫高，保证各向坡度合规。
- * 丘陵谱带（90-150）由碎屑裙自然填充。</p>
+ * <p><b>冲积扇</b>（0064）：河格坡度骤减（上游降 ≥FAN_STEEP/格、下游降 ≤1/5）= 出山口，
+ * 下游半圆锥面 S(d)=水位+FAN_LIP−坡×d 填方 max(h₃,S)；河槽条带内不填（单股河穿扇）；
+ * 湖面内不填（水下归三角洲）；扇坡 ≤0.5×供流坡（体量与来源挂钩——材料账本供给上限）。
+ * <b>三角洲</b>（0064）：河口格（下游=湿湖/海）水下楔 S(d)=W−1−坡×d，填到恒低于水面
+ * DELTA_SUB（不出干岛），河口深槽线保持。
+ * <b>talus</b>（热力侵蚀近似）：坡度超休止角处松散下行垫高低侧（决策0062；幅度封顶，
+ * 坡面来源未做转移式扣减——材料账本单列近似项）。</p>
  *
- * <p>纯函数 (种子,x,z)→最终落块高程；气候/水网在未侵蚀面算（D6）。
+ * <p>材料账本（0064 定案，简化版）：挖方=河槽+湖盆雕刻（h₁−h₃）；填方=扇+三角洲+talus
+ * （h₃−h₄）；门禁=沉积填方 ≤ 挖方（填方不得凭空）+ 特征存在率。全流域沉积路由递延 D9。
+ * 纯函数 (种子,x,z)→最终落块高程；气候/水网在未侵蚀面算（D6）。
  * P6：与 MacroTerrain 同种子生命周期。</p>
  */
 public final class MacroErosion {
@@ -21,6 +27,16 @@ public final class MacroErosion {
     /** 坡度基线（格）——大于此尺度的坡不受 talus 钳制（构造陡崖保留）。 */
     static final int BASE = 96;   // 0062b：64→96——基线加大（短基线只碰噪声毛刺，不触丘陵带）
     static final double TALUS_MAX_LIFT = 35.0;   // 0062b：碎屑裙垫高上限（无上限曾堆 340 格墙）
+    // 0064 沉积地貌参数（P2）
+    static final double FAN_STEEP = 12.0;      // 出山口上游降门槛（格/512 格）
+    static final double FAN_R0 = 120.0, FAN_RQ = 30.0;   // 扇半径 = R0+RQ√q
+    static final double FAN_LIP = 8.0;         // 扇缘高于河口水位（扇体高于轴部平原=perched fan；原 2 被 W3 泛滥平原占满容积，实测最大填仅 2.2）
+    static final double FAN_SLOPE_FRAC = 0.5;  // 扇坡 ≤ 供流坡 × 此系数（体量供给上限）
+    static final double FAN_SLOPE_MIN = 0.02, FAN_SLOPE_MAX = 0.05;
+    static final double DELTA_R0 = 592.0, DELTA_RQ = 25.0;   // 三角洲半径（592=格尺度偏移 512+80——河口格心到受水水缘）
+    static final double DELTA_SLOPE = 0.015;   // 水下楔坡
+    static final double DELTA_SUB = 1.5;       // 楔顶恒低于水面（不出干岛）
+    static final int[][] NB8 = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}};
 
     private MacroErosion() {}
 
@@ -44,7 +60,7 @@ public final class MacroErosion {
     }
 
     static double compute(double x, double z) {
-        double h = MacroHydro.finalHeight(x, z);
+        double h = deposit(x, z, MacroHydro.finalHeight(x, z));
         // 0062b：河谷壁不受 talus 钳制（±300 检测——±200 曾漏检窄河谷壁，碎屑坡曾堆 340 格墙）
         if (!Double.isNaN(MacroHydro.waterLevel(x + 300, z)) || !Double.isNaN(MacroHydro.waterLevel(x - 300, z))
             || !Double.isNaN(MacroHydro.waterLevel(x, z + 300)) || !Double.isNaN(MacroHydro.waterLevel(x, z - 300))) {
@@ -65,6 +81,65 @@ public final class MacroErosion {
             h += lift;
         }
         return h;
+    }
+
+    /** 0064 沉积填方：冲积扇（出山口）+ 三角洲（河口水下楔）。只抬床（max），
+     *  河槽条带内不填（穿扇单股河/河口深槽线），湖面内不填扇（水下归三角洲）。 */
+    static double deposit(double x, double z, double h3) {
+        int cx = (int) Math.floor(x / 512.0), cz = (int) Math.floor(z / 512.0);
+        double[] prof = MacroHydro.channelProfile(x, z);
+        boolean inThread = prof != null && prof[4] < 0.5 && prof[0] <= prof[1] + 1;
+        if (inThread) return h3;   // 河槽线不填（先出快路径——远离沉积体的列零扫描）
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int ax = cx + dx, az = cz + dz;
+                double[] c = MacroHydro.cellInfo(ax * 512 + 256, az * 512 + 256);
+                if (c[3] < 0.5 || c[0] < 0) continue;   // 河格
+                // 下游格
+                int nx = ax + NB8[(int) c[0]][0], nz = az + NB8[(int) c[0]][1];
+                double[] dn = MacroHydro.cellInfo(nx * 512 + 256, nz * 512 + 256);
+                double lvlC = c[2];
+                if (Double.isNaN(lvlC)) continue;
+                // 三角洲：下游=湿湖/海 → 水下楔（湖面按湖水位，海面按 SEA）
+                double deltaW = Double.NaN;
+                if (dn[4] > 0.5 && dn[5] < 0.5 && !Double.isNaN(dn[2])) deltaW = dn[2];
+                else if (dn[0] == -1) deltaW = 63.0;
+                if (!Double.isNaN(deltaW)) {
+                    double w = deltaW;
+                    double r = DELTA_R0 + DELTA_RQ * Math.sqrt(Math.max(0, c[1]));
+                    double d = Math.hypot(x - (ax * 512 + 256), z - (az * 512 + 256));
+                    if (d <= r && h3 < w - DELTA_SUB) {
+                        double surf = Math.min(w - 1 - DELTA_SLOPE * d, w - DELTA_SUB);
+                        h3 = Math.max(h3, surf);
+                    }
+                    continue;
+                }
+                // 冲积扇：坡度骤减（上游陡、下游平）
+                double lvlN = dn[3] > 0.5 && !Double.isNaN(dn[2]) ? dn[2] : Double.NaN;
+                // 上游降差=所有入流邻格的最大降（首邻曾在不同求解序下给 0.1/29.5 两值——序脆弱 D5）
+                double dUp = Double.NaN;
+                for (int u = 0; u < 8; u++) {
+                    double[] up = MacroHydro.cellInfo((ax + NB8[u][0]) * 512 + 256, (az + NB8[u][1]) * 512 + 256);
+                    if (up[3] > 0.5 && up[0] >= 0
+                        && (ax + NB8[u][0]) + NB8[(int) up[0]][0] == ax && (az + NB8[u][1]) + NB8[(int) up[0]][1] == az
+                        && !Double.isNaN(up[2])) {
+                        dUp = Math.max(Double.isNaN(dUp) ? -1e9 : dUp, up[2] - lvlC);
+                    }
+                }
+                if (Double.isNaN(lvlN) || Double.isNaN(dUp) || dUp < FAN_STEEP) continue;
+                double dDown = lvlC - lvlN;
+                if (dDown > Math.max(2.0, dUp / 5.0) || dDown < -1.0) continue;   // 下游仍陡=非出山口
+                double q = Math.max(0, c[1]);
+                double r = FAN_R0 + FAN_RQ * Math.sqrt(q);
+                double d = Math.hypot(x - (ax * 512 + 256), z - (az * 512 + 256));
+                if (d > r) continue;
+                if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z)) || h3 < 62.0) continue;   // 湖面/海内不填扇（水下归三角洲）
+                double slope = Math.min(FAN_SLOPE_MAX, Math.max(FAN_SLOPE_MIN, dUp / 512.0 * FAN_SLOPE_FRAC));
+                double surf = lvlC + FAN_LIP - slope * d;
+                if (surf > h3) h3 = Math.max(h3, Math.min(surf, lvlC + FAN_LIP));
+            }
+        }
+        return h3;
     }
 
     /** 邻列侵蚀面（一轮 talus，不递归——成本/效果折中）。 */

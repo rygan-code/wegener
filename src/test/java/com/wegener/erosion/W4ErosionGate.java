@@ -89,6 +89,133 @@ public final class W4ErosionGate {
         System.out.printf("峡湾U谷   寒带河段=%d 平坦率=%.0f%%（≥40）%s%n", fjordN, fRate, fRate >= 40 || fjordN < 5 ? "[PASS]" : "[FAIL]");
         if (fRate < 40 && fjordN >= 5) failures.add("峡湾平坦率 " + fRate);
 
+        // ⑤ 材料收支（0064 定案简化账本）：沉积填方（扇+三角洲）≤ 挖方（河槽+湖盆）——
+        //    填方不得凭空；talus 单列坡面近似项（来源=崖面风化未建模，不进守恒口径，D9 登记）
+        // ⑥ 扇存在 ⑦ 三角洲存在 ⑧ 干河床存在（干旱亚门槛刻床不灌水）
+        int[][] NB8 = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}};
+        double vCutT = 0, vDepT = 0, vTalusT = 0;
+        int apexN = 0, apexFilled = 0, mouthN = 0, mouthFilled = 0;
+        long[] mseeds = {2115L, 7L, 42L, -1L, 12345L};
+        int GR = 4096, GST = 24;
+        for (long seed : mseeds) {
+            MacroTerrain.bindSeed(seed);
+            MacroClimate.bindSeed(seed);
+            MacroHydro.bindSeed(seed); com.wegener.erosion.MacroErosion.bindSeed(seed);
+            // 特征检出（格级，与 MacroErosion.deposit 同口径）
+            var apexes = new java.util.HashSet<Long>();
+            var mouths = new java.util.HashSet<Long>();
+            for (int cz = -GR / 512; cz <= GR / 512; cz++) for (int cx = -GR / 512; cx <= GR / 512; cx++) {
+                double[] c = MacroHydro.cellInfo(cx * 512 + 256, cz * 512 + 256);
+                if (c[3] < 0.5 || c[0] < 0 || Double.isNaN(c[2])) continue;
+                int nx = cx + NB8[(int) c[0]][0], nz = cz + NB8[(int) c[0]][1];
+                double[] dn = MacroHydro.cellInfo(nx * 512 + 256, nz * 512 + 256);
+                if ((dn[4] > 0.5 && dn[5] < 0.5 && !Double.isNaN(dn[2])) || dn[0] == -1) {
+                    if (c[1] >= 4) mouths.add(((long) cz << 32) ^ (cx & 0xFFFFFFFFL));
+                    continue;
+                }
+                double lvlN = dn[3] > 0.5 && !Double.isNaN(dn[2]) ? dn[2] : Double.NaN;
+                double dUp = Double.NaN;
+                for (int u = 0; u < 8; u++) {
+                    double[] up = MacroHydro.cellInfo((cx + NB8[u][0]) * 512 + 256, (cz + NB8[u][1]) * 512 + 256);
+                    if (up[3] > 0.5 && up[0] >= 0 && (cx + NB8[u][0]) + NB8[(int) up[0]][0] == cx
+                        && (cz + NB8[u][1]) + NB8[(int) up[0]][1] == cz && !Double.isNaN(up[2])) {
+                        dUp = Math.max(Double.isNaN(dUp) ? -1e9 : dUp, up[2] - c[2]);   // 与 deposit 同口径（最大降）
+                    }
+                }
+                if (Double.isNaN(lvlN) || Double.isNaN(dUp) || dUp < 12.0) continue;
+                double dDown = c[2] - lvlN;
+                if (dDown > Math.max(2.0, dUp / 5.0) || dDown < -1.0) continue;
+                apexes.add(((long) cz << 32) ^ (cx & 0xFFFFFFFFL));
+            }
+            // 特征填充核验 + 体量账
+            for (long ak : apexes) {
+                int cx = (int) ak, cz = (int) (ak >> 32);
+                apexN++;
+                boolean filled = false;
+                double[] ac = MacroHydro.cellInfo(cx * 512 + 256, cz * 512 + 256);
+                int[] ad = NB8[(int) ac[0]];
+                for (int t = 1; t <= 16 && !filled; t++) {
+                    // 沿下游向 + 垂直向偏移采样（流向线=河槽中线，不填；扇体在两岸肩）
+                    for (int side = -1; side <= 1 && !filled; side += 2) {
+                        // 谷底尺度采样（±18/±36）：0063 谷地网络下出山口=峡谷口，扇填谷底肩（壁在 ±45 外）
+                        for (int off : new int[]{12, 24, 36, 48}) {
+                            double px = cx * 512 + 256 + ad[0] * t * 48 - ad[1] * side * off;
+                            double pz = cz * 512 + 256 + ad[1] * t * 48 + ad[0] * side * off;
+                            double h3 = MacroHydro.finalHeight(px, pz), h4 = MacroErosion.finalHeight(px, pz);
+                            if (h4 - h3 >= 1.0 && Double.isNaN(MacroHydro.lakeWaterLevel(px, pz))) { filled = true; break; }
+                        }
+                    }
+                }
+                if (filled) apexFilled++;
+            }
+            for (long mk : mouths) {
+                int cx = (int) mk, cz = (int) (mk >> 32);
+                mouthN++;
+                double[] c = MacroHydro.cellInfo(cx * 512 + 256, cz * 512 + 256);
+                int[] dd = NB8[(int) c[0]];
+                boolean filled = false;
+                for (int t = 1; t <= 16 && !filled; t++) {
+                    for (int side = -1; side <= 1 && !filled; side += 2) {
+                        double px = cx * 512 + 256 + dd[0] * t * 48 - dd[1] * side * 45;
+                        double pz = cz * 512 + 256 + dd[1] * t * 48 + dd[0] * side * 45;
+                        double h3 = MacroHydro.finalHeight(px, pz), h4 = MacroErosion.finalHeight(px, pz);
+                        if (h4 - h3 >= 0.5) filled = true;
+                    }
+                }
+                if (filled) mouthFilled++;
+            }
+            for (int z = -GR; z < GR; z += GST) for (int x = -GR; x < GR; x += GST) {
+                double h1 = MacroTerrain.height(x + 0.5, z + 0.5);
+                double h3 = MacroHydro.finalHeight(x + 0.5, z + 0.5);
+                double h4 = MacroErosion.finalHeight(x + 0.5, z + 0.5);
+                double cut = Math.max(0, h1 - h3), fill = Math.max(0, h4 - h3);
+                boolean inZone = false;
+                for (int dz = -1; dz <= 1 && !inZone; dz++) for (int dx = -1; dx <= 1 && !inZone; dx++) {
+                    int cx = (int) Math.floor((x + 0.5) / 512.0) + dx, cz = (int) Math.floor((z + 0.5) / 512.0) + dz;
+                    long k = ((long) cz << 32) ^ (cx & 0xFFFFFFFFL);
+                    if (apexes.contains(k)) inZone = Math.hypot(x - (cx * 512 + 256), z - (cz * 512 + 256)) <= 360;
+                    else if (mouths.contains(k)) inZone = Math.hypot(x - (cx * 512 + 256), z - (cz * 512 + 256)) <= 280;
+                }
+                if (inZone) vDepT += fill; else vTalusT += fill;
+                vCutT += cut;
+            }
+        }
+        double area = GST * GST;
+        System.out.printf("材料收支  挖方=%.2e 沉积填方=%.2e 坡面近似项(talus)=%.2e 收支比=%.3f %s%n",
+            vCutT * area, vDepT * area, vTalusT * area, vDepT / Math.max(1, vCutT),
+            vDepT <= vCutT ? "[PASS]" : "[FAIL]");
+        if (vDepT > vCutT) failures.add("沉积填方超挖方 " + vDepT / Math.max(1, vCutT));
+        double fanRate = apexN == 0 ? 0 : 100.0 * apexFilled / apexN;
+        System.out.printf("冲积扇    检出=%d 有沉积=%.0f%% %s%n", apexN, fanRate,
+            (apexN >= 3 && fanRate >= 70) || apexN == 0 ? "[PASS]" : "[FAIL]");
+        if (apexN < 3) failures.add("扇顶过少 " + apexN);
+        else if (fanRate < 70) failures.add("扇填充率 " + fanRate);
+        double dRate = mouthN == 0 ? 0 : 100.0 * mouthFilled / mouthN;
+        System.out.printf("三角洲    河口=%d 有沉积=%.0f%% %s%n", mouthN, dRate,
+            mouthN >= 10 && dRate >= 70 ? "[PASS]" : "[FAIL]");
+        if (mouthN < 10) failures.add("河口过少 " + mouthN);
+        else if (dRate < 70) failures.add("三角洲填充率 " + dRate);
+        // ⑧ 干河床：干旱窗（9216,1536 seed2115 降水~0.10）wash 密度 + 全干
+        MacroTerrain.bindSeed(2115L);
+        MacroClimate.bindSeed(2115L);
+        MacroHydro.bindSeed(2115L); com.wegener.erosion.MacroErosion.bindSeed(2115L);
+        int washN = 0, washWet = 0, washTot = 0;
+        for (int z = 1536 - 2048; z < 1536 + 2048; z += 8) for (int x = 9216 - 2048; x < 9216 + 2048; x += 8) {
+            double[] prof = MacroHydro.channelProfile(x + 0.5, z + 0.5);
+            if (prof == null || prof[4] < 0.5) continue;
+            washTot++;
+            if (prof[0] <= prof[1]) {
+                washN++;
+                double wl = MacroHydro.waterLevel(x + 0.5, z + 0.5);
+                if (!Double.isNaN(wl) && Double.isNaN(MacroHydro.lakeWaterLevel(x + 0.5, z + 0.5))) washWet++;   // 湖水覆盖=合法
+            }
+        }
+        double washDens = 100.0 * washN / Math.max(1, washTot);
+        System.out.printf("干河床    床列=%d/%d 湿床违例=%d %s%n", washN, washTot, washWet,
+            washWet == 0 && washN >= 50 ? "[PASS]" : "[FAIL]");
+        if (washWet != 0) failures.add("干河床灌水 " + washWet);
+        if (washN < 50) failures.add("干河床过少 " + washN);
+
         // ④ P6
         double a = MacroErosion.finalHeight(1234.5, -987.5);
         double b = MacroErosion.finalHeight(1234.5, -987.5);
