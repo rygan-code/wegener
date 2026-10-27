@@ -101,8 +101,8 @@ for (int j = 0; j < N; j++) {
         // 水文图：河深蓝/冻河冰蓝/湖/海按深；陆面浅色（突出水系）
         int hRgb;
         if (wet) {
-            double[] ci = MacroHydro.cellInfo(x, z);
-            if (ci[4] > 0.5) hRgb = rgb(45, 135, 190);                          // 湖
+            // 0063l：湖色=湖面连通分量水（含亚格岸带延伸）
+            if (wl == MacroHydro.lakeWaterLevel(x, z)) hRgb = rgb(45, 135, 190);  // 湖
             else if (MacroClimate.temperature(x, z) < 0) hRgb = rgb(150, 202, 228);  // 冻河/溪
             else hRgb = rgb(20, 70, 200);                                        // 河溪
         } else if (isSea) {

@@ -36,7 +36,10 @@ public final class W4ErosionGate {
                     double depthB = depthAt((cx + 1) * 512 + 256, cz * 512 + 256);
                     if (Math.abs(da - db) < 2) continue;
                     pairs++;
-                    boolean ok = (da < db) == (depthA <= depthB + 35);   // 允许泛滥平原噪声
+                    // 0063l：容差对称化（原式 (da<db)==(depthA<=depthB+35) 的 ±35 只作用于
+                    // 「大 Q 在右」朝向——大 Q 在左时要求严格深过 35，x 朝向翻转全靠采样运气；
+                    // 语义=决策0062 原意「Q 大者谷更深（±35 泛滥平原噪声内）」
+                    boolean ok = da < db ? depthA <= depthB + 35 : depthA >= depthB - 35;
                     if (ok) deeper++;
                 }
             }
