@@ -129,6 +129,8 @@ public final class MacroTerrain {
     static final double BASIN_CORR_IN = 0.10, BASIN_CORR_OUT = 0.22;  // 轴廊半宽/板块尺度（干流切穿盾地拱）
     static final double BASIN_FLAT = 0.94;             // 地板混合强度（盖层换盖——残余须≪坡度信号）
     static final double BASIN_RESIDUAL = 0.02;         // 平原残余起伏系数（近零地板=无坑平原，坑即泛洪大湖）
+    static final double BASIN_AXIS_UND = 3.5;          // 0063h 沿轴长波起伏：水平面∩倾斜平面=直线岸（矩形湖根因）——起伏让岸线随等高线摆动；轴槽处全幅、槽壁减半
+    static final double BASIN_AXIS_WL_FRAC = 0.18;     // 起伏波长 / 板块尺度（~2300 @scale12800）
     static final double BASIN_SCALE_MIN = 1600, BASIN_SCALE_MAX = 3600;  // 小板块不出盆地
     // ===== 山系内部结构（0051，用户第三轮批评：指纹平行/奥利奥对称/圈闭海沟）=====
     static final double RIDGE_PERSISTENCE = 0.45;                      // 主脊支配（0.55→0.45：次脊让位，主次分明）
@@ -316,7 +318,9 @@ public final class MacroTerrain {
                 basinPlain = plain;
                 if (TRACE) { LASTB[0] = 0; LASTB[1] = plain; }
                 if (plain > 0.0) {
-                    double floorH = BASIN_FLOOR_MIN + amp * 0.5 * (1.0 + s) + trough * vc;
+                    double floorH = BASIN_FLOOR_MIN + amp * 0.5 * (1.0 + s) + trough * vc
+                        + BASIN_AXIS_UND * (1.0 - 0.5 * vc)
+                        * noise(seed ^ 0x5B24AL, du, 0.0, BASIN_AXIS_WL_FRAC * hit.scale, 2);   // 0063h 沿轴起伏
                     basinMix = BASIN_FLAT * plain;
                     h = lerp(h, floorH, basinMix);
                     if (TRACE) LASTB[0] = basinMix;

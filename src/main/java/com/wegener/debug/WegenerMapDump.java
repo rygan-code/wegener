@@ -71,9 +71,6 @@ public final class WegenerMapDump {
         int[][] colors = new int[size][size];
         long[][] plateKeys = new long[size][size];
         int[][] plateKinds = new int[size][size];
-        double[][] waterLv = new double[size][size];
-        boolean[][] lakeCell = new boolean[size][size];
-        boolean[][] riverCell = new boolean[size][size];
         int progressStep = Math.max(1, size / 10);
         for (int j = 0; j < size; j++) {
             if (j % progressStep == 0) {
@@ -88,13 +85,9 @@ public final class WegenerMapDump {
                 Holder<Biome> holder = generator.getBiomeSource().getNoiseBiome(gx >> 2, quartY, gz >> 2, randomState.sampler());
                 biomes[j][i] = holder;
                 colors[j][i] = biomeColor(holder, gx, gz);
-                // 0063g：③④ 视图采样（与生成管线同源：plateKey/plateKind=板块镶嵌，waterLevel=灌水判定）
+                // 0063g：板块视图采样（与生成管线同源探针）
                 plateKeys[j][i] = com.wegener.terrain.macro.MacroTerrain.plateKey(gx, gz);
                 plateKinds[j][i] = com.wegener.terrain.macro.MacroTerrain.plateKind(gx, gz);
-                waterLv[j][i] = com.wegener.hydro.MacroHydro.waterLevel(gx, gz);
-                double[] ci = com.wegener.hydro.MacroHydro.cellInfo(gx, gz);
-                riverCell[j][i] = ci[3] > 0.5;
-                lakeCell[j][i] = ci[4] > 0.5;
             }
         }
 
@@ -102,8 +95,9 @@ public final class WegenerMapDump {
         String tag = "s" + seed + "-r" + radius + "-st" + step + "-i" + interval + "-c" + centerX + "_" + centerZ;
         writePng(OUT_DIR.resolve("biome-" + tag + ".png"), renderBiomes(colors));
         writePng(OUT_DIR.resolve("height-" + tag + ".png"), renderHeights(heights, seaLevel, interval));
-        writePng(OUT_DIR.resolve("hydro-" + tag + ".png"), renderHydro(heights, waterLv, riverCell, lakeCell, biomes, seaLevel));
         writePng(OUT_DIR.resolve("plates-" + tag + ".png"), renderPlates(plateKeys, plateKinds));
+        // 0063h：水文视图独立通道，加密采样（主 step 16 曾漏采宽 7-10 的窄河——河道蓝仅 0.15% 集中于两条大河）
+        writePng(OUT_DIR.resolve("hydro-" + tag + ".png"), renderHydroPass(radius, centerX, centerZ, Math.max(8, step / 2)));
         writeLegend(OUT_DIR.resolve("legend-biome-" + tag + ".txt"), biomes, level);
 
         int samples = size * size;
@@ -188,26 +182,36 @@ public final class WegenerMapDump {
     }
 
     /**
-     * 0063g 水文图：底=浅化的海/陆（让水系突出）；深蓝=常流河道（waterLevel 非空且非湖格——
-     * 即 buildSurface 灌水判定的连续真形，含蜿蜒）；冰蓝=冻河段；湖蓝=湖；淡蓝底=河格网络范围
-     * （512 水网格粒度——小于采样步的支流仍可见）。
+     * 0063g/h 水文图（独立加密通道）：底=浅化的海/陆；深蓝=常流河道（waterLevel 即
+     * buildSurface 灌水判定，含蜿蜒）；冰蓝=冻河段（T&lt;0）；湖蓝=湖；淡蓝底=河格网络范围
+     * （512 水网格粒度）。0063h：step8 独立采样——主 step16 对宽 7-10 的窄河漏采。
      */
-    private static BufferedImage renderHydro(int[][] heights, double[][] waterLv, boolean[][] riverCell,
-                                             boolean[][] lakeCell, Holder<Biome>[][] biomes, int seaLevel) {
-        int size = heights.length;
+    private static BufferedImage renderHydroPass(int radius, int centerX, int centerZ, int hStep)
+            throws IOException {
+        int size = 2 * radius / hStep + 1;
         BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+        int progressStep = Math.max(1, size / 10);
         for (int j = 0; j < size; j++) {
+            if (j % progressStep == 0) {
+                LogUtils.getLogger().info("[Wegener] 水文通道进度：行 {}/{} ({}%)", j, size, j * 100 / size);
+            }
+            int gz = centerZ - radius + j * hStep;
             for (int i = 0; i < size; i++) {
-                int h = heights[j][i];
-                int rgb = h < seaLevel ? lighten(waterColor(seaLevel - h), 0.55f) : rgb(216, 213, 197);
-                if (riverCell[j][i] && !lakeCell[j][i]) {
+                int gx = centerX - radius + i * hStep;
+                double h1 = com.wegener.terrain.macro.MacroTerrain.height(gx, gz);
+                int rgb = h1 < 63.0
+                    ? lighten(waterColor((int) (63 - h1)), 0.55f)
+                    : rgb(216, 213, 197);
+                double[] ci = com.wegener.hydro.MacroHydro.cellInfo(gx, gz);
+                boolean lakeCell = ci[4] > 0.5, riverCell = ci[3] > 0.5;
+                if (riverCell && !lakeCell) {
                     rgb = blend(rgb, rgb(120, 170, 230), 0.45f);   // 河格网络淡底
                 }
-                if (!Double.isNaN(waterLv[j][i])) {
-                    String path = biomes[j][i].unwrapKey().map(k -> k.location().getPath()).orElse("");
-                    if (lakeCell[j][i]) {
-                        rgb = rgb(45, 135, 190);                   // 湖
-                    } else if (path.contains("frozen")) {
+                double wl = com.wegener.hydro.MacroHydro.waterLevel(gx, gz);
+                if (!Double.isNaN(wl)) {
+                    if (lakeCell) {
+                        rgb = rgb(45, 135, 190);                   // 湖（含穿流湖出流格）
+                    } else if (com.wegener.climate.MacroClimate.temperature(gx, gz) < 0) {
                         rgb = rgb(150, 202, 228);                  // 冻河
                     } else {
                         rgb = rgb(20, 70, 200);                    // 常流河

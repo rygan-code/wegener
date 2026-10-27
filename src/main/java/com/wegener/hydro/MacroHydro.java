@@ -284,8 +284,14 @@ public final class MacroHydro {
         return hash01(seed() ^ 0x61EL, x, z);
     }
 
-    /** 洼地：priority-flood。外流湖=邻海时泛洪水位（溢流高度）；内流湖=最高填充。 */
+    /** 洼地：priority-flood。外流湖=邻海时泛洪水位（溢流高度）；内流湖=最高填充。
+     *  0061b 溢流鞍点终止 + 0063h 逃逸检查（受水格 D8 链须离开本盆——伪鞍点的受水格
+     *  最陡下降指回湖盆深处，水位会假低）。湖保持 dir=-2 纯终点（穿流不改 dir——
+     *  泛洪树/出流格覆盖两方案均成环，D5 环解剖三轮实证；泄流改在 flow() 汇入）。
+     *  干盐湖=几何填充不灌水。 */
     static HCell solvePit(int cx, int cz) {
+        HCell owned = CELLS.get(key(cx, cz));
+        if (owned != null) return owned;   // 坑已被早前泛洪占有（重叠盆）——不重复解
         var pq = new PriorityQueue<double[]>((a, b) -> Double.compare(a[2], b[2]));   // {x, z, fill}
         var flooded = new HashMap<Long, Boolean>();
         double spill = Double.NaN, maxFill = height(cx, cz), pSum = precip(cx, cz);
@@ -304,7 +310,10 @@ public final class MacroHydro {
                 double nh = height(nx, nz);
                 // 溢流鞍点（0061b 修正）：未淹没且低于当前水位的邻格 = 水从鞍点自行流走——
                 // 泛洪只应淹没盆地本体，继续爬会把整条下游河谷淹成湖（ASCII 实证 50% 陆地成 L）
-                if (nh < fill) { spill = fill; break; }
+                if (nh < fill) {
+                    if (spillEscapes(nx, nz, flooded)) { spill = fill; break; }
+                    continue;   // 伪鞍点：不入队、不当溢流（继续爬找真鞍点）
+                }
                 if (nh < SEA) { ocean = true; spill = fill; break; }
                 flooded.put(k, true);
                 pSum += precip(nx, nz); pN++;
@@ -325,7 +334,58 @@ public final class MacroHydro {
         return CELLS.get(key(cx, cz));
     }
 
-    /** 流量（记忆化迭代 DFS）：Q(c) = P(c)·衰减 + Σ Q(上游)·衰减。 */
+    /** 0063h：湖出流格的泄流量（自描述纯函数，flow() 特判入口）——同水位湖连通 BFS：
+     *  湖面降水 Σp·AREA_UNIT + 边界入流 Σflow(邻陆格 whose 流向指入湖)。 */
+    static double lakeDischarge(int ox, int oz) {
+        HCell o = CELLS.get(key(ox, oz));
+        if (o == null) return precip(ox, oz) * AREA_UNIT;
+        double lvl = o.level;
+        var seen = new java.util.HashSet<Long>();
+        var que = new ArrayDeque<Long>();
+        que.add(key(ox, oz));
+        seen.add(key(ox, oz));
+        double q = 0;
+        while (!que.isEmpty()) {
+            long k = que.poll();
+            int x = (int) k, z = (int) (k >> 32);
+            q += precip(x, z) * AREA_UNIT;
+            for (int d = 0; d < 8; d++) {
+                int nx = x + NEIGHBORS[d][0], nz = z + NEIGHBORS[d][1];
+                long nk = key(nx, nz);
+                if (seen.contains(nk)) continue;
+                HCell c = CELLS.get(nk);
+                if (c != null && c.lake && !c.dryLake && c.level == lvl) {
+                    seen.add(nk);
+                    que.add(nk);
+                } else if (height(nx, nz) >= SEA && flowsInto(nx, nz, x, z)) {
+                    q += flow(nx, nz);   // 边界入流（含上游穿流湖的出流格——其存储 dir 指入本湖）
+                }
+            }
+            if (seen.size() > LAKE_CELL_CAP * 4) break;
+        }
+        return q;
+    }
+
+    /** 0063h：受水格 D8 链是否离开本泛洪集（≤160 步，沿存储 dir；终点=海/内流终点算逃逸，
+     *  步数耗尽按未逃逸保守处理——伪溢流代价是多爬几格而非成环）。 */
+    static boolean spillEscapes(int sx, int sz, HashMap<Long, Boolean> flooded) {
+        int x = sx, z = sz;
+        for (int s = 0; s < 160; s++) {
+            double h = height(x, z);
+            if (h < SEA) return true;
+            HCell c = CELLS.get(key(x, z));
+            int d = c != null ? c.dir : d8(x, z, h);
+            if (d < 0) return true;   // 下一个洼地/海/内流终点——出了本盆（级联盆地由各自 solvePit 处理）
+            x += NEIGHBORS[d][0];
+            z += NEIGHBORS[d][1];
+            if (flooded.containsKey(key(x, z))) return false;
+        }
+        return false;   // 保守：不判逃逸
+    }
+
+    /** 流量（记忆化迭代 DFS）：Q(c) = P(c)·衰减 + Σ Q(上游)·衰减。
+     *  0063h 穿流湖：邻接「水位高于本格高程」的湿湖 → 并入该湖泄流量（湖=河的一段；
+     *  溢流物理：湖面高过岸侧低邻格即补给之；同水位去重）。 */
     static double flow(int cx, int cz) {
         long root = key(cx, cz);
         Double cached = Q.get(root);
@@ -342,10 +402,23 @@ public final class MacroHydro {
                 double p = precip(x, z) * AREA_UNIT;   // 面积归一：Q 保持 256 格降水单位语义
                 double decay = 1 - EVAP_MAX * Math.max(0, Math.min(1, (0.4 - p) / 0.4));
                 double q = p * decay;
+                var lakesMerged = new java.util.HashSet<Double>();
                 for (int d = 0; d < 8; d++) {
                     int ux = x + NEIGHBORS[d][0], uz = z + NEIGHBORS[d][1];
                     Double uq = Q.get(key(ux, uz));
                     if (uq != null && flowsInto(ux, uz, x, z)) q += uq * decay;
+                    // 0063h 穿流湖：邻接湿湖且湖面高于本格 → 湖在这里溢流补给（同水位去重）。
+                    // 守卫：本格流向不得指回同湖（伪受水格——其最陡下降指回湖盆深处，
+                    // 补给它=泄流自吞，flow()↔lakeDischarge() 无限互调）
+                    HCell nb = CELLS.get(key(ux, uz));
+                    if (nb != null && nb.lake && !nb.dryLake && nb.level > height(x, z)
+                        && lakesMerged.add(nb.level)) {
+                        int dSelf = d8(x, z, height(x, z));
+                        int tx2 = x + NEIGHBORS[Math.max(0, dSelf)][0], tz2 = z + NEIGHBORS[Math.max(0, dSelf)][1];
+                        HCell tgt = dSelf >= 0 ? CELLS.get(key(tx2, tz2)) : null;
+                        if (tgt != null && tgt.lake && Math.abs(tgt.level - nb.level) < 0.01) continue;
+                        q += lakeDischarge(ux, uz);
+                    }
                 }
                 Q.put(k, q);
                 onStack.remove(k);
@@ -370,11 +443,13 @@ public final class MacroHydro {
         return flowsInto(ux, uz, x, z);
     }
 
-    /** (ux,uz) 的 D8 指向 (x,z)？ */
+    /** (ux,uz) 的流向指向 (x,z)？（0063h：已解格读存储 dir——穿流湖出流格的注入靠它；
+     *  未解格按 D8 原始最陡下降，与 solve() 同源） */
     static boolean flowsInto(int ux, int uz, int x, int z) {
         double h = height(ux, uz);
         if (h < SEA) return false;
-        int d = d8(ux, uz, h);
+        HCell c = CELLS.get(key(ux, uz));
+        int d = c != null ? c.dir : d8(ux, uz, h);
         return d >= 0 && ux + NEIGHBORS[d][0] == x && uz + NEIGHBORS[d][1] == z;
     }
 

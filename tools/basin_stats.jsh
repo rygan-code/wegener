@@ -21,6 +21,7 @@ for (long SEED : SEEDS) {
     int[] dir = new int[n * n];
     boolean[] river = new boolean[n * n];
     boolean[] lake = new boolean[n * n];
+    double[] lvl = new double[n * n];
     int landCells = 0, riverCells = 0, covCells = 0, probeCells = 0;
     int[] dirHist = new int[8];
     for (int cz = -R; cz <= R; cz++) {
@@ -30,6 +31,7 @@ for (long SEED : SEEDS) {
             dir[i] = (int) c[0];
             river[i] = c[3] > 0.5;
             lake[i] = c[4] > 0.5;
+            lvl[i] = Double.isNaN(c[2]) ? -999 : c[2];
             if (c[0] == -1) continue;
             if (!lake[i]) landCells++;
             if (river[i]) { riverCells++; if (dir[i] >= 0) dirHist[dir[i]]++; }
@@ -69,18 +71,54 @@ for (long SEED : SEEDS) {
             if (inflow >= 2) confluence++;
             long len = 0;
             int tx = cx, tz = cz;
-            while (true) {
+            while (len <= 10000) {   // 干流链；0063h 穿流湖：遇湖 BFS 找同湖出流口跳过湖体
                 int j = (tz + R) * n + (tx + R);
-                if (!river[j] || dir[j] < 0) break;
-                len++;
-                int nx = tx + NB[dir[j]][0], nz = tz + NB[dir[j]][1];
-                if (nx < -R || nx > R || nz < -R || nz > R) break;
-                if (!river[(nz + R) * n + (nx + R)]) {
-                    double[] nc = MacroHydro.cellInfo(nx * 512 + 256, nz * 512 + 256);
-                    if (nc[0] == -1) endSea++; else if (nc[4] > 0.5) endLake++; else endGap++;
+                if (river[j] && dir[j] >= 0) {
+                    len++;
+                    int nx = tx + NB[dir[j]][0], nz = tz + NB[dir[j]][1];
+                    if (nx < -R || nx > R || nz < -R || nz > R) break;
+                    int nj = (nz + R) * n + (nx + R);
+                    if (!river[nj] && !lake[nj]) {
+                        double[] nc = MacroHydro.cellInfo(nx * 512 + 256, nz * 512 + 256);
+                        if (nc[0] == -1) endSea++; else if (nc[4] > 0.5) endLake++; else endGap++;
+                    }
+                    tx = nx; tz = nz;
+                    continue;
                 }
-                tx = nx; tz = nz;
-                if (len > 10000) break;
+                if (lake[j] && dir[j] < 0) {
+                    // 0063h 穿流湖：BFS 同湖找受水格（非湖、有下游 dir 的陆格——flow() 在那里并入湖泄流）
+                    var que = new java.util.ArrayDeque<Integer>();
+                    var seenL = new java.util.HashSet<Integer>();
+                    que.add(j); seenL.add(j);
+                    int[] out = null;
+                    while (!que.isEmpty() && out == null && seenL.size() < 3000) {
+                        int cur = que.poll();
+                        int ox2 = cur % n - R, oz2 = cur / n - R;
+                        for (int u = 0; u < 8; u++) {
+                            int px = ox2 + NB[u][0], pz = oz2 + NB[u][1];
+                            if (px < -R || px > R || pz < -R || pz > R) continue;
+                            int pj = (pz + R) * n + (px + R);
+                            if (lake[pj]) {
+                                if (seenL.contains(pj) || Math.abs(lvl[pj] - lvl[j]) >= 0.01) continue;
+                                seenL.add(pj); que.add(pj);
+                            } else if (dir[pj] >= 0 && lvl[pj] < lvl[j]) {
+                                // 受水格（低于湖面的岸侧陆格）；其流向不得指回同湖（伪受水格=自吞环）
+                                int tq = (pz + R) * n + (px + R) + 0;
+                                int dx2 = NB[dir[pj]][0], dz2 = NB[dir[pj]][1];
+                                int rx = px + dx2, rz = pz + dz2;
+                                if (rx < -R || rx > R || rz < -R || rz > R) continue;
+                                int rj = (rz + R) * n + (rx + R);
+                                if (lake[rj] && Math.abs(lvl[rj] - lvl[j]) < 0.01) continue;
+                                out = new int[]{px, pz};
+                            }
+                        }
+                    }
+                    if (out == null) { endLake++; break; }   // 内流湖（无受水格）
+                    len++;   // 湖体穿越计 1 格（近似）
+                    tx = out[0]; tz = out[1];
+                    continue;
+                }
+                break;
             }
             trunkMax = Math.max(trunkMax, len * 512);
         }
