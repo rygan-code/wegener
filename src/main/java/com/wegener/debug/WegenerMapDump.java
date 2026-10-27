@@ -97,7 +97,7 @@ public final class WegenerMapDump {
         writePng(OUT_DIR.resolve("height-" + tag + ".png"), renderHeights(heights, seaLevel, interval));
         writePng(OUT_DIR.resolve("plates-" + tag + ".png"), renderPlates(plateKeys, plateKinds));
         // 0063h：水文视图独立通道，加密采样（主 step 16 曾漏采宽 7-10 的窄河——河道蓝仅 0.15% 集中于两条大河）
-        writePng(OUT_DIR.resolve("hydro-" + tag + ".png"), renderHydroPass(radius, centerX, centerZ, Math.max(8, step / 2)));
+        writePng(OUT_DIR.resolve("hydro-" + tag + ".png"), renderHydroPass(radius, centerX, centerZ, Math.max(4, step / 2)));   // 0063i：8→4——溪流宽 ~3.7 需 step≤4 采样
         writeLegend(OUT_DIR.resolve("legend-biome-" + tag + ".txt"), biomes, level);
 
         int samples = size * size;

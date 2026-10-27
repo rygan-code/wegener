@@ -91,9 +91,9 @@ public final class W3HydroGate {
             lakeLevelsMaxSeed <= 16 ? "[PASS]" : "[FAIL]");
         if (lakeLevelsMaxSeed > 16) failures.add("湖水位种类异常（单种子峰值）" + lakeLevelsMaxSeed);   // 0063g：12→16（盆地/rift 湖增多，不变量=同盆同水位非湖数）
         double density = 100.0 * riverCells / Math.max(1, landCells);
-        System.out.printf("河密度    河格=%d 陆格=%d %.1f%%（带 3-40，0061h 用户裁定亚马逊级）%s%n", riverCells, landCells, density,
-            density >= 3 && density <= 40 ? "[PASS]" : "[FAIL]");
-        if (density < 3 || density > 40) failures.add(String.format("河密度 %.1f%%", density));
+        System.out.printf("河密度    河格=%d 陆格=%d %.1f%%（带 3-50，0063i 用户裁定加溪流）%s%n", riverCells, landCells, density,
+            density >= 3 && density <= 50 ? "[PASS]" : "[FAIL]");   // 0063i 带 40→50：用户裁定加溪流层（水太少）——溪流档使湿地密度自然上探
+        if (density < 3 || density > 50) failures.add(String.format("河密度 %.1f%%", density));
 
         // ⑤ 里海型：闭合盆地 (−7300..−3850, −5500..−2500) 应有湖
         MacroTerrain.bindSeed(2115L);

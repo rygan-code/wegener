@@ -27,12 +27,13 @@ public final class MacroHydro {
     static final int CELL = 512;   // 0061b：256→512——W1 线状谷地（前渊/裂谷 25-150 宽）窄于 256 格，D8 在均质斜面上散成平行细流（37% 格零上游）；粗格并流
     static final double SEA = 63.0;
     static final double RIVER_Q = 4.0;           // 0061h：5.5→4——网再密（亚马逊级河网密度）
+    static final double STREAM_Q = 1.8;          // 0063i：溪流档（用户「加小细溪流/水太少」）——湿地头水单格即成溪（q≈1 格降水 2-4）；干旱附加同样适用（常流溪不吃干河床）
     static final double ARID_RIVER_EXTRA = 9.0;
     static final double MTN_SUPPRESS = 30.0;
     static final double INCISE_PER_Q = 0.3;   // 0063f：下切系数（水位随√Q 降低——大河优先切深谷）   // 0063c：原始地形比水网面高出此值=山峰→不成河   // 0061h：干旱格附加门槛（p=0 时需 q≥13——常流河不吃干河床）
     static final double DRY_LAKE_P = 0.10;       // 干盐湖阈值（盆地均值降水）
     static final double EVAP_MAX = 0.04;         // 干旱格沿程蒸发衰减（乘性）
-    static final double WIDTH_BASE = 3, WIDTH_PER_Q = 2.2;   // 0061f：1.1→2.2——河更醒目（q=16→宽12；q=50→宽19）
+    static final double WIDTH_BASE = 1.2, WIDTH_PER_Q = 1.9;   // 0063i：3/2.2→1.2/1.9——溪流细（q=1.8→宽 ~3.7，q=4→5.0）；大河微收（q=50→14.6）
     static final double DEPTH_BASE = 1.5, DEPTH_PER_Q = 0.35;
     static final double MAX_DROP = 30.0;         // 单格水面最大落差（瀑布封顶）
     static final double MEANDER_WL = 1400, MEANDER_AMP = 130;   // 0061f：域扭曲式（连续无缝）；幅度 130
@@ -251,7 +252,7 @@ public final class MacroHydro {
         double q = flow(cx, cz);
         // 0061h：降水感知门槛——干旱格需更大流量才成常流河（蒸发吃水；治门槛下调后干河床泛滥）
         double pHere = precip(cx, cz);
-        double need = RIVER_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - pHere) / 0.30;
+        double need = STREAM_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - pHere) / 0.30;   // 0063i：溪流档门槛（RIVER_Q 保留为河/溪语义分界与标定锚）
         // 0063c：山上河治——原始地形远高于平滑面时不成河（平滑面曾把 400 格山峰铲到 200，
         // D8 不知道那里是山 → 河骑在山脊上走）
         double rawH = MacroTerrain.height(cellCenter(cx), cellCenter(cz));
@@ -386,7 +387,7 @@ public final class MacroHydro {
                     // 湖前已解的河格也要升级（outlet 旗+并泄流——曾被 skip 漏打，样本(-6,10)全线干）
                     double oldq = nb.river ? nb.q : (Q.get(nk) == null ? 0.0 : Q.get(nk));
                     double q = oldq + lakeDischarge(fx, fz);
-                    double need = RIVER_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - precip(nx, nz)) / 0.30;
+                    double need = STREAM_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - precip(nx, nz)) / 0.30;
                     if (!nb.river && q < need) continue;   // 已是河的格无条件升级
                     CELLS.put(nk, new HCell(nb.dir, q, nb.level, true, false, false, true));
                     Q.put(nk, q);
