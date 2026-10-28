@@ -46,7 +46,7 @@
 
 ## 待用户决定
 
-1. 仓库托管与 `issueTrackerURL` 占位符（发布前）。
+（无——0065 后唯一项「仓库托管与 issueTrackerURL」已裁定：GitHub `rygan-code/wegener`（私有仓库），mods.toml 已注入 issues 地址并修复版本硬编码。）
 
 ## 工作方式
 

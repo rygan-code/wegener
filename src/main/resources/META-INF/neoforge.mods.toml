@@ -4,9 +4,10 @@ license="MIT"
 
 [[mods]]
 modId="wegener"
-version="0.1.0"
+version="${version}"
 displayName="Wegener"
 authors="Wegener Team"
+issueTrackerURL="https://github.com/rygan-code/wegener/issues"
 description='''魏格纳（Wegener）：板块构造驱动的 Minecraft 世界生成模组（从零重构）。'''
 
 [[dependencies.wegener]]
