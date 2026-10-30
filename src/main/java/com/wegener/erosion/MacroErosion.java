@@ -36,6 +36,7 @@ public final class MacroErosion {
     static final double DELTA_R0 = 592.0, DELTA_RQ = 25.0;   // 三角洲半径（592=格尺度偏移 512+80——河口格心到受水水缘）
     static final double DELTA_SLOPE = 0.015;   // 水下楔坡
     static final double DELTA_SUB = 1.5;       // 楔顶恒低于水面（不出干岛）
+    static final double DELTA_MAX_DEPTH = 20.0;   // 0069：只在浅水成洲（水深 ≤20）——原实现把 -54 的深海底也填到 55（110 格厚假陆架）
     static final int[][] NB8 = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}};
 
     private MacroErosion() {}
@@ -106,7 +107,7 @@ public final class MacroErosion {
                     double w = deltaW;
                     double r = DELTA_R0 + DELTA_RQ * Math.sqrt(Math.max(0, c[1]));
                     double d = Math.hypot(x - (ax * 512 + 256), z - (az * 512 + 256));
-                    if (d <= r && h3 < w - DELTA_SUB) {
+                    if (d <= r && h3 < w - DELTA_SUB && w - h3 <= DELTA_MAX_DEPTH) {   // 0069：深水不成洲
                         double surf = Math.min(w - 1 - DELTA_SLOPE * d, w - DELTA_SUB);
                         h3 = Math.max(h3, surf);
                     }
