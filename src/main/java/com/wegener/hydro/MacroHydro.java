@@ -407,7 +407,7 @@ public final class MacroHydro {
      *  ①快速路径：沿纯 D8 能走到海 = 自由排水（水位=自身高度），不触发区块泛洪（性能关键）；
      *  ②进坑才解所在区块：从"区块边界 + 所有 h<SEA 的格"按水位递增向内泛洪，
      *    填充面天然满足"同盆同水位"，且只由地形决定；halo 吸收跨块湖盆。 */
-    static final int TILE = 32, HALO = 16;
+    static final int TILE = 32, HALO = 16, HALO_MAX = 128;   // 0069 A：截断时 halo 加倍，上限 128 兜底
 
     static double fillLevel(int cx, int cz) {
         long k0 = key(cx, cz);
@@ -432,11 +432,26 @@ public final class MacroHydro {
         return f == null ? h0 : f;
     }
 
+    /** 0069 A：区块求解——**截断检测 + 加倍重算**。
+     *  泛洪后若发现"水下格碰到最外圈"，说明有湖盆被区域边界截断（真实溢流鞍点在外面），
+     *  结果不可信 → halo 加倍重算，直到盆完整落在内部（或到上限 128 兜底）。
+     *  绝大多数区块一次通过（湖盆远小于 halo），成本只有几十次比较。 */
     static synchronized void computeTile(int tx, int tz) {
         long tk = ((long) tz << 32) ^ (tx & 0xFFFFFFFFL);
         if (TILES.containsKey(tk)) return;
-        int x0 = tx * TILE - HALO, x1 = (tx + 1) * TILE + HALO;
-        int z0 = tz * TILE - HALO, z1 = (tz + 1) * TILE + HALO;
+        int halo = HALO;
+        while (true) {
+            boolean truncated = floodTile(tx, tz, halo);
+            if (!truncated || halo >= HALO_MAX) break;
+            halo *= 2;
+        }
+        TILES.put(tk, 1.0);
+    }
+
+    /** 按给定 halo 泛洪本区块；返回 true = 有水下格碰到外圈（被截断，需扩大重算）。 */
+    static boolean floodTile(int tx, int tz, int halo) {
+        int x0 = tx * TILE - halo, x1 = (tx + 1) * TILE + halo;
+        int z0 = tz * TILE - halo, z1 = (tz + 1) * TILE + halo;
         var pq = new java.util.PriorityQueue<double[]>((a, b) -> Double.compare(a[2], b[2]));
         var fill = new java.util.HashMap<Long, Double>();
         var done = new java.util.HashSet<Long>();
@@ -471,7 +486,16 @@ public final class MacroHydro {
                 FILL.put(key(x, z), f == null ? height(x, z) : f);
             }
         }
-        TILES.put(tk, 1.0);
+        // 截断检测：外圈若有水下格（填充面高于地形）→ 湖盆越过了区域边界
+        for (int z = z0; z < z1; z++) {
+            for (int x = x0; x < x1; x++) {
+                boolean edge = x == x0 || x == x1 - 1 || z == z0 || z == z1 - 1;
+                if (!edge) continue;
+                Double f = fill.get(key(x, z));
+                if (f != null && f > height(x, z) + 1e-9) return true;
+            }
+        }
+        return false;
     }
 
     /** 0069：单格求解（下游水位已知）——q/river/wash/level/outlet 一次算完并入库。 */
