@@ -71,6 +71,7 @@ public final class MacroHydro {
     /** 0069 B′：填充面缓存（纯地形函数）与干盐湖标记。 */
     private static final ConcurrentHashMap<Long, Double> FILL = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, Double> DRY = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, Double> TILES = new ConcurrentHashMap<>();   // 0069：已解区块
     // 0065 列缓存：finalHeight / 格高 / 河槽剖面——都是 (x,z) 纯函数，清空只影响性能不影响结果。
     // 0066：原 0065 计划里的 TERM（D8 链终点缓存）从落地至今从未被读写过，死字段已删（决策0066 §三）。
     private static final ConcurrentHashMap<Long, double[]> HCOLS = new ConcurrentHashMap<>();
@@ -94,6 +95,9 @@ public final class MacroHydro {
         CELLHP.clear();
         CHCOLS.clear();
         LakeShore.clear();
+        FILL.clear();    // 0069 B′：填充面/区块/干盐湖标记必须随种子失效（否则跨种子串味）
+        DRY.clear();
+        TILES.clear();
     }
 
     static long seed() {
@@ -309,8 +313,15 @@ public final class MacroHydro {
 
     /** 探针钩子（W3 门禁/渲染）：所在粗格水文 [dir, q, level, river(1/0), lake, dry, outlet]。 */
     public static double[] cellInfo(double x, double z) {
-        HCell c = cell(cellX(x), cellZ(z));
-        return new double[] {c.dir, c.q, Double.isNaN(c.level) ? Double.NaN : c.level,
+        int cx = cellX(x), cz = cellZ(z);
+        HCell c = cell(cx, cz);
+        // 0069 B′：湖面一律取**纯函数** fillLevel（存储值只是兜底）——避免"先入库的旧水位"残留
+        double lvl = c.level;
+        if (c.lake) {
+            Double f = FILL.get(key(cx, cz));
+            if (f != null) lvl = f;
+        }
+        return new double[] {c.dir, c.q, Double.isNaN(lvl) ? Double.NaN : lvl,
             c.river ? 1 : 0, c.lake ? 1 : 0, c.dryLake ? 1 : 0, c.outlet ? 1 : 0};
     }
 
@@ -392,82 +403,75 @@ public final class MacroHydro {
         return CELLS.get(key(cx, cz));
     }
 
-    /** 0069 B′：填充面（minimax 逃逸水位）——**纯地形函数**，与求解顺序无关。
-     *  自由排水格返回自身高度；洼地格返回"翻越到海所需的最低鞍点高度"，并把同水位连通域一起缓存。 */
+    /** 0069 B′：填充面——**区块 priority-flood（Barnes）**，纯地形函数，与求解顺序无关。
+     *  ①快速路径：沿纯 D8 能走到海 = 自由排水（水位=自身高度），不触发区块泛洪（性能关键）；
+     *  ②进坑才解所在区块：从"区块边界 + 所有 h<SEA 的格"按水位递增向内泛洪，
+     *    填充面天然满足"同盆同水位"，且只由地形决定；halo 吸收跨块湖盆。 */
+    static final int TILE = 32, HALO = 16;
+
     static double fillLevel(int cx, int cz) {
         long k0 = key(cx, cz);
         Double v = FILL.get(k0);
         if (v != null) return v;
         double h0 = height(cx, cz);
         if (h0 < SEA) { FILL.put(k0, SEA); return SEA; }
-        // 1) 先沿纯 D8 走到海：能直达 = 自由排水（水位就是自身高度）
         int x = cx, z = cz;
         for (int s = 0; s < CHAIN_MAX; s++) {
             double hh = height(x, z);
             if (hh < SEA) { FILL.put(k0, h0); return h0; }
             int d = d8(x, z, hh);
-            if (d < 0) break;
+            if (d < 0) break;                        // 进坑 → 解区块
             x += NEIGHBORS[d][0];
             z += NEIGHBORS[d][1];
             if (x == cx && z == cz) break;
         }
-        // 2) 洼地：minimax 逃逸水位
-        double L = minimaxEscape(cx, cz);
-        if (!(L > h0)) { FILL.put(k0, h0); return h0; }
-        // 3) 同水位连通域一起缓存（含干盐湖判定）
-        var q = new java.util.ArrayDeque<long[]>();
-        var seen = new java.util.HashSet<Long>();
-        q.add(new long[]{cx, cz});
-        seen.add(k0);
-        double pSum = 0;
-        int pN = 0;
-        while (!q.isEmpty()) {
-            long[] c = q.poll();
-            int ux = (int) c[0], uz = (int) c[1];
-            FILL.put(key(ux, uz), L);
-            pSum += precip(ux, uz);
-            pN++;
-            for (int d = 0; d < 8; d++) {
-                int nx = ux + NEIGHBORS[d][0], nz = uz + NEIGHBORS[d][1];
-                long nk = key(nx, nz);
-                if (seen.contains(nk)) continue;
-                if (height(nx, nz) >= L - 1e-9) continue;   // 只收水位以下的连通格
-                seen.add(nk);
-                q.add(new long[]{nx, nz});
-            }
-            if (seen.size() > LAKE_CELL_CAP) break;
-        }
-        boolean dry = pSum / Math.max(1, pN) < DRY_LAKE_P;
-        double dryV = dry ? 1.0 : 0.0;
-        for (long kk : seen) DRY.put(kk, dryV);
-        return L;
+        int tx = Math.floorDiv(cx, TILE), tz = Math.floorDiv(cz, TILE);
+        long tk = ((long) tz << 32) ^ (tx & 0xFFFFFFFFL);
+        if (!TILES.containsKey(tk)) computeTile(tx, tz);
+        Double f = FILL.get(k0);
+        return f == null ? h0 : f;
     }
 
-    /** 0069 B′：minimax 逃逸——Dijkstra，键=路径上的最大高度，直到碰到 h<SEA 的格。 */
-    static double minimaxEscape(int cx, int cz) {
+    static synchronized void computeTile(int tx, int tz) {
+        long tk = ((long) tz << 32) ^ (tx & 0xFFFFFFFFL);
+        if (TILES.containsKey(tk)) return;
+        int x0 = tx * TILE - HALO, x1 = (tx + 1) * TILE + HALO;
+        int z0 = tz * TILE - HALO, z1 = (tz + 1) * TILE + HALO;
         var pq = new java.util.PriorityQueue<double[]>((a, b) -> Double.compare(a[2], b[2]));
-        var best = new java.util.HashMap<Long, Double>();
-        double h0 = height(cx, cz);
-        pq.add(new double[]{cx, cz, h0});
-        best.put(key(cx, cz), h0);
+        var fill = new java.util.HashMap<Long, Double>();
+        var done = new java.util.HashSet<Long>();
+        for (int z = z0; z < z1; z++) {
+            for (int x = x0; x < x1; x++) {
+                double h = height(x, z);
+                boolean edge = x == x0 || x == x1 - 1 || z == z0 || z == z1 - 1;
+                if (!edge && h >= SEA) continue;
+                long k = key(x, z);
+                if (done.add(k)) { fill.put(k, h); pq.add(new double[]{x, z, h}); }
+            }
+        }
         while (!pq.isEmpty()) {
             double[] e = pq.poll();
             int x = (int) e[0], z = (int) e[1];
             double lv = e[2];
-            if (lv > best.getOrDefault(key(x, z), Double.MAX_VALUE)) continue;
-            if (height(x, z) < SEA) return lv;
+            if (lv > fill.getOrDefault(key(x, z), Double.MAX_VALUE) + 1e-12) continue;
             for (int d = 0; d < 8; d++) {
                 int nx = x + NEIGHBORS[d][0], nz = z + NEIGHBORS[d][1];
-                double nl = Math.max(lv, height(nx, nz));
+                if (nx < x0 || nx >= x1 || nz < z0 || nz >= z1) continue;
                 long nk = key(nx, nz);
-                if (nl < best.getOrDefault(nk, Double.MAX_VALUE) - 1e-12) {
-                    best.put(nk, nl);
-                    pq.add(new double[]{nx, nz, nl});
-                }
+                if (!done.add(nk)) continue;
+                double nl = Math.max(lv, height(nx, nz));
+                fill.put(nk, nl);
+                pq.add(new double[]{nx, nz, nl});
             }
-            if (best.size() > 400000) break;   // 兜底：超大洼地按当前最低候选
         }
-        return h0;
+        // 只写本区块的格（halo 的值由各自区块负责——保证"每格只由自己的区块决定"）
+        for (int z = tz * TILE; z < (tz + 1) * TILE; z++) {
+            for (int x = tx * TILE; x < (tx + 1) * TILE; x++) {
+                Double f = fill.get(key(x, z));
+                FILL.put(key(x, z), f == null ? height(x, z) : f);
+            }
+        }
+        TILES.put(tk, 1.0);
     }
 
     /** 0069：单格求解（下游水位已知）——q/river/wash/level/outlet 一次算完并入库。 */
