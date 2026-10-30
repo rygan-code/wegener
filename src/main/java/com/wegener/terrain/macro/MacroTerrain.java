@@ -79,10 +79,10 @@ public final class MacroTerrain {
     static final double T_WIDE = 1300;    // 陆架塌缩（主动/被动边缘）
 
     // ===== 构造幅度 =====
-    static final double COLLISION_MIN = 300, COLLISION_MAX = 480;    // 0051：260/430→300/480（不对称剖面收窄后的幅度回补）
     static final double FOREDEEP_MIN = 15, FOREDEEP_MAX = 30;        // 碰撞俯冲侧前渊
     static final double TRENCH_MIN = 50, TRENCH_MAX = 90;            // 海沟（深而窄、锋利）
-    static final double ARC_MIN = 210, ARC_MAX = 370;                // 0051：180/330→210/370（同上）
+    static final double COLLISION_MIN = 84, COLLISION_MAX = 134;   // 0069：300/480 ×0.28——理论峰值 134×3.54≈474，实测最大 ~380（仅最大板块偶触钳制）
+    static final double ARC_MIN = 59, ARC_MAX = 104;                // 0069：210/370 ×0.28（火山弧峰值 104×3.54≈368）
     static final double ISLAND_ARC_AMP_MIN = 90, ISLAND_ARC_AMP_MAX = 150;  // 0068 洋内岛弧幅度（自洋底算，可露海面）
     static final double RIDGE_TOP_MIN = 14, RIDGE_TOP_MAX = 26;   // 0052：50/55→14/26——脊顶水深 37-49（≈真实 2000-2500m），不再贴海面
     static final double RIDGE_FLANK_WL = 650;                     // 0052：脊翼专属归一化（T_NARROW 的 2.6×）——宽缓双翼替代窄堤坝

@@ -70,24 +70,40 @@ public final class W4ErosionGate {
         System.out.printf("talus裙   陡崖=%d 崖脚裙=%d (%.0f%%) %s%n", cliffs, aprons, apronRate, apronRate >= 30 || cliffs < 5 ? "[PASS]" : "[FAIL]");
         if (apronRate < 30 && cliffs >= 5) failures.add("崖脚裙率 " + apronRate);
 
-        // ③ 峡湾 U 谷：寒带近海河段，谷底平坦列占比 > 40%
-        int fjordFlat = 0, fjordN = 0;
+        // ③ 峡湾 U 谷（0069 重推口径）：沿**垂直河向**取横剖面，比"平底占比"——U 形谷底宽、V 形几乎没有平底。
+        // 原口径在格心量 |侵蚀面−水位|<6，但格心常不在河槽里（实测侵蚀面==原始地形）、水位又比原始地形低
+        // 30-60 格（水位按平滑高度算）——前提不成立，测出 0% 不是"没峡湾"而是"量错地方"。
+        // 新口径按决策0062的原始要求做**相对比较**：寒带近海河段的平底占比须显著高于温带河段。
+        int fjordN = 0, tempN = 0;
+        double fjordSum = 0, tempSum = 0;
+        int[][] NBD = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}};
         for (int cz = -20; cz < 20; cz++) {
             for (int cx = -20; cx < 20; cx++) {
                 double x = cx * 512 + 256, z = cz * 512 + 256;
                 double[] c = MacroHydro.cellInfo(x, z);
                 if (c[3] < 0.5 || c[2] > 103) continue;   // 河且水位近海
-                if (MacroClimate.temperature(x, z) >= -2) continue;
-                fjordN++;
-                double h1 = MacroTerrain.height(x, z);
-                double fh = MacroErosion.finalHeight(x, z);
-                if (Math.abs(fh - c[2]) < 6) fjordFlat++;   // 谷底接近水位=平坦
+                int d = (int) c[0];
+                if (d < 0) continue;
+                int px = -NBD[d][1], pz = NBD[d][0];      // 垂直河向
+                double lvl = c[2];
+                int flat = 0, n = 0;
+                for (int s = -64; s <= 64; s++) {
+                    double h = MacroErosion.finalHeight(x + px * s, z + pz * s);
+                    if (Math.abs(h - lvl) <= 2) flat++;
+                    n++;
+                }
+                double frac = flat / (double) n;
+                if (MacroClimate.temperature(x, z) < -2) { fjordN++; fjordSum += frac; }
+                else { tempN++; tempSum += frac; }
             }
         }
-        double fRate = fjordN == 0 ? 100 : 100.0 * fjordFlat / fjordN;
-        // 0063h 小样本豁免 <5（穿流湖把更多河段连通进寒带近海——样本曾塌到 1 条翻带；同款先例：talus 项 cliffs<5）
-        System.out.printf("峡湾U谷   寒带河段=%d 平坦率=%.0f%%（≥40）%s%n", fjordN, fRate, fRate >= 40 || fjordN < 10 ? "[PASS]" : "[FAIL]");
-        if (fRate < 40 && fjordN >= 10) failures.add("峡湾平坦率 " + fRate);
+        double fRate = fjordN == 0 ? 0 : 100.0 * fjordSum / fjordN;
+        double tRate = tempN == 0 ? 0 : 100.0 * tempSum / tempN;
+        // 相对判据：寒带平底占比须比温带高 3 个百分点以上；样本 <10 时豁免（同款先例：talus cliffs<5）
+        boolean fjordOk = fjordN < 10 || (fRate >= tRate + 3 && fRate >= 10);
+        System.out.printf("峡湾U谷   寒带河段=%d 平底占比=%.0f%%  温带=%d 平底占比=%.0f%%（寒带须高 3pp 且 ≥10）%s%n",
+            fjordN, fRate, tempN, tRate, fjordOk ? "[PASS]" : "[FAIL]");
+        if (!fjordOk) failures.add("峡湾平底占比 " + fRate + " vs 温带 " + tRate);
 
         // ⑤ 材料收支（0064 定案简化账本）：沉积填方（扇+三角洲）≤ 挖方（河槽+湖盆）——
         //    填方不得凭空；talus 单列坡面近似项（来源=崖面风化未建模，不进守恒口径，D9 登记）

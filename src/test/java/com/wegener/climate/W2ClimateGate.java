@@ -76,7 +76,7 @@ public final class W2ClimateGate {
         System.out.printf("温带雪线  海平面T=%.1f°C, h250处T=%.1f°C %s%n", sea, snow, snowline ? "[PASS]" : "[FAIL]");
         if (!snowline) failures.add(String.format("温带雪线出带: 海平面 %.1f, h250 %.1f", sea, snow));
 
-        // 3) 雨影：找跨山剖面（沿主导风向穿 h>=280 的山）
+        // 3) 雨影：找跨山剖面（沿主导风向穿 h>=200 的山；0069 门槛按新地形尺度重推）
         // 0063g 改多种子聚合（2115 单种子 n=35 曾在布局运气内翻带 57%<60——与 0056b 大陆性同因同修）
         int shadowTests = 0, shadowPass = 0;
         double pairDelta = 0;
@@ -94,10 +94,10 @@ public final class W2ClimateGate {
                 double xc = x + upwind * STEP;
                 for (int k = 1; k <= 20; k++) {
                     double h = MacroClimate.surfaceHeight(xc, z);
-                    if (h >= 280) { crest = xc; hMax = Math.max(hMax, h); break; }
+                    if (h >= 200) { crest = xc; hMax = Math.max(hMax, h); break; }   // 0069：280→200（造山幅度压到钳制以下后按新地形尺度重推）
                     xc += upwind * STEP;
                 }
-                if (Double.isNaN(crest) || hMax < 300) continue;
+                if (Double.isNaN(crest) || hMax < 220) continue;   // 0069：300→220（同上，与新地形尺度对齐）
                 double up = 0;
                 for (int k = -2; k <= 4; k++) {   // 山脊及其迎风侧（脊±：迎风=脊+upwind*k）
                     up = Math.max(up, MacroClimate.precipitation(crest + upwind * k * 400, z));
