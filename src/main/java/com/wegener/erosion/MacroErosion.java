@@ -50,7 +50,7 @@ public final class MacroErosion {
 
     /** 最终地形高程（密度函数用）：河槽面 + 碎屑坡（两轮迭代递归垫高，列级缓存）。 */
     public static double finalHeight(double x, double z) {
-        long k = ((long)(z * 4) << 32) ^ ((long)(x * 4) & 0xFFFFFFFFL);   // 4 格量化（同列内微抖动同缓存）
+        long k = ((long)(z * 4) << 32) ^ ((long)(x * 4) & 0xFFFFFFFFL);   // 0.25 格量化列缓存（0066 修正注释）
         double[] cached = COLS.get(k);
         if (cached != null) return cached[0];
         double result = compute(x, z);
@@ -67,19 +67,17 @@ public final class MacroErosion {
             return h;
         }
         double[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        for (int round = 0; round < 1; round++) {   // 0065：撤第二轮迭代（0062b 的递归轮）——邻域网是密度热路径大头（116µs/列）；talus裙门禁下限 30% 余量重标定
-            double lift = 0;
-            for (double[] d : dirs) {
-                double hn = round == 0
-                    ? MacroHydro.finalHeight(x + d[0] * BASE, z + d[1] * BASE)
-                    : neighborEroded(x + d[0] * BASE, z + d[1] * BASE);
-                double maxDrop = hn - BASE * TALUS_SLOPE;
-                if (h < maxDrop && hn > h) {
-                    lift = Math.max(lift, Math.min(Math.min(maxDrop - h, hn - h), TALUS_MAX_LIFT));
-                }
+        // 0065：撤第二轮迭代（0062b 的递归轮）——邻域网是密度热路径大头（116µs/列）；talus裙门禁下限 30% 余量重标定
+        // 0066：原 `round<1` 单圈 + 恒真三元的写法已摊平（另一半是死分支）
+        double lift = 0;
+        for (double[] d : dirs) {
+            double hn = MacroHydro.finalHeight(x + d[0] * BASE, z + d[1] * BASE);
+            double maxDrop = hn - BASE * TALUS_SLOPE;
+            if (h < maxDrop && hn > h) {
+                lift = Math.max(lift, Math.min(Math.min(maxDrop - h, hn - h), TALUS_MAX_LIFT));
             }
-            h += lift;
         }
+        h += lift;
         return h;
     }
 
@@ -142,16 +140,4 @@ public final class MacroErosion {
         return h3;
     }
 
-    /** 邻列侵蚀面（一轮 talus，不递归——成本/效果折中）。 */
-    static double neighborEroded(double x, double z) {
-        double h = MacroHydro.finalHeight(x, z);
-        double[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        double lift = 0;
-        for (double[] d : dirs) {
-            double hn = MacroHydro.finalHeight(x + d[0] * BASE, z + d[1] * BASE);
-            double maxDrop = hn - BASE * TALUS_SLOPE;
-            if (h < maxDrop && hn > h) lift = Math.max(lift, Math.min(maxDrop - h, hn - h));
-        }
-        return h + lift;
-    }
 }

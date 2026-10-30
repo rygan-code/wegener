@@ -17,16 +17,11 @@ import javax.imageio.ImageIO;
 public final class WegenerColormaps {
 
     private static final int[] GRASS = load("/assets/wegener/colormap/grass.png");
-    private static final int[] FOLIAGE = load("/assets/wegener/colormap/foliage.png");
 
     private WegenerColormaps() {}
 
     public static int grass(double temperature, double downfall) {
         return sample(GRASS, temperature, downfall);
-    }
-
-    public static int foliage(double temperature, double downfall) {
-        return sample(FOLIAGE, temperature, downfall);
     }
 
     /** 镜像 GrassColor#get：纵轴湿度需先乘温度，索引 = j<<8|i（行主序 256 宽）。 */

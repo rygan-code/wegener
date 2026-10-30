@@ -10,7 +10,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `src/` | **新代码**（从零重建；当前仅最小骨架） |
+| `src/` | **新代码**（W0–W5 全链实现：14 个类 ≈2.5k 行；入口 `Wegener`，主链 `MacroTerrain→MacroClimate→MacroHydro→MacroErosion`，适配层 `WegenerChunkGenerator/WegenerMacroDensity/WegenerBiomeSource`） |
 | `docs/` | 现行文档：[STATUS](docs/STATUS.md)（状态统领）、[SPEC](docs/SPEC.md)（规范统领：P1–P9 原则与尺度）、[ARCHITECTURE](docs/ARCHITECTURE.md)（架构基线：现行定论重写版）、[ROADMAP](docs/ROADMAP.md)（W0–W5 路线图）、[ENGINEERING_DISCIPLINE](docs/ENGINEERING_DISCIPLINE.md)（D1–D11）、[PARAMETERS](docs/PARAMETERS.md)（参数登记口径）、design/、decisions/（0001–0024 为 早期原型 历史参考、无约束力，0025 起为魏格纳现行） |
 | `docs/history/` | 早期原型 的状态/计划/交接记录归档（STATUS、ROADMAP、IMPLEMENTATION、RESTRUCTURE_PLAN 均在此），只读 |
 | 根目录构建文件 | 最小 Gradle 构建（ModDevGradle 1.0.24），`mod_id=wegener` |

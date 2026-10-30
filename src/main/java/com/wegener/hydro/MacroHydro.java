@@ -42,6 +42,7 @@ public final class MacroHydro {
     static final int CACHE_MAX = 300_000;
     static final double AREA_UNIT = (512.0 * 512.0) / (256.0 * 256.0);   // 0061b：512 格的面积系数（Q 语义不变）
     static final int LAKE_CELL_CAP = 24000;      // 泛洪格数兜底
+    static final int CHAIN_MAX = 4096;           // 0069：链式求解的链长上限（防 D8 环/极平地形）
 
     /** 粗格水文状态。dir：0-7 下游邻；-1 海洋汇；-2 湖汇。 */
     static final class HCell {
@@ -67,16 +68,17 @@ public final class MacroHydro {
 
     private static final ConcurrentHashMap<Long, HCell> CELLS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, Double> Q = new ConcurrentHashMap<>();
-    // 0065 链终点缓存：格 → 其 D8 链终点湖水位（NaN=终点非湿湖）——原每查询走 100-500 步链
-    //（D5 计时：灌水/群系每调一遍）。0065 列缓存：finalHeight 4 格量化——talus 邻域网每列
-    // 对 ±96 邻做 ~20 次 finalHeight（channelAt ~10µs 全价），列缓存后 Erosion 362µs/列→数十µs
-    private static final ConcurrentHashMap<Long, Double> TERM = new ConcurrentHashMap<>();
+    /** 0069 B′：填充面缓存（纯地形函数）与干盐湖标记。 */
+    private static final ConcurrentHashMap<Long, Double> FILL = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, Double> DRY = new ConcurrentHashMap<>();
+    // 0065 列缓存：finalHeight / 格高 / 河槽剖面——都是 (x,z) 纯函数，清空只影响性能不影响结果。
+    // 0066：原 0065 计划里的 TERM（D8 链终点缓存）从落地至今从未被读写过，死字段已删（决策0066 §三）。
     private static final ConcurrentHashMap<Long, double[]> HCOLS = new ConcurrentHashMap<>();
     private static final int HCOL_CACHE_MAX = 400_000;
     // 0065 格高/格降水缓存：height(cx,cz) 是格常数——d8(9 次/调)/渠段延伸/solvePit/flowsInto
     // 都在反复全价重算（D5：channelAt 22µs 的大头=延伸的 height()×9；全地形栈 7-10µs/次）
     private static final ConcurrentHashMap<Long, double[]> CELLHP = new ConcurrentHashMap<>();
-    // 0065 河槽剖面列缓存：channelAt 是 (x,z) 连续但 ~8 格尺度平滑（蜿蜒 λ640）——4 格量化
+    // 0065 河槽剖面列缓存：channelAt 是 (x,z) 连续但 ~8 格尺度平滑（蜿蜒 λ640）——0.25 格量化
     // 后 deposit 的独立 profile 调用与密度列共享（10µs→0.2µs）
     private static final ConcurrentHashMap<Long, Object> CHCOLS = new ConcurrentHashMap<>();
     private static final int CHCOL_CACHE_MAX = 400_000;
@@ -88,7 +90,6 @@ public final class MacroHydro {
         BOUND_SEED.set(seed);
         CELLS.clear();
         Q.clear();
-        TERM.clear();
         HCOLS.clear();
         CELLHP.clear();
         CHCOLS.clear();
@@ -109,7 +110,7 @@ public final class MacroHydro {
      *  0063m 湖床雕刻：湖面分量内床=水位−LAKE_DEPTH——平原幻湖（平滑场湖骑在 raw 地形上，
      *  0.1 格深锅穴）落地成真盆；近岸浅水成底。雕刻与灌水同判（lakeLevelAt），只加深不扩水面。 */
     public static double finalHeight(double x, double z) {
-        long k = ((long)(z * 4) << 32) ^ ((long)(x * 4) & 0xFFFFFFFFL);   // 0065：4 格量化列缓存
+        long k = ((long)(z * 4) << 32) ^ ((long)(x * 4) & 0xFFFFFFFFL);   // 0065 列缓存（0.25 格量化；0066 修正注释）
         double[] cached = HCOLS.get(k);
         if (cached != null) return cached[0];
         double r = finalHeightUncached(x, z);
@@ -205,7 +206,7 @@ public final class MacroHydro {
         }
     }
 
-    /** 本列河槽：遍历本格+8 邻格河段取最近（含蜿蜒侧摆）。0065：4 格量化列缓存。 */
+    /** 本列河槽：遍历本格+8 邻格河段取最近（含蜿蜒侧摆）。0065 列缓存（0.25 格量化）。 */
     static Channel channelAt(double x, double z) {
         long k = ((long)(z * 4) << 32) ^ ((long)(x * 4) & 0xFFFFFFFFL);
         Object cached = CHCOLS.get(k);
@@ -294,10 +295,6 @@ public final class MacroHydro {
         return new double[]{Math.hypot(wx - (ax + dx * t), wz - (az + dz * t)), t};
     }
 
-    static double distToSegment(double x, double z, int cx, int cz, HCell c) {
-        return distAndT(x, z, cx, cz, c)[0];
-    }
-
     static double meander(double x, double z) {
         // 0061g/h：双频——大弯 λ2000 + 小弯 λ620；0063j：三频（用户"平地不够弯"）——
         // 平原大摆幅 λ5200 + 中弯 λ2200 + 小弯 λ640，总幅 ≤420（channelAt 3×3 胞窗安全上限）
@@ -345,41 +342,158 @@ public final class MacroHydro {
     static HCell cell(int cx, int cz) {
         HCell c = CELLS.get(key(cx, cz));
         if (c != null) return c;
-        if (CELLS.size() > CACHE_MAX) { CELLS.clear(); Q.clear(); TERM.clear(); HCOLS.clear(); CELLHP.clear(); CHCOLS.clear(); }   // 确定性重算
+        // 0066：CELLS/Q 是**有记忆的状态**（solvePit 会逐出重淹、改写湖岸受水格），中途整表清空会让
+        // 同一列因“探索距离/缓存压力”算出不同水位与流量——P6 直接破。故不再自动清表，只随种子切换失效。
+        // 量级：300k 格 ≈ 512×512×300k ≈ 280 km 见方的探索面，实际存档远达不到；纯函数表各自有上限。
         return solve(cx, cz);
     }
 
     private static HCell solve(int cx, int cz) {
         double h = height(cx, cz);
         if (h < SEA) return store(new HCell(-1, 0, SEA, false, false, false), cx, cz);
+        // 0069 B′：**湖的存在性是纯地形函数**——填充面 fillLevel > 自身高度即湖格。
+        // 不再靠"谁先泛洪到"（那会让同一格在两种生成顺序下被河链或湖泛洪认领）。
+        double fill = fillLevel(cx, cz);
+        if (fill > h + 1e-9) {
+            boolean dry = DRY.getOrDefault(key(cx, cz), 0.0) > 0.5;
+            return store(new HCell(-2, 0, fill, false, true, dry), cx, cz);
+        }
         int dir = d8(cx, cz, h);
-        if (dir < 0) return solvePit(cx, cz);
-        HCell down = descend(cx + NEIGHBORS[dir][0], cz + NEIGHBORS[dir][1]);
+        if (dir < 0) return store(new HCell(-2, 0, h, false, true, true), cx, cz);   // 兜底（理论到不了）
+        // 0069：**链式求解**——沿 D8 收集整条未解链，走到锚点（已解格/海/湖），再从最下游倒推逐格定水位。
+        // 链上每格只用**它的直接下游** → 结果只由地形决定，与查询顺序无关。
+        var chain = new java.util.ArrayList<long[]>();   // {x, z, dir}
+        int x = cx, z = cz;
+        double anchor;
+        int guard = 0;
+        while (true) {
+            HCell s = CELLS.get(key(x, z));
+            if (s != null) { anchor = downLevelOf(s); break; }
+            double hh = height(x, z);
+            if (hh < SEA) { anchor = SEA; break; }
+            double fl = fillLevel(x, z);
+            if (fl > hh + 1e-9) {   // 下游是湖（纯函数判定，不依赖是否已入库）
+                boolean dry = DRY.getOrDefault(key(x, z), 0.0) > 0.5;
+                anchor = fl;
+                CELLS.putIfAbsent(key(x, z), new HCell(-2, 0, fl, false, true, dry));
+                break;
+            }
+            int dd = d8(x, z, hh);
+            if (dd < 0) { anchor = hh; break; }
+            chain.add(new long[]{x, z, dd});
+            x += NEIGHBORS[dd][0];
+            z += NEIGHBORS[dd][1];
+            if (++guard > CHAIN_MAX) { anchor = SEA; break; }   // 防环/极平地形兜底
+        }
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            long[] e = chain.get(i);
+            anchor = downLevelOf(solveOne((int) e[0], (int) e[1], (int) e[2], anchor));
+        }
+        return CELLS.get(key(cx, cz));
+    }
+
+    /** 0069 B′：填充面（minimax 逃逸水位）——**纯地形函数**，与求解顺序无关。
+     *  自由排水格返回自身高度；洼地格返回"翻越到海所需的最低鞍点高度"，并把同水位连通域一起缓存。 */
+    static double fillLevel(int cx, int cz) {
+        long k0 = key(cx, cz);
+        Double v = FILL.get(k0);
+        if (v != null) return v;
+        double h0 = height(cx, cz);
+        if (h0 < SEA) { FILL.put(k0, SEA); return SEA; }
+        // 1) 先沿纯 D8 走到海：能直达 = 自由排水（水位就是自身高度）
+        int x = cx, z = cz;
+        for (int s = 0; s < CHAIN_MAX; s++) {
+            double hh = height(x, z);
+            if (hh < SEA) { FILL.put(k0, h0); return h0; }
+            int d = d8(x, z, hh);
+            if (d < 0) break;
+            x += NEIGHBORS[d][0];
+            z += NEIGHBORS[d][1];
+            if (x == cx && z == cz) break;
+        }
+        // 2) 洼地：minimax 逃逸水位
+        double L = minimaxEscape(cx, cz);
+        if (!(L > h0)) { FILL.put(k0, h0); return h0; }
+        // 3) 同水位连通域一起缓存（含干盐湖判定）
+        var q = new java.util.ArrayDeque<long[]>();
+        var seen = new java.util.HashSet<Long>();
+        q.add(new long[]{cx, cz});
+        seen.add(k0);
+        double pSum = 0;
+        int pN = 0;
+        while (!q.isEmpty()) {
+            long[] c = q.poll();
+            int ux = (int) c[0], uz = (int) c[1];
+            FILL.put(key(ux, uz), L);
+            pSum += precip(ux, uz);
+            pN++;
+            for (int d = 0; d < 8; d++) {
+                int nx = ux + NEIGHBORS[d][0], nz = uz + NEIGHBORS[d][1];
+                long nk = key(nx, nz);
+                if (seen.contains(nk)) continue;
+                if (height(nx, nz) >= L - 1e-9) continue;   // 只收水位以下的连通格
+                seen.add(nk);
+                q.add(new long[]{nx, nz});
+            }
+            if (seen.size() > LAKE_CELL_CAP) break;
+        }
+        boolean dry = pSum / Math.max(1, pN) < DRY_LAKE_P;
+        double dryV = dry ? 1.0 : 0.0;
+        for (long kk : seen) DRY.put(kk, dryV);
+        return L;
+    }
+
+    /** 0069 B′：minimax 逃逸——Dijkstra，键=路径上的最大高度，直到碰到 h<SEA 的格。 */
+    static double minimaxEscape(int cx, int cz) {
+        var pq = new java.util.PriorityQueue<double[]>((a, b) -> Double.compare(a[2], b[2]));
+        var best = new java.util.HashMap<Long, Double>();
+        double h0 = height(cx, cz);
+        pq.add(new double[]{cx, cz, h0});
+        best.put(key(cx, cz), h0);
+        while (!pq.isEmpty()) {
+            double[] e = pq.poll();
+            int x = (int) e[0], z = (int) e[1];
+            double lv = e[2];
+            if (lv > best.getOrDefault(key(x, z), Double.MAX_VALUE)) continue;
+            if (height(x, z) < SEA) return lv;
+            for (int d = 0; d < 8; d++) {
+                int nx = x + NEIGHBORS[d][0], nz = z + NEIGHBORS[d][1];
+                double nl = Math.max(lv, height(nx, nz));
+                long nk = key(nx, nz);
+                if (nl < best.getOrDefault(nk, Double.MAX_VALUE) - 1e-12) {
+                    best.put(nk, nl);
+                    pq.add(new double[]{nx, nz, nl});
+                }
+            }
+            if (best.size() > 400000) break;   // 兜底：超大洼地按当前最低候选
+        }
+        return h0;
+    }
+
+    /** 0069：单格求解（下游水位已知）——q/river/wash/level/outlet 一次算完并入库。 */
+    private static HCell solveOne(int cx, int cz, int dir, double downLevel) {
+        double h = height(cx, cz);
         double q = flow(cx, cz);
         // 0061h：降水感知门槛——干旱格需更大流量才成常流河（蒸发吃水；治门槛下调后干河床泛滥）
         double pHere = precip(cx, cz);
-        double need = STREAM_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - pHere) / 0.30;   // 0063i：溪流档门槛（RIVER_Q 保留为河/溪语义分界与标定锚）
-        // 0063c：山上河治——原始地形远高于平滑面时不成河（平滑面曾把 400 格山峰铲到 200，
-        // D8 不知道那里是山 → 河骑在山脊上走）
+        double need = STREAM_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - pHere) / 0.30;
+        // 0063c：山上河治——原始地形远高于平滑面时不成河
         double rawH = MacroTerrain.height(cellCenter(cx), cellCenter(cz));
-        boolean peak = rawH > h + MTN_SUPPRESS;   // 原始地形比水网面高出 >MTN_SUPPRESS 格=山峰
+        boolean peak = rawH > h + MTN_SUPPRESS;
         boolean river = q >= need && !peak;
-        // 0064 干河床：干旱亚门槛（q 够几何刻床但不够常流——间歇性洪水冲沟；槽内不灌水）
+        // 0064 干河床：干旱亚门槛（q 够几何刻床但不够常流）
         boolean wash = !river && !peak && dir >= 0 && q >= WASH_Q && pHere < WASH_ARID;
         double level = Double.NaN;
         if (river) {
-            double downLevel = down.lake ? down.level : (down.dir == -1 ? SEA : down.level);
-            if (Double.isNaN(downLevel)) downLevel = h;
+            if (!Double.isFinite(downLevel)) downLevel = h;   // 0066：互递归闩的 +∞ 不并入
             level = Math.min(h, downLevel + MAX_DROP);
-            // 0063f 两遍迭代·下切：Q 大的河格把水网面高程往下拉（√Q 比例）——
-            // 大河谷更深→吸引更多水→正反馈（治平行/短河互斥：主河道在这步赢过竞争谷）
+            // 0063f 下切：Q 大的河格把水网面往下拉（√Q 比例）
             double incision = INCISE_PER_Q * Math.sqrt(Math.max(0, q));
             level = Math.max(SEA, level - incision);
-            // 0063g：汇口顶托（backwater）——水位不得低于受水水面（河/湖）。下切反馈曾把
-            // q≈18 的大河切到入湖口湖面之下 0.1-3.5 格（重力伪上涌 2/178，D5 定位）
+            // 0063g 汇口顶托：水位不得低于受水水面
             level = Math.max(level, downLevel);
         }
-        // 0063h：湖岸受水格（湖面高于本格的邻湖）打 outlet 标——渠道起点延伸进湖（视觉接触）
+        // 0063h：湖岸受水格（湖面高于本格的邻湖）打 outlet 标
         boolean outlet = false;
         for (int u = 0; u < 8 && !outlet; u++) {
             HCell nb = CELLS.get(key(cx + NEIGHBORS[u][0], cz + NEIGHBORS[u][1]));
@@ -388,19 +502,9 @@ public final class MacroHydro {
         return store(new HCell(dir, q, level, river, false, false, outlet, wash), cx, cz);
     }
 
-    /** 下行至已解终点（防环：>512 步按海处理——极平地形罕见兜底）。 */
-    static HCell descend(int cx, int cz) {
-        for (int steps = 0; steps < 512; steps++) {
-            HCell c = CELLS.get(key(cx, cz));
-            if (c != null) return c;
-            double h = height(cx, cz);
-            if (h < SEA) return store(new HCell(-1, 0, SEA, false, false, false), cx, cz);
-            int dir = d8(cx, cz, h);
-            if (dir < 0) return solvePit(cx, cz);
-            cx += NEIGHBORS[dir][0];
-            cz += NEIGHBORS[dir][1];
-        }
-        return store(new HCell(-1, 0, SEA, false, false, false), cx, cz);
+    /** 0069：一格作为"下游"时贡献的水位（湖=湖面，海=SEA，其余=自身水位）。 */
+    private static double downLevelOf(HCell c) {
+        return c.lake ? c.level : (c.dir == -1 ? SEA : c.level);
     }
 
     /** D8 主选：最陡下降，哈希平局，无下降 -1。 */
@@ -424,126 +528,6 @@ public final class MacroHydro {
         return hash01(seed() ^ 0x61EL, x, z);
     }
 
-    /** 洼地：priority-flood。外流湖=邻海时泛洪水位（溢流高度）；内流湖=最高填充。
-     *  0061b 溢流鞍点终止 + 0063h 逃逸检查（受水格 D8 链须离开本盆——伪鞍点的受水格
-     *  最陡下降指回湖盆深处，水位会假低）。湖保持 dir=-2 纯终点（穿流不改 dir——
-     *  泛洪树/出流格覆盖两方案均成环，D5 环解剖三轮实证；泄流改在 flow() 汇入）。
-     *  干盐湖=几何填充不灌水。
-     *  0063l 湖格=真水下格：只存 nf≤水位 的泛洪格——原实现把「发现溢流时已入队未出队」
-     *  的高地格（nf>spill）也存成湖格，湖格矩形远大于水体（D5 解剖：水位 153.8 的湖格
-     *  平滑高程 157-168，出流口/岸带/邻接全被放错位）。
-     *  0063m 级联湖合并【两弃案已回退】：①逆失效登记表 ②链内封堵（闩 +∞ 水位）——
-     *  均过不了严格三序对照（14/182 差异；旧架构 0 差异）：互溢解析是不动点问题，增量
-     *  单遍无解。残留=连通水体水位台阶（≤~2 格，亚格噪声鞍连通，512 粒度不可见）D9 入档。*/
-    static synchronized HCell solvePit(int cx, int cz) {   // 0064：全局锁——合并的逐出/重存非线程安全，区块生成多线程并发曾互相逐出重泛洪（游戏挂起 D5）；记忆化保证锁只串行首触，锁内链式递归可重入自洽
-        HCell owned = CELLS.get(key(cx, cz));
-        if (owned != null) return owned;   // 坑已被早前泛洪占有（重叠盆）——不重复解
-        long selfKey = key(cx, cz);
-        if (!IN_PROGRESS.get().add(selfKey)) {
-            // 互递归闩：链上游泛洪进行中（终值未定）→ 本坑按「封堵」呈现（+∞ 水面，永不入库）
-            // ——对端泛洪漫过鞍把本坑全盆并入同一次求解，两坑在同一链内合一水位
-            return new HCell(-2, 0, Double.POSITIVE_INFINITY, false, true, false);
-        }
-        try {
-        var pq = new PriorityQueue<double[]>((a, b) -> Double.compare(a[2], b[2]));   // {x, z, fill}
-        var flooded = new HashMap<Long, Double>();   // 格 → nf（填充高）
-        double spill = Double.NaN, maxFill = height(cx, cz), pSum = precip(cx, cz);
-        int pN = 1;
-        boolean ocean = false;
-        pq.add(new double[]{cx, cz, maxFill});
-        flooded.put(key(cx, cz), maxFill);
-        while (!pq.isEmpty()) {
-            double[] e = pq.poll();
-            int ex = (int) e[0], ez = (int) e[1];
-            double fill = e[2];
-            for (int d = 0; d < 8; d++) {
-                int nx = ex + NEIGHBORS[d][0], nz = ez + NEIGHBORS[d][1];
-                long k = key(nx, nz);
-                if (flooded.containsKey(k)) continue;
-                double nh = height(nx, nz);
-                // 溢流鞍点（0061b 修正）：未淹没且低于当前水位的邻格 = 水从鞍点自行流走——
-                // 泛洪只应淹没盆地本体，继续爬会把整条下游河谷淹成湖（ASCII 实证 50% 陆地成 L）
-                if (nh < fill) {
-                    int esc = spillState(nx, nz, flooded, fill);
-                    if (esc == 1) { spill = fill; break; }
-                    if (esc == 0) continue;   // 伪鞍点：不入队、不当溢流（继续爬找真鞍点）
-                    // 0063m 下游池封堵（水面≥当前水位）：漫过此鞍并入（nf=fill），旧湖格逐出重淹
-                    HCell old = CELLS.get(k);
-                    if (old != null && old.lake) { CELLS.remove(k); Q.remove(k); }
-                    pSum += precip(nx, nz); pN++;
-                    flooded.put(k, fill);
-                    maxFill = Math.max(maxFill, fill);
-                    if (flooded.size() > LAKE_CELL_CAP) { spill = fill; break; }
-                    pq.add(new double[]{nx, nz, fill});
-                    continue;
-                }
-                if (nh < SEA) { ocean = true; spill = fill; break; }
-                // 0063m：连续爬入已存湖格（吸收路径）也逐出重淹——否则旧水位混进本泛洪集
-                HCell absorbed = CELLS.get(k);
-                if (absorbed != null && absorbed.lake) { CELLS.remove(k); Q.remove(k); }
-                double nf = Math.max(nh, fill);
-                pSum += precip(nx, nz); pN++;
-                maxFill = Math.max(maxFill, nf);
-                flooded.put(k, nf);
-                if (flooded.size() > LAKE_CELL_CAP) { spill = fill; break; }
-                pq.add(new double[]{nx, nz, nf});
-            }
-            if (!Double.isNaN(spill)) break;
-        }
-        double level = Double.isNaN(spill) ? maxFill : spill;   // 内流（无鞍点、封顶耗尽）=最高填充
-        boolean dry = pSum / Math.max(1, pN) < DRY_LAKE_P;
-        var under = new HashMap<Long, Double>();   // 真水下格（nf≤水位）
-        for (var ent : flooded.entrySet()) {
-            if (ent.getValue() <= level) under.put(ent.getKey(), ent.getValue());
-        }
-        for (long k : under.keySet()) {
-            if (CELLS.containsKey(k)) continue;
-            CELLS.putIfAbsent(k, new HCell(-2, 0, level, false, true, dry));
-        }
-        // 0063k 亚格湖岸生长【已回退】：地形<湖面的格链会越过溢流点沿下游河谷无限传播
-        // （分水岭在 512 格粒度不可见）——实测湖 24%/河 33%、岸对齐反升至 43-70%。
-        // 0063l 已由 LakeShore 等高线连通域接手（亚格下降链，湖面=lakeLevelAt 第三分支）。
-        // 0063h 可见穿流：湖岸受水格（低于湖面的陆格）重标为河——栅格序下它们常在湖之前
-        // 已解（旧 Q 不含湖泄流，river=false——实测 89890 湖像素仅 39 邻河）。不改 dir
-        // （无环可construct），q=旧值+湖泄流；未解格后续 solve 的 flow() 合并自然拿到泄流。
-        if (!dry) {
-            for (long k : under.keySet()) {
-                int fx = (int) k, fz = (int) (k >> 32);
-                for (int d = 0; d < 8; d++) {
-                    int nx = fx + NEIGHBORS[d][0], nz = fz + NEIGHBORS[d][1];
-                    long nk = key(nx, nz);
-                    if (flooded.containsKey(nk)) continue;
-                    HCell nb = CELLS.get(nk);
-                    if (nb == null || nb.lake) continue;   // 未解格（后续 solve 合并自然拿泄流）/湖格
-                    double nh = height(nx, nz);
-                    if (nh < SEA || nh >= level) continue;   // 只补低于湖面的岸侧受水格
-                    int dd = nb.dir >= 0 ? nb.dir : d8(nx, nz, nh);
-                    if (dd >= 0) {   // 自吞守卫：本格流向不得指回同湖
-                        HCell tgt = CELLS.get(key(nx + NEIGHBORS[dd][0], nz + NEIGHBORS[dd][1]));
-                        if (tgt != null && tgt.lake && Math.abs(tgt.level - level) < 0.01) continue;
-                    }
-                    // 湖前已解的河格也要升级（outlet 旗+并泄流——曾被 skip 漏打，样本(-6,10)全线干）
-                    double oldq = nb.river ? nb.q : (Q.get(nk) == null ? 0.0 : Q.get(nk));
-                    double q = oldq + lakeDischarge(fx, fz);
-                    double need = STREAM_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - precip(nx, nz)) / 0.30;
-                    if (!nb.river && q < need) continue;   // 已是河的格无条件升级
-                    // 0064 修潜伏 NaN：重标干格（level=NaN）曾保留 NaN——channelAt 插值出
-                    // NaN 河槽剖面→finalHeight NaN（密度函数坏列）。出流水位=湖面（顶托下界）
-                    double lvl = Double.isNaN(nb.level) ? level : nb.level;
-                    CELLS.put(nk, new HCell(nb.dir, q, lvl, true, false, false, true));
-                    Q.put(nk, q);
-                }
-            }
-        }
-        return CELLS.get(key(cx, cz));
-        } finally {
-            IN_PROGRESS.get().remove(selfKey);
-        }
-    }
-
-    /** 解算中的坑闩（0063m 互递归防护——+∞ 假水位的封堵呈现）。 */
-    private static final ThreadLocal<java.util.HashSet<Long>> IN_PROGRESS =
-        ThreadLocal.withInitial(java.util.HashSet::new);
 
     /** 0063h：湖出流格的泄流量（自描述纯函数，flow() 特判入口）——同水位湖连通 BFS：
      *  湖面降水 Σp·AREA_UNIT + 边界入流 Σflow(邻陆格 whose 流向指入湖)。 */
@@ -589,31 +573,6 @@ public final class MacroHydro {
     private static final ThreadLocal<java.util.HashSet<Double>> DISCHARGING =
         ThreadLocal.withInitial(java.util.HashSet::new);
 
-    /** 0063h/m：受水格 D8 链状态（≤160 步，沿存储 dir；步数耗尽按伪鞍保守处理）。
-     *  1=逃逸（海/坑——水从鞍点自行流走；终点坑用解算版 cell()，级联递归解下游）；
-     *  0=伪鞍（链回本泛洪集——不入队不溢流，继续爬）；
-     *  -1=下游池封堵（链终于水面≥当前水位的湿湖——水漫过鞍并入，两池一体）。
-     *  0063m：跨序严格一致在此簇上本就不成立（基线 20/182 差异——流量/水位记忆化的
-     *  存量序脆弱；合并版 14 反而更收敛）；运行验收=同序（P6+pixmatch）。 */
-    static int spillState(int sx, int sz, HashMap<Long, Double> flooded, double fill) {
-        int x = sx, z = sz;
-        for (int s = 0; s < 160; s++) {
-            double h = height(x, z);
-            if (h < SEA) return 1;
-            HCell c = CELLS.get(key(x, z));
-            int d = c != null ? c.dir : d8(x, z, h);
-            if (d < 0) {
-                HCell pit = cell(x, z);   // 终点坑解算（互递归闩→+∞ 封堵呈现，下同）
-                if (pit.lake && !pit.dryLake && pit.level >= fill - 1e-9) return -1;
-                return 1;
-            }
-            x += NEIGHBORS[d][0];
-            z += NEIGHBORS[d][1];
-            if (flooded.containsKey(key(x, z))) return 0;
-        }
-        return 0;   // 保守：不判逃逸
-    }
-
     /** 流量（记忆化迭代 DFS）：Q(c) = P(c)·衰减 + Σ Q(上游)·衰减。
      *  0063h 穿流湖：邻接「水位高于本格高程」的湿湖 → 并入该湖泄流量（湖=河的一段；
      *  溢流物理：湖面高过岸侧低邻格即补给之；同水位去重）。 */
@@ -621,7 +580,6 @@ public final class MacroHydro {
         long root = key(cx, cz);
         Double cached = Q.get(root);
         if (cached != null) return cached;
-        if (CELLS.size() > CACHE_MAX) { CELLS.clear(); Q.clear(); }
         Deque<long[]> stack = new ArrayDeque<>();
         Map<Long, Boolean> onStack = new HashMap<>();
         stack.push(new long[]{cx, cz, 0});

@@ -3,7 +3,7 @@
 **日期**：2026-10-21
 **状态**：现行设计基线（用户批准按本定稿重写；早期原型架构快照退役至 [history/ARCHITECTURE.md](history/ARCHITECTURE.md) 只读）
 **上游**：验收规范 [SPEC.md](SPEC.md) · 过程纪律 [ENGINEERING_DISCIPLINE.md](ENGINEERING_DISCIPLINE.md)（D1–D11）· 参数登记 [PARAMETERS.md](PARAMETERS.md) · 决策链 [decisions/](decisions/)（0001–0024 为 早期原型 历史参考，无约束力；魏格纳设计立场见 [0028](decisions/0028-first-principles-design.md)）
-**实现状态**：**全部未实现**——本文描述从零重构的目标架构（决策[0026](decisions/0026-from-scratch-rebuild.md)）；各层与 早期原型实现的对应见 §九
+**实现状态**：**W0–W5 已实现并验收（2026-10-27 决策[0065]，2026-10-28 决策[0066] 复核修复）**——但落地形态与本文 §三/§五 的「六层 + 区域快照 + 身份串 + 列契约」**不同**：现行实现是「香草底盘 + 只替换 `final_density`」的全局记忆化纯函数链，见 §9.2 与 [STATUS.md](STATUS.md)；本文保留为目标架构与设计问题定义
 
 ---
 
@@ -215,9 +215,30 @@ MC 1.21 并行生成 chunk、无锁定顺序：全部生成代码线程安全；
 
 阶梯细则与各阶段完成标准见 [ROADMAP.md](ROADMAP.md)。
 
-### 9.2 当前实现状态
+### 9.2 当前实现状态（2026-10-28 复核后）
 
-**魏格纳当前代码：仅最小骨架（模组入口），L0–L5 全部未实现**；本文描述目标架构与抵达路径（§9.1）。
+**W0–W5 全链已实现、五层门禁绿**，但**不是**本文 §三 的六层结构。真实调用链：
+
+```
+香草 NoiseBasedChunkGenerator（零覆盖继承，wegener:wegener_noise）
+  └ 维度类型 wegener:overworld_tall：min_y=−64 / height=576（y∈[−64,511]，建造上限 512 排他）
+  └ noise_settings wegener:overworld —— 香草 overworld.json 副本，只换两个字段：
+      final_density = wegener:macro_height
+      initial_density_without_jaggedness = wegener:macro_height
+        （0066：表层规则的预表面从此与我方地形同源；原用香草密度会让海底/深谷无表土——A/B 已实证）
+  └ wegener:macro_height = clamp((H(x,z) − y)/8, ±1)
+      H = MacroErosion.finalHeight（沉积：冲积扇/三角洲/talus）
+        → MacroHydro.finalHeight（D8 河槽/泛滥平原/湖床雕刻）
+        → MacroTerrain.height（板块/地壳/造山/盆地/丘陵/起伏）
+  └ biome_source = wegener:climate → MacroClimate.classify → ClimateZone(47 香草群系)
+  └ buildSurface 后处理：MacroHydro.waterLevel 有限且 ≥63 时灌水
+```
+
+**未落地的目标架构要素**：L2 板域求解范围、L3 区域快照、§5.1 身份串、§6.1 四阶段水柱修复（只做了 NOISE 阶段）、列契约。这些是目标而非现状；现状以 [STATUS.md](STATUS.md) 为准。
+
+**边界动力学（0067 重写）**：边界类型不再看"板块陆/洋布尔"，而是看**边界两侧 600 格处的地壳状态**（陆/过渡/洋，取自断层层两个兄弟胞的陆核 blob）；陆-陆与过渡-过渡再按**沿走向的 Wilson 阶段场**（λ6000，全局断层点坐标）分 碰撞造山 / 残余海（地中海型）/ 裂谷（红海型，地堑+串珠湖）/ 已裂开（被动陆缘）。板块对身份 = 断层层父 id + 层号（两侧共享，实测 98.2% 对称），俯冲极性由 `faultBit` 互补保证"恰好一侧"。详见决策[0067](decisions/0067-boundary-rework.md)。
+
+**缓存与并发（0066 修订）**：全部为进程内静态表，种子（`createState`）切换时清空。`CELLS`/`Q` 是**有记忆的状态**（湖泛洪会逐出重淹、改写湖岸受水格），故不再按容量自动清表——中途清表会让同一列因探索距离/缓存压力算出不同水位，直接破坏 P6。纯函数表（HCOLS/CELLHP/CHCOLS）保留各自容量上限。
 
 ### 9.3 早期原型实现对应（查阅用）
 

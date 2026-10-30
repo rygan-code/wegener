@@ -221,17 +221,4 @@ public final class W2ClimateGate {
         }
     }
 
-    /** 距最近海洋的距离（±x 双向粗探，上限 16000；门禁用）。 */
-    static double oceanDist(double x, double z) {
-        double best = 16000;
-        for (int dir = -1; dir <= 1; dir += 2) {
-            for (int i = 1; i <= 62; i++) {
-                if (MacroClimate.surfaceHeight(x + dir * i * 256, z) < 63) {
-                    best = Math.min(best, i * 256.0);
-                    break;
-                }
-            }
-        }
-        return best;
-    }
 }

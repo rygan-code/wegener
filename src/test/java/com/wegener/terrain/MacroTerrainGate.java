@@ -58,16 +58,14 @@ public final class MacroTerrainGate {
             List<Integer> sorted = counts.values().stream().sorted((a, b) -> b - a).toList();
             int top7n = Math.min(7, sorted.size());
             top7Sum += sorted.subList(0, top7n).stream().mapToInt(Integer::intValue).sum() * 100.0 / (N * N);
-            double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
-            int m = 0;
-            for (int j = 0; j < N; j += 8) {
-                for (int i = 0; i < N; i += 8) {
-                    double a = h[j][i];
-                    double b = MacroTerrain.height(ORG + i * STEP + 200000, ORG + j * STEP + 200000);
-                    sx += a; sy += b; sxx += a * a; syy += b * b; sxy += a * b; m++;
-                }
-            }
-            corrSum += Math.abs((m * sxy - sx * sy) / Math.sqrt((m * sxx - sx * sx) * (m * syy - sy * sy)));
+            // 0067：周期判定改成"格点共振"——比较**根格点周期 25600** 与邻近非对齐偏移（31600）的
+            // 自相关差。旧式单一偏移（+200000）测的是自相关衰减，不是周期性：新模型大陆群变大后
+            // 背景自相关升到 0.17 就误报（25600 处 0.203、100000 处 0.170——无共振峰）。
+            // 0068：对照必须**同距离**——旧式拿 25600 与 31600 比，距离不同，衰减本身就造成差；
+            // 改为与 ±2000 两侧偏移的均值比（距离相同，只差是否落在格点周期上）。
+            double cPer = corrAt(h, N, ORG, STEP, 25600);
+            double cCtl = 0.5 * (corrAt(h, N, ORG, STEP, 23600) + corrAt(h, N, ORG, STEP, 27600));
+            corrSum += Math.max(0.0, cPer - cCtl);
         }
 
         int s = SEEDS.length;
@@ -80,8 +78,8 @@ public final class MacroTerrainGate {
         System.out.printf("陆地占比  %.1f%%   （带 32-45（0063 支脊增陆后重标））%s%n", land, band(land >= 35 && land <= 45));
         System.out.printf("板块数    %d      （带 15-32，0054 重标：大板块谱）%s%n", plates, band(plates >= 15 && plates <= 32));
         System.out.printf("前7份额   %.1f%%   （带 60-90）%s%n", top7, band(top7 >= 60 && top7 <= 90));
-        System.out.printf("无周期    %.3f    （<0.15）%s%n", corr, band(corr < 0.15));
-        System.out.printf("高程范围  %.0f..%.0f（-80..700）%s%n", minH, maxH, band(minH >= -80 && maxH <= 700));
+        System.out.printf("格点共振  %.3f    （<0.05，25600 vs ±2000 同距离对照）%s%n", corr, band(corr < 0.05));
+        System.out.printf("高程范围  %.0f..%.0f（地形带 -56..380，世界 -64..511，0066）%s%n", minH, maxH, band(minH >= -56 && maxH <= 380));
 
         // 确定性（P6）
         MacroTerrain.bindSeed(2115L);
@@ -105,10 +103,10 @@ public final class MacroTerrainGate {
         if (top7 < 60 || top7 > 90) {
             failures.add(String.format("前7 %.1f%% 出带", top7));
         }
-        if (corr >= 0.15) {
-            failures.add(String.format("周期泄漏 %.3f", corr));
+        if (corr >= 0.05) {
+            failures.add(String.format("格点共振 %.3f", corr));
         }
-        if (minH < -80 || maxH > 700) {
+        if (minH < -56 || maxH > 380) {
             failures.add(String.format("高程越界 %.0f..%.0f", minH, maxH));
         }
 
@@ -124,5 +122,19 @@ public final class MacroTerrainGate {
 
     private static String band(boolean ok) {
         return ok ? "[PASS]" : "[FAIL]";
+    }
+
+    /** 0067：固定偏移的自相关（格点共振检测用）。 */
+    private static double corrAt(double[][] h, int n, double org, double step, int off) {
+        double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+        int m = 0;
+        for (int j = 0; j < n; j += 8) {
+            for (int i = 0; i < n; i += 8) {
+                double a = h[j][i];
+                double b = MacroTerrain.height(org + i * step + off, org + j * step + off);
+                sx += a; sy += b; sxx += a * a; syy += b * b; sxy += a * b; m++;
+            }
+        }
+        return Math.abs((m * sxy - sx * sy) / Math.sqrt((m * sxx - sx * sx) * (m * syy - sy * sy)));
     }
 }

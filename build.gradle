@@ -67,7 +67,7 @@ tasks.register('w1Check', JavaExec) {
     // 门禁失败 → 非零退出码 → 构建失败
 }
 
-// 运行: ./gradlew w2Check
+// 运行: ./gradlew w4Check
 tasks.register('w4Check', JavaExec) {
     description = 'W4 侵蚀门禁：谷深随Q/talus坡度/峡湾U谷/P6'
     group = 'verification'
@@ -101,7 +101,8 @@ tasks.register('w2Check', JavaExec) {
 }
 
 tasks.register('offlineCheck') {
-    description = '全部离线检查（W1 门禁 + 构建）'
+    description = '全部离线检查（构建 + W1~W5 五层门禁）'
     group = 'verification'
-    dependsOn 'build', 'w1Check'
+    // 0066：原只挂 build+w1Check——w2~w5 不在任何默认任务里，发布 jar 实际无门禁保障。
+    dependsOn 'build', 'w1Check', 'w2Check', 'w3Check', 'w4Check', 'w5Check'
 }

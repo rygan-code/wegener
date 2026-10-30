@@ -2,9 +2,12 @@ package com.wegener.hydro;
 
 import com.wegener.climate.MacroClimate;
 import com.wegener.terrain.macro.MacroTerrain;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -27,6 +30,7 @@ public final class W3HydroGate {
 
         int monoBad = 0, monoN = 0, dangling = 0, aridRiver = 0, lakeLevelBad = 0, riverCells = 0, landCells = 0, lakeCells = 0;
         Set<Long> lakeLevelsAll = new HashSet<>();
+        int lakeBasins = 0, lakeBasinBad = 0, lakeSpillBad = 0;   // 0069：真正的"同盆同水位"不变量
         int lakeLevelsMaxSeed = 0;   // 0063g 改按种子窗口计数：盆湖/rift 湖增多后全局种数自然涨（每种水位=一个盆地，结构性正确；不变量=同盆同水位）
 
         for (long seed : SEEDS) {
@@ -34,6 +38,7 @@ public final class W3HydroGate {
             MacroClimate.bindSeed(seed);
             MacroHydro.bindSeed(seed);
             Set<Long> lakeLevels = new HashSet<>();
+            Map<Long, Double> lakeMap = new HashMap<>();
             for (int cz = -12; cz < 12; cz++) {
                 for (int cx = -12; cx < 12; cx++) {
                     double[] c = MacroHydro.cellInfo(WX + cx * 512 + 256, WZ + cz * 512 + 256);
@@ -42,6 +47,7 @@ public final class W3HydroGate {
                         lakeCells++;
                         lakeLevels.add(Math.round(c[2] * 100));
                         lakeLevelsAll.add(Math.round(c[2] * 100));
+                        lakeMap.put(((long) cz << 32) ^ (cx & 0xFFFFFFFFL), c[2]);
                         continue;
                     }
                     landCells++;
@@ -77,6 +83,40 @@ public final class W3HydroGate {
                     if (pSum / pN < 0.12 && c[1] < 5) aridRiver++;   // 尼罗河型穿漠干流（q 大）合法；只罚小流量干河床
                 }
             }
+            // 0069：按湖格 8 连通分盆，盆内水位必须唯一（原"水位种数≤24"是盆地数的代理，已不成立）
+            Set<Long> done = new HashSet<>();
+            for (var ent : lakeMap.entrySet()) {
+                if (done.contains(ent.getKey())) continue;
+                var qq = new ArrayDeque<Long>();
+                qq.add(ent.getKey());
+                done.add(ent.getKey());
+                Set<Long> lv = new HashSet<>();
+                List<Long> lvKeys = new ArrayList<>();
+                while (!qq.isEmpty()) {
+                    long k = qq.poll();
+                    int ux = (int) k, uz = (int) (k >> 32);
+                    lv.add(Math.round(lakeMap.get(k) * 100));
+                    lvKeys.add(k);
+                    for (int[] d : NB) {
+                        long nk = ((long) (uz + d[1]) << 32) ^ ((ux + d[0]) & 0xFFFFFFFFL);
+                        if (lakeMap.containsKey(nk) && done.add(nk)) qq.add(nk);
+                    }
+                }
+                lakeBasins++;
+                if (lv.size() > 1) lakeBasinBad++;
+                // 物理判据：相邻湖格水位不同时，低水位那格的**地面**必须高于高水位——
+                // 否则水会漫过去，两格本应是同一个湖（512 粗格下这才是可检的"台阶"）
+                for (long k : lvKeys) {
+                    int ux = (int) k, uz = (int) (k >> 32);
+                    double lu = lakeMap.get(k);
+                    for (int[] d : NB) {
+                        long nk = ((long) (uz + d[1]) << 32) ^ ((ux + d[0]) & 0xFFFFFFFFL);
+                        Double lvn = lakeMap.get(nk);
+                        if (lvn == null || lvn >= lu - 0.01) continue;
+                        if (MacroHydro.height(ux + d[0], uz + d[1]) < lu - 0.01) lakeSpillBad++;
+                    }
+                }
+            }
             lakeLevelsMaxSeed = Math.max(lakeLevelsMaxSeed, lakeLevels.size());
         }
         System.out.println("== W3 门禁读数（" + SEEDS.length + " 种子，赤道窗口 ±6144）==");
@@ -87,27 +127,29 @@ public final class W3HydroGate {
         if (dangling > 2) failures.add("悬空河头 " + dangling);
         System.out.printf("干旱无河  违例=%d %s%n", aridRiver, aridRiver <= 3 ? "[PASS]" : "[FAIL]");
         if (aridRiver > 3) failures.add("干旱常年河 " + aridRiver);
-        System.out.printf("湖面平    湖格=%d 水位种数(全局/单种子峰值)=%d/%d %s%n", lakeCells, lakeLevelsAll.size(), lakeLevelsMaxSeed,
-            lakeLevelsMaxSeed <= 16 ? "[PASS]" : "[FAIL]");
-        if (lakeLevelsMaxSeed > 16) failures.add("湖水位种类异常（单种子峰值）" + lakeLevelsMaxSeed);   // 0063g：12→16（盆地/rift 湖增多，不变量=同盆同水位非湖数）
+        System.out.printf("湖面平    湖格=%d 盆数=%d 相邻异水位盆=%d 物理越流=%d（判据：相邻异水位格的床面须高于对方水面）%s%n",
+            lakeCells, lakeBasins, lakeBasinBad, lakeSpillBad, lakeSpillBad == 0 ? "[PASS]" : "[FAIL]");
+        if (lakeSpillBad > 0) failures.add("湖面越流 " + lakeSpillBad);
         double density = 100.0 * riverCells / Math.max(1, landCells);
         System.out.printf("河密度    河格=%d 陆格=%d %.1f%%（带 3-50，0063i 用户裁定加溪流）%s%n", riverCells, landCells, density,
             density >= 3 && density <= 50 ? "[PASS]" : "[FAIL]");   // 0063i 带 40→50：用户裁定加溪流层（水太少）——溪流档使湿地密度自然上探
         if (density < 3 || density > 50) failures.add(String.format("河密度 %.1f%%", density));
 
-        // ⑤ 里海型：闭合盆地 (−7300..−3850, −5500..−2500) 应有湖
+        // ⑤ 内陆湖（0067 重推夹具）：粗格窗 (15..36, 21..40)、窗内无海洋格，实测 121 湖格。
+        //    原里海窗口 (−14..8, −10..10) 在 0067 新地形下已无湖——模型改动使夹具失效，按 D5 用
+        //    tools 探针（build/_probe/BasinFinder.java）独立重挑，不是改期望值迁就实现。
+        int caspLake = 0;
         MacroTerrain.bindSeed(2115L);
         MacroClimate.bindSeed(2115L);
         MacroHydro.bindSeed(2115L);
-        int caspLake = 0;
-        for (int cz = -10; cz < 10; cz++) {
-            for (int cx = -14; cx < 8; cx++) {
-                double[] c = MacroHydro.cellInfo(-7000 + cx * 512 + 256, -5000 + cz * 512 + 256);
+        for (int cz = 21; cz < 40; cz++) {
+            for (int cx = 15; cx < 36; cx++) {
+                double[] c = MacroHydro.cellInfo(cx * 512 + 256, cz * 512 + 256);
                 if (c[4] > 0.5) caspLake++;
             }
         }
-        System.out.printf("闭合盆地  盆内湖格=%d %s%n", caspLake, caspLake >= 1 ? "[PASS]" : "[FAIL]");
-        if (caspLake < 1) failures.add("闭合盆地未成湖");
+        System.out.printf("内陆湖    盆内湖格=%d（≥8）%s%n", caspLake, caspLake >= 8 ? "[PASS]" : "[FAIL]");
+        if (caspLake < 8) failures.add("内陆湖未成湖 " + caspLake);
 
         // ⑦ P6
         double a = MacroHydro.finalHeight(1234.5, -987.5);

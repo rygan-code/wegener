@@ -43,8 +43,6 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         return this.settings;
     }
 
-    /** W1（决策0029 §三）：ChunkMap 在构造时先建 RandomState 再调 createState，先于任何区块生成；
-     *  此处绑定宏观地形与气候的世界种子。单主世界假设已登记。 */
     /** 0061：河湖灌水后处理——地形（含河槽）灌注后，把 ≥ 海平面的河/湖水面填为水。 */
     @Override
     public void buildSurface(net.minecraft.server.level.WorldGenRegion level,
@@ -58,7 +56,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             for (int lx = 0; lx < 16; lx++) {
                 int x = pos.getMinBlockX() + lx, z = pos.getMinBlockZ() + lz;
                 double wl = com.wegener.hydro.MacroHydro.waterLevel(x + 0.5, z + 0.5);
-                if (Double.isNaN(wl) || wl < 63.0) continue;   // <海平面 由底盘海填充
+                // 0066：有限性守卫——水位为 NaN/±∞（互递归闩哨兵）时一律不灌水，
+                // 否则 (int)floor(∞)=MAX_VALUE 会从世界顶往下灌成水柱。
+                if (!Double.isFinite(wl) || wl < 63.0) continue;   // <海平面 由底盘海填充
                 int top = (int) Math.floor(wl);
                 for (int y = Math.min(top, level.getMaxBuildHeight() - 2); y >= level.getMinBuildHeight(); y--) {
                     bp.set(x, y, z);
@@ -70,6 +70,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
     }
 
+    /** W1（决策0029 §三）：ChunkMap 在构造时先建 RandomState 再调 createState，先于任何区块生成；
+     *  此处绑定宏观地形与气候的世界种子。单主世界假设已登记。 */
     @Override
     public ChunkGeneratorStructureState createState(HolderLookup<StructureSet> structureSetLookup,
                                                     RandomState randomState, long seed) {

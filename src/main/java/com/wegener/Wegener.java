@@ -26,6 +26,6 @@ public final class Wegener {
         WegenerWorldGen.DENSITY_FUNCTION_TYPES.register(modEventBus);
         WegenerWorldGen.BIOME_SOURCES.register(modEventBus);
         NeoForge.EVENT_BUS.addListener(WegenerMapCommand::onRegisterCommands);
-        LOGGER.info("Wegener (魏格纳) entry loaded — W2 climate biome source.");
+        LOGGER.info("Wegener (魏格纳) entry loaded — W0-W5 chain (macro terrain → climate → hydro → erosion).");
     }
 }
