@@ -176,12 +176,23 @@ public final class MacroTerrain {
     static final int KIND_COLLISION = 0, KIND_SUBDUCTION = 1, KIND_RIDGE = 2, KIND_TRANSFORM = 3,
         KIND_REMNANT = 4, KIND_RIFT = 5, KIND_PASSIVE = 6, KIND_ARC = 7;   // 0068：KIND_ARC = 洋-洋俯冲岛弧
 
+    // ===== 0070 边界类型混合 =====
+    // 根因：pairKind 是按"离我最近的断层"判定的**离散分类**，在两条断层距离相近处翻面；
+    // 其下游四项（造山偏置/relief 包络/谷地刻蚀/盆地门）全部挂在 kind 上 → 同时跳变
+    // （实测 (848..864, 2672)：8 格内 60.4→133.6，73 格墙）。修法不是把四项各自连续化
+    // （四条错路见 0070），而是让 kind 本身可混合：次近断层也构造一份等价 hit，
+    // 两套 kind 相关量按距离加权——d2≫d1 时退化为旧行为，d1≈d2 时两侧各半。
+    static final double KIND_BLEND_BAND = 350;   // 混合带宽（格）：d2-d1 ≥ 此值 → 纯最近断层
+
     private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
 
     // 探针分解钩子（tools 诊断用；生产恒 false，无代价）
     static volatile boolean TRACE = false;
     static final double[] LAST = new double[4];   // 0=base, 1=relief, 2=und, 3=final
     static final double[] LASTB = new double[2];  // 0063g 探针：0=basinMix, 1=plain 门
+    /** 0070 命中式内联追踪（HeightTrace）：生产恒 NaN，比较代价为零；命中才记录实现自己的中间量。 */
+    static volatile double TRACE_X = Double.NaN, TRACE_Z = Double.NaN;
+    static final java.util.List<String> TRACE_LOG = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
 
     private MacroTerrain() {}
 
@@ -196,7 +207,15 @@ public final class MacroTerrain {
         double wz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
         double[] pw = warpPlateSmooth(seed, x, z);   // 0050b：与 height 同域（D6）
         PlateHit hit = plateAt(seed, pw[0], pw[1]);
-        return plateCrust(seed, hit, wx, wz) + orogenicCrustBias(seed, hit);   // 0053b：与 height 同式同向（D6；正偏置=大陆化）
+        // 0070：与 height 同式——造山偏置按 kind 混合权重加权（D6；此前这里只算最近断层那套）
+        double wB = kindBlendWeight(hit);
+        PlateHit hit2 = altHit(seed, hit, wB);
+        if (hit2 == null) {
+            wB = 0.0;
+        }
+        return plateCrust(seed, hit, wx, wz)
+            + (1.0 - wB) * orogenicCrustBias(seed, hit)
+            + (hit2 == null ? 0.0 : wB * orogenicCrustBias(seed, hit2));   // 0053b：与 height 同式同向
     }
 
     /** 探针钩子：终端板块键。 */
@@ -219,6 +238,14 @@ public final class MacroTerrain {
         long seed = requireSeed();
         double[] pw = warpPlateSmooth(seed, x, z);
         return plateAt(seed, pw[0], pw[1]).faultDist;
+    }
+
+    /** 探针钩子（0070 诊断）：[最近断层距离, 次近断层距离]（格）。 */
+    public static double[] faultDists(double x, double z) {
+        long seed = requireSeed();
+        double[] pw = warpPlateSmooth(seed, x, z);
+        PlateHit hit = plateAt(seed, pw[0], pw[1]);
+        return new double[] {hit.faultDist, hit.fault2Dist};
     }
 
     /** 探针钩子（0053 诊断）：所在板块是否携带陆壳（payload）。 */
@@ -282,14 +309,34 @@ public final class MacroTerrain {
         double cwz = z + WARP_CRUST_AMP * noise(seed ^ 0xB39FA1L, x, z, WARP_CRUST_WL, WARP_CRUST_OCT);
 
         PlateHit hit = plateAt(seed, pwx, pwz);
+        // 0070：边界类型混合权重——次近断层与最近断层的距离差归一。
+        //   d2 ≫ d1（板内深处）→ wB=0，完全退化到"只用最近断层"的旧行为；
+        //   d1 ≈ d2（两条断层距离相近 = 类型交界）→ **两侧各半**（wA=wB=0.5）。
+        // 注意：交界处"最近/次近"的**角色会互换**，所以权重必须在对交点取 0.5 才能连续
+        //（0070 交接文档 4.2 写的 wB=1−(d2−d1)/BAND 在对交点给出 wB=1，即整块取次近kind——
+        // 角色互换后同一点会跳到另一套 kind，仍是台阶；这里按文档正文"两侧各半"的意图取半权）。
+        // 四个下游量（造山偏置 / relief 包络 / 谷地刻蚀 / 盆地门）全部改吃这两套 kind 的加权，
+        // 于是交界处不再有"某一项整块消失"的台阶（0070 根因：离散分类，逐项连续化只是把台阶推走）。
+        double wB = kindBlendWeight(hit);
+        PlateHit hit2 = altHit(seed, hit, wB);
+        if (hit2 == null) {
+            wB = 0.0;
+        }
+        double wA = 1.0 - wB;
         // 0053b 修正：造山偏置方向。0052 语义 = 偏置**加**到地壳（正=大陆化）；0053 首写误作减号，
         // 缝合带核部 90% 落深渊值（D5 signcheck：陆壳仅 2.7%），山体靠 relief 在衰减带硬拔成碎块
         // （用户批评「缝合莫名抬升一块」）。阈值 −0.16 是围绕反号系统标定的，随本修复重标。
-        double crust = plateCrust(seed, hit, cwx, cwz) + orogenicCrustBias(seed, hit);
+        double crust = plateCrust(seed, hit, cwx, cwz)
+            + wA * orogenicCrustBias(seed, hit)
+            + (hit2 == null ? 0.0 : wB * orogenicCrustBias(seed, hit2));
 
         // 主动/被动边缘：活动边界窄架（安第斯型）、被动板块对（大西洋型）宽架。
         // 0052c：地板 0.12→0.42——原极窄架（0.0144）叠山门控形成平行海岸刀切线；活动陆缘留窄但非墙的过渡
+        // 0070：tw 也是 kind 派生量（被动=1.0 宽架），同样按 wA/wB 混合——否则类型交界处海岸突变
         double tw = hit.passive ? 1.0 : hit.tw;
+        if (hit2 != null) {
+            tw = wA * tw + wB * (hit2.passive ? 1.0 : hit2.tw);
+        }
         double shelf = SHELF_WIDTH * (0.42 + 0.58 * smoothstep(SHELF_COLLAPSE_NEAR, SHELF_COLLAPSE_FAR, tw));
         double land01 = clamp01((crust - CRUST_THRESHOLD) / shelf * 0.5 + 0.5);
         if (crust < CRUST_THRESHOLD) {
@@ -307,12 +354,22 @@ public final class MacroTerrain {
         if (TRACE) LAST[0] = h;
 
         // 0047：relief 在同一平滑域上取边界距离；门控用 tm（山带全宽）不用 tn（窄带）
+        // 0070：两套 kind 各算一份 relief（{山体, 平滑包络}），按 wA/wB 混合后统一叠加。
+        // 被动/裂谷/走滑 kind 的 relief 恒 {0,0} → 混合天然给出连续过渡（不再用 !hit.passive 硬开关）。
         double reliefEnv = 0.0;   // 0063g：relief 平滑包络（幅度×剖面，无脊线/断股噪声——盆地平原门控用）
-        if (!hit.passive) {   // 0049：应力穿透全板块（不再限制在山带内）
-            double scaleF = Math.pow(hit.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
-            double[] rel = relief(seed, hit, scaleF, pwx, pwz, h);
-            h += rel[0];
-            reliefEnv = rel[1];
+        {
+            double scaleFA = Math.pow(hit.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
+            double[] relA = relief(seed, hit, scaleFA, pwx, pwz, h);
+            double dh = wA * relA[0];
+            double env = wA * relA[1];
+            if (hit2 != null) {
+                double scaleFB = Math.pow(hit2.scale / RELIEF_SCALE_REF, RELIEF_SCALE_EXP);
+                double[] relB = relief(seed, hit2, scaleFB, pwx, pwz, h);
+                dh += wB * relB[0];
+                env += wB * relB[1];
+            }
+            h += dh;
+            reliefEnv = env;
             if (TRACE) LAST[1] = h - LAST[0];
         }
 
@@ -358,17 +415,21 @@ public final class MacroTerrain {
             }
         }
         // 0063e：造山带谷地网络——独立层，从地形面往下挖（谷吸引汇流，不阻断河道）
-        if (!hit.passive) {
-            int kind = pairKind(seed, hit);
-            if (kind == 0 || kind == 1) {
-                double vProfile = kind == 0 ? orogenyProfile(hit.tm) : arcProfile(hit.tm);
-                double valley = ridgedNoiseAniso(seed ^ 0x5B21DL,
-                    hit.faultDist, hit.alongAxis, VALLEY_WL_ACROSS, VALLEY_WL_ALONG, 3);
-                // 0063g：盆地板覆盖处谷地按平原度衰减（平原的汇流结构改由轴槽承担；
-                // 谷地层保留在山带/盾地——λ500 ridged 在平原=对 D8 的主噪声源，D5 分解实证）
-                double after = h - VALLEY_AMP * valley * vProfile * (1.0 - 0.90 * basinPlain);
-                if (after > SEA_LEVEL - 5) h = after;   // 0063f：谷地不挖穿海平面（治河进海）
-            }
+        // 0070：门控改用**混合后的 reliefEnv** 连续化（原来的 kind==0||kind==1 是第二处离散开关注入
+        // 的台阶：交界一侧整块 −60 格、另一侧 0）；谷剖面也按 wA/wB 混合（山/弧交替处连续）。
+        // 被动/裂谷/走滑 kind 的 reliefEnv=0 → 门自动关闭，不需要再写 !hit.passive。
+        double vProfile = valleyProfile(seed, hit);
+        if (hit2 != null) {
+            vProfile = wA * vProfile + wB * valleyProfile(seed, hit2);
+        }
+        double valleyW = smoothstep(0.5, 8.0, reliefEnv);
+        if (vProfile > 0.0 && valleyW > 0.0) {
+            double valley = ridgedNoiseAniso(seed ^ 0x5B21DL,
+                hit.faultDist, hit.alongAxis, VALLEY_WL_ACROSS, VALLEY_WL_ALONG, 3);
+            // 0063g：盆地板覆盖处谷地按平原度衰减（平原的汇流结构改由轴槽承担；
+            // 谷地层保留在山带/盾地——λ500 ridged 在平原=对 D8 的主噪声源，D5 分解实证）
+            double after = h - VALLEY_AMP * valley * vProfile * valleyW * (1.0 - 0.90 * basinPlain);
+            if (after > SEA_LEVEL - 5) h = after;   // 0063f：谷地不挖穿海平面（治河进海）
         }
         // 0063：板内丘陵垄岗——512 格尺度的脊谷交替（给 D8 提供树状汇流种子）；
         // 0063g：盆地内压到 BASIN_RESIDUAL（沉积盖层平滑——平原上坡度信号让位给倾斜面）
@@ -404,6 +465,11 @@ public final class MacroTerrain {
             h = land01 > 0.625 ? SEA_LEVEL + 1.5 : SEA_LEVEL - 1.5;
         }
         if (TRACE) { LAST[2] = h - LAST[0] - LAST[1]; LAST[3] = h; }
+        if (x == TRACE_X && z == TRACE_Z) {   // 0070 内联追踪：记录实现自己算出的中间量（不重算）
+            TRACE_LOG.add(String.format(java.util.Locale.ROOT,
+                "wB=%.3f crust=%.4f land01=%.3f hBase=%.2f reliefEnv=%.2f basinMix=%.3f h=%.2f",
+                wB, crust, land01, hBase, reliefEnv, basinMix, h));
+        }
         return Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h));  // 0066: clamp 到世界可承载带 [-56, 300]
     }
 
@@ -428,6 +494,23 @@ public final class MacroTerrain {
 
     // ===== 板块镶嵌 =====
 
+    /** 0070：一条断层在查询点处的完整几何——用于给"次近断层"重建一份等价 hit。
+     *  只含与查询点无关的构造量（父胞几何/法向/本侧位/本层沿轴坐标）；pair 信息由
+     *  {@link #fillPair} 重算（blobCrustNoThin 是纯函数，不需要重跑 plateAt）。 */
+    private static final class FaultGeom {
+        int level = -1;      // -1 = 根层 Voronoi 对；≥0 = 递归层号
+        long parent;         // 断层层父 id（根层未用）
+        double cell;         // 父胞尺度
+        double px, pz;       // 断层线过点（父胞中心；根层未用）
+        double nx, nz;       // 单位法向
+        int bit;             // 本侧在法向正侧=1
+        double alongAxis;    // 该断层坐标系下的沿轴坐标（查询点处）
+        double dist;         // 到该断层面的距离（格）
+        // 根层专用：Voronoi 两站点（重建根层 pair 用）
+        long rootBestId, rootSecondId;
+        double rootBestX, rootBestZ, rootSecondX, rootSecondZ;
+    }
+
     private static final class PlateHit {
         double tn, tm, tw;    // 窄/中/宽带归一化边界接近度（0=边界）
         double scale;         // 板块势力直径（构造幅度尺度）
@@ -443,6 +526,9 @@ public final class MacroTerrain {
         int faultBit;         // 本侧在断层法向正侧=1（两侧互补 → 极性恰好一侧）
 
         double faultPointX, faultPointZ;   // 断层上的取样原点（Wilson 阶段场的全局坐标）
+        // 0070：次近断层（kind 混合用）
+        double fault2Dist = Double.MAX_VALUE;   // 次近断层距离（无次近 = MAX_VALUE → 混合权重 0）
+        FaultGeom fault2Geom;                   // 次近断层几何（构造等价 hit；无 = null）
     }
 
     /** 0050b：唯一板块域扭曲（平滑长波；撕裂域已随其 λ90 碎屑源一并退役，D6）。 */
@@ -460,11 +546,36 @@ public final class MacroTerrain {
         return 1.0 - Math.min(1.0, Math.abs(n) / BELT_HALF_WIDTH);
     }
 
+    /** 0070：根层候选边界几何——最近站点与"另一站点"之间的 Voronoi 中垂线。
+     *  dist 沿用既有近似式 (dOther − dBest)/2（根边界距离代理）；沿轴坐标=该中垂线的切向。 */
+    private static FaultGeom rootGeom(long bestId, long otherId,
+                                      double bx, double bz, double ox, double oz,
+                                      double dist, double x, double z) {
+        FaultGeom g = new FaultGeom();
+        g.level = -1;
+        g.cell = ROOT_LATTICE;
+        g.rootBestId = bestId;
+        g.rootSecondId = otherId;
+        g.rootBestX = bx; g.rootBestZ = bz;
+        g.rootSecondX = ox; g.rootSecondZ = oz;
+        g.px = (bx + ox) * 0.5; g.pz = (bz + oz) * 0.5;
+        g.dist = dist;
+        double dx = ox - bx, dz = oz - bz;
+        double l = Math.sqrt(dx * dx + dz * dz);
+        if (l > 1e-9) {
+            g.alongAxis = (x - g.px) * -dz / l + (z - g.pz) * dx / l;
+        }
+        return g;
+    }
+
     private static PlateHit plateAt(long seed, double x, double z) {
         // 根层：粗抖动等权 Voronoi（边界=任意角度直线，非轴对齐）
-        double bestDist = Double.MAX_VALUE, secondDist = Double.MAX_VALUE;
-        double bestX = 0, bestZ = 0, secondX = 0, secondZ = 0;
-        long bestRoot = 0, secondRoot = 0;
+        // 0070：同时维护第三近站点——根层有两条"候选边界"（最近站点与第二/第三近站点之间的
+        // Voronoi 边）。极点实测：类型翻转就发生在"第二近站点被第三近站点顶掉"处（两条候选边
+        // 距离相等，(848..864,2672) 的 73 格墙即此），只记最近一条根本看不到交界。
+        double bestDist = Double.MAX_VALUE, secondDist = Double.MAX_VALUE, thirdDist = Double.MAX_VALUE;
+        double bestX = 0, bestZ = 0, secondX = 0, secondZ = 0, thirdX = 0, thirdZ = 0;
+        long bestRoot = 0, secondRoot = 0, thirdRoot = 0;
         long cx = (long) Math.floor(x / ROOT_LATTICE);
         long cz = (long) Math.floor(z / ROOT_LATTICE);
         for (int dx = -1; dx <= 1; dx++) {
@@ -477,34 +588,32 @@ public final class MacroTerrain {
                 double ddx = x - sx, ddz = z - sz;
                 double d = Math.sqrt(ddx * ddx + ddz * ddz);
                 if (d < bestDist) {
+                    thirdDist = secondDist; thirdRoot = secondRoot; thirdX = secondX; thirdZ = secondZ;
                     secondDist = bestDist; secondRoot = bestRoot; secondX = bestX; secondZ = bestZ;
                     bestDist = d; bestX = sx; bestZ = sz; bestRoot = mix(pack(200, gx), pack(240, gz));
                 } else if (d < secondDist) {
+                    thirdDist = secondDist; thirdRoot = secondRoot; thirdX = secondX; thirdZ = secondZ;
                     secondDist = d; secondRoot = mix(pack(200, gx), pack(240, gz)); secondX = sx; secondZ = sz;
+                } else if (d < thirdDist) {
+                    thirdDist = d; thirdRoot = mix(pack(200, gx), pack(240, gz)); thirdX = sx; thirdZ = sz;
                 }
             }
         }
-        // 根层沿轴（0050）：最近断层=Voronoi 边，切向=两站点连线的垂向
-        double alongAxis = 0;
-        double ndx = secondX - bestX, ndz = secondZ - bestZ;
-        double nl = Math.sqrt(ndx * ndx + ndz * ndz);
-        if (nl > 1e-9) {
-            double tx = -ndz / nl, tz = ndx / nl;
-            alongAxis = (x - (bestX + secondX) * 0.5) * tx + (z - (bestZ + secondZ) * 0.5) * tz;
-        }
-
         // 递归断层分裂（0037）：每层一条哈希角度/位置的直线断层把胞元劈两半；
         // 分裂概率随深度衰减 × 活动带加成；叶子=板块。分形尺寸谱+扰动直线边界。
         long id = bestRoot;
         double px = bestX, pz = bestZ, cell = ROOT_LATTICE;
-        double faultDist = (secondDist - bestDist) * 0.5;   // 根边界（Voronoi 边）距离近似
-        // 0067：最近断层的几何——两侧共享（父 id+层号+法向），是板块对判定的对称基准
-        double fcx = (bestX + secondX) * 0.5, fcz = (bestZ + secondZ) * 0.5;
-        double fnx = 1, fnz = 0;
-        long faultParent = 0;          // 0 = 根层（Voronoi 对）
-        int faultLevel = -1;
-        int faultBit = 0;              // 本侧在法向正侧=1
-        double faultCell = ROOT_LATTICE;
+        // 0070：最近/次近断层的几何记录（根层 = Voronoi 对：最近站点×第二近/第三近站点）。
+        // 断层几何只由"路径 + 查询点"决定 → 次近断层无需重跑 plateAt，直接留档即可。
+        FaultGeom nearest = rootGeom(bestRoot, secondRoot, bestX, bestZ, secondX, secondZ,
+            (secondDist - bestDist) * 0.5, x, z);          // 根边界（Voronoi 边）距离近似
+        FaultGeom second = rootGeom(bestRoot, thirdRoot, bestX, bestZ, thirdX, thirdZ,
+            (thirdDist - bestDist) * 0.5, x, z);           // 根层第二条候选边（0070）
+        if (second.dist < nearest.dist) {                  // 恒 d1 ≤ d2（近似式下应恒成立，钳一下）
+            FaultGeom t = nearest; nearest = second; second = t;
+        }
+        double faultDist = nearest.dist;
+        double fault2Dist = second.dist;
         boolean nearFault = false;                          // 上一层的断层邻近标记（变形带碎屑化）
         double parentAng = Double.NaN;                      // 父断层角（0044 角度多样性）
         for (int d = 0; d < SPLIT_MAX_DEPTH; d++) {
@@ -531,13 +640,28 @@ public final class MacroTerrain {
             double side = (x - px) * nx2 + (z - pz) * nz2
                 + FAULT_ROUGHNESS * cell * noise(seed ^ id ^ 0xF5A3BL, x, z, Math.max(cell * 0.25, 400.0), 1);
             if (Math.abs(side) < faultDist) {               // 最近断层=本层（对侧=兄弟子树）
-                faultDist = Math.abs(side);
-                double tx = -nz2, tz = nx2;
-                alongAxis = (x - px) * tx + (z - pz) * tz;  // 0050：断层坐标系沿轴（脊线走向）
-                // 0067：记录断层层几何（父 id/层号/法向/位）——两侧算出的值相同
-                faultParent = id; faultLevel = d; faultCell = cell;
-                faultBit = side >= 0 ? 1 : 0;
-                fcx = px; fcz = pz; fnx = nx2; fnz = nz2;
+                double ad = Math.abs(side);
+                // 0070：原最近断层降为次近（插入式维护，两者恒 d1 ≤ d2）
+                second = nearest;
+                fault2Dist = faultDist;
+                nearest = new FaultGeom();
+                nearest.level = d; nearest.parent = id; nearest.cell = cell;
+                nearest.px = px; nearest.pz = pz;
+                nearest.nx = nx2; nearest.nz = nz2;
+                nearest.bit = side >= 0 ? 1 : 0;
+                nearest.alongAxis = (x - px) * -nz2 + (z - pz) * nx2;  // 0050：断层坐标系沿轴（脊线走向）
+                nearest.dist = ad;
+                faultDist = ad;
+            } else if (Math.abs(side) < fault2Dist) {       // 0070：次近断层（kind 混合的备选）
+                double ad = Math.abs(side);
+                second = new FaultGeom();
+                second.level = d; second.parent = id; second.cell = cell;
+                second.px = px; second.pz = pz;
+                second.nx = nx2; second.nz = nz2;
+                second.bit = side >= 0 ? 1 : 0;
+                second.alongAxis = (x - px) * -nz2 + (z - pz) * nx2;
+                second.dist = ad;
+                fault2Dist = ad;
             }
             nearFault = Math.abs(side) < 0.12 * cell;        // 子代贴近断层 → 深裂成碎屑
             int bit = side >= 0 ? 1 : 0;
@@ -551,11 +675,12 @@ public final class MacroTerrain {
         // 投影定心已两试皆败（根尺度 25600 的推/夹权重远超实际半板宽，板内率 80%→6%/21%）。
         // 定案：贴角偏移由大 R 吸收（陆核覆盖整板），海岸位置改由断层减薄（plateCrust 内
         // core×smoothstep(faultDist)）+ 0052 造山偏置共同裁决，不依赖锚点居中。
-        PlateHit hit = new PlateHit();        hit.faultDist = faultDist;
-        hit.alongAxis = alongAxis;
-        hit.tn = Math.min(1.0, faultDist / T_NARROW);       // 到断层面的真实距离
-        hit.tm = Math.min(1.0, faultDist / T_MID);
-        hit.tw = Math.min(1.0, faultDist / T_WIDE);
+        PlateHit hit = new PlateHit();
+        hit.faultDist = nearest.dist;
+        hit.alongAxis = nearest.alongAxis;
+        hit.tn = Math.min(1.0, hit.faultDist / T_NARROW);   // 到断层面的真实距离
+        hit.tm = Math.min(1.0, hit.faultDist / T_MID);
+        hit.tw = Math.min(1.0, hit.faultDist / T_WIDE);
         hit.scale = cell;                                   // 叶子尺度（板块尺寸）
         hit.centerX = px; hit.centerZ = pz;                 // 0053：陆核锚点=递归位点
         hit.key = id;
@@ -566,55 +691,92 @@ public final class MacroTerrain {
         double smallGate = smoothstep(CONT_MIN_SCALE, CONT_MAX_SCALE, cell);  // 碎板多为洋壳残片
         hit.bestCont = plateCont(seed, id, smallGate);   // 0068：场采样点=板块中心（根站点间距 25600 会把 λ6000 场混叠成随机块）
 
-        // 0067 ①：板块对身份只用两侧共享的量——断层层父 id+层号；根层用两个根 id 的规范序。
-        // 旧式 `id ^ partner` 用的是叶子 id，两侧叶子不同 → 同一条边界两侧判定不一致（实测仅 25% 对称）。
+        fillPair(seed, hit, nearest);
+        // 0070：次近断层留档（等价 hit 在 height() 里按需构造——混合带宽外零开销）
+        hit.fault2Dist = fault2Dist;
+        hit.fault2Geom = second;
+        return hit;
+    }
+
+    /** 0067 ①②③：给一条断层几何填「板块对身份 + 两侧地壳状态 + 被动判定」。
+     *  只用两侧共享的量（断层层父 id+层号 / 根层两个根 id 的规范序）→ 同一条边界两侧算出的值相同。
+     *  0070 抽出成方法：次近断层可以用同一段代码重建等价 hit（blobCrustNoThin 是纯函数）。 */
+    private static void fillPair(long seed, PlateHit p, FaultGeom g) {
         long sibPlus, sibMinus;
         double plusCx, plusCz, minusCx, minusCz, sibScale;
-        double sibSiteXPlus, sibSiteZPlus, sibSiteXMinus, sibSiteZMinus;
-        if (faultLevel >= 0) {
-            hit.pairKey = mix(mix(seed, faultParent), 0x6067L + faultLevel);
-            sibScale = faultCell * 0.5;                              // 子胞尺度
-            double off = CHILD_OFFSET_FRAC * faultCell;              // 子胞中心相对父胞中心（与递归同式）
-            sibPlus = faultParent * 2 + 1;
-            sibMinus = faultParent * 2;
-            plusCx = fcx + fnx * off; plusCz = fcz + fnz * off;
-            minusCx = fcx - fnx * off; minusCz = fcz - fnz * off;
-            sibSiteXPlus = bestX; sibSiteZPlus = bestZ;              // 同根：payload 场按根站点采样
-            sibSiteXMinus = bestX; sibSiteZMinus = bestZ;
+        double fcx, fcz, fnx, fnz;
+        int faultBit;
+        if (g.level >= 0) {
+            p.pairKey = mix(mix(seed, g.parent), 0x6067L + g.level);
+            sibScale = g.cell * 0.5;                                 // 子胞尺度
+            double off = CHILD_OFFSET_FRAC * g.cell;                 // 子胞中心相对父胞中心（与递归同式）
+            sibPlus = g.parent * 2 + 1;
+            sibMinus = g.parent * 2;
+            plusCx = g.px + g.nx * off; plusCz = g.pz + g.nz * off;
+            minusCx = g.px - g.nx * off; minusCz = g.pz - g.nz * off;
+            fcx = g.px; fcz = g.pz; fnx = g.nx; fnz = g.nz;
+            faultBit = g.bit;
         } else {
             // 根层（Voronoi 中垂线）：按根 id 规范序定正负侧，两侧算出的法向/位一致
-            long lo = Math.min(bestRoot, secondRoot), hi = Math.max(bestRoot, secondRoot);
-            boolean bestIsHi = bestRoot == hi;
-            double ddx = secondX - bestX, ddz = secondZ - bestZ;
+            long lo = Math.min(g.rootBestId, g.rootSecondId), hi = Math.max(g.rootBestId, g.rootSecondId);
+            boolean bestIsHi = g.rootBestId == hi;
+            double ddx = g.rootSecondX - g.rootBestX, ddz = g.rootSecondZ - g.rootBestZ;
             if (!bestIsHi) { ddx = -ddx; ddz = -ddz; }
             double dl = Math.sqrt(ddx * ddx + ddz * ddz);
             fnx = dl > 1e-9 ? ddx / dl : 1.0;
             fnz = dl > 1e-9 ? ddz / dl : 0.0;
-            fcx = (bestX + secondX) * 0.5; fcz = (bestZ + secondZ) * 0.5;
-            hit.pairKey = mix(mix(seed, lo), hi);
+            fcx = (g.rootBestX + g.rootSecondX) * 0.5; fcz = (g.rootBestZ + g.rootSecondZ) * 0.5;
+            p.pairKey = mix(mix(seed, lo), hi);
             faultBit = bestIsHi ? 1 : 0;
             sibScale = ROOT_LATTICE;
             sibPlus = hi; sibMinus = lo;
-            plusCx = bestIsHi ? bestX : secondX; plusCz = bestIsHi ? bestZ : secondZ;
-            minusCx = bestIsHi ? secondX : bestX; minusCz = bestIsHi ? secondZ : bestZ;
-            sibSiteXPlus = plusCx; sibSiteZPlus = plusCz;
-            sibSiteXMinus = minusCx; sibSiteZMinus = minusCz;
+            plusCx = bestIsHi ? g.rootBestX : g.rootSecondX; plusCz = bestIsHi ? g.rootBestZ : g.rootSecondZ;
+            minusCx = bestIsHi ? g.rootSecondX : g.rootBestX; minusCz = bestIsHi ? g.rootSecondZ : g.rootBestZ;
         }
         // 0067 ②：边界两侧的地壳状态——兄弟胞站点外 PROBE_DIST 处的地壳值（不含断层减薄；
         // 两侧用同一对兄弟胞与同一对取样点 → 判定对称）。落块/陆核仍用叶子自己的 bestCont。
         // 0068：Wilson 阶段的取样点 = **父胞中心**（断层线过父胞中心，两侧共享 → 逐位一致）。
         // 逐点取样时两侧查询点差几十格就会在阈值上翻转（实测不一致率 25.3% → 10.7% → 现在只剩三叉点）。
         // 地壳判据同理取**兄弟胞中心**（两侧逐位一致）；段内不随走向变化，段长 6400-25600 已大于 λ6000。
-        hit.faultPointX = fcx; hit.faultPointZ = fcz;
+        p.faultPointX = fcx; p.faultPointZ = fcz;
         double contPlus = blobCrustNoThin(seed, sibPlus, plusCx, plusCz, sibScale, plusCx, plusCz);
         double contMinus = blobCrustNoThin(seed, sibMinus, minusCx, minusCz, sibScale, minusCx, minusCz);
-        hit.faultBit = faultBit;
-        hit.contA = faultBit == 1 ? contPlus : contMinus;
-        hit.contB = faultBit == 1 ? contMinus : contPlus;
+        p.faultBit = faultBit;
+        p.contA = faultBit == 1 ? contPlus : contMinus;
+        p.contB = faultBit == 1 ? contMinus : contPlus;
 
         // 0067 ③：被动边缘 = Wilson 阶段"已裂开"，不再是随机掷骰（PASSIVE_PAIR_CHANCE 退役）
-        hit.passive = pairKind(seed, hit) == KIND_PASSIVE;
-        return hit;
+        p.passive = pairKind(seed, p) == KIND_PASSIVE;
+    }
+
+    /** 0070：把"次近断层"构造成一份等价 hit——kind 相关量（造山偏置/relief/谷地剖面）用它
+     *  与最近断层的那套按距离加权混合。构造幅度尺度/陆壳 payload/锚点仍取本叶板块（同板同源）；
+     * 只有 pair 身份与断层距离换成次近断层的（够 pairKind / orogenicCrustBias / relief 使用）。 */
+    /** 0070：kind 混合权重——次近断层相对最近断层的"可比程度"。
+     *  d2-d1 ≥ KIND_BLEND_BAND → 0（纯最近断层，旧行为）；d1≈d2 → 0.5（两侧各半，对交点连续）。
+     *  取半权的依据：交界处"最近/次近"角色互换，只有 0.5/0.5 的对称权重才能让同一位置的
+     *  两套 kind 加权和与标注无关（wB=1−(d2−d1)/BAND 会整块取次近 kind，互换后反而跳变）。 */
+    private static double kindBlendWeight(PlateHit p) {
+        return 0.5 * (1.0 - smoothstep(0.0, KIND_BLEND_BAND, p.fault2Dist - p.faultDist));
+    }
+
+    private static PlateHit altHit(long seed, PlateHit p, double wB) {
+        if (wB <= 0.0 || p.fault2Geom == null) {
+            return null;
+        }
+        FaultGeom g = p.fault2Geom;
+        PlateHit q = new PlateHit();
+        q.faultDist = g.dist;
+        q.alongAxis = g.alongAxis;
+        q.tn = Math.min(1.0, g.dist / T_NARROW);
+        q.tm = Math.min(1.0, g.dist / T_MID);
+        q.tw = Math.min(1.0, g.dist / T_WIDE);
+        q.scale = p.scale;           // 同一叶板块的构造幅度尺度
+        q.key = p.key;
+        q.bestCont = p.bestCont;
+        q.centerX = p.centerX; q.centerZ = p.centerZ;
+        fillPair(seed, q, g);
+        return q;
     }
 
     /** 0068：**落块/陆核**的陆壳属性——逐板哈希（均匀、低方差，陆地占比稳定）。 */
@@ -902,6 +1064,19 @@ public final class MacroTerrain {
         return Math.max(core, foot);
     }
 
+    /** 0070：谷地刻蚀的横向剖面权重——只有造山（碰撞）与俯冲两类出谷（与 0063e 原口径一致），
+     *  其余 kind 返回 0（此时 reliefEnv 门也基本关闭）。供 wA/wB 加权混合。 */
+    private static double valleyProfile(long seed, PlateHit p) {
+        int k = pairKind(seed, p);
+        if (k == KIND_COLLISION) {
+            return orogenyProfile(p.tm);
+        }
+        if (k == KIND_SUBDUCTION) {
+            return arcProfile(p.tm);
+        }
+        return 0.0;
+    }
+
     /** 0049：应力穿透——0=山带核部（bump主导），1=板内远端（高原残余）。 */
     private static double stressCarry(double faultDist, double plateScale) {
         double decay = STRESS_DECAY * Math.min(1.0, plateScale / 12800.0);  // 0049b：衰减∝板块尺度
@@ -933,3 +1108,4 @@ public final class MacroTerrain {
         return (h >>> 11) * (1.0 / (1L << 53));
     }
 }
+
