@@ -462,11 +462,10 @@ public final class MacroTerrain {
                 }
             }
         }
-        // 0050c：贴面去抖——|h−63|<1.5 的滩阶按 land01 归属吸附（仅 solid 陆壳向上，
-        // 边缘浅滩向下——贴海平原的掩膜闪烁是碎屑岛末源）
-        if (Math.abs(h - SEA_LEVEL) < 1.5) {
-            h = land01 > 0.625 ? SEA_LEVEL + 1.5 : SEA_LEVEL - 1.5;
-        }
+        // 0071：撤掉 0050c 的 ±1.5 贴面吸附。它是**硬吸附**：|h−63|<1.5 的整条带被压到
+        //   64.5 或 61.5，带边缘因此出现**恒定 3 格的墙**（实测海岸逐格坡度 79.9% 落在 3-5 桶、
+        //   0.8-1.0 桶 0 个样本——真实坡面被墙完全掩盖）。0050 已登记该项"W4 侵蚀到位后可撤"。
+        //   去抖需求改由 W4 侵蚀层承担（见 docs/decisions/0071-coast-slope.md）。
         if (TRACE) { LAST[2] = h - LAST[0] - LAST[1]; LAST[3] = h; }
         if (x == TRACE_X && z == TRACE_Z) {   // 0070 内联追踪：记录实现自己算出的中间量（不重算）
             TRACE_LOG.add(String.format(java.util.Locale.ROOT,

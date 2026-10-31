@@ -107,9 +107,16 @@ public final class MacroErosion {
                     double w = deltaW;
                     double r = DELTA_R0 + DELTA_RQ * Math.sqrt(Math.max(0, c[1]));
                     double d = Math.hypot(x - (ax * 512 + 256), z - (az * 512 + 256));
-                    if (d <= r && h3 < w - DELTA_SUB && w - h3 <= DELTA_MAX_DEPTH) {   // 0069：深水不成洲
+                    // 0071：两处硬截断（半径 d<=r、水深 w-h3<=DELTA_MAX_DEPTH）改成渐隐因子。
+                    //   原写法在扇缘留下 7~15 格墙：实测 (1943,−4096) 从 57.54 直落 42.12（15.4 格）——
+                    //   那一格恰好越过 20 格水深门，扇面整块消失。渐隐后 lift 随 d 与水深连续趋于 0。
+                    if (d <= r && h3 < w - DELTA_SUB) {
                         double surf = Math.min(w - 1 - DELTA_SLOPE * d, w - DELTA_SUB);
-                        h3 = Math.max(h3, surf);
+                        if (surf > h3) {
+                            double t = (1.0 - sstep(0.72 * r, r, d))
+                                     * (1.0 - sstep(0.6 * DELTA_MAX_DEPTH, DELTA_MAX_DEPTH, w - h3));
+                            h3 += (surf - h3) * t;
+                        }
                     }
                     continue;
                 }
@@ -135,10 +142,19 @@ public final class MacroErosion {
                 if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z)) || h3 < 62.0) continue;   // 湖面/海内不填扇（水下归三角洲）
                 double slope = Math.min(FAN_SLOPE_MAX, Math.max(FAN_SLOPE_MIN, dUp / 512.0 * FAN_SLOPE_FRAC));
                 double surf = lvlC + FAN_LIP - slope * d;
-                if (surf > h3) h3 = Math.max(h3, Math.min(surf, lvlC + FAN_LIP));
+                // 0071：扇缘同样渐隐（原 `d>r` 硬截断在扇缘留 ≤5.6 格台阶）
+                if (surf > h3) h3 += (Math.min(surf, lvlC + FAN_LIP) - h3) * (1.0 - sstep(0.7 * r, r, d));
             }
         }
         return h3;
+    }
+
+    /** 三次平滑阶跃（0..1），用于把硬截断改成连续渐隐。 */
+    static double sstep(double a, double b, double v) {
+        double t = (v - a) / (b - a);
+        if (t <= 0) return 0;
+        if (t >= 1) return 1;
+        return t * t * (3 - 2 * t);
     }
 
 }
