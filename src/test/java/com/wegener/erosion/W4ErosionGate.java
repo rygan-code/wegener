@@ -218,7 +218,7 @@ public final class W4ErosionGate {
         MacroClimate.bindSeed(2115L);
         MacroHydro.bindSeed(2115L); com.wegener.erosion.MacroErosion.bindSeed(2115L);
         int washN = 0, washWet = 0, washTot = 0;
-        for (int z = 2048 - 2048; z < 2048 + 2048; z += 8) for (int x = 16384 - 2048; x < 16384 + 2048; x += 8) {
+        for (int z = 2048 - 2048; z < 2048 + 2048; z += 8) for (int x = 18432 - 2048; x < 18432 + 2048; x += 8) {
             double[] prof = MacroHydro.channelProfile(x + 0.5, z + 0.5);
             if (prof == null || prof[4] < 0.5) continue;
             washTot++;

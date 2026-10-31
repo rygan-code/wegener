@@ -341,7 +341,7 @@ public final class MacroTerrain {
         double land01 = clamp01((crust - CRUST_THRESHOLD) / shelf * 0.5 + 0.5);
         if (crust < CRUST_THRESHOLD) {
             double l = land01;
-            land01 = l * l * l;   // 0050：深海压平——洋壳正异常不再部分混入大陆基面（云雾状浅台地来源）
+            land01 = 4.0 * l * l * l;   // 0050 深海压平；0069：×4 让阈值处（l=0.5）连续——原 l³ 在阈值给 0.125、上方给 0.5，跳 0.375（≈43 格墙）
         }
         // 0046：大陆架空间过渡——边界附近大洋基面向大陆基面渐进（宽 ~T_WIDE），
         // 修「跨边界瞬间从 -42 跳 73」的断崖海岸；被活动边界塌缩（安第斯型例外）
@@ -408,6 +408,9 @@ public final class MacroTerrain {
                     double floorH = BASIN_FLOOR_MIN + amp * 0.5 * (1.0 + s) + trough * vc
                         + BASIN_AXIS_UND * (1.0 - 0.5 * vc)
                         * noise(seed ^ 0x5B24AL, du, 0.0, BASIN_AXIS_WL_FRAC * hit.scale, 2);   // 0063h 沿轴起伏
+                    // 0069：**盆地面只能是地板**——原允许 floorH(66~166) 高于地形(~90)，
+                    // 门控边缘 10~20 格内就从地面跳到盆地板（(2736,3984) 实测 5.3 格/格）。
+                    floorH = Math.min(floorH, h);
                     basinMix = BASIN_FLAT * plain;
                     h = lerp(h, floorH, basinMix);
                     if (TRACE) LASTB[0] = basinMix;

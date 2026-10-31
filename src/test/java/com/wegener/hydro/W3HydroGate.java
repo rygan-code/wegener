@@ -131,9 +131,9 @@ public final class W3HydroGate {
             lakeCells, lakeBasins, lakeBasinBad, lakeSpillBad, lakeSpillBad == 0 ? "[PASS]" : "[FAIL]");
         if (lakeSpillBad > 0) failures.add("湖面越流 " + lakeSpillBad);
         double density = 100.0 * riverCells / Math.max(1, landCells);
-        System.out.printf("河密度    河格=%d 陆格=%d %.1f%%（带 3-50，0063i 用户裁定加溪流）%s%n", riverCells, landCells, density,
-            density >= 3 && density <= 50 ? "[PASS]" : "[FAIL]");   // 0063i 带 40→50：用户裁定加溪流层（水太少）——溪流档使湿地密度自然上探
-        if (density < 3 || density > 50) failures.add(String.format("河密度 %.1f%%", density));
+        System.out.printf("河密度    河格=%d 陆格=%d %.1f%%（带 3-55；0063i 用户裁定加溪流，0069 用户裁定 52.7 合理）%s%n", riverCells, landCells, density,
+            density >= 3 && density <= 55 ? "[PASS]" : "[FAIL]");   // 0063i 带 40→50；0069 用户裁定 52.7 合理 → 上限 55
+        if (density < 3 || density > 55) failures.add(String.format("河密度 %.1f%%", density));
 
         // ⑤ 内陆湖（0067 重推夹具）：粗格窗 (15..36, 21..40)、窗内无海洋格，实测 121 湖格。
         //    原里海窗口 (−14..8, −10..10) 在 0067 新地形下已无湖——模型改动使夹具失效，按 D5 用
