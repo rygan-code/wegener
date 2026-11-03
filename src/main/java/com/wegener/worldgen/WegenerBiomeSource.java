@@ -64,7 +64,7 @@ public final class WegenerBiomeSource extends BiomeSource {
             COLS.clear();
             BOUND.set(seed);
         }
-        long k = ((long) z << 32) ^ (x & 0xFFFFFFFFL);
+        long k = com.wegener.util.HashKeys.of(x, z);
         ClimateZone zone = COLS.get(k);
         if (zone == null) {
             zone = MacroClimate.classify(x * 4.0, z * 4.0);

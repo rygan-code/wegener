@@ -389,10 +389,15 @@ public final class MacroTerrain {
         final double[] lx = new double[200], lz = new double[200], lr = new double[200];
         final double[] lc = new double[200], ls = new double[200], le = new double[200], lreach2 = new double[200];
         final double[] lk = new double[200], lref = new double[200];
+        // 0080f：8×8 子格索引——每个子格列出影响半径与之相交的瓣（按原序号升序 → 求和顺序不变，结果逐位不变）
+        final int[][] sub = new int[SUB * SUB][];   // 按需建立（随机访问时只建用到的子格）
+        final int[] subLen = new int[SUB * SUB];
+        long gx0, gz0;
         final boolean[] lsea = new boolean[200];
     }
 
     private static final int CB_WAYS = 8;
+    private static final int SUB = 8;
 
     /** 单次求值的工作区（线程本地复用）。 */
     private static final class Work {
@@ -952,9 +957,9 @@ public final class MacroTerrain {
                                 * (1 - smoothstep(FOLD_COLL_OUT - 500, FOLD_COLL_OUT, t))
                                 * (1 - FOLD_TAPER * smoothstep(FOLD_COLL_IN, FOLD_COLL_OUT, t))
                                 * orogeny;
-                            if (band > 0) {
+                            double cDown = side == 0 ? cB : cA;
+                            if (band > 0 && convW * sw * cDown > 0) {   // 0080f：系数为 0 时不做回溯取样（pangaea 很贵）
                                 int over = side == 0 ? ia : ib;
-                                double cDown = side == 0 ? cB : cA;
                                 double sg = side == 0 ? -1 : 1;   // 法向 n 由 A 指向 B；回到仰冲侧 = 朝 −n（A 仰冲）或 +n（B 仰冲）
                                 double bx = wx + sg * nx * (t + 300), bz = wz + sg * nz * (t + 300);
                                 double cOver = smoothstep(0.20, 0.75, crustAt(w, seed, over, bx, bz, coastN));
@@ -965,9 +970,9 @@ public final class MacroTerrain {
                         // 碰撞高原：仰冲侧板内 300–3800 格。同前陆褶皱——俯冲板的陆壳延伸不到这里，cA·cB 会把高原抹掉
                         //（0080d 实测：高原加成提到 110 格，>4000 m 陆地几乎不变）。改用 仰冲侧此处陆壳 × 俯冲侧板界外 300 格陆壳
                         double wPl = 0;
-                        if (s > 300 && s < PLATEAU_FADE_HI && platDev > 0) {
+                        double cOverHere = side == 0 ? cA : cB;
+                        if (s > 300 && s < PLATEAU_FADE_HI && platDev > 0 && convW * sw * cOverHere > 0) {   // 0080f：同上
                             int down = side == 0 ? ib : ia;
-                            double cOverHere = side == 0 ? cA : cB;
                             double sg = side == 0 ? 1 : -1;   // 朝俯冲侧：A 仰冲 → +n
                             double bx = wx + sg * nx * (s + 300), bz = wz + sg * nz * (s + 300);
                             wPl = convW * sw * cOverHere * smoothstep(0.20, 0.75, crustAt(w, seed, down, bx, bz, coastN));
@@ -1459,12 +1464,34 @@ public final class MacroTerrain {
                     }
                 }
             }
+            blk.gx0 = gx0;
+            blk.gz0 = gz0;
+            java.util.Arrays.fill(blk.sub, null);
             blk.key = bkey;
         }
         // 两遍：先硬最大，再按 SOFT_PANGAEA 宽度软化（瓣交界处海岸/陆坡不留折痕）；下限本身也算一个元素
         int nv = 0;
         double sea = 0;
-        for (int i = 0; i < blk.n; i++) {
+        double swq = PANGAEA_GRID / SUB;
+        int qsx = (int) Math.min(SUB - 1, Math.max(0, Math.floor((x - blk.gx0 * PANGAEA_GRID) / swq)));
+        int qsz = (int) Math.min(SUB - 1, Math.max(0, Math.floor((z - blk.gz0 * PANGAEA_GRID) / swq)));
+        int qs = qsz * SUB + qsx;
+        if (blk.sub[qs] == null) {
+            // 子格列表：影响半径与子格相交的瓣（子格内任何点都在剪枝半径外的瓣可安全略去），保持原序
+            double rx0 = blk.gx0 * PANGAEA_GRID + qsx * swq, rz0 = blk.gz0 * PANGAEA_GRID + qsz * swq;
+            int[] list = new int[blk.n];
+            int cnt = 0;
+            for (int i = 0; i < blk.n; i++) {
+                double ddx = Math.max(0, Math.max(rx0 - blk.lx[i], blk.lx[i] - (rx0 + swq)));
+                double ddz = Math.max(0, Math.max(rz0 - blk.lz[i], blk.lz[i] - (rz0 + swq)));
+                if (ddx * ddx + ddz * ddz < blk.lreach2[i]) list[cnt++] = i;
+            }
+            blk.sub[qs] = list;
+            blk.subLen[qs] = cnt;
+        }
+        int[] list = blk.sub[qs];
+        for (int k = 0, kEnd = blk.subLen[qs]; k < kEnd; k++) {
+            int i = list[k];
             double dx = x - blk.lx[i], dz = z - blk.lz[i];
             if (dx * dx + dz * dz >= blk.lreach2[i]) continue;
             if (blk.lsea[i]) {   // 内海：负瓣（bell 光滑归零）

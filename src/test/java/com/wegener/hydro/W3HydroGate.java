@@ -135,15 +135,18 @@ public final class W3HydroGate {
             density >= 3 && density <= 55 ? "[PASS]" : "[FAIL]");   // 0063i 带 40→50；0069 用户裁定 52.7 合理 → 上限 55
         if (density < 3 || density > 55) failures.add(String.format("河密度 %.1f%%", density));
 
-        // ⑤ 内陆湖（0067 重推夹具）：粗格窗 (15..36, 21..40)、窗内无海洋格，实测 121 湖格。
+        // ⑤ 内陆湖（0080f 重推夹具）：0075–0080 重写构造层后原窗 (15..36, 21..40) 只剩 1 湖格，且全图已无
+        //    21×19 粗格的无海窗（大陆变小、有陆表海）。按 D5 用独立探针（BasinFinder：扫 ±40 粗格、窗内无海洋格、
+        //    按湖格数排序）重挑 13×13 窗 (−29..−16, −36..−23)，实测 30 湖格；期望值（≥8）不变。
+        // （旧）0067 重推夹具：粗格窗 (15..36, 21..40)、窗内无海洋格，实测 121 湖格。
         //    原里海窗口 (−14..8, −10..10) 在 0067 新地形下已无湖——模型改动使夹具失效，按 D5 用
         //    tools 探针（build/_probe/BasinFinder.java）独立重挑，不是改期望值迁就实现。
         int caspLake = 0;
         MacroTerrain.bindSeed(2115L);
         MacroClimate.bindSeed(2115L);
         MacroHydro.bindSeed(2115L);
-        for (int cz = 21; cz < 40; cz++) {
-            for (int cx = 15; cx < 36; cx++) {
+        for (int cz = -36; cz < -23; cz++) {
+            for (int cx = -29; cx < -16; cx++) {
                 double[] c = MacroHydro.cellInfo(cx * 512 + 256, cz * 512 + 256);
                 if (c[4] > 0.5) caspLake++;
             }

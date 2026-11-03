@@ -255,7 +255,7 @@ public final class MacroClimate {
     }
 
     static long key(int cx, int cz) {
-        return ((long) cz << 32) ^ (cx & 0xFFFFFFFFL);
+        return com.wegener.util.HashKeys.of(cx, cz);
     }
 
     /** 粗格：h=地表高程（格心），moisture=上风行进后的剩余水分 0..1。

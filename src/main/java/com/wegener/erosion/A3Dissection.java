@@ -295,6 +295,6 @@ public final class A3Dissection {
     }
 
     private static long key(long i, long j) {
-        return (j << 32) ^ (i & 0xFFFFFFFFL);
+        return com.wegener.util.HashKeys.of(i, j);
     }
 }

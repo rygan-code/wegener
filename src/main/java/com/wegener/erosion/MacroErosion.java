@@ -52,7 +52,7 @@ public final class MacroErosion {
 
     /** 最终地形高程（密度函数用）：河槽面 + 碎屑坡（两轮迭代递归垫高，列级缓存）− A3 解剖层（0074）。 */
     public static double finalHeight(double x, double z) {
-        long k = ((long)(z * 4) << 32) ^ ((long)(x * 4) & 0xFFFFFFFFL);   // 0.25 格量化列缓存（0066 修正注释）
+        long k = com.wegener.util.HashKeys.of((long) (x * 4), (long) (z * 4));   // 0.25 格量化列缓存（0066 修正注释）
         double[] cached = COLS.get(k);
         if (cached != null) return cached[0];
         double result = A3Dissection.apply(x, z, compute(x, z));   // 0074：解剖层在 W4 面之后（两条 return 路径统一覆盖）

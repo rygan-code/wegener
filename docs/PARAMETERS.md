@@ -434,6 +434,7 @@
 | 海岸（0079） | COAST_FINE_AMP/WL/PERSIST/OCT、COAST_FINE_ACTIVE | 0.45/2000/0.72/5、0.3 | 标定 | 海岸分形细节（只进陆架/海岸平原项） |
 | 造山（0079） | COLL_W_IN/OUT、ANDES_W_IN/OUT、FOLD_H、FOLD_PROB_LO/HI | 1350/900、1200/620、58、0.40–0.70 | 标定 | 山带收窄；褶皱在中等汇聚下发育 |
 | 大陆（0080b） | PANGAEA_GRID、R_MIN/MAX、EXIST、THRESHOLD；AGG_CELL/PROB/PULL/MAX | 11500、0.24–0.55、0.92、0.0；3/0.65/0.30/0.30 | 标定 | 陆地 ~45%、陆核聚合成大陆块 |
+| 水文（0080f） | LAKE_SHORE_K；河道几何 | 3.0；分段二次贝塞尔（上游中点→格心→下游中点），出海格延伸 1.5 格 | 结构 | 湖床刻深随水深渐增；河道 C1 |
 | 海岸（0080e） | COAST_REL_AMP/WL/PERSIST/OCT、COAST_REL_HB、COAST_REL_C/CW | 22/1024/0.78/6、30、0.55/0.42 | 标定 | 海岸带细起伏（海岸分形） |
 | 水文（0080e） | VALLEY_SLOPE | 0.6 | 结构 | 谷壁半宽 ≥ 切深/0.6；河道截断用同一谷宽 |
 | A3（0080e） | 插值 | 三次 B 样条（原双线性） | 结构 | 去 64 格方块纹 |

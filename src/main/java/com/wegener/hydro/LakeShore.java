@@ -63,7 +63,7 @@ final class LakeShore {
 
     /** 细格下降链（记忆化）：终点湿湖水位 / NaN。 */
     static double shoreOf(int fx, int fz) {
-        long k = ((long) fz << 32) ^ (fx & 0xFFFFFFFFL);
+        long k = com.wegener.util.HashKeys.of(fx, fz);
         Double cached = SHORE.get(k);
         if (cached != null) return cached;
         if (SHORE.size() > CACHE_MAX) SHORE.clear();   // 确定性重算（纯函数）
