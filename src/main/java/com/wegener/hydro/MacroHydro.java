@@ -131,7 +131,10 @@ public final class MacroHydro {
             h = h1;
         } else {
             double fpW = ch.width * 2.2;                       // 泛滥平原半宽
-            double valleyW = ch.width + fpW + ch.depth / 0.649; // 谷壁顶=原地形交点
+            // 0080e：谷壁宽度还要按"需切开的深度"放宽——河面在 512 粗格上插值，细地形里粗格分辨不出的
+            // 山脊/高原陡坎可比河面高 50–70 格；原来谷壁只按河深定宽（几格）→ 1 格宽、70 格深的干槽。
+            // vt² 谷壁最陡 = 2·(h1−level)/(valleyW−fpW) ≤ 2·VALLEY_SLOPE（≈1.2，~50°）→ V 形峡谷
+            double valleyW = valleyHalfWidth(ch, h1);
             if (ch.dist <= ch.width) {
                 double t = ch.dist / ch.width;
                 h = Math.min(h1, ch.level - ch.depth * (1 - t * t));   // 河槽（抛物线）
@@ -157,6 +160,7 @@ public final class MacroHydro {
         return h;
     }
 
+    static final double VALLEY_SLOPE = 0.6;   // 0080e：谷壁"切深/半宽"比（vt² 剖面最陡为其 2 倍）
     static final double LAKE_DEPTH = 6.0;   // 0063m 湖床雕刻深度（P2：河槽 DEPTH_BASE=1.5 的湖版，湖=平床）
 
     /** 水面（河/湖），无水返回 NaN。 */
@@ -265,7 +269,13 @@ public final class MacroHydro {
                 }
             }
         }
-        return best == null || best.dist > best.width * 2.5 ? null : best;
+        // 0080e：截断改为谷壁全宽（原 2.5×河宽 < 谷壁宽 3.2×河宽+1.54×河深 → 谷壁总在 2.5 倍河宽处被齐切，留陡坎/干槽）
+        return best == null || best.dist > valleyHalfWidth(best, MacroTerrain.height(x, z)) ? null : best;
+    }
+
+    /** 河谷半宽：河槽 + 泛滥平原 + 谷壁（谷壁宽按河深与"需切开的深度"取大，0080e）。 */
+    static double valleyHalfWidth(Channel ch, double h1) {
+        return ch.width + ch.width * 2.2 + Math.max(ch.depth / 0.649, Math.max(0, h1 - ch.level) / VALLEY_SLOPE);
     }
 
     /** 列到河段（本格心→下游格心）的距离 + 沿段参数。
@@ -506,7 +516,7 @@ public final class MacroHydro {
         double pHere = precip(cx, cz);
         double need = STREAM_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - pHere) / 0.30;
         // 0063c：山上河治——原始地形远高于平滑面时不成河
-        double rawH = MacroTerrain.height(cellCenter(cx), cellCenter(cz));
+        double rawH = MacroTerrain.heightMacro(cellCenter(cx), cellCenter(cz));
         boolean peak = rawH > h + MTN_SUPPRESS;
         boolean river = q >= need && !peak;
         // 0064 干河床：干旱亚门槛（q 够几何刻床但不够常流）
@@ -689,7 +699,7 @@ public final class MacroHydro {
         double[] cached = CELLHP.get(k);
         if (cached != null) return cached[0];
         double sm = MacroClimate.smoothedHeight(cellCenter(cx), cellCenter(cz));
-        double raw = MacroTerrain.height(cellCenter(cx), cellCenter(cz));
+        double raw = MacroTerrain.heightMacro(cellCenter(cx), cellCenter(cz));
         // 0063d：只保留真山峰（raw > PEAK_FLOOR）——低丘保留平滑面（谷地连通→河长保持），
         // 高山峰保留原始（治山上河）。全量峰保留曾把谷地也变粗糙→河碎短。
         double r = raw > PEAK_FLOOR ? Math.max(sm, raw - PEAK_KEEP) : sm;

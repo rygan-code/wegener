@@ -376,7 +376,79 @@
 
 ---
 
-## 魏格纳 W1：宏观地形（决策0030 分形重写，2026-10-22 起；取代 0029 节参数）
+## 魏格纳 W1（现行）：连续板块模型（决策0075，2026-11-02；取代下方 0030–0071 各节）
+
+> 代码：`MacroTerrain.java` 常量区（数值以代码为准）。探针：`./gradlew tectonicCheck`（`TectonicProbe`）。
+> 类别：**[声明]** 游戏性/尺度取舍；**[标定]** 按探针读数调定；**[结构]** 保证连续/性能的技术量。
+
+| 组 | 参数 | 值 | 类别 | 作用 |
+| --- | --- | --- | --- | --- |
+| 板块（0076） | FINE_GRID / FINE_JITTER / FINE_SEARCH | 4000 / 0.90 / 5 | 结构 | 细胞并板：板界 = 细胞边折线（锯齿、脊-转换错位） |
+| 板块 | PLATE_GRID / PLATE_JITTER | 12000 / 0.85 | 标定 | 板块中心格距与抖动（W1：25 块可见板） |
+| 板块 | PLATE_WEIGHT_MAX | 1.15（×格距，u³） | 标定 | 加性权重重尾 → 前 7 板份额 68% |
+| 板块（0076） | MICRO_GRID / PROB / WEIGHT | 6000 / 0.10 / −1500 | 声明 | 微板块 |
+| 运动（0076） | POLE_DIST_MIN/MAX、CONT_PLATE_SLOW | 1.2–4.0 板格距、0.55 | 声明 | 欧拉极刚体旋转；陆块板慢 |
+| 边界（0076） | NORMAL_EPS / NORMAL_REACH | 700 / 3000 | 结构 | 局部法向：中心处软化、(1−d/R)³ 核 |
+| 耦合（0076） | CONT_SPLIT_PROB / CONT_ASSIGN_MARGIN | 0.25 / 0.08 | 声明 | 大陆整块归板（25% 允许撕开） |
+| 热点（0076） | HS_GRID/PROB、TRAIL、VOLCANOES、H/R、SUBSIDE | 11000/0.40、5200、6、118/380、0.80 | 声明 | 地幔固定热点链 |
+| 热点（0076） | HS_LAND_AMP / HS_LAND_WIDEN | 0.35 / 2.2 | 声明 | 陆上为宽缓火山高原 |
+| 板块 | WARP_A/B/C | 2200@9000 / 420@2400 / 90@640 | 声明 | 板界弯曲（最短波 ≪ 山带宽） |
+| 边界 | E_CUT | 4000 | 结构 | 边界作用最远距离（>3000 起连续淡出） |
+| 边界 | PAIR_TAU0 / PAIR_TAU_K | 260 / 0.45 | 结构 | 板块对软最小温度（随距离放宽） |
+| 边界 | CRUST_TAU / CRUST_JITTER | 300 / 420@1700 | 标定 | 板界处地壳混合宽度与沿界游移 |
+| 运动 | SPEED_MIN/MAX、CONV_STRIKE_VAR | 0.35–1.0、0.30@7000 | 声明 | 板块速度与沿走向汇聚率变化 |
+| 大陆 | PANGAEA_GRID / JITTER / EXIST | 14000 / 0.70 / 0.95 | 标定 | 古陆核格点（陆地占比稳定性） |
+| 大陆 | PANGAEA_R_MIN/MAX | 0.22–0.62（u²） | 标定 | 大陆尺寸重尾 |
+| 大陆 | PANGAEA_SHAPE / OCT | 0.46@7000 / 6 | 声明 | 大陆轮廓+海岸分形 |
+| 大陆 | PANGAEA_THRESHOLD / RAMP | 0.08 / 0.16 | 标定 | 陆地占比杠杆 / 陆坡+陆架宽 |
+| 大陆 | PANGAEA_LOBES、LOBE_DIST、LOBE_R | 2、0.6–1.1R、0.35–0.70R | 声明 | 主瓣+副瓣拼成大陆（半岛/海湾/细长走向） |
+| 大陆 | DRIFT | 1500（格/单位速度） | 声明 | 漂移位移（大陆完整、板界撕开处两岸互补） |
+| 基面 | ABYSS / SHELF / LOWLAND / INLAND | −40 / 44 / 70 / 92 | 声明 | 地壳→高程单调曲线 |
+| 碰撞 | COLL_H、CENTER、W_OUT/W_IN | 175–240、450、1100/2000 | 声明 | 不对称造山带（仰冲侧宽） |
+| 碰撞 | PLATEAU_H / FORELAND_D / COLL_THICKEN | 72 / 14 / 0.55@2600 | 声明 | 高原、前陆、缝合带成陆 |
+| 俯冲 | ANDES_H、CENTER、W_OUT/W_IN | 130–195、850、750/1500 | 声明 | 安第斯型海岸山脉 |
+| 俯冲 | TRENCH_D、CENTER、W | 46、240、300 | 声明 | 海沟（俯冲侧） |
+| 岛弧 | ARC_H、CENTER、W | 88–122、600、480 | 声明 | 洋内岛弧（峰顶露头成岛） |
+| 离散 | RIDGE_H / FLANK / CREST_W | 52 / 3600 / 700 | 声明 | 洋中脊（抬到脊顶深度，洋底随离脊加深） |
+| 离散 | RIFT_D/W、SHOULDER | 38/460、16@880 | 声明 | 陆内裂谷与陆上裂谷肩 |
+| 离散 | OPEN_THIN / OPEN_JITTER | 1.0 / 900@2600 | 声明 | 快速离散撕开陆核、裂开岸线不规则 |
+| 走滑 | TRANSFORM_D/W | 7 / 190 | 声明 | 浅线状谷 |
+| 山体（0077） | MTN_TEX_WL / OCT、ERO_PEAK_SHARE | 760 / 3、0.10 | 标定 | 峰群起伏（各向同性小幅） |
+| 山体（0077） | ERO_WL / ERO_OCT / ERO_SHARE / ERO_DECAY / ERO_CAP | 420 / 3 / 0.24 / 0.42 / 40 | 标定 | 枝状侵蚀沟谷：级距、级数、切深比、级间衰减、单级封顶 |
+| 山体（0077） | ERO_FEED / ERO_KERNEL / ERO_JITTER / ERO_PLATEAU_SHARE | 0.30 / 1.3 / 0.6 / 0.5 | 结构 | 逐级坡向反馈（分叉）、核半径、格点抖动、高原参与比 |
+| 褶皱（0077） | FOLD_H / FOLD_WL | 38 / 270 | 声明 | 背斜山脊高度/波长 |
+| 褶皱（0077） | FOLD_PROB_LO/HI | 0.30 / 0.75 | 声明 | 板块对褶皱发育度（哈希） |
+| 褶皱（0077） | FOLD_COLL_IN/OUT、FOLD_ANDES_IN/OUT | 650–2700、1750–3300 | 声明 | 前陆 / 次安第斯褶皱带位置（离板界） |
+| 褶皱（0077） | FOLD_PHASE_VAR@WL、FOLD_PLUNGE_WL | 0.9@3200、1900 | 声明 | 雁列相位漂移、沿走向倾伏 |
+| 连续（0077） | SOFT_D / SOFT_E / SOFT_PANGAEA | 500 / 400 / 0.06 | 结构 | 对称软最小/软最大宽度（C1，消坡度折痕） |
+| 横断（0078→0079） | HD_H_MIN/MAX、HD_BASE、HD_WL、HD_IN/OUT | 160–210、0.26、380、150–2600 | 声明 | 压扭带平行山列（剪切缩放；权重 tp(2−tp)） |
+| 横断（0078） | HD_PHASE_VAR@WL、HD_PROB_LO/HI、HD_ERO_DAMP | 0.6@4500、0.30–0.70、0.5 | 声明 | 相位漂移、发育度、带内支沟减弱 |
+| 盆岭（0078） | BR_H / BR_WL / BR_SKEW / BR_HALF、BR_PROB | 85 / 560 / 0.16 / 2600、0.25–0.65 | 声明 | 掀斜断块山与平底盆地 |
+| 丘陵（0078） | HILLPROV_WL / LO / HI、HILLS2_AMP / WL | 9000 / −0.05 / 0.30、92 / 1100 | 标定 | 丘陵省划片与起伏 |
+| 侵蚀（0078） | ERO_AXIS_EPS2 / ERO_AXIS_K / ERO_COH_K | 0.06² / 30 / 0.0018 | 结构 | 沟谷走向备用轴与奇点压幅 |
+| 尺度（0079） | PANGAEA_GRID、PANGAEA_R_MIN/MAX、PANGAEA_EXIST、PANGAEA_THRESHOLD；PLATE_GRID | 9500、0.22–0.46、0.88、0.03；8500 | 标定 | 大陆/板块尺寸接近地球（原约 1.7 倍） |
+| 大陆形状（0079） | PANGAEA_TAPER_MAX、PEN_PROB/R/EL、SEA_PROB/R/DEPTH、LOBE_KINK | 0.75、0.55/0.35–0.55/0.45–0.60、0.45/0.24–0.42/0.32、−0.45 | 声明 | 收尖、半岛、陆表海；瓣值按短轴距离归一 |
+| 运动（0079） | OCEAN_SPEED_FAR / DIST、CONT_PLATE_SLOW、ARC_CONV_LO/HI、STRENGTH_MIN | 0.35 / 16000、0.42、0.30–0.70、0.35 | 结构 | 洋板指向最近大陆、速率随距离递减；洋内俯冲门槛；造山高度随汇聚 |
+| 高程（0079） | INLAND / LOWLAND、SED_WL/LO/HI/FLOOR、PLATEAU_PROB_LO/HI、HILLS2_AMP/MEAN、HILLPROV_LO/HI | 76 / 66、7500/−0.22/0.30/65.5、0.45–0.80、70/0.32、0.0/0.35 | 标定 | 陆地高程分布接近地球 |
+| 陆架（0079） | SHELF_BREAK、COAST0、SHELF_CB_ACTIVE/PASSIVE、SLOPE_C0、PASSIVE_LO/HI | 56.3、62.5、0.52/0.34、0.04、1500/3800 | 结构 | 被动陆缘宽陆架、活动陆缘窄陆架 |
+| 海岸（0079） | COAST_FINE_AMP/WL/PERSIST/OCT、COAST_FINE_ACTIVE | 0.45/2000/0.72/5、0.3 | 标定 | 海岸分形细节（只进陆架/海岸平原项） |
+| 造山（0079） | COLL_W_IN/OUT、ANDES_W_IN/OUT、FOLD_H、FOLD_PROB_LO/HI | 1350/900、1200/620、58、0.40–0.70 | 标定 | 山带收窄；褶皱在中等汇聚下发育 |
+| 大陆（0080b） | PANGAEA_GRID、R_MIN/MAX、EXIST、THRESHOLD；AGG_CELL/PROB/PULL/MAX | 11500、0.24–0.55、0.92、0.0；3/0.65/0.30/0.30 | 标定 | 陆地 ~45%、陆核聚合成大陆块 |
+| 海岸（0080e） | COAST_REL_AMP/WL/PERSIST/OCT、COAST_REL_HB、COAST_REL_C/CW | 22/1024/0.78/6、30、0.55/0.42 | 标定 | 海岸带细起伏（海岸分形） |
+| 水文（0080e） | VALLEY_SLOPE | 0.6 | 结构 | 谷壁半宽 ≥ 切深/0.6；河道截断用同一谷宽 |
+| A3（0080e） | 插值 | 三次 B 样条（原双线性） | 结构 | 去 64 格方块纹 |
+| 高原（0080d） | CRAT_WL/LO/HI/H；PLATEAU_H、ALTIPLANO_H、发育度 | 11000/0.14/0.21/28；72、60、1−(1−哈希)(1−ss(0.5,0.9,汇聚)) | 标定 | 克拉通高原；快速碰撞必出高原 |
+| 运动（0080d） | DRAGGED_PROB / DRAGGED_SPEED_MIN | 0.30 / 0.75 | 结构 | 被拖拽陆块板（印度型） |
+| 陆缘（0080d） | FOREARC_D/C/W、COAST_FINE_ACTIVE | 22/250/650、0.12 | 结构 | 弧前陡坡，俯冲型海岸陆架窄 |
+| 高程（0080d） | INLAND、SED_FLOOR、SED_LO、HILLPROV_LO/HI、HILLS2_AMP/MEAN、COLL_H、ANDES_H | 67、64.8、−0.35、−0.12/0.25、100/0.20、180–235、140–210 | 标定 | 低平原、高山比例 |
+| 横断（0080c） | HD_PROB_LO/HI、HD_SEG_MIN/WL；tp 门槛 | 0.62–0.90、0.15/1700；汇聚 0.20–0.55 × 剪切 0.35–0.80 | 声明 | 减量 + 单列分段 |
+| 盆岭（0080b） | BR_H、BR_PROB_LO/HI、BR_PHASE_VAR/WL、BR_SEG_WL | 65、0.40–0.75、0.55/1600、1100 | 声明 | 雁列断块 |
+| 起伏（0080b/c） | INLAND、SED_LO、HILLPROV_LO/HI、HILLS2_AMP/MEAN、PALEO_AMP、ARC_CONV_LO/HI | 73、−0.10、−0.35/0.10、105/0.22、75、0.40–0.85 | 标定 | 大陆变大后的地貌比例 |
+| 碰撞 | COLL_H 范围、软钳起点 | 165–215、345 | 标定 | 0077 下调（最高处不被软钳压成平顶） |
+| 板内 | REGIONAL / HILL / PALEO / ABYSSAL_HILL | 26@6000 / 14@1100 / 48@9000 / 6@700 | 声明 | 台地盆地、丘陵、古造山带、深海丘陵 |
+| 高程 | MIN/MAX_HEIGHT | −56 / 380（tanh 软钳） | 声明 | 世界可承载带 |
+
+## 魏格纳 W1：宏观地形（**已退役，0075 取代**；决策0030 分形重写，2026-10-22 起）
 
 > 探针：`tools/plate_stats.jsh`（jshell 直接驱动生产代码，标定日志见 STATUS W1 记录与提交历史）。
 > 0029 的周期板块参数（PLATE_FIELD_PERIOD、两档权重等）已随 0030 废弃。
@@ -782,3 +854,16 @@ SPLIT_BASE_P 终值 {0.50, 0.55, 0.33, 0.13, 0.06, 0.03, 0.02, 0.01}；BELT_GAIN
 | REMNANT_HALF / REMNANT_DEPTH | 残余海半宽 / 床深于海平面 | 900 格 / 30 格 | 决策0067（地中海型） |
 | RIFT_HALF / RIFT_DEPTH / RIFT_FLOOR_UND | 地堑半宽 / 深度 / 底沿走向起伏（串珠湖） | 700 / 55 / 22 格（λ2600） | 决策0067（红海型） |
 | POLARITY_MIN_DIFF | 两侧地壳差超此值→洋壳侧确定俯冲 | 0.12 | 决策0067 |
+
+**A3 山体解剖层（决策0074，2026-11-01 集成）**：
+
+| 名称 | 含义 | 取值 | 来源/读者 |
+|---|---|---|---|
+| A3 K / CAP | 解剖强度 / raw 封顶 | 18 / 40 | 决策0074；`A3Dissection.raw` |
+| A3 F | 谷宽扩散系数 | 0.35 | 0074；`valley` |
+| A3 A0 / S0 / S_MAX | 面积归一 / 坡度归一 / 坡度增益上限 | 64 / 0.12 / 2.0 | 0074；`raw` |
+| A3 Q_AREA | q512 → 64 格当量面积 | 16 | 0074；`qBilinear` |
+| A3 WET_MODE / SEA_MODE | 湿列口径（3=节点掩码+膨胀）/ 海平面口径（1=余量渐隐） | 3 / 1 | 0074；`apply` |
+| A3 HEAD | 软地板余量 | 64 格 | 0074；`apply`（> 有效最大刻深 54） |
+| A3 有效最大刻深 | `CAP·(1+F)`（实测 52.1），不是 CAP 本身 | ≈54 格 | 0074；本表登记口径 |
+| A3 状态缓存 | `RAW/DEPTH/WETN` 随种子清空；无有状态求解 | — | 0074；`A3Dissection.bindSeed` |

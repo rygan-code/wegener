@@ -224,7 +224,9 @@ public final class WegenerMapDump {
         return img;
     }
 
-    /** 0063g 板块图：板块键着色马赛克；边界像素按边界动力学类型着色（碰撞红/俯冲橙/洋脊青/走滑紫/被动灰）。 */
+    /** 0063g 板块图：板块键着色马赛克；边界像素按边界动力学**全类型**着色
+     *  （碰撞红/俯冲橙/洋脊青/走滑紫/残余海褐/裂谷黄/被动灰/岛弧绿）。
+     *  修正：kind 4–7 曾被 default 一律画成被动灰，板块图因此低估裂谷/岛弧/残余海。 */
     private static BufferedImage renderPlates(long[][] plateKeys, int[][] plateKinds) {
         int size = plateKeys.length;
         BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
@@ -239,7 +241,11 @@ public final class WegenerMapDump {
                         case 1 -> rgb(240, 140, 30);   // 俯冲（海沟-弧）
                         case 2 -> rgb(30, 190, 200);   // 洋中脊
                         case 3 -> rgb(170, 60, 200);   // 走滑
-                        default -> rgb(120, 120, 120); // 被动陆缘
+                        case 4 -> rgb(150, 100, 60);   // 残余海
+                        case 5 -> rgb(250, 210, 50);   // 裂谷
+                        case 6, -1 -> rgb(120, 120, 120); // 被动陆缘（plateKind 对 passive 直接返回 -1）
+                        case 7 -> rgb(90, 220, 140);   // 洋内岛弧
+                        default -> rgb(120, 120, 120);
                     };
                 }
                 img.setRGB(i, j, c);

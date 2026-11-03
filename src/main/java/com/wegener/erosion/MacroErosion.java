@@ -43,18 +43,19 @@ public final class MacroErosion {
 
     public static void bindSeed(long seed) {
         COLS.clear();
+        A3Dissection.bindSeed(seed);   // 0074：解剖层缓存随种子失效（P6）
     }
 
     // 列级缓存：密度函数对同一列的 16+ 个 y 采样重复调（x,z 相同）——单条缓存消 94%
     private static final java.util.concurrent.ConcurrentHashMap<Long, double[]> COLS = new java.util.concurrent.ConcurrentHashMap<>();
     private static final int COL_CACHE_MAX = 200_000;
 
-    /** 最终地形高程（密度函数用）：河槽面 + 碎屑坡（两轮迭代递归垫高，列级缓存）。 */
+    /** 最终地形高程（密度函数用）：河槽面 + 碎屑坡（两轮迭代递归垫高，列级缓存）− A3 解剖层（0074）。 */
     public static double finalHeight(double x, double z) {
         long k = ((long)(z * 4) << 32) ^ ((long)(x * 4) & 0xFFFFFFFFL);   // 0.25 格量化列缓存（0066 修正注释）
         double[] cached = COLS.get(k);
         if (cached != null) return cached[0];
-        double result = compute(x, z);
+        double result = A3Dissection.apply(x, z, compute(x, z));   // 0074：解剖层在 W4 面之后（两条 return 路径统一覆盖）
         if (COLS.size() > COL_CACHE_MAX) COLS.clear();
         COLS.put(k, new double[]{result});
         return result;

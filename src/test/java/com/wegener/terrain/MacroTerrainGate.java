@@ -75,9 +75,9 @@ public final class MacroTerrainGate {
         double corr = corrSum / s;
 
         System.out.printf("== W1 门禁读数（%d 种子均值）==%n", s);
-        System.out.printf("陆地占比  %.1f%%   （带 32-45（0063b 支脊增陆后重标））%s%n", land, band(land >= 32 && land <= 45));
-        System.out.printf("板块数    %d      （带 15-32，0054 重标：大板块谱）%s%n", plates, band(plates >= 15 && plates <= 32));
-        System.out.printf("前7份额   %.1f%%   （带 60-90）%s%n", top7, band(top7 >= 60 && top7 <= 90));
+        System.out.printf("陆地占比  %.1f%%   （带 36-55（0080 设计 ~45%%））%s%n", land, band(land >= 36 && land <= 55));
+        System.out.printf("板块数    %d      （带 25-55，0079 重标：板块格距 12000→8500）%s%n", plates, band(plates >= 25 && plates <= 55));
+        System.out.printf("前7份额   %.1f%%   （带 40-90，0079：窗口内板块变多）%s%n", top7, band(top7 >= 40 && top7 <= 90));
         System.out.printf("格点共振  %.3f    （<0.05，25600 vs ±2000 同距离对照）%s%n", corr, band(corr < 0.05));
         System.out.printf("高程范围  %.0f..%.0f（地形带 -56..380，世界 -64..511，0066）%s%n", minH, maxH, band(minH >= -56 && maxH <= 380));
 
@@ -94,13 +94,13 @@ public final class MacroTerrainGate {
             failures.add("P6 失败：不同种子产生相同地形");
         }
 
-        if (land < 32 || land > 45) {
+        if (land < 36 || land > 55) {
             failures.add(String.format("陆地 %.1f%% 出带", land));
         }
-        if (plates < 15 || plates > 32) {
+        if (plates < 25 || plates > 55) {
             failures.add(String.format("板块 %d 出带", plates));
         }
-        if (top7 < 60 || top7 > 90) {
+        if (top7 < 40 || top7 > 90) {
             failures.add(String.format("前7 %.1f%% 出带", top7));
         }
         if (corr >= 0.05) {

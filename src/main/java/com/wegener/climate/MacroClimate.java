@@ -38,6 +38,7 @@ public final class MacroClimate {
     static final int CELL = 256;
     static final int CACHE_MAX = 400_000;            // 超限清空（确定性重算，P6 不受影响）
     private static final ConcurrentHashMap<Long, Cell> CELLS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, Double> HCELLS = new ConcurrentHashMap<>();   // 0075：格心高程（无水汽）
     private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
 
     /** 粗格气候：h=地表高程，t=地表温度°C，p=降水 0..1。 */
@@ -50,6 +51,7 @@ public final class MacroClimate {
 
     public static void bindSeed(long seed) {
         BOUND_SEED.set(seed);
+        HCELLS.clear();
         CELLS.clear();   // 0055b：缓存必须随种子失效——多种子进程（门禁/探针）曾读到跨种子陈旧水分（D5 实证 ΔP 塌缩）
     }
 
@@ -195,7 +197,39 @@ public final class MacroClimate {
     /** 0061b：公开平滑高程（512 帐篷滤波，与群系分类同面）——水网 D8/湖泛洪在此面上算
      *  （原始高程的 λ450 起伏曾把流向场碎成随机迷宫：水流数格入洼，汇水区 ~20 格，湖泊成汤）。 */
     public static double smoothedHeight(double x, double z) {
-        return smoothedClassification(x, z)[0];
+        // 0075：只取高程分量——不触发水汽行进（每格 192 次地形查询）。水文冷 tile 泛洪对 4096 个粗格
+        // 求平滑高程，原路径会顺带算 ~1.6 万个气候格的水汽（实测单 tile 数秒、W5 冷区块 660 ms）。
+        // 与 smoothedClassification(x,z)[0] 逐位相同（同一格心高程、同一插值算术顺序）。
+        double hSum = 0;
+        for (int a = 0; a < 2; a++) {
+            for (int b = 0; b < 2; b++) {
+                hSum += heightBilinear(x + a * CELL, z + b * CELL);
+            }
+        }
+        return hSum * 0.25;
+    }
+
+    /** cellBilinear 的高程分量（只读格心高程缓存）。 */
+    static double heightBilinear(double x, double z) {
+        double fx = x / CELL - 0.5, fz = z / CELL - 0.5;
+        int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
+        double tx = fx - cx, tz = fz - cz;
+        double c00 = cellHeight(cx, cz), c10 = cellHeight(cx + 1, cz), c01 = cellHeight(cx, cz + 1), c11 = cellHeight(cx + 1, cz + 1);
+        double h0 = c00 + (c10 - c00) * tx, h1 = c01 + (c11 - c01) * tx;
+        return h0 + (h1 - h0) * tz;
+    }
+
+    /** 格心地表高程（= computeCell 的 h；已有完整气候格时直接复用）。 */
+    static double cellHeight(int cx, int cz) {
+        long k = key(cx, cz);
+        Cell c = CELLS.get(k);
+        if (c != null) return c.h;
+        Double v = HCELLS.get(k);
+        if (v != null) return v;
+        if (HCELLS.size() > CACHE_MAX) HCELLS.clear();   // 纯函数缓存
+        double h = MacroTerrain.heightMacro(cx * CELL + CELL * 0.5, cz * CELL + CELL * 0.5);
+        HCELLS.put(k, h);
+        return h;
     }
 
     static double[] smoothedClassification(double x, double z) {
@@ -229,7 +263,7 @@ public final class MacroClimate {
      *  陆上基础损耗 LAND_RAINOUT/格（大陆性梯度）+ 抬升耗水（雨影）；海上补水。 */
     private static Cell computeCell(int cx, int cz) {
         double hx = cx * CELL + CELL * 0.5, hz = cz * CELL + CELL * 0.5;
-        double h = MacroTerrain.height(hx, hz);
+        double h = MacroTerrain.heightMacro(hx, hz);
         double lat = latitude01(hz);
         double[] wind = windUpwind(lat);
         double ux = wind[0], uz = wind[1];
@@ -239,10 +273,10 @@ public final class MacroClimate {
         for (int line = -1; line <= 1; line++) {
             double lx = hx - uz * line * CELL * 0.5, lz = hz + ux * line * CELL * 0.5;   // 垂直风向偏移
             double moisture = 0.0;
-            double prevH = MacroTerrain.height(lx, lz);
+            double prevH = MacroTerrain.heightMacro(lx, lz);
             for (int i = 1; i <= WIND_CELLS; i++) {
                 double sx = lx + ux * i * CELL, sz = lz + uz * i * CELL;   // 沿上风矢量行进
-                double sh = MacroTerrain.height(sx, sz);
+                double sh = MacroTerrain.heightMacro(sx, sz);
                 if (sh < 63) {
                     moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
                 } else {

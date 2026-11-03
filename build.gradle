@@ -100,9 +100,21 @@ tasks.register('w2Check', JavaExec) {
     dependsOn 'compileTestJava'
 }
 
+// 决策0075：构造地形结构探针（断崖/山地平滑/海岸/构造归因/分侧剖面/远坐标/确定性）
+tasks.register('tectonicCheck', JavaExec) {
+    description = '构造地形结构探针：只测 MacroTerrain（不含水文/侵蚀）；任一断言失败 → 非零退出'
+    group = 'verification'
+    mainClass = 'com.wegener.terrain.macro.TectonicProbe'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+    args 'build/tectonic-probe', '2115', '7', '42', '12345'
+    systemProperty 'probe.gate', 'true'
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
 tasks.register('offlineCheck') {
     description = '全部离线检查（构建 + W1~W5 五层门禁）'
     group = 'verification'
     // 0066：原只挂 build+w1Check——w2~w5 不在任何默认任务里，发布 jar 实际无门禁保障。
-    dependsOn 'build', 'w1Check', 'w2Check', 'w3Check', 'w4Check', 'w5Check'
+    dependsOn 'build', 'w1Check', 'tectonicCheck', 'w2Check', 'w3Check', 'w4Check', 'w5Check'
 }
