@@ -131,21 +131,9 @@ public final class MacroHydro {
         if (ch == null) {
             h = h1;
         } else {
-            double fpW = ch.width * 2.2;                       // 泛滥平原半宽
-            // 0080e：谷壁宽度还要按"需切开的深度"放宽——河面在 512 粗格上插值，细地形里粗格分辨不出的
-            // 山脊/高原陡坎可比河面高 50–70 格；原来谷壁只按河深定宽（几格）→ 1 格宽、70 格深的干槽。
-            // vt² 谷壁最陡 = 2·(h1−level)/(valleyW−fpW) ≤ 2·VALLEY_SLOPE（≈1.2，~50°）→ V 形峡谷
-            double valleyW = valleyHalfWidth(ch, h1);
-            if (ch.dist <= ch.width) {
-                double t = ch.dist / ch.width;
-                h = Math.min(h1, ch.level - ch.depth * (1 - t * t));   // 河槽（抛物线）
-            } else if (ch.dist <= fpW) {
-                h = Math.min(h1, ch.level);                 // 泛滥平原（平）
-            } else {
-                double vt = (ch.dist - fpW) / (valleyW - fpW);
-                double wall = ch.fjord ? Math.pow(Math.max(0, vt), 0.45) : vt * vt;   // 峡湾 U 形谷壁
-                h = Math.min(h1, ch.level + (h1 - ch.level) * wall);
-            }
+            // 0080g：最近与次近河段各自刻谷、取较低——只按最近者刻时，两河谷交界处"最近者"切换会让谷壁高度跳 5–7 格
+            h = carve(ch, h1);
+            if (ch.second != null) h = Math.min(h, carve(ch.second, h1));
         }
         // 0063m 快路径门：3×3 内无湿湖直接返回（远离湖的列零额外求解）
         int cx = cellX(x), cz = cellZ(z);
@@ -162,6 +150,29 @@ public final class MacroHydro {
         return h;
     }
 
+    /** 单条河段刻出的谷面：河槽（抛物线）/ 泛滥平原（平）/ 谷壁；谷外 = 原地形。 */
+    static double carve(Channel ch, double h1) {
+        double fpW = ch.width * 2.2;                       // 泛滥平原半宽
+        // 0080e：谷壁宽度还要按"需切开的深度"放宽——河面在 512 粗格上插值，细地形里粗格分辨不出的
+        // 山脊/高原陡坎可比河面高 50–70 格；原来谷壁只按河深定宽（几格）→ 1 格宽、70 格深的干槽。
+        // vt² 谷壁最陡 = 2·(h1−level)/(valleyW−fpW) ≤ 2·VALLEY_SLOPE（≈1.2，~50°）→ V 形峡谷
+        double valleyW = valleyHalfWidth(ch, h1);
+        if (ch.dist >= valleyW) return h1;
+        // 0080g：峡湾（冰川 U 谷）= 宽平谷底 + 陡立谷壁——谷底延伸到谷壁宽的 40%，谷壁 vt^0.45 在其外侧陡起
+        if (ch.fjord) fpW = Math.min(valleyW - 8, Math.max(fpW + FJORD_FLOOR * Math.max(0, valleyW - fpW), FJORD_MIN_FLOOR));
+        if (ch.dist <= ch.width) {
+            double t = ch.dist / ch.width;
+            return Math.min(h1, ch.level - ch.depth * (1 - t * t));   // 河槽（抛物线）
+        } else if (ch.dist <= fpW) {
+            return Math.min(h1, ch.level);                 // 泛滥平原（平）
+        }
+        double vt = (ch.dist - fpW) / (valleyW - fpW);
+        double wall = ch.fjord ? Math.pow(Math.max(0, vt), 0.45) : vt * vt;   // 峡湾 U 形谷壁
+        return Math.min(h1, ch.level + (h1 - ch.level) * wall);
+    }
+
+    static final double FJORD_FLOOR = 0.4;    // 0080g：峡湾平底占谷壁宽的比例
+    static final double FJORD_MIN_HALF = 64, FJORD_MIN_FLOOR = 44;   // 0080g：峡湾谷半宽 / 平底半宽下限
     static final double VALLEY_SLOPE = 0.6;   // 0080e：谷壁"切深/半宽"比（vt² 剖面最陡为其 2 倍）
     static final double LAKE_DEPTH = 6.0;
     static final double LAKE_SHORE_K = 3.0;   // 0080f：湖床刻深 = min(LAKE_DEPTH, K·原水深)   // 0063m 湖床雕刻深度（P2：河槽 DEPTH_BASE=1.5 的湖版，湖=平床）
@@ -212,6 +223,7 @@ public final class MacroHydro {
         double dist, width, level, depth;
         boolean fjord;   // 0062：峡湾段（寒带近海 U 谷）
         boolean wash;    // 0064：干河床（刻床不灌水）
+        Channel second;  // 0080g：次近河段（谷面取两者较低 → 两河谷交界处不跳）
         @Override public String toString() {
             return String.format("d=%.0f w=%.1f lvl=%.1f", dist, width, level);
         }
@@ -305,7 +317,21 @@ public final class MacroHydro {
             }
         }
         // 0080e：截断改为谷壁全宽（原 2.5×河宽 < 谷壁宽 3.2×河宽+1.54×河深 → 谷壁总在 2.5 倍河宽处被齐切，留陡坎/干槽）
-        return best == null || best.dist > valleyHalfWidth(best, MacroTerrain.height(x, z)) ? null : best;
+        if (best == null) return null;
+        double h1q = MacroTerrain.height(x, z);
+        // 0080g：河面不得高于本列原地形——粗格插值的水位在细地形低洼处可高出地面 15 格以上（实测 ~20% 河道水列），
+        // 谷面 min(原地形, 河面−深) 只能挖不能填 → 灌水成离地水墙。有效河面 = min(粗格水位, max(原地形−1, 海平面))：
+        // 连续；河宽 5–10 格内原地形变化很小，横向水面仍近乎水平
+        double cap = Math.max(h1q - 1, SEA);
+        if (!Double.isNaN(best.level) && best.level > cap) best.level = cap;
+        if (best.second != null && !Double.isNaN(best.second.level) && best.second.level > cap) best.second.level = cap;
+        if (best.second != null && best.second.dist > valleyHalfWidth(best.second, h1q)) best.second = null;
+        if (best.dist > valleyHalfWidth(best, h1q)) {   // 最近者在谷外：次近者（若在其谷内）顶上
+            Channel s2 = best.second;
+            best.second = null;
+            return s2;
+        }
+        return best;
     }
 
     /** 原始 D8 入流掩码（位 u = 邻格 c−NEIGHBORS[u] 在陆上且原始 D8 指入本格）——纯地形函数，按格缓存。
@@ -337,10 +363,12 @@ public final class MacroHydro {
         double minX = Math.min(p0x, Math.min(p1x, p2x)), maxX = Math.max(p0x, Math.max(p1x, p2x));
         double minZ = Math.min(p0z, Math.min(p1z, p2z)), maxZ = Math.max(p0z, Math.max(p1z, p2z));
         double bx = Math.max(0, Math.max(minX - wx, wx - maxX)), bzd = Math.max(0, Math.max(minZ - wz, wz - maxZ));
-        if (best != null && bx * bx + bzd * bzd >= best.dist * best.dist) return best;
+        // 0080g：保留最近与次近两段（best.second）——剪枝阈值按次近距离
+        double thr = best == null || best.second == null ? Double.MAX_VALUE : best.second.dist;
+        if (bx * bx + bzd * bzd >= thr * thr) return best;
         closestOnQuad(wx, wz, p0x, p0z, p1x, p1z, p2x, p2z, out);
         double d = out[0], t = out[1];
-        if (best != null && d >= best.dist) return best;
+        if (d >= thr) return best;
         double a0 = (1 - t) * (1 - t), a1 = 2 * t * (1 - t), a2 = t * t;
         Channel ch = new Channel();
         ch.dist = d;
@@ -350,7 +378,7 @@ public final class MacroHydro {
             ch.width = 0.9 + 0.9 * Math.sqrt(Math.max(0, c.q));
             ch.depth = 0.9 + 0.4 * Math.sqrt(Math.max(0, c.q));
             ch.level = a0 * l0 + a1 * l1 + a2 * l2;
-            return ch;
+            return insertTop2(best, ch);
         }
         double q = a0 * q0 + a1 * q1 + a2 * q2;
         // 0064 NaN 兜底：任一端水位 NaN 时退到格水位/格高
@@ -364,7 +392,19 @@ public final class MacroHydro {
         ch.depth = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(q);
         ch.level = lv;
         ch.fjord = lv < SEA + 40 && com.wegener.climate.MacroClimate.temperature(x, z) < -2;   // 0062：峡湾
-        return ch;
+        return insertTop2(best, ch);
+    }
+
+    /** 把候选插入"最近 + 次近"（次近挂在 best.second）。 */
+    private static Channel insertTop2(Channel best, Channel cand) {
+        if (best == null) return cand;
+        if (cand.dist < best.dist) {
+            cand.second = best;
+            best.second = null;
+            return cand;
+        }
+        if (best.second == null || cand.dist < best.second.dist) best.second = cand;
+        return best;
     }
 
     /** 点到二次贝塞尔的最近距离与参数：粗采样 + 牛顿细化（曲线平缓：转角 ≤135°）。out = {dist, t}。 */
@@ -397,7 +437,8 @@ public final class MacroHydro {
 
     /** 河谷半宽：河槽 + 泛滥平原 + 谷壁（谷壁宽按河深与"需切开的深度"取大，0080e）。 */
     static double valleyHalfWidth(Channel ch, double h1) {
-        return ch.width + ch.width * 2.2 + Math.max(ch.depth / 0.649, Math.max(0, h1 - ch.level) / VALLEY_SLOPE);
+        double w = ch.width + ch.width * 2.2 + Math.max(ch.depth / 0.649, Math.max(0, h1 - ch.level) / VALLEY_SLOPE);
+        return ch.fjord ? Math.max(w, FJORD_MIN_HALF) : w;   // 0080g：冰川槽谷宽，平底宽度不随切深变
     }
 
     /** 列到河段（本格心→下游格心）的距离 + 沿段参数。
@@ -433,6 +474,18 @@ public final class MacroHydro {
     /** 探针：本列河槽（null=无）。 */
     public static Object channelAtPublic(double x, double z) {
         return channelAt(x, z);
+    }
+
+    /** 0080g：河谷权重（1 = 河谷内，0 = 谷外；0.6–1.0 倍谷宽之间平滑过渡）。侵蚀层 talus 用它连续地避开河谷壁，
+     *  取代原先"±300 格探到水即整列跳过"的硬开关（相邻列一跳一不跳 → 6–7 格台阶）。谷宽处与"无河槽"连续衔接。 */
+    public static double valleyWeight(double x, double z) {
+        Channel ch = channelAt(x, z);
+        if (ch == null) return 0;
+        double vw = valleyHalfWidth(ch, MacroTerrain.height(x, z));
+        double t = (ch.dist - 0.6 * vw) / (0.4 * vw);
+        if (t <= 0) return 1;
+        if (t >= 1) return 0;
+        return 1 - t * t * (3 - 2 * t);
     }
 
     /** 0064 公开河槽剖面（MacroErosion 沉积项/探针用）：[dist, width, level, depth, wash(1/0)]，无槽 null。 */

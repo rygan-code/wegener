@@ -63,11 +63,10 @@ public final class MacroErosion {
 
     static double compute(double x, double z) {
         double h = deposit(x, z, MacroHydro.finalHeight(x, z));
-        // 0062b：河谷壁不受 talus 钳制（±300 检测——±200 曾漏检窄河谷壁，碎屑坡曾堆 340 格墙）
-        if (!Double.isNaN(MacroHydro.waterLevel(x + 300, z)) || !Double.isNaN(MacroHydro.waterLevel(x - 300, z))
-            || !Double.isNaN(MacroHydro.waterLevel(x, z + 300)) || !Double.isNaN(MacroHydro.waterLevel(x, z - 300))) {
-            return h;
-        }
+        // 0062b：河谷壁不受 talus 钳制。0080g：原"±300 格探到水即整列跳过"是硬开关（相邻列一跳一不跳 → 6–7 格台阶），
+        // 改为按河谷几何连续减弱：河谷内（≤0.6 倍谷宽）不做、0.6–1.0 倍谷宽渐变、谷外照常
+        double vwt = MacroHydro.valleyWeight(x, z);
+        if (vwt >= 1) return h;
         double[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         // 0065：撤第二轮迭代（0062b 的递归轮）——邻域网是密度热路径大头（116µs/列）；talus裙门禁下限 30% 余量重标定
         // 0066：原 `round<1` 单圈 + 恒真三元的写法已摊平（另一半是死分支）
@@ -79,7 +78,7 @@ public final class MacroErosion {
                 lift = Math.max(lift, Math.min(Math.min(maxDrop - h, hn - h), TALUS_MAX_LIFT));
             }
         }
-        h += lift;
+        h += lift * (1 - vwt);
         return h;
     }
 

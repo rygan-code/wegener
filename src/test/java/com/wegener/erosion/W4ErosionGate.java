@@ -85,10 +85,17 @@ public final class W4ErosionGate {
                 int d = (int) c[0];
                 if (d < 0) continue;
                 int px = -NBD[d][1], pz = NBD[d][0];      // 垂直河向
-                double lvl = c[2];
+                // 0080g 口径修正（D5）：河道有蜿蜒扭曲（摆幅 ≤420）且已是曲线，格心处多半不在河谷里（实测格心 channelAt=null）
+                // ——原口径量的是格心附近的随机地形。先沿垂直线 ±400 找到河道（河槽距离最小处），以其为中心、以其水位为基准
+                double bestD = Double.MAX_VALUE, ox = 0, oz = 0, lvl = Double.NaN;
+                for (int s = -400; s <= 400; s += 4) {
+                    double[] prof = MacroHydro.channelProfile(x + px * s, z + pz * s);
+                    if (prof != null && prof[4] < 0.5 && prof[0] < bestD) { bestD = prof[0]; ox = x + px * s; oz = z + pz * s; lvl = prof[2]; }
+                }
+                if (Double.isNaN(lvl) || bestD > 6) continue;   // 这条线上没穿过河槽
                 int flat = 0, n = 0;
                 for (int s = -64; s <= 64; s++) {
-                    double h = MacroErosion.finalHeight(x + px * s, z + pz * s);
+                    double h = MacroErosion.finalHeight(ox + px * s, oz + pz * s);
                     if (Math.abs(h - lvl) <= 2) flat++;
                     n++;
                 }
@@ -213,12 +220,13 @@ public final class W4ErosionGate {
             mouthN >= 10 && dRate >= 70 ? "[PASS]" : "[FAIL]");
         if (mouthN < 10) failures.add("河口过少 " + mouthN);
         else if (dRate < 70) failures.add("三角洲填充率 " + dRate);
-        // ⑧ 干河床：干旱窗（9216,1536 seed2115 降水~0.10）wash 密度 + 全干
+        // ⑧ 干河床：干旱窗 wash 密度 + 全干。0080g 按 D5 重挑夹具：0075–0080 重写构造层后原窗 (18432,2048) 已无干河床（0/0）；
+        //    WashFinder（格心河槽判干河床格、8×8 粗格窗排序、门禁口径复核）→ 窗心 (−10752,−10240)：床列 123、湿床 0（期望不变）
         MacroTerrain.bindSeed(2115L);
         MacroClimate.bindSeed(2115L);
         MacroHydro.bindSeed(2115L); com.wegener.erosion.MacroErosion.bindSeed(2115L);
         int washN = 0, washWet = 0, washTot = 0;
-        for (int z = 2048 - 2048; z < 2048 + 2048; z += 8) for (int x = 18432 - 2048; x < 18432 + 2048; x += 8) {
+        for (int z = -10240 - 2048; z < -10240 + 2048; z += 8) for (int x = -10752 - 2048; x < -10752 + 2048; x += 8) {
             double[] prof = MacroHydro.channelProfile(x + 0.5, z + 0.5);
             if (prof == null || prof[4] < 0.5) continue;
             washTot++;
