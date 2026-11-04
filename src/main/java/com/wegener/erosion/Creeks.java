@@ -1,0 +1,370 @@
+package com.wegener.erosion;
+
+import com.wegener.climate.MacroClimate;
+import com.wegener.hydro.MacroHydro;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 0080j 小溪层：粗格（512）河网之下的支流。
+ *
+ * <p>用户"都只有大江大河，没有小溪，河网只有干流没支流"：粗格河网每 512 格只有一条河道，画不出小溪；
+ * 真实湿润区每几百米就有一条一级溪流，逐级汇入干流。这里在有河的格子附近撒溪源，沿<b>最终地形</b>
+ * （侵蚀 + A3 解剖之后、刻溪之前的面）最陡下坡逐步追踪，追到河水或湖才保留——所以每条溪都是某条河/湖的支流；
+ * 同一条谷里的几条溪自然并到一起，成树状。</p>
+ *
+ * <p>为什么放在侵蚀层之后：A3 解剖层会把非河道列整体刻低（最深 ~50 格）；溪若在水文层刻，
+ * 之后被 A3 刻低的地面会让溪水悬空。放在最后，溪沿着解剖出来的谷走（真实小溪就在这种谷里）。</p>
+ *
+ * <p>水位：从源头往下逐节点取 min(上一节点水位, 地面 − INSET)——沿程只降不升、不高于地面；
+ * 再不低于汇入点的河/湖水位。追踪全在廉价面（见 dirSurf）上做；首次查询时按溪节点的真实地面限切深（Creek.eff）。
+ * 入海够长才留；困在封闭小洼里打转、所需切深超过 MAX_CUT、或走满步数还没到水都放弃——每条溪都汇入河/湖/海。</p>
+ *
+ * <p>纯函数（种子, 格）→ 溪线；按格缓存，换种子清空。</p>
+ */
+final class Creeks {
+    private Creeks() {}
+
+    static final double SEA = 63.0;
+    static final int CELL = 512;
+    static final double STEP = 24;          // 追踪步长（12→24：追踪成本是冷启动大头）
+    static final int MAX_STEPS = 20;        // 最长 480 格（< 1 格 → 查询窗 3×3；0080m 试过 768/5×5：冷启动 +~20 ms/chunk，密度提升主要来自溪流门槛）
+    static final int MIN_STEPS = 2;         // 最短 48 格
+    static final int SEA_MIN_STEPS = 4;     // 直接入海的溪最短 96 格
+    static final int STUCK_N = 5;           // 打转判据：最近 5 步
+    static final double STUCK_NET = 2.5;    //           净位移 < 2.5 步长
+    static final double GRAD = 24;          // 坡度差分半距（6 时溪会困在细地形的噪声小洼里打转；24 跟大一点尺度的坡）
+    static final double INSET = 1.0;        // 水面低于地面
+    static final double MAX_CUT = 12;       // 允许的最大切深（超过=要穿山梁，放弃）
+    static final double LOCAL_CUT = 3;      // 溪面最多低于（溪节点处的）真实地面这么多（见 Creek.eff）
+    static final double FLAT_SLOPE = 0.02;  // 0080m：坡度 ≈ 此值时粗格流向与细坡度各占一半
+    static final double MERGE_D = 8;        // 追到离先前的溪这么近就并进去
+    static final double P_MIN = 0.2;        // 降水下限（干旱区无常流溪）
+    static final double SEEDS_PER_P = 8;    // 每格溪源数 ≈ SEEDS_PER_P · 降水（河网密度目标 ~2 km/km²，地球湿润区 1–3）
+    static final double W0 = 0.6, W1 = 1.2; // 半宽：源头 → 汇口（再加 W0）
+    static final double D0 = 1.0, D1 = 0.4; // 深：源头 → 汇口
+    static final double WALL = 1.0;         // 岸坡（45°）
+    static final double MARGIN = 2 * (W0 + W1) + MAX_CUT / WALL + 2;   // 查询包围盒外扩
+
+    /** 一条溪：节点坐标、水位、包围盒。 */
+    static final class Creek {
+        final double[] xs, zs, lv;
+        final double joinLv;      // 汇入的河/湖/海水位（并入别的溪时不用）
+        final Creek into;         // 并入的溪（本格先追出的），否则 null
+        final int intoSeg;        // 并入点所在段与段内参数
+        final double intoT;
+        final double minX, maxX, minZ, maxZ;
+        private volatile double[] eff;
+        Creek(double[] xs, double[] zs, double[] lv, double joinLv, Creek into, int intoSeg, double intoT) {
+            this.xs = xs; this.zs = zs; this.lv = lv;
+            this.joinLv = joinLv; this.into = into; this.intoSeg = intoSeg; this.intoT = intoT;
+            double a = Double.MAX_VALUE, b = -Double.MAX_VALUE, c = Double.MAX_VALUE, d = -Double.MAX_VALUE;
+            for (int i = 0; i < xs.length; i++) {
+                a = Math.min(a, xs[i]); b = Math.max(b, xs[i]); c = Math.min(c, zs[i]); d = Math.max(d, zs[i]);
+            }
+            minX = a - MARGIN; maxX = b + MARGIN; minZ = c - MARGIN; maxZ = d + MARGIN;
+        }
+
+        /**
+         * 0080k 有效水位（逐节点，首次查询时算）：max(廉价面水位, 节点真实地面 − LOCAL_CUT)，再从源头往下取累计最小（只降不升），
+         * 且不低于汇入水位（并入别的溪时取那条溪在并入点的有效水位——汇口不留台阶）。
+         * 原先按"本列"真实地面逐列限切深：溪面随每列地面跳、同一横断面上也不一样高 → 装饰阶段的跌水坎把 ~27% 的溪水列填成实心。
+         * 真实地面只在溪自己的节点上求（溪被查询时，附近地形本就在生成），不在追踪时求（那是冷启动成本大头）。
+         */
+        double[] eff() {
+            double[] e = eff;
+            if (e != null) return e;
+            int n = xs.length;
+            e = new double[n];
+            double end = into != null ? into.levelAt(intoSeg, intoT) : joinLv;
+            double run = Double.MAX_VALUE;
+            for (int i = 0; i < n; i++) {
+                double g = MacroErosion.baseFinal(xs[i], zs[i]);
+                run = Math.min(run, Math.max(lv[i], g - LOCAL_CUT));
+                e[i] = Math.max(run, end);
+            }
+            eff = e;
+            return e;
+        }
+
+        double levelAt(int seg, double t) {
+            double[] e = eff();
+            int i = Math.min(seg, e.length - 2);
+            return e[i] + (e[i + 1] - e[i]) * t;
+        }
+    }
+
+    private static final Creek[] NONE = new Creek[0];
+    private static final ConcurrentHashMap<Long, Creek[]> CELLS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, double[]> COLS = new ConcurrentHashMap<>();   // 列结果 {dist, 半宽, 水位, 深}，无溪 dist=+∞
+    private static final int COL_CACHE_MAX = 400_000;
+    private static volatile long seed;
+
+    static void bindSeed(long s) {
+        seed = s;
+        CELLS.clear();
+        COLS.clear();
+    }
+
+    // ===== 查询 =====
+
+    /** 刻溪后的地面（h = 本列刻溪前的真实地面）。 */
+    static double carve(double x, double z, double h) {
+        double[] r = at(x, z);
+        double d = r[0];
+        if (d == Double.MAX_VALUE) return h;
+        double w = r[1], lv = r[2], dep = r[3];
+        double s;
+        if (d <= w) {
+            double t = d / w;
+            s = lv - dep * (1 - t * t);
+        } else {
+            s = lv + (d - w) * WALL;
+        }
+        return Math.min(h, s);
+    }
+
+    /** 溪水面，无溪 NaN（只在溪槽半宽内）。 */
+    static double water(double x, double z) {
+        double[] r = at(x, z);
+        return r[0] < r[1] ? r[2] : Double.NaN;
+    }
+
+    /** 渲染/探针：本格的溪线（每条 {xs, zs}）。 */
+    static List<double[][]> polylines(int cx, int cz) {
+        List<double[][]> out = new ArrayList<>();
+        for (Creek c : creeksOf(cx, cz)) out.add(new double[][]{c.xs, c.zs});
+        return out;
+    }
+
+    static double[] at(double x, double z) {
+        long k = com.wegener.util.HashKeys.of((long) Math.floor(x * 4), (long) Math.floor(z * 4));
+        double[] cached = COLS.get(k);
+        if (cached != null) return cached;
+        double[] r = atUncached(x, z);
+        if (COLS.size() > COL_CACHE_MAX) COLS.clear();
+        COLS.put(k, r);
+        return r;
+    }
+
+    private static double[] atUncached(double x, double z) {
+        int cx = Math.floorDiv((int) Math.floor(x), CELL), cz = Math.floorDiv((int) Math.floor(z), CELL);
+        double best = Double.MAX_VALUE, bw = 0, blv = 0, bd = 0, edge = Double.MAX_VALUE;
+        // 溪最长 480 格 < 1 格：源格在 ±1 格内
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (Creek c : creeksOf(cx + dx, cz + dz)) {
+                    if (x < c.minX || x > c.maxX || z < c.minZ || z > c.maxZ) continue;
+                    int n = c.xs.length;
+                    for (int i = 0; i + 1 < n; i++) {
+                        double ax = c.xs[i], az = c.zs[i], ex = c.xs[i + 1] - ax, ez = c.zs[i + 1] - az;
+                        double l2 = ex * ex + ez * ez;
+                        double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
+                        double px = ax + ex * t - x, pz = az + ez * t - z;
+                        double d = Math.sqrt(px * px + pz * pz);
+                        double f = (i + t) / (n - 1);   // 0 源头 → 1 汇口
+                        double w = W0 + W1 * f;
+                        // 按"距水缘"（距离 − 半宽）选：两溪相汇处细溪的中线可能更近，按中线距离选会把宽的那条水丢掉
+                        if (d - w < edge) {
+                            edge = d - w;
+                            best = d;
+                            bw = w;
+                            bd = D0 + D1 * f;
+                            blv = c.levelAt(i, t);
+                        }
+                    }
+                }
+            }
+        }
+        return new double[]{best, bw, blv, bd};
+    }
+
+    // ===== 生成 =====
+
+    static Creek[] creeksOf(int cx, int cz) {
+        long k = com.wegener.util.HashKeys.of(cx, cz);
+        Creek[] c = CELLS.get(k);
+        if (c != null) return c;
+        c = build(cx, cz);
+        CELLS.put(k, c);
+        return c;
+    }
+
+    private static Creek[] build(int cx, int cz) {
+        double ccx = cx * CELL + CELL / 2.0, ccz = cz * CELL + CELL / 2.0;
+        double[] info = MacroHydro.cellInfo(ccx, ccz);
+        if (info[0] == -1 || (info[4] > 0.5)) return NONE;   // 海 / 湖格
+        double p = MacroClimate.precipitation(ccx, ccz);
+        if (p < P_MIN) return NONE;
+        int n = (int) Math.floor(SEEDS_PER_P * p + hash01(cx, cz, 0));
+        List<Creek> out = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            double sx = cx * CELL + hash01(cx, cz, 2 * i + 1) * CELL;
+            double sz = cz * CELL + hash01(cx, cz, 2 * i + 2) * CELL;
+            Creek cr = trace(sx, sz, cx * 1_000_003L + cz * 7919L + i, out);
+            if (cr != null) out.add(cr);
+        }
+        return out.toArray(NONE);
+    }
+
+    private static Creek trace(double x, double z, long tag, List<Creek> earlier) {
+        if (inWater(x, z)) return null;
+        if (MacroHydro.finalHeight(snap(x), snap(z)) < SEA + 2) return null;   // 海/海边（陆海按河槽面判，见下；吸附格点与 dirSurf 共用缓存）
+        double h = dirSurf(x, z);
+        double[] xs = new double[MAX_STEPS + 2], zs = new double[MAX_STEPS + 2], hs = new double[MAX_STEPS + 2];
+        int n = 0;
+        double dx = 0, dz = 0, lvMin = h - INSET, join = Double.NaN;
+        Creek into = null;
+        int intoSeg = 0;
+        double intoT = 0;
+        boolean stuck = false;
+        for (int step = 0; step <= MAX_STEPS; step++) {
+            xs[n] = x; zs[n] = z; hs[n] = h; n++;
+            double jl = joinLevel(x, z);
+            if (!Double.isNaN(jl)) { join = jl; break; }
+            // 并入本格先追出的溪（同一条谷里的几条溪不再并排平行走——0080j 水文图实证）。只看本格：格内追踪顺序固定，结果与求解顺序无关
+            if (step > 0) {
+                Object[] m = nearCreek(earlier, x, z);
+                if (m != null) {
+                    double[] p = (double[]) m[1];
+                    into = (Creek) m[0]; intoSeg = (int) p[3]; intoT = p[4];
+                    xs[n] = p[0]; zs[n] = p[1]; hs[n] = p[2] + INSET; n++; join = p[2];
+                    break;
+                }
+            }
+            if (stuck(xs, zs, n)) { stuck = true; break; }
+            // 方向用廉价面（见 dirSurf），取样点吸附到 8 格格点（相邻溪/相邻步复用）
+            double px = snap(x), pz = snap(z), s0 = dirSurf(px, pz);
+            double gx = dirSurf(px + GRAD, pz) - s0;
+            double gz = dirSurf(px, pz + GRAD) - s0;
+            double gl = Math.hypot(gx, gz);
+            if (gl < 1e-6) return null;                       // 平底无去向
+            double nx = -gx / gl, nz = -gz / gl;
+            // 0080m 平地按粗格流向走：细坡度弱时溪在微洼里打转被丢弃，平原上就没有溪（用户"大多数地方没有河"）。
+            // 坡度越缓越偏向本格粗格流向（D8 方向），一路走到河/海；越过的小隆起由 MAX_CUT 兜住
+            double[] ci = MacroHydro.cellInfo(x, z);
+            if (ci[0] >= 0 && ci[0] <= 7) {
+                int[] dd = MacroErosion.NB8[(int) ci[0]];
+                double dl = Math.hypot(dd[0], dd[1]);
+                double wc = 1.0 / (1.0 + (gl / GRAD) / FLAT_SLOPE);
+                nx = (1 - wc) * nx + wc * dd[0] / dl;
+                nz = (1 - wc) * nz + wc * dd[1] / dl;
+                double l = Math.hypot(nx, nz);
+                if (l < 1e-6) return null;
+                nx /= l; nz /= l;
+            }
+            if (step > 0) {                                   // 惯性：溪不急转（0080m：0.35→0.5——窄 V 谷里每步在两壁间来回翻，走成锯齿）
+                nx = 0.5 * nx + 0.5 * dx;
+                nz = 0.5 * nz + 0.5 * dz;
+                double l = Math.hypot(nx, nz);
+                if (l < 1e-6) return null;
+                nx /= l; nz /= l;
+            }
+            // 轻微摆动（±~15°），沿程连续
+            double ang = 0.26 * (2 * valueNoise(x, z, tag) - 1);
+            double ca = Math.cos(ang), sa = Math.sin(ang);
+            double rx = nx * ca - nz * sa, rz = nx * sa + nz * ca;
+            dx = rx; dz = rz;
+            double st = gl / (2 * GRAD) > 0.15 ? STEP * 0.5 : STEP;   // 陡坡减半步长（不越过窄谷底）
+            x += rx * st;
+            z += rz * st;
+            double hn = dirSurf(x, z);
+            // 入海按河槽面判：A3 从不刻到海平面以下，陆海由它定；廉价面按"全干满刻深"算，内陆近河处会低于海平面，
+            // 首版拿它判海 → 溪在陆地中间"入海"收尾，成一截截孤立短线（0080j 水文图实证）
+            if (MacroHydro.finalHeight(snap(x), snap(z)) < SEA) {                                   // 入海：够长才留（近岸短溪不要，免得又成梳状）
+                if (n < SEA_MIN_STEPS) return null;
+                xs[n] = x; zs[n] = z; hs[n] = SEA + INSET; n++;
+                join = SEA;
+                break;
+            }
+            // 细地形的小隆起直接切过去（切深上限 MAX_CUT 兜住真山梁）
+            h = hn;
+            lvMin = Math.min(lvMin, h - INSET);
+            if (h - lvMin > MAX_CUT) return null;             // 要切穿山梁
+        }
+        // 困在封闭小洼的溪不留（试过就地成塘：39% 的溪以塘收尾，图上成一截截孤立短线，像断头溪）——每条溪都汇入河/湖/海
+        if (stuck || Double.isNaN(join)) return null;
+        if (n - 1 < MIN_STEPS) return null;
+        double[] lv = new double[n];
+        double cur = Double.MAX_VALUE;
+        for (int i = 0; i < n; i++) {
+            cur = Math.min(cur, hs[i] - INSET);
+            lv[i] = Math.max(cur, join);
+        }
+        // 0080m：磨圆一次（Chaikin 切角：内部节点向两邻点各收 1/4），去掉残余折角；首尾不动（汇入点位置不变）
+        double[] sx = java.util.Arrays.copyOf(xs, n), sz = java.util.Arrays.copyOf(zs, n);
+        for (int i = 1; i + 1 < n; i++) {
+            sx[i] = 0.5 * xs[i] + 0.25 * (xs[i - 1] + xs[i + 1]);
+            sz[i] = 0.5 * zs[i] + 0.25 * (zs[i - 1] + zs[i + 1]);
+        }
+        return new Creek(sx, sz, lv, join, into, intoSeg, intoT);
+    }
+
+    /** 追踪用的廉价面：河槽面 − A3 满刻深（按全干算，跳过 A3 的近水判断——它要在每个新地方算一批湿节点，
+     *  是追踪成本的 ~70%，W5 实证）。它恒 ≤ 真实地面（侵蚀只垫高、A3 近水少刻），所以按它定的水位不会悬空；
+     *  反过来的"刻太深"由 {@link Creek#eff} 按溪节点的真实地面限住。 */
+    static double dirSurf(double x, double z) {
+        return MacroHydro.finalHeight(x, z) - A3Dissection.depth(x, z);
+    }
+
+    static double snap(double v) { return Math.floor(v / 8 + 0.5) * 8; }
+
+    /** 离 (x,z) MERGE_D 以内的先前溪线上的最近点：{那条溪, {x, z, 廉价面水位, 段号, 段内参数}}，没有则 null。 */
+    private static Object[] nearCreek(List<Creek> cs, double x, double z) {
+        double best = MERGE_D;
+        Object[] r = null;
+        for (Creek c : cs) {
+            if (x < c.minX || x > c.maxX || z < c.minZ || z > c.maxZ) continue;
+            for (int i = 0; i + 1 < c.xs.length; i++) {
+                double ax = c.xs[i], az = c.zs[i], ex = c.xs[i + 1] - ax, ez = c.zs[i + 1] - az;
+                double l2 = ex * ex + ez * ez;
+                double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
+                double px = ax + ex * t, pz = az + ez * t, d = Math.hypot(px - x, pz - z);
+                if (d < best) { best = d; r = new Object[]{c, new double[]{px, pz, c.lv[i] + (c.lv[i + 1] - c.lv[i]) * t, i, t}}; }
+            }
+        }
+        return r;
+    }
+
+    /** 最近 STUCK_N 步净位移不到 STUCK_NET 步长：困在封闭小洼里打转。 */
+    private static boolean stuck(double[] xs, double[] zs, int n) {
+        if (n <= STUCK_N) return false;
+        return Math.hypot(xs[n - 1] - xs[n - 1 - STUCK_N], zs[n - 1] - zs[n - 1 - STUCK_N]) < STUCK_NET * STEP;
+    }
+
+    /** 走到河/湖水里则返回汇入水位，否则 NaN。河槽很细（半宽 1–7 格），步长 12 → 按"距河槽 ≤ 半步"判到达。 */
+    private static double joinLevel(double x, double z) {
+        double lk = MacroHydro.lakeWaterLevel(x, z);
+        if (!Double.isNaN(lk)) return lk;
+        double[] pr = MacroHydro.channelProfile(x, z);
+        if (pr != null && pr[4] < 0.5 && pr[0] <= pr[1] + STEP * 0.6 && !Double.isNaN(pr[2])) return pr[2];
+        return Double.NaN;
+    }
+
+    private static boolean inWater(double x, double z) {
+        return !Double.isNaN(joinLevel(x, z));
+    }
+
+    // ===== 基元 =====
+
+    static double hash01(long a, long b, long c) {
+        long h = seed * 0x9E3779B97F4A7C15L + a * 0xBF58476D1CE4E5B9L + b * 0x94D049BB133111EBL + c * 0x2545F4914F6CDD1DL + 0x0C5EEC5L;
+        h ^= h >>> 30; h *= 0x94D049BB133111EBL;
+        h ^= h >>> 27; h *= 0xBF58476D1CE4E5B9L;
+        h ^= h >>> 31;
+        return (h >>> 11) * (1.0 / (1L << 53));
+    }
+
+    /** 值噪声（λ=60 格），每条溪自己的相位（tag）。 */
+    static double valueNoise(double x, double z, long tag) {
+        double wl = 60;
+        double gx = Math.floor(x / wl), gz = Math.floor(z / wl);
+        double fx = x / wl - gx, fz = z / wl - gz;
+        fx = fx * fx * (3 - 2 * fx); fz = fz * fz * (3 - 2 * fz);
+        double v00 = hash01((long) gx, (long) gz, tag), v10 = hash01((long) gx + 1, (long) gz, tag);
+        double v01 = hash01((long) gx, (long) gz + 1, tag), v11 = hash01((long) gx + 1, (long) gz + 1, tag);
+        double a = v00 + (v10 - v00) * fx, b = v01 + (v11 - v01) * fx;
+        return a + (b - a) * fz;
+    }
+}

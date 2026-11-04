@@ -435,6 +435,12 @@
 | 造山（0079） | COLL_W_IN/OUT、ANDES_W_IN/OUT、FOLD_H、FOLD_PROB_LO/HI | 1350/900、1200/620、58、0.40–0.70 | 标定 | 山带收窄；褶皱在中等汇聚下发育 |
 | 大陆（0080b） | PANGAEA_GRID、R_MIN/MAX、EXIST、THRESHOLD；AGG_CELL/PROB/PULL/MAX | 11500、0.24–0.55、0.92、0.0；3/0.65/0.30/0.30 | 标定 | 陆地 ~45%、陆核聚合成大陆块 |
 | 水文（0080g） | FJORD_FLOOR、FJORD_MIN_HALF/FLOOR；有效河面 | 0.4、64/44；min(粗格水位, max(原地形−1, 63)) | 结构 | 峡湾 U 谷；防悬河 |
+| 侵蚀/灌水（0080h） | TALUS_GRID；raiseBanks 四邻半径、SCAN | 16；1、64 | 结构/性能 | talus 参考高度插值网格；装饰阶段防悬空水读真实方块范围 |
+| 水文（0080i） | LAKE_MIN_DEPTH；DRY_LAKE_P 判据；STREAM_Q；SHORT_COAST_Q；TROUGH_K/WL/W；JOIN_MIN/MAX/LEAD/SEP；LM_AMP/LM_WL；CH_WIN；TILE/HALO；meander 中弯；DELTA_SLOPE | 6；3×3 均值 <0.10；1.8→2.4；7；0.8/3/0.35；0.2/0.85/0.15/0.15；2.5/120；2；32/16→4/16；240→210；0.015→0.005 | 结构/性能 | 湖按洼地深度、干盐湖；治梳状短河；两两汇合；小尺度蜿蜒；选段窗；泛洪区块；三角洲顶积层 |
+| 水文/小溪（0080j） | LAKE_AREA_K；ENDORHEIC_P；WIDTH_BASE/PER_Q；DEPTH_BASE/PER_Q；Creeks: STEP/MAX_STEPS/SEEDS_PER_P/P_MIN/W0+W1/D0+D1/LOCAL_CUT/MERGE_D/MAX_CUT | 3；0.30；1.2/1.9→0.6/0.35；1.5/0.35→1.0/0.2；24/20/8/0.2/0.6+1.2/1.0+0.4/3/8/12 | 结构 | 大浅外流盆放干；河宽按地球比例收；小溪层 |
+| 水文（0080k） | BANK0/BANK_Q；FLOOR_REACH/FLOOR_SAMPLES；SEG_SAMPLES；MAX_DROP；MEANDER_SLOPE；FP_RISE；灌水取样点 | 2/0.25；0.35/4；12；30→200；0.08；1；块心→块角 | 结构 | 河岸下切、沿程单调；放开跌水封顶；山区少摆；泛滥平原高出水面 |
+| 水文（0080l） | SHOAL_R / SHOAL_WL / BEACH_W；浅滩斑块阈值；低平近海 | 150 / 140 / 4；噪声 0.55–0.75；水面 <66 → 0.8 | 结构 | 河边陡岸与浅滩交替 |
+| 水文（0080m） | V_SLOPE / V_SLOPE_CANYON / TERRACE_H / VALLEY_MAX；BANK0/BANK_Q；ARID_P0/P1；EST_SEA/EST_LAKE；DELTA_Q/ANG/QF；DELTA_LAND_*；STREAM_Q；SHORT_COAST_Q；Creeks FLAT_SLOPE/惯性 | 0.18 / 0.75 / 5 / 400；1/0.12；0.22/0.40；2/1；30/0.5/0.4；顶 0.7、半径 60+12√q、带 24、水深 3；2.4→1.8；7→4；0.02/0.5 | 结构 | 宽缓河谷与干旱峡谷；河口展宽、三角洲；河网密度 |
 | 水文（0080f） | LAKE_SHORE_K；河道几何 | 3.0；分段二次贝塞尔（上游中点→格心→下游中点），出海格延伸 1.5 格 | 结构 | 湖床刻深随水深渐增；河道 C1 |
 | 海岸（0080e） | COAST_REL_AMP/WL/PERSIST/OCT、COAST_REL_HB、COAST_REL_C/CW | 22/1024/0.78/6、30、0.55/0.42 | 标定 | 海岸带细起伏（海岸分形） |
 | 水文（0080e） | VALLEY_SLOPE | 0.6 | 结构 | 谷壁半宽 ≥ 切深/0.6；河道截断用同一谷宽 |

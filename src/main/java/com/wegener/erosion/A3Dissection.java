@@ -81,6 +81,7 @@ public final class A3Dissection {
     private static final ConcurrentHashMap<Long, Double> RAW = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, Double> DEPTH = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, Double> WETN = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, Boolean> HASW = new ConcurrentHashMap<>();   // 0080j
     private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
 
     private A3Dissection() {}
@@ -91,6 +92,7 @@ public final class A3Dissection {
         RAW.clear();
         DEPTH.clear();
         WETN.clear();
+        HASW.clear();
     }
 
     private static void requireBound() {
@@ -284,6 +286,17 @@ public final class A3Dissection {
 
     /** 节点 ±24 内 5×5 采样判"有水"（保守：容差 WET_PAD，宁可多抹也不漏）。 */
     private static boolean nodeHasWater(long i, long j) {
+        // 0080j 按节点缓存：wetNode 的 3×3 膨胀让相邻湿节点互相重算对方的 25 点采样（每节点最多算 9 遍）
+        long k = key(i, j);
+        Boolean c = HASW.get(k);
+        if (c != null) return c;
+        boolean r = nodeHasWaterUncached(i, j);
+        if (HASW.size() > WET_CACHE_MAX) HASW.clear();
+        HASW.put(k, r);
+        return r;
+    }
+
+    private static boolean nodeHasWaterUncached(long i, long j) {
         double x0 = i * (double) STEP + HALF, z0 = j * (double) STEP + HALF;
         for (int a = -WET_SAMPLES; a <= WET_SAMPLES; a++) {
             for (int b = -WET_SAMPLES; b <= WET_SAMPLES; b++) {

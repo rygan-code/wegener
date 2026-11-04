@@ -52,20 +52,120 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         super.buildSurface(level, structureManager, randomState, chunk);
         var pos = chunk.getPos();
         net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
+        int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
+        int yMax = level.getMaxBuildHeight() - 2, yMin = level.getMinBuildHeight();
+        // 0080h：本区块水顶一次算完再灌（水文粗格状态有记忆，先后调用可差 1 格）；
+        // 防悬空水的垫岸挪到装饰阶段按四邻区块的真实方块做，见 raiseBanks
+        final int M = 0, W = 16;
+        int[][] top = new int[W][W];
+        boolean any = false;
+        for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
+            top[j][i] = WaterFill.top(x0 + i - M, z0 + j - M);
+            if (top[j][i] != WaterFill.NONE) any = true;
+        }
+        if (!any) return;   // 本区块无河湖水
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
-                int x = pos.getMinBlockX() + lx, z = pos.getMinBlockZ() + lz;
-                double wl = com.wegener.hydro.MacroHydro.waterLevel(x + 0.5, z + 0.5);
-                // 0066：有限性守卫——水位为 NaN/±∞（互递归闩哨兵）时一律不灌水，
-                // 否则 (int)floor(∞)=MAX_VALUE 会从世界顶往下灌成水柱。
-                if (!Double.isFinite(wl) || wl < 63.0) continue;   // <海平面 由底盘海填充
-                int top = (int) Math.floor(wl);
-                for (int y = Math.min(top, level.getMaxBuildHeight() - 2); y >= level.getMinBuildHeight(); y--) {
+                int x = x0 + lx, z = z0 + lz;
+                int t = top[lz + M][lx + M];
+                if (t == WaterFill.NONE) continue;
+                for (int y = Math.min(t, yMax); y >= yMin; y--) {
                     bp.set(x, y, z);
                     var st = chunk.getBlockState(bp);
                     if (st.isAir()) chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.WATER.defaultBlockState(), false);
                     else break;   // 遇实体（河床/岸）停止
                 }
+            }
+        }
+    }
+
+    /** 0080h：装饰（FEATURES）阶段先垫岸再放原版地物。此时四邻区块已到 CARVERS（灌水在 SURFACE 已完成），
+     *  可以读它们<b>真实</b>放下的水，不再依赖水文函数（粗格状态有记忆、不同区块不同时刻算同一列可差 1–2 格，
+     *  按预测垫岸会垫低 → 溢流）。 */
+    @Override
+    public void applyBiomeDecoration(net.minecraft.world.level.WorldGenLevel level,
+                                     net.minecraft.world.level.chunk.ChunkAccess chunk,
+                                     net.minecraft.world.level.StructureManager structureManager) {
+        raiseBanks(level, chunk);   // 跌水坎 + 垫岸
+        super.applyBiomeDecoration(level, chunk, structureManager);
+    }
+
+    /**
+     * 不许悬空水。三条规则，都只看四邻的<b>真实</b>方块：
+     * <ol>
+     * <li><b>托底</b>：本区块水列里，水面以下被原版洞穴雕刻掏空的空气用河床材料填实（雕刻在灌水之后，否则河水悬在洞顶上漏下去）。</li>
+     * <li><b>跌水坎</b>：本区块的水列若低于某个四邻水列的水面（河面逐级下降的台阶、湖泊出口、入海河口），把本列从河床填实到
+     *     邻列水面高度。否则高处的水越过台阶流上低处水面，流动水同时挨两格水源时按"无限水"规则就地生成新水源，
+     *     整片相连的低水面会被一路抬到高水位、再漫上按低水位垫的岸（实测）。填成坎后高低两水面不接触，没有流动。</li>
+     * <li><b>垫岸</b>：本区块的无水列若低于某个四邻水列的水面，用本列表层方块垫到该水面（天然堤）。
+     *     垫高范围内不阻挡运动的方块（邻区块先装饰时种下的草、花）一并换掉——实测一朵虞美人就让水漫了过去。</li>
+     * </ol>
+     * 规则只改本区块、只读四邻真实方块（装饰阶段四邻已灌完水）→ 不依赖水文函数（其粗格状态有记忆、不同区块不同时刻算同一列可差 1–2 格）。
+     */
+    private static final int SCAN = 64;   // 找悬空河水的向上搜索范围
+
+    private static void raiseBanks(net.minecraft.world.level.WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk) {
+        var pos = chunk.getPos();
+        int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
+        final int W = 18;
+        int yMax = level.getMaxBuildHeight() - 2;
+        net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
+        int[][] wt = new int[W][W];   // 真实水面（最高含水方块的 y），无水 MIN
+        int[][] of = new int[W][W];   // 实心顶之上第一格
+        boolean any = false;
+        for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
+            int x = x0 + i - 1, z = z0 + j - 1;
+            // 水面 = 实心顶之上 SCAN 格内最高的含水方块（WORLD_SURFACE_WG 高度图不随灌水 setBlockState(...,false) 更新，不能用；
+            // 也不能只数"实心顶上连续的水"——原版洞穴雕刻在灌水之后，会把河床掏空，河水悬在洞顶上方）
+            int f = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, x, z);
+            int t = Integer.MIN_VALUE;
+            for (int y = Math.min(yMax, f + SCAN); y >= f; y--) {
+                bp.set(x, y, z);
+                if (level.getFluidState(bp).is(net.minecraft.tags.FluidTags.WATER)) { t = y; break; }
+            }
+            wt[j][i] = t;
+            of[j][i] = f;
+            if (t != Integer.MIN_VALUE && t >= WaterFill.SEA) any = true;
+        }
+        if (!any) return;   // 四邻范围内没有海平面以上的水 → 不可能有台阶或溢流
+        // ① 托底：本区块水列里，水面以下被洞穴掏空的空气用河床材料填实（否则河水悬空、向洞里漏）
+        for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+            int t = wt[lz + 1][lx + 1];
+            if (t == Integer.MIN_VALUE || t < WaterFill.SEA) continue;
+            int x = x0 + lx, z = z0 + lz;
+            net.minecraft.world.level.block.state.BlockState bed = null;
+            for (int y = of[lz + 1][lx + 1] - 1; y >= of[lz + 1][lx + 1] - 2 && bed == null; y--) {
+                bp.set(x, y, z);
+                var b = chunk.getBlockState(bp);
+                if (!b.isAir() && b.getFluidState().isEmpty()) bed = b;
+            }
+            if (bed == null) bed = net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState();
+            boolean waterAbove = false;
+            for (int y = t; y >= of[lz + 1][lx + 1]; y--) {
+                bp.set(x, y, z);
+                var b = chunk.getBlockState(bp);
+                if (!b.getFluidState().isEmpty()) { waterAbove = true; continue; }
+                if (waterAbove && b.isAir()) chunk.setBlockState(bp, bed, false);
+            }
+        }
+        // ② 跌水坎 + 垫岸
+        for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+            int i = lx + 1, j = lz + 1;
+            int need = Math.max(Math.max(wt[j][i - 1], wt[j][i + 1]), Math.max(wt[j - 1][i], wt[j + 1][i]));
+            if (need < WaterFill.SEA) continue;   // 四邻没有海平面以上的水（海水 ≤62 不溢上陆地）
+            int x = x0 + lx, z = z0 + lz;
+            int t = wt[j][i];
+            if (t != Integer.MIN_VALUE && t >= need) continue;   // 本列水面不低于四邻
+            int from = of[j][i];                                 // 河床/地面之上第一格
+            if (t == Integer.MIN_VALUE && need < from) continue;  // 无水且地面已够高
+            bp.set(x, from - 1, z);
+            var fill = chunk.getBlockState(bp);
+            if (fill.isAir() || !fill.getFluidState().isEmpty()) fill = net.minecraft.world.level.block.Blocks.DIRT.defaultBlockState();
+            for (int y = from; y <= Math.min(need, yMax); y++) {
+                bp.set(x, y, z);
+                var st = chunk.getBlockState(bp);
+                // 不阻挡运动的都换成填料：空气、流体、邻区块先装饰时种下的草/花（实测：岸上一朵虞美人让水漫了过去）
+                if (!st.blocksMotion()) chunk.setBlockState(bp, fill, false);
             }
         }
     }
