@@ -110,6 +110,8 @@ public final class MacroHydro {
         ROUTE.clear();
         FAST.clear();
         POLY.clear();
+        WINDOWS.clear();
+        cmemoGen++;   // 0080s：线程内水文格小缓存作废
         BRANCH_END.clear();
         SEGF.clear();
         CELLP.clear();
@@ -345,6 +347,62 @@ public final class MacroHydro {
         int cx = cellX(wx), cz = cellZ(wz);
         double[] bz = new double[2];
         double[] h1q = {Double.NaN};   // 0080j：本列原地形，惰性求（窗内没有河段的查询——大多数——不必算，W5/小溪实证）
+        Piece[] win = window(cx, cz);
+        for (Piece pc : win) best = consider(best, wx, wz, x, z, pc, bz, h1q);
+        // 0080e：截断改为谷壁全宽（原 2.5×河宽 < 谷壁宽 3.2×河宽+1.54×河深 → 谷壁总在 2.5 倍河宽处被齐切，留陡坎/干槽）
+        // 0080i：段按"距离 / 本段谷半宽"排序（consider 内已算好 norm），最佳者在其谷外即无河槽。
+        // 原按绝对距离取最近两段、再看是否在谷内：3×3 查询窗随所在格变化，窗边多出的小溪会把真正所在的大河谷挤出前二
+        // → 相邻两格对同一点给出"有谷/无谷"，河谷在 512 格边界上被齐刷刷截断（0080i 水文图实证）
+        if (best == null || best.norm > 1) return null;
+        for (Channel o = best; o != null; o = o.second) if (o.second != null && o.second.norm > 1) o.second = null;
+        return best;
+    }
+
+    static final int CH_WIN = 2;   // 0080i 河段查询窗半径（格）
+
+    /**
+     * 0080s 一段候选河段（二次贝塞尔 + 水位/流量/汇入点 + 蜿蜒折线）。
+     * 热路径剖析：每列都在 5×5 粗格窗里逐格查格子、上下游、入流掩码、折线缓存，哈希查表占 ~28%；
+     * 同一区块的列几乎都落在一两个窗里——窗内全部河段只拼一次（按窗心缓存），每列只遍历清单。
+     */
+    static final class Piece {
+        final double p0x, p0z, p1x, p1z, p2x, p2z, l0, l1, l2, q0, q1, q2, est;
+        final boolean wash;
+        final HCell c;
+        final int taper;
+        final double[] jn;
+        final Poly pl;
+        Piece(double p0x, double p0z, double p1x, double p1z, double p2x, double p2z, double l0, double l1, double l2,
+              double q0, double q1, double q2, boolean wash, HCell c, double est, int taper, double[] jn) {
+            this.p0x = p0x; this.p0z = p0z; this.p1x = p1x; this.p1z = p1z; this.p2x = p2x; this.p2z = p2z;
+            this.l0 = l0; this.l1 = l1; this.l2 = l2; this.q0 = q0; this.q1 = q1; this.q2 = q2;
+            this.wash = wash; this.c = c; this.est = est; this.taper = taper; this.jn = jn;
+            this.pl = poly(p0x, p0z, p1x, p1z, p2x, p2z, q0, q1, q2, est, wash, c.q, taper, jn);
+        }
+    }
+
+    private static final ConcurrentHashMap<Long, Piece[]> WINDOWS = new ConcurrentHashMap<>();
+    private static final Piece[] NO_PIECES = new Piece[0];
+
+    /** 窗心粗格 (cx,cz) 的 5×5 窗内全部河段（缓存）。水文格求解后不变、且与求解顺序无关（0069），清单是纯函数。 */
+    static Piece[] window(int cx, int cz) {
+        long k = key(cx, cz);
+        Piece[] w = WINDOWS.get(k);
+        if (w != null) return w;
+        w = buildWindow(cx, cz);
+        if (WINDOWS.size() > CACHE_MAX) WINDOWS.clear();
+        WINDOWS.put(k, w);
+        return w;
+    }
+
+    private static void addPiece(java.util.List<Piece> list, double p0x, double p0z, double p1x, double p1z, double p2x, double p2z,
+                                 double l0, double l1, double l2, double q0, double q1, double q2,
+                                 boolean wash, HCell c, double est, int taper, double[] jn) {
+        list.add(new Piece(p0x, p0z, p1x, p1z, p2x, p2z, l0, l1, l2, q0, q1, q2, wash, c, est, taper, jn));
+    }
+
+    private static Piece[] buildWindow(int cx, int cz) {
+        java.util.List<Piece> list = new java.util.ArrayList<>();
         for (int dz = -CH_WIN; dz <= CH_WIN; dz++) {
             for (int dx = -CH_WIN; dx <= CH_WIN; dx++) {
                 int ccx = cx + dx, ccz = cz + dz;
@@ -400,7 +458,10 @@ public final class MacroHydro {
                         // 邻湖起点
                         int lk = -1;
                         for (int v = 0; v < 8; v++) {
-                            HCell nb = CELLS.get(key(ccx + NEIGHBORS[v][0], ccz + NEIGHBORS[v][1]));
+                            // 0080s：邻格是否为（湿）湖按纯地形函数判（lakeLevelOf）。原 CELLS.get 只认已解格 → 结果依赖求解先后，
+                            // 河段清单按窗口缓存后会把那时的状态冻结；改用 cell() 又要沿河链求解邻格，冷启动 ×2.3
+                            double nl = lakeLevelOf(ccx + NEIGHBORS[v][0], ccz + NEIGHBORS[v][1]);
+                            if (!Double.isNaN(nl) && nl > hHere) { lk = v; break; }                            HCell nb = CELLS.get(key(ccx + NEIGHBORS[v][0], ccz + NEIGHBORS[v][1]));
                             if (nb != null && nb.lake && !nb.dryLake && nb.level > hHere) { lk = v; break; }
                         }
                         if (lk < 0) continue;
@@ -421,7 +482,7 @@ public final class MacroHydro {
                         continue;
                     }
                     nPieces++;
-                    best = consider(best, wx, wz, x, z, inX, inZ, ccX, ccZ, outX, outZ, lvIn, lvC, lvOut, qIn, qC, qOut, wash, c, bz, h1q, est, 0, null);
+                    addPiece(list, inX, inZ, ccX, ccZ, outX, outZ, lvIn, lvC, lvOut, qIn, qC, qOut, wash, c, est, 0, null);
                 }
                 if (nIn > 0) {
                     // 0080i 两两汇合：审阅实测 24% 的汇合点是 ≥3 条同汇一点（各上游段都经格心连到同一下游中点 → 星形）。
@@ -451,8 +512,8 @@ public final class MacroHydro {
                     for (int k = 1; k < nIn; k++) { jn[2 * (k - 1)] = joins[k]; jn[2 * (k - 1) + 1] = ins[k][4]; }
                     double qM = m[3], qEnd = Math.max(qM, qC - qTrib);
                     nPieces++;
-                    best = consider(best, wx, wz, x, z, m[0], m[1], ccX, ccZ, outX, outZ, m[2], lvC, lvOut, qM, qM, qEnd, wash, c, bz, h1q, est, 0, jn);
-                    best = deltaBranches(best, wx, wz, x, z, m[0], m[1], ccX, ccZ, outX, outZ, m[2], lvC, lvOut, qM, qM, qEnd, est, wash, c, bz, h1q, jn);
+                    addPiece(list, m[0], m[1], ccX, ccZ, outX, outZ, m[2], lvC, lvOut, qM, qM, qEnd, wash, c, est, 0, jn);
+                    addDelta(list, m[0], m[1], ccX, ccZ, outX, outZ, m[2], lvC, lvOut, qM, qM, qEnd, est, wash, c, jn);
                     Poly mainPoly = poly(m[0], m[1], ccX, ccZ, outX, outZ, qM, qM, qEnd, est, wash, c.q, 0, jn);
                     for (int k = 1; k < nIn; k++) {
                         double[] tr = ins[k];
@@ -464,26 +525,18 @@ public final class MacroHydro {
                         double lvJ = Double.isNaN(m[2]) || Double.isNaN(lvC) || Double.isNaN(lvOut) ? lvC : a0 * m[2] + a1 * lvC + a2 * lvOut;
                         double lvT = Double.isNaN(tr[2]) || Double.isNaN(lvJ) ? lvJ : Math.max(lvJ, 0.5 * (tr[2] + lvJ));
                         nPieces++;
-                        best = consider(best, wx, wz, x, z, tr[0], tr[1], p1x, p1z, jx, jz,
-                                        tr[2], lvT, lvJ, tr[4], tr[4], tr[4], wash, c, bz, h1q, 0, 1, null);   // 0080o：支流全程自身流量
+                        addPiece(list, tr[0], tr[1], p1x, p1z, jx, jz,
+                                        tr[2], lvT, lvJ, tr[4], tr[4], tr[4], wash, c, 0, 1, null);   // 0080o：支流全程自身流量
                     }
                 }
                 if (nPieces == 0) {   // 源头：从格心起（退化贝塞尔 = 直线 格心→下游中点）
-                    best = consider(best, wx, wz, x, z, ccX, ccZ, ccX, ccZ, outX, outZ, lvC, lvC, lvOut, qC, qC, qOut, wash, c, bz, h1q, est, 0, null);
-                    best = deltaBranches(best, wx, wz, x, z, ccX, ccZ, ccX, ccZ, outX, outZ, lvC, lvC, lvOut, qC, qC, qOut, est, wash, c, bz, h1q, null);
+                    addPiece(list, ccX, ccZ, ccX, ccZ, outX, outZ, lvC, lvC, lvOut, qC, qC, qOut, wash, c, est, 0, null);
+                    addDelta(list, ccX, ccZ, ccX, ccZ, outX, outZ, lvC, lvC, lvOut, qC, qC, qOut, est, wash, c, null);
                 }
             }
         }
-        // 0080e：截断改为谷壁全宽（原 2.5×河宽 < 谷壁宽 3.2×河宽+1.54×河深 → 谷壁总在 2.5 倍河宽处被齐切，留陡坎/干槽）
-        // 0080i：段按"距离 / 本段谷半宽"排序（consider 内已算好 norm），最佳者在其谷外即无河槽。
-        // 原按绝对距离取最近两段、再看是否在谷内：3×3 查询窗随所在格变化，窗边多出的小溪会把真正所在的大河谷挤出前二
-        // → 相邻两格对同一点给出"有谷/无谷"，河谷在 512 格边界上被齐刷刷截断（0080i 水文图实证）
-        if (best == null || best.norm > 1) return null;
-        for (Channel o = best; o != null; o = o.second) if (o.second != null && o.second.norm > 1) o.second = null;
-        return best;
+        return list.isEmpty() ? NO_PIECES : list.toArray(NO_PIECES);
     }
-
-    static final int CH_WIN = 2;   // 0080i 河段查询窗半径（格）
     static final double JOIN_MIN = 0.2, JOIN_MAX = 0.85, JOIN_LEAD = 0.15, JOIN_SEP = 0.15;   // 0080i 支流并入主干的位置参数
 
     /** 原始 D8 入流掩码（位 u = 邻格 c−NEIGHBORS[u] 在陆上且原始 D8 指入本格）——纯地形函数，按格缓存。
@@ -507,11 +560,13 @@ public final class MacroHydro {
     static final java.util.concurrent.ConcurrentHashMap<Long, Integer> D8IN = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** 候选河段（二次贝塞尔 P0→控制 P1→P2）：比现有最近者更近则构造 Channel。水位/流量沿段同式二次混合（段端与相邻段一致）。 */
-    private static Channel consider(Channel best, double wx, double wz, double x, double z,
-                                    double p0x, double p0z, double p1x, double p1z, double p2x, double p2z,
-                                    double l0, double l1, double l2, double q0, double q1, double q2,
-                                    boolean wash, HCell c, double[] out, double[] h1box, double est, int taper, double[] jn) {
-        Poly pl = poly(p0x, p0z, p1x, p1z, p2x, p2z, q0, q1, q2, est, wash, c.q, taper, jn);
+    private static Channel consider(Channel best, double wx, double wz, double x, double z, Piece pc, double[] out, double[] h1box) {
+        double p0x = pc.p0x, p0z = pc.p0z, p1x = pc.p1x, p1z = pc.p1z, p2x = pc.p2x, p2z = pc.p2z;
+        double l0 = pc.l0, l1 = pc.l1, l2 = pc.l2, q0 = pc.q0, q1 = pc.q1, q2 = pc.q2, est = pc.est;
+        boolean wash = pc.wash;
+        HCell c = pc.c;
+        double[] jn = pc.jn;
+        Poly pl = pc.pl;
         if (pieceSink != null) pieceSink.accept(new Object[]{pl, wash, new double[]{q0, q1, q2, est}, jn});
         // 包围盒剪枝（折线包围盒已含蜿蜒偏移）。0080g：保留最佳与次佳两段；0080i：按 norm = 距离/谷半宽 排序，阈值是次佳者的 norm
         double bx = Math.max(0, Math.max(pl.minX - wx, wx - pl.maxX)), bzd = Math.max(0, Math.max(pl.minZ - wz, wz - pl.maxZ));
@@ -762,12 +817,12 @@ public final class MacroHydro {
      * 0080m 三角洲汊道：大河（q ≥ DELTA_Q）入海段在段中点分出左右两条汊道，各偏 DELTA_ANG 弧度、同样向海展宽、水位落到海平面。
      * 用户"河流的入海口应该变宽，而且可能形成三角洲"。三角洲平原由 W4 沉积层堆出（略高于海面），汊道从中刻穿。
      */
-    private static Channel deltaBranches(Channel best, double wx, double wz, double x, double z,
-                                         double p0x, double p0z, double p1x, double p1z, double p2x, double p2z,
-                                         double l0, double l1, double l2, double q0, double q1, double qOut, double est,
-                                         boolean wash, HCell c, double[] bz, double[] h1q, double[] jn) {
+    private static void addDelta(java.util.List<Piece> list,
+                                 double p0x, double p0z, double p1x, double p1z, double p2x, double p2z,
+                                 double l0, double l1, double l2, double q0, double q1, double qOut, double est,
+                                 boolean wash, HCell c, double[] jn) {
         double qMouth = qOut + jnSum(jn);
-        if (wash || est != EST_SEA || qMouth < DELTA_Q) return best;
+        if (wash || est != EST_SEA || qMouth < DELTA_Q) return;
         // 分汊点靠近格心（t=0.3，多在陆上）：入海段一直伸到粗格"海格"里，粗格海岸常比真海岸靠内，段中点已在深水
         double t = 0.3, a0 = (1 - t) * (1 - t), a1 = 2 * t * (1 - t), a2 = t * t;
         double[] sp = polyAt(poly(p0x, p0z, p1x, p1z, p2x, p2z, q0, q1, qOut, est, false, c.q, 0, jn), t);   // 0080n：主干蜿蜒折线上的点
@@ -778,10 +833,9 @@ public final class MacroHydro {
             double[] e = branchEnd(sx, sz, vx, vz, sgn);
             if (e == null) continue;
             double ex = e[0], ez = e[1];
-            best = consider(best, wx, wz, x, z, sx, sz, 0.5 * (sx + ex), 0.5 * (sz + ez), ex, ez,
-                            ls, 0.5 * (ls + SEA), SEA, qMouth * DELTA_QF, qMouth * DELTA_QF, qMouth * DELTA_QF, false, c, bz, h1q, est, 2, null);
+            addPiece(list, sx, sz, 0.5 * (sx + ex), 0.5 * (sz + ez), ex, ez,
+                     ls, 0.5 * (ls + SEA), SEA, qMouth * DELTA_QF, qMouth * DELTA_QF, qMouth * DELTA_QF, false, c, est, 2, null);
         }
-        return best;
     }
 
     /**
@@ -982,7 +1036,40 @@ public final class MacroHydro {
     /** 未混合的打包（可反解；湖 BFS 队列用）。 */
     static long rawKey(int cx, int cz) { return ((long) cz << 32) ^ (cx & 0xFFFFFFFFL); }
 
+    /** 0080s 粗格若为湿湖则其湖面，否则 NaN——与 solve() 的湖判定同式（格高 / 填充面 / 湖判据 / 干盐湖），不沿河链求解。 */
+    static double lakeLevelOf(int cx, int cz) {
+        HCell c = CELLS.get(key(cx, cz));
+        if (c != null) return c.lake && !c.dryLake ? c.level : Double.NaN;
+        double h = height(cx, cz);
+        if (h < SEA) return Double.NaN;
+        double fill = fillLevel(cx, cz);
+        if (!isLakeCell(cx, cz, h, fill) || isDryLake(cx, cz)) return Double.NaN;
+        return fill;
+    }
+
+    /** 0080s 线程内直接映射小缓存（256 槽）：水文格求解后不变（字段只在构造时写），换种子按代号作废。热路径剖析 cell 查表 ~4%。 */
+    private static final class CMemo {
+        final long[] k = new long[256];
+        final HCell[] v = new HCell[256];
+        long gen = -1;
+    }
+    private static final ThreadLocal<CMemo> CMEMO = ThreadLocal.withInitial(CMemo::new);
+    private static volatile long cmemoGen = 0;
+
     static HCell cell(int cx, int cz) {
+        CMemo m = CMEMO.get();
+        if (m.gen != cmemoGen) { java.util.Arrays.fill(m.v, null); m.gen = cmemoGen; }
+        long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        int slot = (cx * 31 + cz) & 255;
+        HCell hit = m.v[slot];
+        if (hit != null && m.k[slot] == kk) return hit;
+        HCell c = cellSlow(cx, cz);
+        m.k[slot] = kk;
+        m.v[slot] = c;
+        return c;
+    }
+
+    private static HCell cellSlow(int cx, int cz) {
         HCell c = CELLS.get(key(cx, cz));
         if (c != null) return c;
         // 0066：CELLS/Q 是**有记忆的状态**（solvePit 会逐出重淹、改写湖岸受水格），中途整表清空会让

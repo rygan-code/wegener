@@ -50,6 +50,7 @@ public final class MacroClimate {
     private MacroClimate() {}
 
     public static void bindSeed(long seed) {
+        memoGen++;   // 0080s：线程内格心高程小缓存作废
         BOUND_SEED.set(seed);
         HCELLS.clear();
         CELLS.clear();   // 0055b：缓存必须随种子失效——多种子进程（门禁/探针）曾读到跨种子陈旧水分（D5 实证 ΔP 塌缩）
@@ -219,8 +220,32 @@ public final class MacroClimate {
         return h0 + (h1 - h0) * tz;
     }
 
+    /**
+     * 0080s 线程内直接映射小缓存（256 槽）：热路径剖析里 cellHeight 的哈希查表最多——河道扭曲场 meanderScale 每列两次、
+     * 每次 4 个平滑高程 × 4 次双线性 × 4 个格心 = 64 次查表，而这些格心落在很小的范围里。值是纯函数（逐位不变），换种子按代号作废。
+     */
+    private static final class HMemo {
+        final long[] k = new long[256];
+        final double[] v = new double[256];
+        long gen = -1;
+    }
+    private static final ThreadLocal<HMemo> HMEMO = ThreadLocal.withInitial(HMemo::new);
+    private static volatile long memoGen = 0;
+
     /** 格心地表高程（= computeCell 的 h；已有完整气候格时直接复用）。 */
     static double cellHeight(int cx, int cz) {
+        HMemo m = HMEMO.get();
+        if (m.gen != memoGen) { java.util.Arrays.fill(m.k, Long.MIN_VALUE); m.gen = memoGen; }
+        long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        int slot = (int) ((cx * 31 + cz) & 255);
+        if (m.k[slot] == kk) return m.v[slot];
+        double h = cellHeightSlow(cx, cz);
+        m.k[slot] = kk;
+        m.v[slot] = h;
+        return h;
+    }
+
+    private static double cellHeightSlow(int cx, int cz) {
         long k = key(cx, cz);
         Cell c = CELLS.get(k);
         if (c != null) return c.h;
