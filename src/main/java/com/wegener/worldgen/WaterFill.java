@@ -26,6 +26,7 @@ public final class WaterFill {
         // 0080k：与地形同取样点（方块角 (x,z)——密度函数用 blockX/blockZ）。原取块心 (x+0.5, z+0.5)：槽边的列地形按角点已刻到
         // 水面下、块心却落在槽外不给水 → 水边一圈"低于水面的干坑"，装饰阶段再把它填到水面高 → 岸边全是与水面齐平的干列
         double wl = MacroHydro.waterLevel(x, z);
+        if (Double.isNaN(wl)) wl = MacroErosion.pondWater(x, z);    // 0080p 小湖（湖内小溪并入湖面）
         if (Double.isNaN(wl)) wl = MacroErosion.creekWater(x, z);   // 0080j 小溪
         // 0066：有限性守卫（NaN/±∞ 不灌水）
         if (!Double.isFinite(wl) || wl < SEA) return NONE;

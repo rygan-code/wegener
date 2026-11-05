@@ -31,6 +31,7 @@ final class Creeks {
     static final double STEP = 24;          // 追踪步长（12→24：追踪成本是冷启动大头）
     static final int MAX_STEPS = 20;        // 最长 480 格（< 1 格 → 查询窗 3×3；0080m 试过 768/5×5：冷启动 +~20 ms/chunk，密度提升主要来自溪流门槛）
     static final int MIN_STEPS = 2;         // 最短 48 格
+    static final int OUT_STEPS = MAX_STEPS; // 0080q 湖出流溪最多步数（480 格；试过 240：多数湖接不上任何溪/河/海）
     static final int SEA_MIN_STEPS = 4;     // 直接入海的溪最短 96 格
     static final int STUCK_N = 5;           // 打转判据：最近 5 步
     static final double STUCK_NET = 2.5;    //           净位移 < 2.5 步长
@@ -205,24 +206,56 @@ final class Creeks {
             Creek cr = trace(sx, sz, cx * 1_000_003L + cz * 7919L + i, out);
             if (cr != null) out.add(cr);
         }
+        // 0080q 湖的出流溪：本格内（4 个 256 小湖单元）抽到出流、过了宏观预筛的候选湖，以出口为溪源。湖若选址不过，这条就是普通的溪
+        for (int gz = 2 * cz; gz <= 2 * cz + 1; gz++) {
+            for (int gx = 2 * cx; gx <= 2 * cx + 1; gx++) {
+                double[][] raw = Ponds.raw(gx, gz);
+                for (int i = 0; i < raw.length; i++) {
+                    if (raw[i][Ponds.I_OUT] < 0.5 || !Ponds.macroOk(raw[i])) continue;   // 抽到出流的只有 r ≥ 8 的（少），预筛开销可忽略
+                    double[][] st = Ponds.outletStart(raw[i]);   // {湖内点, 湖岸外溢出点}
+                    // 从湖岸外的溢出点往下追（湖本在洼地里，从湖内追会困在湖盆）；最多 OUT_STEPS 步——只需接上最近的溪/河，接不上就是渗流湖
+                    Creek cr = trace(st[1][0], st[1][1], 0x0D0DL * 1_000_003L + gx * 7919L + gz * 104729L + i, out, OUT_STEPS, st[0],
+                                     new double[]{raw[i][Ponds.I_X], raw[i][Ponds.I_Z]});
+                    if (cr != null) out.add(cr);
+                }
+            }
+        }
         return out.toArray(NONE);
     }
 
     private static Creek trace(double x, double z, long tag, List<Creek> earlier) {
+        return trace(x, z, tag, earlier, MAX_STEPS, null, null);
+    }
+
+    /** maxSteps：最多步数；head：非空时作为溪的第 0 个节点（湖的出流溪从湖内接出，见 build）；
+     *  src：出流溪的源湖中心——0080r 湖串：追到别的湖（Ponds.chainLevel）就汇入。 */
+    private static Creek trace(double x, double z, long tag, List<Creek> earlier, int maxSteps, double[] head, double[] src) {
         if (inWater(x, z)) return null;
         if (MacroHydro.finalHeight(snap(x), snap(z)) < SEA + 2) return null;   // 海/海边（陆海按河槽面判，见下；吸附格点与 dirSurf 共用缓存）
         double h = dirSurf(x, z);
-        double[] xs = new double[MAX_STEPS + 2], zs = new double[MAX_STEPS + 2], hs = new double[MAX_STEPS + 2];
+        double[] xs = new double[maxSteps + 3], zs = new double[maxSteps + 3], hs = new double[maxSteps + 3];
         int n = 0;
         double dx = 0, dz = 0, lvMin = h - INSET, join = Double.NaN;
         Creek into = null;
         int intoSeg = 0;
         double intoT = 0;
         boolean stuck = false;
-        for (int step = 0; step <= MAX_STEPS; step++) {
+        if (head != null) { xs[n] = head[0]; zs[n] = head[1]; hs[n] = h; n++; }
+        for (int step = 0; step <= maxSteps; step++) {
             xs[n] = x; zs[n] = z; hs[n] = h; n++;
             double jl = joinLevel(x, z);
-            if (!Double.isNaN(jl)) { join = jl; break; }
+            if (Double.isNaN(jl) && src != null && step > 0 && Ponds.chainHit(x, z, src[0], src[1])) {
+                join = Double.NEGATIVE_INFINITY;   // 0080r 湖串：汇入下游湖（湖面由目标湖按入湖溪末端水位定，这里不设下限）
+                break;
+            }
+            if (!Double.isNaN(jl)) {
+                join = jl;
+                // 0080o：到达判据是"离河槽边 ≤ 半步"，溪在河边几格外就停 → 图上溪没接上河（用户"很多河流实际没有相连"）。
+                // 沿溪的走向再补一段（长 = 到河道的距离），落进河槽
+                double[] e = toChannel(x, z, dx, dz);
+                if (e != null) { xs[n] = e[0]; zs[n] = e[1]; hs[n] = jl + INSET; n++; }
+                break;
+            }
             // 并入本格先追出的溪（同一条谷里的几条溪不再并排平行走——0080j 水文图实证）。只看本格：格内追踪顺序固定，结果与求解顺序无关
             if (step > 0) {
                 Object[] m = nearCreek(earlier, x, z);
@@ -331,6 +364,16 @@ final class Creeks {
     private static boolean stuck(double[] xs, double[] zs, int n) {
         if (n <= STUCK_N) return false;
         return Math.hypot(xs[n - 1] - xs[n - 1 - STUCK_N], zs[n - 1] - zs[n - 1 - STUCK_N]) < STUCK_NET * STEP;
+    }
+
+    /** 0080o 从 (x,z) 沿溪的走向 (dx,dz) 前进"到河道的距离"那么远的点；在湖里、第一步就到或已在槽里 → null。
+     *  不另求距离梯度（每条溪多 4 次河段查询，冷启动 +~1–2 ms/chunk）；溪本就朝河走，偏角不大时终点落在槽内。 */
+    private static double[] toChannel(double x, double z, double dx, double dz) {
+        if (dx == 0 && dz == 0) return null;
+        if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return null;
+        double[] pr = MacroHydro.channelProfile(x, z);
+        if (pr == null || pr[0] < 0.5) return null;
+        return new double[]{x + dx * pr[0], z + dz * pr[0]};
     }
 
     /** 走到河/湖水里则返回汇入水位，否则 NaN。河槽很细（半宽 1–7 格），步长 12 → 按"距河槽 ≤ 半步"判到达。 */

@@ -441,6 +441,11 @@
 | 水文（0080k） | BANK0/BANK_Q；FLOOR_REACH/FLOOR_SAMPLES；SEG_SAMPLES；MAX_DROP；MEANDER_SLOPE；FP_RISE；灌水取样点 | 2/0.25；0.35/4；12；30→200；0.08；1；块心→块角 | 结构 | 河岸下切、沿程单调；放开跌水封顶；山区少摆；泛滥平原高出水面 |
 | 水文（0080l） | SHOAL_R / SHOAL_WL / BEACH_W；浅滩斑块阈值；低平近海 | 150 / 140 / 4；噪声 0.55–0.75；水面 <66 → 0.8 | 结构 | 河边陡岸与浅滩交替 |
 | 水文（0080m） | V_SLOPE / V_SLOPE_CANYON / TERRACE_H / VALLEY_MAX；BANK0/BANK_Q；ARID_P0/P1；EST_SEA/EST_LAKE；DELTA_Q/ANG/QF；DELTA_LAND_*；STREAM_Q；SHORT_COAST_Q；Creeks FLAT_SLOPE/惯性 | 0.18 / 0.75 / 5 / 400；1/0.12；0.22/0.40；2/1；30/0.5/0.4；顶 0.7、半径 60+12√q、带 24、水深 3；2.4→1.8；7→4；0.02/0.5 | 结构 | 宽缓河谷与干旱峡谷；河口展宽、三角洲；河网密度 |
+| 水文（0080n） | MEANDER_PER_W / MW_K / MEANDER_REL / MEANDER_FULL_W / MEANDER_FLAT；POLY_STEP；seaSnap | 12 / 24·48·96·192·384 / 2.0 / 4（细河下限 0.4 倍）/ 0.03；4（随河宽到 12）；(63,64]→63、(64,65]→63..65 | 结构 | 河道蜿蜒度；谷底容纳蜿蜒带；河口与海齐平 |
+| 水文（0080o） | TOP_K；JOIN_RAMP；PLAIN_RUN；MEANDER_REL；梯度噪声格距；峡湾度 | 4；0.08；36；2.0→3.5；2×MW_K；气温 −1→−3 °C、水位 +40→+30 渐变 | 结构 | 谷面无断层；汇流变宽；平原谷口平缓；小河不锯齿 |
+| 水文（0080p） | LAKE_EXO_MAX / LAKE_ENDO_MAX；Ponds CELL / R_MIN / R_MAX / TRIES / RIM_N / LOBE；选址起伏 / 湖心；岛 c0；湖深 | 2 / 4；256 / 3 / 140 / 11 / 24 / 1.45；2+0.15r / 1.5+0.06r；1.5+0.04r；min(14, 1.5+0.12r) | 结构 | 去巨湖；湖泊个数-面积幂律贴近地球 |
+| 水文（0080q） | Ponds pOut(r)；出流溪源 ρ；Creeks OUT_STEPS；谐波 HARM / 幅度；长短轴比；冰流场尺度；湖底最小深 | r 8→15 由 0 到 1；溢出口 1.15、溪头 0.9；20（480 格）；k=2..7、0.15/k^0.8；1–2.5（外廓 ≤248）；8192 格；1 格 | 结构 | 湖出流比例；湖形 |
+| 水文（0080r） | Ponds CHAIN_R_MIN；湖串命中 ρ；被汇入湖 | 6；< 0.9；选址不过也成湖，湖面 = 湖岸最低处 − 0.5 | 结构 | 湖串；湖与水系相连比例 |
 | 水文（0080f） | LAKE_SHORE_K；河道几何 | 3.0；分段二次贝塞尔（上游中点→格心→下游中点），出海格延伸 1.5 格 | 结构 | 湖床刻深随水深渐增；河道 C1 |
 | 海岸（0080e） | COAST_REL_AMP/WL/PERSIST/OCT、COAST_REL_HB、COAST_REL_C/CW | 22/1024/0.78/6、30、0.55/0.42 | 标定 | 海岸带细起伏（海岸分形） |
 | 水文（0080e） | VALLEY_SLOPE | 0.6 | 结构 | 谷壁半宽 ≥ 切深/0.6；河道截断用同一谷宽 |

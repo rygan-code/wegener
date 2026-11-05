@@ -5,6 +5,8 @@
 #       且该邻列在 s−1 高度不是含水方块 → 水会向干地溢流（悬空水）。水→水台阶（相邻水列水面低）不计。
 # 分类：悬空的若是流动水，且 16 格（曼哈顿；流动水从泉下的瀑布再漫开可达十几格）内、高处有"原版泉"（单个水源、六面中至少五面是实心方块，即 spring_water 地物
 #       在崖壁里开的泉眼）→ 记为原版泉水瀑布，单列，不计入河湖悬空水。
+#       0080n：水列 6 格内有海平面以上的浮冰块（packed_ice / blue_ice，原版 iceberg 地物）→ 记为原版冰山，单列（实测：冰海上
+#       冰山边的水落在海冰 y62 之上一格，离线水文在该处无水）。
 import os
 import struct
 import sys
@@ -89,6 +91,17 @@ class World:
                         pass
         return False
 
+    def near_iceberg(self, x, z, r=6):
+        for dz in range(-r, r + 1):
+            for dx in range(-r, r + 1):
+                for y in range(63, 72):
+                    try:
+                        if self.block(x + dx, y, z + dz) in ('packed_ice', 'blue_ice'):
+                            return True
+                    except (OSError, struct.error, zlib.error, KeyError):
+                        pass
+        return False
+
     def block(self, x, y, z):
         r = self.root(x >> 4, z >> 4)
         for sec in r['sections']:
@@ -156,14 +169,20 @@ def main():
             bad.append(((x, z), s, n, floor[n]))
             break
     spring = []
+    berg = []
     river = []
     for b in bad:
         (x, z), s = b[0], b[1]
         top = w.state(x, s - 1, z)
         flowing = top['Name'] == 'minecraft:water' and top.get('Properties', {}).get('level') != '0'
-        (spring if flowing and w.near_spring(x, s, z) else river).append(b)
-    print('列 %d，有水列 %d，悬空水列 %d（河湖 %d，原版泉水瀑布 %d）'
-          % (len(floor), len(water), len(bad), len(river), len(spring)))
+        if flowing and w.near_spring(x, s, z):
+            spring.append(b)
+        elif w.near_iceberg(x, z):
+            berg.append(b)
+        else:
+            river.append(b)
+    print('列 %d，有水列 %d，悬空水列 %d（河湖 %d，原版泉水瀑布 %d，原版冰山 %d）'
+          % (len(floor), len(water), len(bad), len(river), len(spring), len(berg)))
     for b in river[:10]:
         print('   河湖', b)
     for b in spring[:3]:

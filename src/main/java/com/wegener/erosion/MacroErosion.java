@@ -47,6 +47,7 @@ public final class MacroErosion {
         COLS.clear();
         BCOLS.clear();
         Creeks.bindSeed(seed);   // 0080j 小溪层
+        Ponds.bindSeed(seed);    // 0080p 小湖层
         TALUS_NODES.clear();
         A3Dissection.bindSeed(seed);   // 0074：解剖层缓存随种子失效（P6）
     }
@@ -62,6 +63,7 @@ public final class MacroErosion {
         double[] cached = COLS.get(k);
         if (cached != null) return cached[0];
         double result = Creeks.carve(x, z, baseFinal(x, z));   // 0080j：小溪层最后刻（沿最终地形走，A3 之后不会再被刻低）
+        result = Ponds.carve(x, z, result);                    // 0080p：小湖层在小溪之后（选址用刻溪后的面）
         if (COLS.size() > COL_CACHE_MAX) COLS.clear();
         COLS.put(k, new double[]{result});
         return result;
@@ -81,6 +83,16 @@ public final class MacroErosion {
     /** 0080j 小溪水面（溪槽半宽内），无溪 NaN。河/湖水由 {@code MacroHydro.waterLevel} 给。 */
     public static double creekWater(double x, double z) {
         return Creeks.water(x, z);
+    }
+
+    /** 0080p 小湖水面（湖内且地面低于湖面），否则 NaN。 */
+    public static double pondWater(double x, double z) {
+        return Ponds.water(x, z, finalHeight(x, z));
+    }
+
+    /** 0080p 渲染/探针：单元 (gx,gz)（256 格）的小湖 {cx, cz, r, level}。 */
+    public static java.util.List<double[]> ponds(int gx, int gz) {
+        return Ponds.list(gx, gz);
     }
 
     /** 0080j 渲染/探针：粗格 (cx,cz) 撒出的溪线，每条 {xs, zs}。 */

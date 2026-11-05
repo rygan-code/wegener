@@ -145,18 +145,47 @@ public final class W3HydroGate {
         // （旧）0067 重推夹具：粗格窗 (15..36, 21..40)、窗内无海洋格，实测 121 湖格。
         //    原里海窗口 (−14..8, −10..10) 在 0067 新地形下已无湖——模型改动使夹具失效，按 D5 用
         //    tools 探针（build/_probe/BasinFinder.java）独立重挑，不是改期望值迁就实现。
+        // 0080p 用户裁定改期望："几乎没有小湖，全是一大堆的超级大湖"——外流 >2 / 内流 >4 粗格不再成湖，原期望（窗内 ≥8 粗格 ≈ 145 万 km²，
+        //    里海的 4 倍）本身就是超级大湖尺度，与之冲突。改为：①内陆湖 ≥2 粗格（里海量级 ~37 万 km²），夹具按独立探针（Lk：扫 ±75 粗格列出全部湖，
+        //    取最大的内流湖——4 格、最深 6.6、降水 0.10，@(−35,46)）重挑 13×13 窗 (−41..−29, 40..52)；
+        //    ②湖泊大小分布（新增）：±6000 格内小湖层各档个数在地球比例 N(≥A) ≈ 3×10⁵/A（全球陆地）的 0.5–2 倍，且 N(≥100)/N(≥1000) 在 5–20（地球 ~10）。
         int caspLake = 0;
         MacroTerrain.bindSeed(2115L);
         MacroClimate.bindSeed(2115L);
         MacroHydro.bindSeed(2115L);
-        for (int cz = -56; cz < -43; cz++) {
-            for (int cx = 5; cx < 18; cx++) {
+        com.wegener.erosion.MacroErosion.bindSeed(2115L);
+        for (int cz = 40; cz < 53; cz++) {
+            for (int cx = -41; cx < -28; cx++) {
                 double[] c = MacroHydro.cellInfo(cx * 512 + 256, cz * 512 + 256);
                 if (c[4] > 0.5) caspLake++;
             }
         }
-        System.out.printf("内陆湖    盆内湖格=%d（≥8）%s%n", caspLake, caspLake >= 8 ? "[PASS]" : "[FAIL]");
-        if (caspLake < 8) failures.add("内陆湖未成湖 " + caspLake);
+        System.out.printf("内陆湖    盆内湖格=%d（≥2）%s%n", caspLake, caspLake >= 2 ? "[PASS]" : "[FAIL]");
+        if (caspLake < 2) failures.add("内陆湖未成湖 " + caspLake);
+
+        // ⑥ 湖泊大小分布（0080p）
+        int pr = 6000;
+        long landS = 0;
+        for (int z = -pr; z < pr; z += 32) for (int x = -pr; x < pr; x += 32) if (MacroTerrain.height(x, z) >= 63) landS++;
+        double km2 = 0.83 * 0.83, earth = landS * 32 * 32 * km2 / 1.49e8;
+        int n20 = 0, n100 = 0, n1000 = 0;
+        for (int gz = -pr / 256; gz < pr / 256; gz++) {
+            for (int gx = -pr / 256; gx < pr / 256; gx++) {
+                for (double[] p : com.wegener.erosion.MacroErosion.ponds(gx, gz)) {
+                    double ar = Math.PI * p[2] * p[2] * km2;
+                    if (ar >= 20) n20++;
+                    if (ar >= 100) n100++;
+                    if (ar >= 1000) n1000++;
+                }
+            }
+        }
+        double e20 = 3e5 / 20 * earth, e100 = 3e5 / 100 * earth, e1000 = 3e5 / 1000 * earth;
+        double ratio = n1000 == 0 ? Double.MAX_VALUE : (double) n100 / n1000;
+        boolean distOk = n20 >= 0.5 * e20 && n20 <= 2 * e20 && n100 >= 0.5 * e100 && n100 <= 2 * e100
+            && n1000 >= 0.5 * e1000 && n1000 <= 2 * e1000 && ratio >= 5 && ratio <= 20;
+        System.out.printf("湖泊分布  ≥20km²=%d（地球比例 %.0f）≥100=%d（%.0f）≥1000=%d（%.0f）≥100/≥1000=%.1f（各档 0.5–2 倍，比值 5–20）%s%n",
+            n20, e20, n100, e100, n1000, e1000, ratio, distOk ? "[PASS]" : "[FAIL]");
+        if (!distOk) failures.add("湖泊大小分布 " + n20 + "/" + n100 + "/" + n1000);
 
         // ⑦ P6
         double a = MacroHydro.finalHeight(1234.5, -987.5);
