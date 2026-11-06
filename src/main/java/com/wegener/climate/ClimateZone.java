@@ -70,7 +70,8 @@ public enum ClimateZone {
     /** 海洋按温度带与深度。 */
     static ClimateZone ocean(double t, double h) {
         boolean deep = h < -30;
-        if (t > 20) return deep ? LUKEWARM_OCEAN : WARM_OCEAN;
+        // 0080y 暖水海洋（原版珊瑚、碧绿水色）只给水深 ≤40 的浅海：现实珊瑚礁只长在透光的浅海/陆架上，原 90 格深的海底也长珊瑚
+        if (t > 20) return deep ? LUKEWARM_OCEAN : h >= 23 ? WARM_OCEAN : LUKEWARM_OCEAN;
         if (t > 12) return deep ? DEEP_LUKEWARM_OCEAN : LUKEWARM_OCEAN;
         if (t > 4) return deep ? DEEP_OCEAN : OCEAN;
         if (t > -2) return deep ? DEEP_COLD_OCEAN : COLD_OCEAN;
@@ -150,7 +151,8 @@ public enum ClimateZone {
     /** 热带-副热带干旱族：区系变体选恶地三兄弟（恶地=干热台地侵蚀地貌）。 */
     static ClimateZone desertFamily(double p, double steep, double v) {
         if (v > 0.75) {
-            if (steep > 0.35) return ERODED_BADLANDS;
+            // 0080y：侵蚀恶地（原版陶土石柱）阈值 0.35→0.12，并在区系最偏处（v>0.93）也出——原 0.35 在平滑地形上几乎不可达（占陆地 0.09%）
+            if (steep > 0.12 || v > 0.93) return ERODED_BADLANDS;
             return p > 0.2 ? WOODED_BADLANDS : BADLANDS;
         }
         return DESERT;

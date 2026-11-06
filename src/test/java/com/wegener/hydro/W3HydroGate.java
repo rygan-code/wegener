@@ -21,7 +21,9 @@ public final class W3HydroGate {
 
     static final long[] SEEDS = {2115L, 7L, 42L, -1L, 12345L, 999L, -777L, 31L};
     static final int[][] NB = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}};
-    static final double WX = -12000, WZ = -12000;   // 赤道湿润带窗口（±6144）
+    static final double WX = -12000;   // 赤道湿润带窗口（±6144）
+    // 0080z：窗口 z 按纬度反推（每种子的赤道 z，D5）——原 −12000 恒在赤道只因纬度相位恒为 0；相位随种子（决策0073）后固定 z 会落到任意气候带
+    static double WZ = -12000;
 
     private W3HydroGate() {}
 
@@ -37,6 +39,7 @@ public final class W3HydroGate {
             MacroTerrain.bindSeed(seed);
             MacroClimate.bindSeed(seed);
             MacroHydro.bindSeed(seed);
+            WZ = Math.floor(MacroClimate.equatorZ() / 512) * 512;   // 0080z 赤道窗口（对齐粗格）
             Set<Long> lakeLevels = new HashSet<>();
             Map<Long, Double> lakeMap = new HashMap<>();
             for (int cz = -12; cz < 12; cz++) {

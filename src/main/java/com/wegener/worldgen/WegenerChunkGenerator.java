@@ -43,6 +43,32 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         return this.settings;
     }
 
+    /**
+     * 0080t 去掉原版峡谷雕刻（canyon carver）：用户"地形生成中有很多的裂谷……可以考虑把他从地表的生成中删除"。
+     * 原版峡谷 50–70 格长、二三十格深，在魏格纳的宽缓河谷/平原上切出与水系无关的直沟；洞穴保留。
+     * 原版主世界群系的雕刻器顺序为 洞穴、额外洞穴、峡谷——峡谷在最后，去掉不改变前两者的随机种子。按群系缓存。
+     */
+    @Override
+    public net.minecraft.world.level.biome.BiomeGenerationSettings getBiomeGenerationSettings(
+            Holder<net.minecraft.world.level.biome.Biome> biome) {
+        return NO_CANYON.computeIfAbsent(biome, b -> {
+            var base = super.getBiomeGenerationSettings(b);
+            java.util.Map<net.minecraft.world.level.levelgen.GenerationStep.Carving,
+                net.minecraft.core.HolderSet<net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver<?>>> carvers = new java.util.HashMap<>();
+            for (var step : net.minecraft.world.level.levelgen.GenerationStep.Carving.values()) {
+                java.util.List<Holder<net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver<?>>> keep = new java.util.ArrayList<>();
+                for (var h : base.getCarvers(step)) {
+                    if (!(h.value().worldCarver() instanceof net.minecraft.world.level.levelgen.carver.CanyonWorldCarver)) keep.add(h);
+                }
+                carvers.put(step, net.minecraft.core.HolderSet.direct(keep));
+            }
+            return new net.minecraft.world.level.biome.BiomeGenerationSettings(carvers, base.features());
+        });
+    }
+
+    private final java.util.concurrent.ConcurrentHashMap<Holder<net.minecraft.world.level.biome.Biome>,
+        net.minecraft.world.level.biome.BiomeGenerationSettings> NO_CANYON = new java.util.concurrent.ConcurrentHashMap<>();
+
     /** 0061：河湖灌水后处理——地形（含河槽）灌注后，把 ≥ 海平面的河/湖水面填为水。 */
     @Override
     public void buildSurface(net.minecraft.server.level.WorldGenRegion level,
@@ -107,14 +133,15 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     private static void raiseBanks(net.minecraft.world.level.WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk) {
         var pos = chunk.getPos();
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
-        final int W = 18;
+        // 0080t：窗口外扩 R=8 格（原 1 格）——落差处高处的水流下后在下游溪面上铺开（原版流体最远 7 格），要按它预判垫岸
+        final int R = 8, W = 16 + 2 * R;
         int yMax = level.getMaxBuildHeight() - 2;
         net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
         int[][] wt = new int[W][W];   // 真实水面（最高含水方块的 y），无水 MIN
         int[][] of = new int[W][W];   // 实心顶之上第一格
         boolean any = false;
         for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
-            int x = x0 + i - 1, z = z0 + j - 1;
+            int x = x0 + i - R, z = z0 + j - R;
             // 水面 = 实心顶之上 SCAN 格内最高的含水方块（WORLD_SURFACE_WG 高度图不随灌水 setBlockState(...,false) 更新，不能用；
             // 也不能只数"实心顶上连续的水"——原版洞穴雕刻在灌水之后，会把河床掏空，河水悬在洞顶上方）
             int f = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, x, z);
@@ -128,20 +155,40 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             if (t != Integer.MIN_VALUE && t >= WaterFill.SEA) any = true;
         }
         if (!any) return;   // 四邻范围内没有海平面以上的水 → 不可能有台阶或溢流
+        // 0080t 预判跌水铺开：水列 7 格内有高它一格以上的水 → 高处的水跌下后在本列水面上铺一层（原版流动水），有效水面 +1。
+        // 去掉跌水坎后（见 ②）实测：上游水越过落差在下游溪面上铺开、从两侧漫到与水面同高的岸上（小溪窗悬空水 0 → 19）
+        int[][] eff = new int[W][W];
+        for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
+            int t = wt[j][i];
+            eff[j][i] = t;
+            // 海平面高度（62）的水列也要算：入海前最后一段溪水在 y62，上游 y63 的水跌下来照样漫岸（小溪窗实测 6 列）
+            if (t == Integer.MIN_VALUE || t < WaterFill.SEA - 1) continue;
+            if (i < 1 || j < 1 || i >= W - 1 || j >= W - 1) continue;
+            search:
+            for (int dj = -7; dj <= 7; dj++) {
+                int jj = j + dj;
+                if (jj < 0 || jj >= W) continue;
+                for (int di = -7; di <= 7; di++) {
+                    int ii = i + di;
+                    if (ii < 0 || ii >= W) continue;
+                    if (wt[jj][ii] > t && wt[jj][ii] >= WaterFill.SEA) { eff[j][i] = t + 1; break search; }
+                }
+            }
+        }
         // ① 托底：本区块水列里，水面以下被洞穴掏空的空气用河床材料填实（否则河水悬空、向洞里漏）
         for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
-            int t = wt[lz + 1][lx + 1];
+            int t = wt[lz + R][lx + R];
             if (t == Integer.MIN_VALUE || t < WaterFill.SEA) continue;
             int x = x0 + lx, z = z0 + lz;
             net.minecraft.world.level.block.state.BlockState bed = null;
-            for (int y = of[lz + 1][lx + 1] - 1; y >= of[lz + 1][lx + 1] - 2 && bed == null; y--) {
+            for (int y = of[lz + R][lx + R] - 1; y >= of[lz + R][lx + R] - 2 && bed == null; y--) {
                 bp.set(x, y, z);
                 var b = chunk.getBlockState(bp);
                 if (!b.isAir() && b.getFluidState().isEmpty()) bed = b;
             }
             if (bed == null) bed = net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState();
             boolean waterAbove = false;
-            for (int y = t; y >= of[lz + 1][lx + 1]; y--) {
+            for (int y = t; y >= of[lz + R][lx + R]; y--) {
                 bp.set(x, y, z);
                 var b = chunk.getBlockState(bp);
                 if (!b.getFluidState().isEmpty()) { waterAbove = true; continue; }
@@ -150,12 +197,14 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
         // ② 跌水坎 + 垫岸
         for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
-            int i = lx + 1, j = lz + 1;
-            int need = Math.max(Math.max(wt[j][i - 1], wt[j][i + 1]), Math.max(wt[j - 1][i], wt[j + 1][i]));
+            int i = lx + R, j = lz + R;
+            int need = Math.max(Math.max(eff[j][i - 1], eff[j][i + 1]), Math.max(eff[j - 1][i], eff[j + 1][i]));
             if (need < WaterFill.SEA) continue;   // 四邻没有海平面以上的水（海水 ≤62 不溢上陆地）
             int x = x0 + lx, z = z0 + lz;
             int t = wt[j][i];
-            if (t != Integer.MIN_VALUE && t >= need) continue;   // 本列水面不低于四邻
+            // 0080t：本列有水就不动——原"水面低于四邻 → 填到四邻水面"会把河道每一级落差处整列填成土/草（跌水坎），
+            // 用户"河流在落差的时候没有相连，而是错误地变成了其他方块"。水接水的落差留给原版流体，高处的水自然流下成跌水；只给干列垫岸
+            if (t != Integer.MIN_VALUE) continue;
             int from = of[j][i];                                 // 河床/地面之上第一格
             if (t == Integer.MIN_VALUE && need < from) continue;  // 无水且地面已够高
             bp.set(x, from - 1, z);

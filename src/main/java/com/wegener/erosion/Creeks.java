@@ -36,14 +36,14 @@ final class Creeks {
     static final int STUCK_N = 5;           // 打转判据：最近 5 步
     static final double STUCK_NET = 2.5;    //           净位移 < 2.5 步长
     static final double GRAD = 24;          // 坡度差分半距（6 时溪会困在细地形的噪声小洼里打转；24 跟大一点尺度的坡）
-    static final double INSET = 1.0;        // 水面低于地面
+    static final double INSET = 0.25;       // 水面低于地面（0080t：1→0.25——用户"平原小溪应该和河岸一样高"）
     static final double MAX_CUT = 12;       // 允许的最大切深（超过=要穿山梁，放弃）
-    static final double LOCAL_CUT = 3;      // 溪面最多低于（溪节点处的）真实地面这么多（见 Creek.eff）
+    static final double LOCAL_CUT = 1.5;    // 0080t：3 → 1.5（平原小溪与岸齐平）      // 溪面最多低于（溪节点处的）真实地面这么多（见 Creek.eff）
     static final double FLAT_SLOPE = 0.02;  // 0080m：坡度 ≈ 此值时粗格流向与细坡度各占一半
     static final double MERGE_D = 8;        // 追到离先前的溪这么近就并进去
     static final double P_MIN = 0.2;        // 降水下限（干旱区无常流溪）
     static final double SEEDS_PER_P = 8;    // 每格溪源数 ≈ SEEDS_PER_P · 降水（河网密度目标 ~2 km/km²，地球湿润区 1–3）
-    static final double W0 = 0.6, W1 = 1.2; // 半宽：源头 → 汇口（再加 W0）
+    static final double W0 = 2.0, W1 = 1.0; // 半宽：源头 → 汇口（再加 W0）。0080t：0.6/1.2 → 2.0/1.0（水面 4–6 格宽）——用户"小溪太窄，水面得差不多 5 格宽"
     static final double D0 = 1.0, D1 = 0.4; // 深：源头 → 汇口
     static final double WALL = 1.0;         // 岸坡（45°）
     static final double MARGIN = 2 * (W0 + W1) + MAX_CUT / WALL + 2;   // 查询包围盒外扩
@@ -119,7 +119,7 @@ final class Creeks {
         double s;
         if (d <= w) {
             double t = d / w;
-            s = lv - dep * (1 - t * t);
+            s = lv - Math.max(1.0, dep * (1 - t * t));   // 0080t：溪槽内水面下至少 1 格（原到槽边渐浅到 0，整数格放不下水 → 溪里一列列干"坝"）
         } else {
             s = lv + (d - w) * WALL;
         }

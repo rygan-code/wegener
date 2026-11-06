@@ -51,7 +51,7 @@ class World:
     def state(self, x, y, z):
         r = self.root(x >> 4, z >> 4)
         for sec in r['sections']:
-            if sec['Y'] != y >> 4:
+            if (sec['Y'] - 256 if sec['Y'] > 127 else sec['Y']) != y >> 4:   # 分段 Y 是有符号字节（y<0 的段存成 252–255）
                 continue
             bs = sec['block_states']
             pal = bs['palette']
@@ -69,9 +69,14 @@ class World:
         return st['Name'] == 'minecraft:water' and st.get('Properties', {}).get('level') == '0'
 
     def is_spring(self, x, y, z):
-        """原版泉眼：单个水源，六面至少五面是实心（非空气、非水）。"""
+        """原版泉眼：单个水源，六面至少五面是实心（非空气、非水），且同高 2 格内没有别的水源（0080t：寒带河面结冰后，
+        冰算实心，河里的水源也满足"五面实心"，河的跌水漫岸被误记成泉水瀑布）。"""
         if not self.is_source(x, y, z):
             return False
+        for dz in range(-2, 3):
+            for dx in range(-2, 3):
+                if (dx or dz) and self.is_source(x + dx, y, z + dz):
+                    return False
         solid = 0
         for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
             n = self.block(x + dx, y + dy, z + dz)
@@ -105,7 +110,7 @@ class World:
     def block(self, x, y, z):
         r = self.root(x >> 4, z >> 4)
         for sec in r['sections']:
-            if sec['Y'] != y >> 4:
+            if (sec['Y'] - 256 if sec['Y'] > 127 else sec['Y']) != y >> 4:   # 分段 Y 是有符号字节（y<0 的段存成 252–255）
                 continue
             bs = sec['block_states']
             pal = bs['palette']

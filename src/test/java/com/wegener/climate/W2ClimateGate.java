@@ -34,7 +34,7 @@ public final class W2ClimateGate {
         double temperateSeaT = 0, temperateSnowline = 0; int tn = 0, sn = 0;
         for (long seed : SEEDS) {
             MacroTerrain.bindSeed(seed);
-            MacroClimate.bindSeed(seed); com.wegener.hydro.MacroHydro.bindSeed(seed);
+            MacroClimate.bindSeed(seed); com.wegener.hydro.MacroHydro.bindSeed(seed); com.wegener.erosion.MacroErosion.bindSeed(seed);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
             double[] bT = new double[10]; int[] bN = new int[10];
             for (int j = 0; j < N; j++) {
                 for (int i = 0; i < N; i++) {
@@ -82,7 +82,7 @@ public final class W2ClimateGate {
         double pairDelta = 0;
         for (long shadowSeed : new long[]{2115L, 7L, 42L}) {
         MacroTerrain.bindSeed(shadowSeed);
-        MacroClimate.bindSeed(shadowSeed); com.wegener.hydro.MacroHydro.bindSeed(shadowSeed);
+        MacroClimate.bindSeed(shadowSeed); com.wegener.hydro.MacroHydro.bindSeed(shadowSeed); com.wegener.erosion.MacroErosion.bindSeed(shadowSeed);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
         for (int j = 5; j < N; j += 4) {
             for (int i = 5; i < N - 5; i++) {
                 double x = ORG + i * STEP, z = ORG + j * STEP;
@@ -122,7 +122,7 @@ public final class W2ClimateGate {
         int tropicalBad = 0, snowyBad = 0, total = 0;
         for (long seed : SEEDS) {
             MacroTerrain.bindSeed(seed);
-            MacroClimate.bindSeed(seed); com.wegener.hydro.MacroHydro.bindSeed(seed);
+            MacroClimate.bindSeed(seed); com.wegener.hydro.MacroHydro.bindSeed(seed); com.wegener.erosion.MacroErosion.bindSeed(seed);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
             for (int j = 0; j < N; j += 2) {
                 for (int i = 0; i < N; i += 2) {
                     double x = ORG + i * STEP, z = ORG + j * STEP;
@@ -153,7 +153,7 @@ public final class W2ClimateGate {
         long[] CONT_SEEDS = {2115L, 7L, 42L};   // 006b：宽陆指标多种子聚合（单种子 n=4 曾在采样噪声内翻负）
         for (long contSeed : CONT_SEEDS) {
         MacroTerrain.bindSeed(contSeed);
-        MacroClimate.bindSeed(contSeed); com.wegener.hydro.MacroHydro.bindSeed(contSeed);
+        MacroClimate.bindSeed(contSeed); com.wegener.hydro.MacroHydro.bindSeed(contSeed); com.wegener.erosion.MacroErosion.bindSeed(contSeed);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
         for (int j = 2; j < N - 2; j += 2) {
             double z = ORG + j * STEP;
             double lat = MacroClimate.latitude01(z);
@@ -193,7 +193,7 @@ public final class W2ClimateGate {
         // 4d) 调色板多样性（0056）：全图去重气候区 ≥ 30（变体维度生效证据）
         var seen = new java.util.HashSet<ClimateZone>();
         MacroTerrain.bindSeed(2115L);
-        MacroClimate.bindSeed(2115L); com.wegener.hydro.MacroHydro.bindSeed(2115L);
+        MacroClimate.bindSeed(2115L); com.wegener.hydro.MacroHydro.bindSeed(2115L); com.wegener.erosion.MacroErosion.bindSeed(2115L);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
         for (int j = 0; j < N; j += 2) {
             for (int i = 0; i < N; i += 2) {
                 seen.add(MacroClimate.classify(ORG + i * STEP, ORG + j * STEP));
@@ -204,10 +204,10 @@ public final class W2ClimateGate {
 
         // 5) P6 确定性
         MacroTerrain.bindSeed(2115L);
-        MacroClimate.bindSeed(2115L); com.wegener.hydro.MacroHydro.bindSeed(2115L);
+        MacroClimate.bindSeed(2115L); com.wegener.hydro.MacroHydro.bindSeed(2115L); com.wegener.erosion.MacroErosion.bindSeed(2115L);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
         double a = MacroClimate.classify(1234.5, -987.5).ordinal() + MacroClimate.temperature(1234.5, -987.5);
         double b = MacroClimate.classify(1234.5, -987.5).ordinal() + MacroClimate.temperature(1234.5, -987.5);
-        MacroClimate.bindSeed(2L); com.wegener.hydro.MacroHydro.bindSeed(2L);
+        MacroClimate.bindSeed(2L); com.wegener.hydro.MacroHydro.bindSeed(2L); com.wegener.erosion.MacroErosion.bindSeed(2L);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
         double c = MacroClimate.temperature(1234.5, -987.5);
         if (a != b || Double.isNaN(a)) failures.add("P6 确定性失败");
         if (c == a) failures.add("P6 失败：不同种子相同气候");

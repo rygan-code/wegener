@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MacroClimate {
 
     // ===== 纬度与温度（SPEC §3.4）=====
-    static final double LAT_PERIOD = 24000;   // 纬度周期：赤道 z≡0 mod 24000，极地 z≡12000
+    static final double LAT_PERIOD = 24000;   // 纬度周期：极地 z+φ≡0 mod 24000，赤道 z+φ≡12000（φ 随种子，见 latitude01）
     static final double T_EQUATOR = 28, T_POLE = -25;
     static final double TEMP_LAT_POWER = 1.5;   // 0057：温度-纬度幂曲线（线性曾使寒带占 47%）
     static final double LAPSE_PER_BLOCK = 0.06;      // 6°C/100格（重标定：温带雪线 h≈250）
@@ -50,8 +50,10 @@ public final class MacroClimate {
     private MacroClimate() {}
 
     public static void bindSeed(long seed) {
+        COAST.clear();   // 0080v
         memoGen++;   // 0080s：线程内格心高程小缓存作废
         BOUND_SEED.set(seed);
+        phase = hash01(seed, 0x0073L, 0x1A7L) * LAT_PERIOD;   // 0080z 纬度相位（决策0073）
         HCELLS.clear();
         CELLS.clear();   // 0055b：缓存必须随种子失效——多种子进程（门禁/探针）曾读到跨种子陈旧水分（D5 实证 ΔP 塌缩）
     }
@@ -64,10 +66,27 @@ public final class MacroClimate {
         return s;
     }
 
-    /** 纬度 0=赤道 1=极地（三角波，周期 24000）。 */
+    /**
+     * 纬度 0=赤道 1=极地（三角波，周期 24000）：lat = |floorMod(z + φ, 24000) − 12000| / 12000。
+     * 0080z（决策0073 落地）：φ 随种子在 [0, 24000) 均匀分布，一个 φ 管整个纬度框架（气温、风带、雨带、东西岸、群系同相）。
+     * 原 φ ≡ 0：所有种子 z≡0 都是极地，原点附近永远寒带（用户"出生点似乎还是固定在寒带，随种子改变的相位没有发挥作用"——0073 一直停在草案）。
+     */
     public static double latitude01(double z) {
-        double t = Math.floorMod((long) z, (long) LAT_PERIOD);
+        double t = Math.floorMod((long) Math.floor(z + phase), (long) LAT_PERIOD);
         return Math.abs(t - LAT_PERIOD * 0.5) / (LAT_PERIOD * 0.5);
+    }
+
+    private static volatile double phase = 0;
+
+    /** 纬度相位 φ（格）。 */
+    public static double latPhase() {
+        return phase;
+    }
+
+    /** 离 z=0 最近的赤道 z（门禁/探针按纬度反推窗口用，D5）。 */
+    public static double equatorZ() {
+        double z = Math.floorMod((long) Math.floor(LAT_PERIOD * 0.5 - phase), (long) LAT_PERIOD);
+        return z > LAT_PERIOD * 0.5 ? z - LAT_PERIOD : z;
     }
 
     /** 主导风向的上风单位向量（纯纬向：信风从东、西风从西、极风从东；W2 近似）。 */
@@ -111,7 +130,51 @@ public final class MacroClimate {
         // 辐射-纬度关系本身凸形：赤道端平、极地端陡）
         double h = MacroTerrain.height(x, z);
         double noise = TEMP_NOISE_AMP * valueNoise(seed ^ 0xC11A7L, x, z, TEMP_NOISE_WL);
-        return base - LAPSE_PER_BLOCK * Math.max(0, h - 63) + noise;
+        return base - LAPSE_PER_BLOCK * Math.max(0, h - 63) + noise + coast(x, z)[0];
+    }
+
+    /**
+     * 0080v 东西岸气候差异（洋流与海陆位置）：{ΔT °C, 降水乘子, 降水增量}，按 256 格粗格心计算、双线性插值（连续）。
+     * 用户"气候的西岸东岸的差距好像也没有体现出来"：实测同纬度西岸/东岸年均气温完全相同，降水只差 0.05–0.10。
+     * 地球：副热带西岸寒流与上升流——又冷又干、海岸沙漠（阿塔卡马、纳米布、撒哈拉西岸），东岸暖流与季风——暖湿；
+     * 中纬度西岸海洋性（西北欧比同纬度东岸年均高好几度、多雨），东岸大陆性冬冷。
+     * 西岸度 oW = exp(−到西边最近海洋的距离/1200)（沿 −x 按粗格找，最远 2560 格），东岸度 oE 同理；
+     * 副热带权重 = 以纬度 0.29（离赤道 3500 格）为心的钟形，中纬度 = 以 0.58（7000 格）为心。
+     */
+    public static double[] coast(double x, double z) {
+        double fx = x / CELL - 0.5, fz = z / CELL - 0.5;
+        int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
+        double tx = fx - cx, tz = fz - cz;
+        double[] a = coastCell(cx, cz), b = coastCell(cx + 1, cz), c = coastCell(cx, cz + 1), d = coastCell(cx + 1, cz + 1);
+        double[] r = new double[3];
+        for (int k = 0; k < 3; k++) {
+            double h0 = a[k] + (b[k] - a[k]) * tx, h1 = c[k] + (d[k] - c[k]) * tx;
+            r[k] = h0 + (h1 - h0) * tz;
+        }
+        return r;
+    }
+
+    private static final ConcurrentHashMap<Long, double[]> COAST = new ConcurrentHashMap<>();
+
+    private static double[] coastCell(int cx, int cz) {
+        long k = key(cx, cz);
+        double[] v = COAST.get(k);
+        if (v != null) return v;
+        double dW = Double.MAX_VALUE, dE = Double.MAX_VALUE;
+        for (int s = 1; s <= 10; s++) {
+            if (dW == Double.MAX_VALUE && cellHeight(cx - s, cz) < 63) dW = s * CELL - CELL * 0.5;
+            if (dE == Double.MAX_VALUE && cellHeight(cx + s, cz) < 63) dE = s * CELL - CELL * 0.5;
+        }
+        double oW = dW == Double.MAX_VALUE ? 0 : Math.exp(-dW / 1200), oE = dE == Double.MAX_VALUE ? 0 : Math.exp(-dE / 1200);
+        double lat = latitude01(cz * CELL + CELL * 0.5);
+        double wSub = Math.exp(-Math.pow((lat - 0.29) / 0.11, 2)), wMid = Math.exp(-Math.pow((lat - 0.58) / 0.14, 2));
+        double dT = wSub * (-3.0 * oW + 1.5 * oE) + wMid * (4.0 * oW - 3.0 * oE);
+        double pMul = 1 - 0.6 * wSub * oW;
+        double pAdd = 0.20 * wSub * oE + 0.18 * wMid * oW - 0.05 * wMid * oE;
+        v = new double[]{dT, pMul, pAdd};
+        if (COAST.size() > CACHE_MAX) COAST.clear();
+        COAST.put(k, v);
+        return v;
     }
 
     /** 降水（0..1，纬度带 × 迎风水分 + 本格迎风坡增量）。
@@ -124,7 +187,8 @@ public final class MacroClimate {
         double[] prev = cellBilinear(x + wind[0] * CELL, z + wind[1] * CELL);   // 上风格（沿风向矢量）
         double lift = Math.max(0, here[0] - prev[0]);
         double noise = PRECIP_NOISE_AMP * valueNoise(seed ^ 0xC11B3L, x, z, PRECIP_NOISE_WL);
-        return clamp01(latitudePrecip(lat) * (0.25 + 0.75 * here[1]) + ORO_LOCAL_LIFT_PER_BLOCK * lift + noise);
+        double[] co = coast(x, z);   // 0080v 东西岸
+        return clamp01((latitudePrecip(lat) * (0.25 + 0.75 * here[1]) + ORO_LOCAL_LIFT_PER_BLOCK * lift) * co[1] + co[2] + noise);
     }
 
     /** 地表高程（地形层透传）。 */
@@ -149,10 +213,27 @@ public final class MacroClimate {
     public static ClimateZone classify(double x, double z) {
         // 0061：水系覆盖——水柱→河/冻河；河廊加成→干旱区绿洲带（P→水网→群系单向，无环）
         double wl = com.wegener.hydro.MacroHydro.waterLevel(x, z);
-        if (!Double.isNaN(wl)) {
+        // 0080t：原地形在海里的不判河流群系——入海段河道在海面上也有水位，群系判成河流，水色与周围海水不同，
+        // 游戏里像海里多出一条河（用户"河流有时候错误的被生成在了海里"）
+        if (!Double.isNaN(wl) && MacroTerrain.height(x, z) >= 63) {
             return temperature(x, z) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
         }
         double[] sm = smoothedClassification(x, z);
+        // 0080t 海岸按实际地面判：原只看 256 格平滑高程——①平滑场 63–66 一圈全判沙滩，大片均匀、光滑；
+        // ②实际已高出海面、平滑场仍低于 63 的岸判成海洋群系（寒带 frozen ocean），陆上铺草方块（用户第 5、6 条）。
+        if (sm[0] < 72) {
+            double ha = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+            // 0080y 三角洲湿地：扇面上（含水深 ≤3 的潮间浅水）热带判红树林沼泽、温带判沼泽，寒带照常（北极三角洲是苔原）。
+            // 原三角洲平原高出海面 <3 格，全判沙滩/石岸——现实大河三角洲是湿地（恒河孙德尔本斯红树林、密西西比/多瑙河沼泽）
+            if (ha >= 60 && ha < 67 && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.0) {
+                double td = temperature(x, z);
+                if (td >= 20) return ClimateZone.MANGROVE_SWAMP;
+                if (td >= 3) return ClimateZone.SWAMP;
+            }
+            if (ha < 63) return ClimateZone.ocean(temperature(x, z), Math.min(sm[0], ha));
+            if (ha < 66) return shore(x, z, ha, sm);
+            sm = new double[]{Math.max(sm[0], 66), sm.length > 1 ? sm[1] : 0};
+        }
         double t = temperature(x, z) + LAPSE_PER_BLOCK * Math.max(0, surfaceHeight(x, z) - 63)
                  - LAPSE_PER_BLOCK * Math.max(0, sm[0] - 63);   // 温度换算到平滑高程（公开接口保持精确高程口径）
         double steep = 0;
@@ -172,7 +253,42 @@ public final class MacroClimate {
         if (prox < 1.4 && p < 0.45) {
             p = Math.min(0.45, p + 0.22 * (1 - prox / 1.4));
         }
+        // 0080y 河漫滩湿地：湿润温暖、低平（256 格内高差 <5）的低地河边（河宽 2 倍以内）判沼泽，按 λ300 噪声成片而非整条河岸。
+        // 原湿地只有"降水 ≥0.8 的低地"一条，沼泽只占陆地 0.39%（地球湿地约 6%）
+        if (prox < 2 && sm[0] < 76 && steep < 5 && p >= 0.55 && t >= 6 && t <= 24
+                && valueNoise(seed() ^ 0xC13F9L, x, z, 300) > 0.0) {
+            return ClimateZone.SWAMP;
+        }
         return ClimateZone.classify(t, p, sm[0], Math.min(1, steep / 120), regionVariant(x, z));
+    }
+
+    /**
+     * 0080t 岸带（实际高出海面 0–3 格、10 格内有海）：陡岸（±3 格内高差 > 2）石岸；否则按噪声（λ160）分沙滩 / 石岸 / 植被直到岸边，
+     * 寒带沙滩换雪滩。真实海岸沙滩、砾石滩、岩岸、草木到岸交替出现，不是一圈均匀的沙。
+     */
+    private static ClimateZone shore(double x, double z, double ha, double[] sm) {
+        double t = temperature(x, z);
+        // 只在海边成岸带：10 格内（8 个方向）有海（宏观面低于海平面）。原只看高度——三角洲平原、海边低平原整片高出海面 <3 格，
+        // 全判成沙滩（寒带三角洲窗 200 多格见方一片沙）
+        boolean nearSea = false;
+        for (int k = 0; k < 8 && !nearSea; k++) {
+            double a = k * Math.PI / 4;
+            nearSea = MacroTerrain.height(x + 10 * Math.cos(a), z + 10 * Math.sin(a)) < 63;
+        }
+        if (!nearSea) return ClimateZone.classify(t, precipitation(x, z), Math.max(sm[0], 66), 0, regionVariant(x, z));
+        double slope = 0;
+        for (int k = 0; k < 4; k++) {
+            double dx = k == 0 ? 3 : k == 1 ? -3 : 0, dz = k == 2 ? 3 : k == 3 ? -3 : 0;
+            slope = Math.max(slope, Math.abs(com.wegener.erosion.MacroErosion.finalHeight(x + dx, z + dz) - ha));
+        }
+        double n = valueNoise(seed() ^ 0xBEAC4L, x, z, 160) + 0.35 * valueNoise(seed() ^ 0xBEAC5L, x, z, 48);
+        if (slope > 2.0 || n > 0.55) return ClimateZone.STONY_SHORE;
+        // 0080y 热带低平湿润海岸一部分成红树林（现实红树林占热带海岸线约 1/4–1/3；原红树林沼泽全世界 0 格）
+        if (t >= 22 && slope < 1.0 && n > -0.45 && n < 0.35 && precipitation(x, z) >= 0.3) return ClimateZone.MANGROVE_SWAMP;
+        if (n < 0.0) return t < -2 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
+        // 植被直到岸边：按本地气候分类（高程抬到岸带之上，不再落回沙滩带）
+        double p = precipitation(x, z);
+        return ClimateZone.classify(t, p, Math.max(sm[0], 66), 0, regionVariant(x, z));
     }
 
     /** 006 生物地理区域噪声 [0,1)（λ7000——同气候带内的区系变体选择：植物区系界代理；变体只在同色系内切换，D7 散点教训）。 */
@@ -294,14 +410,17 @@ public final class MacroClimate {
         double ux = wind[0], uz = wind[1];
         // 0056b：三线平均（垂直于风向 ±128）——单线行进曾让格间水分跳动 ±0.1-0.2（各线穿越的丘陵不同），
         // 冷温带双阈值区（0.30/0.55）的群系边界成指状交错（用户"碎片化"批评）
+        // 0080z 性能：行进采样改在格心高程网格上双线性插值（heightBilinear，格心高程有缓存、相邻格行进路径大量重叠）。
+        // 原每步精确求原地形——每格 3×64=192 次、点不在网格上无法复用，冷启动 44% 的时间在这里（湿润温带冷区块 40–90 ms）。
+        // 行进步长本就是一个粗格（256），只估粗尺度雨影；格心插值与之同尺度
         double moistureSum = 0;
         for (int line = -1; line <= 1; line++) {
             double lx = hx - uz * line * CELL * 0.5, lz = hz + ux * line * CELL * 0.5;   // 垂直风向偏移
             double moisture = 0.0;
-            double prevH = MacroTerrain.heightMacro(lx, lz);
+            double prevH = heightBilinear(lx, lz);
             for (int i = 1; i <= WIND_CELLS; i++) {
                 double sx = lx + ux * i * CELL, sz = lz + uz * i * CELL;   // 沿上风矢量行进
-                double sh = MacroTerrain.heightMacro(sx, sz);
+                double sh = heightBilinear(sx, sz);
                 if (sh < 63) {
                     moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
                 } else {

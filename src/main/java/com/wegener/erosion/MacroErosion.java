@@ -37,6 +37,7 @@ public final class MacroErosion {
     static final double DELTA_SLOPE = 0.005;   // 水下楔坡。0080i：0.015→0.005——真实三角洲顶积层近平（≤0.001）；原坡 400 格就低于水面 6 格，河口浅陆架（水深 2–6）整片高于楔面、永远不填
     static final double DELTA_BAND = 24, DELTA_LAND_DEPTH = 3;   // 0080m 三角洲平原离河槽的最大距离
     static final double DELTA_LAND_TOP = 0.7, DELTA_LAND_R0 = 60, DELTA_LAND_RQ = 12;   // 0080m 三角洲平原：顶高出海面 / 半径
+    static final double MFAN_Q = 4, MFAN_R0 = 30, MFAN_RQ = 14, MFAN_TOP = 0.8;   // 0080u 三角洲扇：最小流量 / 半径 R0+RQ·√q / 扇心高出水面（0080v 去掉水深上限，外形只由椭圆定）
     static final double DELTA_SUB = 1.5;       // 楔顶恒低于水面（不出干岛）
     static final double DELTA_MAX_DEPTH = 20.0;   // 0069：只在浅水成洲（水深 ≤20）——原实现把 -54 的深海底也填到 55（110 格厚假陆架）
     static final int[][] NB8 = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}};
@@ -46,6 +47,7 @@ public final class MacroErosion {
     public static void bindSeed(long seed) {
         COLS.clear();
         BCOLS.clear();
+        FANS.clear();   // 0080w
         Creeks.bindSeed(seed);   // 0080j 小溪层
         Ponds.bindSeed(seed);    // 0080p 小湖层
         TALUS_NODES.clear();
@@ -147,11 +149,85 @@ public final class MacroErosion {
 
     /** 0064 沉积填方：冲积扇（出山口）+ 三角洲（河口水下楔）。只抬床（max），
      *  河槽条带内不填（穿扇单股河/河口深槽线），湖面内不填扇（水下归三角洲）。 */
+    /** 0080w 影响粗格 (cx,cz) 的三角洲扇（5×5 河格的真实入海点，按扇的外接范围过滤）：{入海点 x, z, 流向 dx, dz, 流量}。按格缓存。 */
+    static java.util.List<double[]> fansNear(int cx, int cz) {
+        long k = com.wegener.util.HashKeys.of(cx, cz);
+        java.util.List<double[]> v = FANS.get(k);
+        if (v != null) return v;
+        v = new java.util.ArrayList<>();
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                int ax = cx + dx, az = cz + dz;
+                double[] c = MacroHydro.cellInfo(ax * 512 + 256, az * 512 + 256);
+                if (c[3] < 0.5 || c[0] < 0 || c[1] < MFAN_Q) continue;
+                double[] mo = MacroHydro.mouthAt(ax, az);
+                if (mo == null) continue;
+                double reach = 1.8 * 1.25 * 1.15 * (MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]));   // 前缘斜坡 u<1.8 × 椭圆长轴 × 起伏
+                double nx = Math.max(cx * 512.0, Math.min(cx * 512.0 + 512, mo[0])), nz = Math.max(cz * 512.0, Math.min(cz * 512.0 + 512, mo[1]));
+                if (Math.hypot(nx - mo[0], nz - mo[1]) < reach) v.add(mo);
+            }
+        }
+        if (FANS.size() > 200_000) FANS.clear();
+        FANS.put(k, v);
+        return v;
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Long, java.util.List<double[]>> FANS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 三角洲扇的椭圆半径比 u（<1 = 扇面内，1 = 扇缘），同 deposit() 的扇形。 */
+    static double fanU(double[] mo, double x, double z) {
+        double fx = x - mo[0], fz = z - mo[1];
+        double fr = MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]);
+        double al = fx * mo[2] + fz * mo[3], ac = -fx * mo[3] + fz * mo[2];
+        double ang = Math.atan2(ac, al);
+        double lobe = 1 + 0.10 * Math.cos(3 * ang + mo[0] * 0.01) + 0.05 * Math.cos(5 * ang + mo[1] * 0.013);
+        return Math.hypot(al / (1.25 * fr), ac / (0.9 * fr)) / lobe;
+    }
+
+    /** 0080y 列所在三角洲扇的最小 u（无扇 = +∞）——群系用（三角洲平原判湿地）。 */
+    public static double deltaU(double x, double z) {
+        double best = Double.POSITIVE_INFINITY;
+        for (double[] mo : fansNear((int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0))) best = Math.min(best, fanU(mo, x, z));
+        return best;
+    }
+
     static double deposit(double x, double z, double h3) {
         int cx = (int) Math.floor(x / 512.0), cz = (int) Math.floor(z / 512.0);
         double[] prof = MacroHydro.channelProfile(x, z);
         boolean inThread = prof != null && prof[4] < 0.5 && prof[0] <= prof[1] + 1;
-        if (inThread) return h3;   // 河槽线不填（先出快路径——远离沉积体的列零扫描）
+        // 河槽线不填（先出快路径——远离沉积体的列零扫描）。0080u：海里的河槽线只在三角洲扇内不填（汊道穿扇），
+        // 扇外照常被水下楔填平——原一律不填，入海段在垫高的海床上留一条深沟，像海里还有条河
+        if (inThread && h3 >= 62) return h3;
+        // 0080u 三角洲扇：流量 ≥ MFAN_Q 的入海河，以真实入海点为心堆一片略高于海面的扇形低地，河槽线只在扇出水处刻成穿扇水道。
+        // 用户"河流在河口对地形的作用似乎没有体现出来"：原三角洲陆地只给 q ≥ 30 的大河、只沿汊道 24 格内、水深 ≤3 格，水下楔又恒低于水面。
+        // 0080w：扇按"影响本粗格的扇"清单算（fansNear，查 5×5 河格的真实入海点）——原在 3×3 河格循环里算，入海点所属河格离列一格以上时
+        // 扇在 512 格粗格边界上被截成直边（用户"有的河口还是很锐利"；实测 z=4096/4608 两条横直边）
+        for (double[] mo : fansNear(cx, cz)) {
+            double fr = MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]);
+            // 0080v：沿流向拉长的椭圆（长 1.25R、宽 0.9R）+ 小幅花瓣起伏（原圆 + 0.22/0.12 谐波，外缘成尖瓣）
+            double u = fanU(mo, x, z);
+            if (u >= 1.8) continue;
+            // 扇面：扇心高出水面 MFAN_TOP，椭圆外缘没入水下 1 格；外缘之外是水下前缘斜坡（每格降 ~0.4）缓缓没入深水。
+            // 0080v：外形只由椭圆定（原"超过最大水深不堆"沿笔直等深线切出直边），只在极深处（35–45 格）停；
+            // 0080w：不再只向海一侧堆——扇只抬高比扇面低的地方（海、被河谷刻到海平面下的溺谷），不垫高陆地（原"只向海"让溺谷把扇和陆地隔开）
+            double land = u < 1 ? 63.0 - 1 + (MFAN_TOP + 1) * (1 - u * u) : 63.0 - 1 - (u - 1) * 0.4 * fr;
+            double fdep = 1 - sstep(35, 45, 63.0 - h3);
+            if (land > h3) {
+                double nh = h3 + (land - h3) * fdep;
+                if (prof != null && prof[4] < 0.5 && u < 1.3) {
+                    // 0080x 穿扇水道改成碟形横截面 + 天然堤 + 河口拦门沙。用户"河口处地形不够平滑，就像一块平滑的沙滩突然被扣了一块作为河流"：
+                    // 原河槽线内一律压到水面下 1.5 格——实测扇面 63.8 一格内直落 61.5，竖直的墙、平底，且在水下扇上一直延伸成沟。
+                    // 现实汊道：岸坡平缓、中间最深；两侧天然堤略高出三角洲平原；到扇的前缘变浅成拦门沙后消失
+                    double hw = Math.max(1.5, prof[1]), d = prof[0];
+                    double depth = (1.2 + 0.15 * Math.sqrt(mo[4])) * (1 - sstep(0.7, 1.25, u));   // 中线水深：扇前缘渐浅（拦门沙）
+                    double rb = 1.45 * hw + 1.5;                                                   // 岸坡外缘：水边线约在 hw
+                    double bed = 63.0 - depth + (depth + 1.2) * Math.min(1, (d / rb) * (d / rb));   // 碟形：中线最深，向两岸抛物线抬升
+                    double levee = 0.6 * Math.exp(-Math.pow((d - 1.4 * hw - 1) / (0.7 * hw + 1.5), 2)) * (1 - sstep(0.6, 1.0, u));
+                    nh = Math.min(nh + levee * fdep, bed);
+                }
+                h3 = nh;
+            }
+        }
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 int ax = cx + dx, az = cz + dz;
@@ -162,6 +238,7 @@ public final class MacroErosion {
                 double[] dn = MacroHydro.cellInfo(nx * 512 + 256, nz * 512 + 256);
                 double lvlC = c[2];
                 if (Double.isNaN(lvlC)) continue;
+
                 // 三角洲：下游=湿湖/海 → 水下楔（湖面按湖水位，海面按 SEA）
                 double deltaW = Double.NaN;
                 if (dn[4] > 0.5 && dn[5] < 0.5 && !Double.isNaN(dn[2])) deltaW = dn[2];
@@ -170,21 +247,8 @@ public final class MacroErosion {
                     double w = deltaW;
                     double r = DELTA_R0 + DELTA_RQ * Math.sqrt(Math.max(0, c[1]));
                     double d = Math.hypot(x - (ax * 512 + 256), z - (az * 512 + 256));
-                    // 0080m 三角洲平原：大河入海口（河口在本格心 → 海格心的 3/4 处附近）堆出略高于海面的扇形平原，汊道从中刻穿
-                    if (dn[0] == -1 && c[1] >= com.wegener.hydro.MacroHydro.DELTA_Q_PUBLIC) {
-                        double mx = ax * 512 + 256 + 0.75 * (nx - ax) * 512, mz = az * 512 + 256 + 0.75 * (nz - az) * 512;
-                        double rl = DELTA_LAND_R0 + DELTA_LAND_RQ * Math.sqrt(c[1]);
-                        double dl = Math.hypot(x - mx, z - mz);
-                        // 只沿汊道两侧堆（离河槽 ≤ DELTA_BAND）：首版按圆堆，圆心落在海里 → 海湾里冒出孤立圆岛（水文图实证）
-                        // 且只在浅水里堆（水深 ≤ DELTA_LAND_DEPTH）：深水里堆出的是离岸的平行沙洲条（水文图实证）
-                        if (dl < rl && prof != null && prof[4] < 0.5 && prof[0] <= prof[1] + DELTA_BAND) {
-                            double land = w + DELTA_LAND_TOP - (DELTA_LAND_TOP + DELTA_SUB) * sstep(0.55 * rl, rl, dl);
-                            // 按水深渐隐（硬门槛在海底起伏处一列有一列没 → 斑点状陆地）；离河槽也渐隐
-                            double f = (1 - sstep(DELTA_LAND_DEPTH - 1, DELTA_LAND_DEPTH + 1, w - h3))
-                                     * (1 - sstep(prof[1] + 0.5 * DELTA_BAND, prof[1] + DELTA_BAND, prof[0]));
-                            if (land > h3) h3 += (land - h3) * f;
-                        }
-                    }
+                    // 0080m 的"沿汊道堆三角洲平原"撤掉（0080v）：汊道是直线段，沿它两侧 24 格堆出的陆条边缘笔直，与三角洲扇叠在一起成尖角
+                    //（用户"河口的形状有点奇怪，是不是太锐利了"）；三角洲陆地统一由上面的扇给
                     // 0071：两处硬截断（半径 d<=r、水深 w-h3<=DELTA_MAX_DEPTH）改成渐隐因子。
                     //   原写法在扇缘留下 7~15 格墙：实测 (1943,−4096) 从 57.54 直落 42.12（15.4 格）——
                     //   那一格恰好越过 20 格水深门，扇面整块消失。渐隐后 lift 随 d 与水深连续趋于 0。
