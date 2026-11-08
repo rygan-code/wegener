@@ -25,6 +25,8 @@ public final class WaterFill {
     public static int top(int x, int z) {
         // 0080k：与地形同取样点（方块角 (x,z)——密度函数用 blockX/blockZ）。原取块心 (x+0.5, z+0.5)：槽边的列地形按角点已刻到
         // 水面下、块心却落在槽外不给水 → 水边一圈"低于水面的干坑"，装饰阶段再把它填到水面高 → 岸边全是与水面齐平的干列
+        int[] cf = MacroErosion.craterFluid(x, z);   // 0082 死火山火山口湖（岩浆湖见 lavaTop）
+        if (cf != null) return cf[1] == 0 ? cf[0] : NONE;
         double wl = MacroHydro.waterLevel(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.pondWater(x, z);    // 0080p 小湖（湖内小溪并入湖面）
         if (Double.isNaN(wl)) wl = MacroErosion.creekWater(x, z);   // 0080j 小溪
@@ -35,6 +37,12 @@ public final class WaterFill {
         int t = (int) Math.ceil(wl) - 1;
         if (t < SEA) return NONE;   // 水面就在海平面：海水本身（底盘默认流体）已经填满
         return t >= airFrom(x, z) ? t : NONE;
+    }
+
+    /** 0082 本列活火山火山口岩浆顶 y（含），无 {@link #NONE}。 */
+    public static int lavaTop(int x, int z) {
+        int[] cf = MacroErosion.craterFluid(x, z);
+        return cf != null && cf[1] == 1 ? cf[0] : NONE;
     }
 
     /** 本列首个空气格的 y（= 实心顶 + 1）。 */

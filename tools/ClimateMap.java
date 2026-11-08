@@ -140,12 +140,12 @@ public class ClimateMap {
             g.drawString(titles[k], ox, tm - 10);
             g.drawRect(ox - 1, tm - 1, n + 1, n + 1);
         }
-        // 纬度刻度：z ≡ 0 (mod 24000) 极地，≡ 12000 赤道（实测，见决策0079 §二十四）
+        // 纬度刻度：按纬度（随种子相位，0081a 周期 16000）标极地/温带/赤道
         g.setFont(fs);
-        for (int zl = (int) Math.ceil(z0 / 3000) * 3000; zl <= z0 + n * bpp; zl += 3000) {
+        for (int zl = (int) Math.ceil(z0 / 2000) * 2000; zl <= z0 + n * bpp; zl += 2000) {
             int py = tm + (int) ((zl - z0) / bpp);
-            int m = Math.floorMod(zl, 24000), d = Math.min(m, 24000 - m);
-            String lab = d == 0 ? "极地" : d == 12000 ? "赤道" : d == 6000 ? "温带" : null;
+            double lat = MacroClimate.latitude01(zl);
+            String lab = lat > 0.97 ? "极地" : lat < 0.03 ? "赤道" : Math.abs(lat - 0.5) < 0.03 ? "温带" : null;
             g.setColor(new Color(0, 0, 0, 90));
             for (int k = 0; k < 3; k++) {
                 int ox = lm + k * (n + gap);

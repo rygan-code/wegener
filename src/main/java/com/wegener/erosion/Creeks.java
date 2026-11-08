@@ -38,15 +38,17 @@ final class Creeks {
     static final double GRAD = 24;          // 坡度差分半距（6 时溪会困在细地形的噪声小洼里打转；24 跟大一点尺度的坡）
     static final double INSET = 0.25;       // 水面低于地面（0080t：1→0.25——用户"平原小溪应该和河岸一样高"）
     static final double MAX_CUT = 12;       // 允许的最大切深（超过=要穿山梁，放弃）
+    static final double MAX_CUT_MTN = 32;   // 0086 山地溪允许切深（溪源 140→240 格渐增）：山溪本就下切成峡谷；12 格时高山区的溪遇峰群起伏就整条丢弃（200 格以上有水 0%）
     static final double LOCAL_CUT = 1.5;    // 0080t：3 → 1.5（平原小溪与岸齐平）      // 溪面最多低于（溪节点处的）真实地面这么多（见 Creek.eff）
     static final double FLAT_SLOPE = 0.02;  // 0080m：坡度 ≈ 此值时粗格流向与细坡度各占一半
-    static final double MERGE_D = 8;        // 追到离先前的溪这么近就并进去
+    static final double MERGE_D = 16;       // 0085 8→16：小溪加宽到 6–9 格后，相距十几格的平行小溪挤在一起        // 追到离先前的溪这么近就并进去
     static final double P_MIN = 0.2;        // 降水下限（干旱区无常流溪）
     static final double SEEDS_PER_P = 8;    // 每格溪源数 ≈ SEEDS_PER_P · 降水（河网密度目标 ~2 km/km²，地球湿润区 1–3）
-    static final double W0 = 2.0, W1 = 1.0; // 半宽：源头 → 汇口（再加 W0）。0080t：0.6/1.2 → 2.0/1.0（水面 4–6 格宽）——用户"小溪太窄，水面得差不多 5 格宽"
-    static final double D0 = 1.0, D1 = 0.4; // 深：源头 → 汇口
+    // 0085：2.0/1.0 → 3.0/1.5（水面 6–9 格宽）——用户"河流/小溪的宽度可以再加宽"
+    static final double W0 = 3.0, W1 = 1.5; // 半宽：源头 → 汇口（再加 W0）。0080t：0.6/1.2 → 2.0/1.0（水面 4–6 格宽）——用户"小溪太窄，水面得差不多 5 格宽"
+    static final double D0 = 1.3, D1 = 0.5; // 深：源头 → 汇口（0085：1.0/0.4 → 1.3/0.5，随宽加深）
     static final double WALL = 1.0;         // 岸坡（45°）
-    static final double MARGIN = 2 * (W0 + W1) + MAX_CUT / WALL + 2;   // 查询包围盒外扩
+    static final double MARGIN = 2 * (W0 + W1) + MAX_CUT_MTN / WALL + 2;   // 查询包围盒外扩（0086 按山地切深上限）
 
     /** 一条溪：节点坐标、水位、包围盒。 */
     static final class Creek {
@@ -105,6 +107,7 @@ final class Creeks {
     static void bindSeed(long s) {
         seed = s;
         CELLS.clear();
+        GULLIES.clear();   // 0083
         COLS.clear();
     }
 
@@ -147,6 +150,95 @@ final class Creeks {
         if (COLS.size() > COL_CACHE_MAX) COLS.clear();
         COLS.put(k, r);
         return r;
+    }
+
+    /**
+     * 0083 到最近溪槽边的距离（格），封顶 maxD（没有溪或更远都 = maxD）——谷—岭用。包围盒外扩 maxD 再判，距离场连续
+     *（at() 只在溪的包围盒内算，盒外一律"无溪"，谷—岭高度在盒边跳变成直线/方框）。
+     */
+    static double edgeDistance(double x, double z, double maxD) {
+        int cx = Math.floorDiv((int) Math.floor(x), CELL), cz = Math.floorDiv((int) Math.floor(z), CELL);
+        double edge = maxD;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (double[][] g : gulliesOf(cx + dx, cz + dz)) {   // 干沟（无水），宽 0
+                    if (x < g[2][0] - maxD || x > g[2][1] + maxD || z < g[2][2] - maxD || z > g[2][3] + maxD) continue;
+                    double[] xs = g[0], zs = g[1];
+                    for (int i = 0; i + 1 < xs.length; i++) {
+                        double ax = xs[i], az = zs[i], ex = xs[i + 1] - ax, ez = zs[i + 1] - az;
+                        double l2 = ex * ex + ez * ez;
+                        double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
+                        double px = ax + ex * t - x, pz = az + ez * t - z;
+                        double d = Math.sqrt(px * px + pz * pz);
+                        if (d < edge) edge = d;
+                    }
+                }
+                for (Creek c : creeksOf(cx + dx, cz + dz)) {
+                    if (x < c.minX - maxD || x > c.maxX + maxD || z < c.minZ - maxD || z > c.maxZ + maxD) continue;
+                    int n = c.xs.length;
+                    for (int i = 0; i + 1 < n; i++) {
+                        double ax = c.xs[i], az = c.zs[i], ex = c.xs[i + 1] - ax, ez = c.zs[i + 1] - az;
+                        double l2 = ex * ex + ez * ez;
+                        double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
+                        double px = ax + ex * t - x, pz = az + ez * t - z;
+                        double d = Math.sqrt(px * px + pz * pz) - (W0 + W1 * (i + t) / (n - 1));
+                        if (d < edge) edge = Math.max(0, d);
+                    }
+                }
+            }
+        }
+        return edge;
+    }
+
+    // ===== 0083 干沟（季节性/无水的一级沟谷）=====
+
+    static final double GULLY_PER_P = 22, GULLY_STEP = 20;   // 每格沟源 ≈ 22·降水（小溪 8·降水）；每步 20 格
+    static final int GULLY_STEPS = 12;                      // 最长 240 格（< 1 格，查询窗 3×3）
+    private static final ConcurrentHashMap<Long, double[][][]> GULLIES = new ConcurrentHashMap<>();
+    private static final double[][][] NO_GULLY = new double[0][][];
+
+    /**
+     * 粗格 (cx,cz) 的干沟：{xs, zs, 包围盒 {minX, maxX, minZ, maxZ}}。从格内随机沟源沿廉价面下坡追（同小溪的取向面），碰到河/溪/湖或停滞即止。
+     * 只给谷—岭地形用（不灌水、不下刻）：现实里一级沟谷大多是季节性干沟，地形上照样是一条条汇聚的沟——小溪太稀，谷—岭只在少数溪旁成形。
+     */
+    static double[][][] gulliesOf(int cx, int cz) {
+        long k = com.wegener.util.HashKeys.of(cx, cz);
+        double[][][] g = GULLIES.get(k);
+        if (g != null) return g;
+        g = buildGullies(cx, cz);
+        if (GULLIES.size() > 100_000) GULLIES.clear();
+        GULLIES.put(k, g);
+        return g;
+    }
+
+    private static double[][][] buildGullies(int cx, int cz) {
+        double ccx = cx * CELL + CELL / 2.0, ccz = cz * CELL + CELL / 2.0;
+        double[] info = MacroHydro.cellInfo(ccx, ccz);
+        if (info[0] == -1 || info[4] > 0.5) return NO_GULLY;
+        double p = MacroClimate.precipitation(ccx, ccz) + MacroHydro.mountainRunoff(ccx, ccz);   // 0086 山地产流
+        int n = (int) Math.floor(GULLY_PER_P * Math.max(0.08, p) + hash01(cx, cz, 9001));
+        List<double[][]> out = new ArrayList<>();
+        double[] xs = new double[GULLY_STEPS + 1], zs = new double[GULLY_STEPS + 1];
+        for (int i = 0; i < n; i++) {
+            double x = cx * CELL + hash01(cx, cz, 9003 + 2 * i) * CELL, z = cz * CELL + hash01(cx, cz, 9004 + 2 * i) * CELL;
+            int m = 0;
+            for (int step = 0; step <= GULLY_STEPS; step++) {
+                xs[m] = x; zs[m] = z; m++;
+                if (step == GULLY_STEPS || !Double.isNaN(joinLevel(x, z))) break;
+                double px = snap(x), pz = snap(z), s0 = dirSurf(px, pz);
+                if (s0 < SEA + 1) break;
+                double gx = dirSurf(px + GRAD, pz) - s0, gz = dirSurf(px, pz + GRAD) - s0, gl = Math.hypot(gx, gz);
+                if (gl < 0.05) break;   // 平地/洼地：停
+                x -= gx / gl * GULLY_STEP;
+                z -= gz / gl * GULLY_STEP;
+            }
+            if (m < 3) continue;
+            double[] gx2 = java.util.Arrays.copyOf(xs, m), gz2 = java.util.Arrays.copyOf(zs, m);
+            double mnx = Double.MAX_VALUE, mxx = -Double.MAX_VALUE, mnz = Double.MAX_VALUE, mxz = -Double.MAX_VALUE;
+            for (int j = 0; j < m; j++) { mnx = Math.min(mnx, gx2[j]); mxx = Math.max(mxx, gx2[j]); mnz = Math.min(mnz, gz2[j]); mxz = Math.max(mxz, gz2[j]); }
+            out.add(new double[][] {gx2, gz2, {mnx, mxx, mnz, mxz}});
+        }
+        return out.toArray(NO_GULLY);
     }
 
     private static double[] atUncached(double x, double z) {
@@ -196,9 +288,11 @@ final class Creeks {
         double ccx = cx * CELL + CELL / 2.0, ccz = cz * CELL + CELL / 2.0;
         double[] info = MacroHydro.cellInfo(ccx, ccz);
         if (info[0] == -1 || (info[4] > 0.5)) return NONE;   // 海 / 湖格
-        double p = MacroClimate.precipitation(ccx, ccz);
+        double p = MacroClimate.precipitation(ccx, ccz) + MacroHydro.mountainRunoff(ccx, ccz);   // 0086 山地产流（高山是河源）
         if (p < P_MIN) return NONE;
-        int n = (int) Math.floor(SEEDS_PER_P * p + hash01(cx, cz, 0));
+        // 0088 山区溪源加密 ×(1 + 1.5·山地度)：用户"山脉的河流、小溪还是太少了"——山地坡陡产流快，一级小溪密度明显高于平原
+        double mtnF = Math.max(0, Math.min(1, (com.wegener.terrain.macro.MacroTerrain.heightMacro(ccx, ccz) - 140) / 100));
+        int n = (int) Math.floor(SEEDS_PER_P * p * (1 + 1.5 * mtnF) + hash01(cx, cz, 0));
         List<Creek> out = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             double sx = cx * CELL + hash01(cx, cz, 2 * i + 1) * CELL;
@@ -220,6 +314,29 @@ final class Creeks {
                 }
             }
         }
+        // 0085 入湖溪：半径 ≥6 的小湖（成湖判定只看地形、不依赖小溪层——无循环）四周较高的坡上撒 1–4 个溪源，顺坡流进湖盆、在湖里停下。
+        // 用户"现在的湖泊只能接一条河流吗？"：原小湖只有从溢出口追出的一条出流溪，别的溪只是碰巧流入（多进一出才是常态）
+        for (int gz = 2 * cz; gz <= 2 * cz + 1; gz++) {
+            for (int gx = 2 * cx; gx <= 2 * cx + 1; gx++) {
+                double[][] raw = Ponds.raw(gx, gz);
+                for (int i = 0; i < raw.length; i++) {
+                    double[] q = raw[i];
+                    if (q[Ponds.I_R] < 6 || !Ponds.macroOk(q) || Double.isNaN(Ponds.accepted(gx, gz, i))) continue;
+                    int nIn = Math.min(4, 1 + (int) (q[Ponds.I_R] / 12));
+                    // 溪源放在湖的上坡方向 ±60°（取向面梯度的反向）、湖外 40–90 格：顺坡就流向湖盆
+                    double px0 = snap(q[Ponds.I_X]), pz0 = snap(q[Ponds.I_Z]);
+                    double ugx = dirSurf(px0 + GRAD, pz0) - dirSurf(px0 - GRAD, pz0), ugz = dirSurf(px0, pz0 + GRAD) - dirSurf(px0, pz0 - GRAD);
+                    double up = Math.atan2(ugz, ugx);
+                    for (int k = 0; k < nIn; k++) {
+                        double ang = up + (nIn == 1 ? 0 : -1.05 + 2.1 * k / (nIn - 1)) + 0.3 * (hash01(gx, gz * 17L + i, 7002 + k) - 0.5);
+                        double dist = Ponds.reach(q) + 40 + 50 * hash01(gx, gz, 7100 + 13 * i + k);
+                        double sx = q[Ponds.I_X] + dist * Math.cos(ang), sz = q[Ponds.I_Z] + dist * Math.sin(ang);
+                        Creek cr = trace(sx, sz, 0x1A5EL * 1_000_003L + gx * 7919L + gz * 104729L + i * 31L + k, out);
+                        if (cr != null) out.add(cr);
+                    }
+                }
+            }
+        }
         return out.toArray(NONE);
     }
 
@@ -236,10 +353,12 @@ final class Creeks {
         double[] xs = new double[maxSteps + 3], zs = new double[maxSteps + 3], hs = new double[maxSteps + 3];
         int n = 0;
         double dx = 0, dz = 0, lvMin = h - INSET, join = Double.NaN;
+        double cutMax = MAX_CUT + (MAX_CUT_MTN - MAX_CUT) * Math.max(0, Math.min(1, (h - 140) / 100));   // 0086 按溪源高度
         Creek into = null;
         int intoSeg = 0;
         double intoT = 0;
         boolean stuck = false;
+        int spillFrom = -1;   // 0086 溢出模式起点（-1 = 未进入）
         if (head != null) { xs[n] = head[0]; zs[n] = head[1]; hs[n] = h; n++; }
         for (int step = 0; step <= maxSteps; step++) {
             xs[n] = x; zs[n] = z; hs[n] = h; n++;
@@ -247,6 +366,11 @@ final class Creeks {
             if (Double.isNaN(jl) && src != null && step > 0 && Ponds.chainHit(x, z, src[0], src[1])) {
                 join = Double.NEGATIVE_INFINITY;   // 0080r 湖串：汇入下游湖（湖面由目标湖按入湖溪末端水位定，这里不设下限）
                 break;
+            }
+            if (Double.isNaN(jl) && step > 0) {
+                // 0085 流进小湖就汇入（湖面 = 该湖基础湖面）——原卡在湖盆里判"停滞"整条丢掉，入湖溪一条也留不下
+                double pj = Ponds.pondJoin(x, z, src);
+                if (!Double.isNaN(pj)) { join = pj; break; }
             }
             if (!Double.isNaN(jl)) {
                 join = jl;
@@ -266,7 +390,12 @@ final class Creeks {
                     break;
                 }
             }
-            if (stuck(xs, zs, n)) { stuck = true; break; }
+            if ((spillFrom < 0 || n - spillFrom >= STUCK_N) && stuck(xs, zs, n)) {
+                // 0086 灌满溢出：困在小洼里打转时改按粗格流向（D8，指向下游）走出去，越过的鞍部仍受切深上限约束；溢出后还打转才放弃。
+                // 实测种子 20 山区 34 条溪 21 条因打转被丢（山地起伏多封闭小洼），高山上留不下溪
+                if (spillFrom >= 0) { stuck = true; break; }
+                spillFrom = n;
+            }
             // 方向用廉价面（见 dirSurf），取样点吸附到 8 格格点（相邻溪/相邻步复用）
             double px = snap(x), pz = snap(z), s0 = dirSurf(px, pz);
             double gx = dirSurf(px + GRAD, pz) - s0;
@@ -280,7 +409,7 @@ final class Creeks {
             if (ci[0] >= 0 && ci[0] <= 7) {
                 int[] dd = MacroErosion.NB8[(int) ci[0]];
                 double dl = Math.hypot(dd[0], dd[1]);
-                double wc = 1.0 / (1.0 + (gl / GRAD) / FLAT_SLOPE);
+                double wc = spillFrom >= 0 ? 1.0 : 1.0 / (1.0 + (gl / GRAD) / FLAT_SLOPE);
                 nx = (1 - wc) * nx + wc * dd[0] / dl;
                 nz = (1 - wc) * nz + wc * dd[1] / dl;
                 double l = Math.hypot(nx, nz);
@@ -314,7 +443,7 @@ final class Creeks {
             // 细地形的小隆起直接切过去（切深上限 MAX_CUT 兜住真山梁）
             h = hn;
             lvMin = Math.min(lvMin, h - INSET);
-            if (h - lvMin > MAX_CUT) return null;             // 要切穿山梁
+            if (h - lvMin > cutMax) return null;              // 要切穿山梁
         }
         // 困在封闭小洼的溪不留（试过就地成塘：39% 的溪以塘收尾，图上成一截截孤立短线，像断头溪）——每条溪都汇入河/湖/海
         if (stuck || Double.isNaN(join)) return null;
@@ -348,7 +477,7 @@ final class Creeks {
         double best = MERGE_D;
         Object[] r = null;
         for (Creek c : cs) {
-            if (x < c.minX || x > c.maxX || z < c.minZ || z > c.maxZ) continue;
+            if (x < c.minX - MERGE_D || x > c.maxX + MERGE_D || z < c.minZ - MERGE_D || z > c.maxZ + MERGE_D) continue;   // 0085 包围盒外扩
             for (int i = 0; i + 1 < c.xs.length; i++) {
                 double ax = c.xs[i], az = c.zs[i], ex = c.xs[i + 1] - ax, ez = c.zs[i + 1] - az;
                 double l2 = ex * ex + ez * ez;

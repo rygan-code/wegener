@@ -59,16 +59,172 @@ public final class MacroErosion {
     private static final int COL_CACHE_MAX = 200_000;
     private static final java.util.concurrent.ConcurrentHashMap<Long, double[]> BCOLS = new java.util.concurrent.ConcurrentHashMap<>();   // 0080j 刻溪前
 
+    static final double TOP_SOFT = 440, TOP_MAX = 450;
+
     /** 最终地形高程（密度函数用）：河槽面 + 碎屑坡（两轮迭代递归垫高，列级缓存）− A3 解剖层（0074）。 */
     public static double finalHeight(double x, double z) {
         long k = com.wegener.util.HashKeys.of((long) (x * 4), (long) (z * 4));   // 0.25 格量化列缓存（0066 修正注释）
         double[] cached = COLS.get(k);
         if (cached != null) return cached[0];
-        double result = Creeks.carve(x, z, baseFinal(x, z));   // 0080j：小溪层最后刻（沿最终地形走，A3 之后不会再被刻低）
-        result = Ponds.carve(x, z, result);                    // 0080p：小湖层在小溪之后（选址用刻溪后的面）
+        double result = withCrater(x, z, finalNoCrater(x, z));   // 0082：火山口（液面以下的口内、液面以上的口沿）
+        // 0087 最终地形软上限 450（用户指示）：宏观面已在 400 起软钳，起伏层/峰群在其后叠加，实测种子 42 到 458
+        if (result > TOP_SOFT) result = TOP_SOFT + (TOP_MAX - TOP_SOFT) * Math.tanh((result - TOP_SOFT) / (TOP_MAX - TOP_SOFT));
         if (COLS.size() > COL_CACHE_MAX) COLS.clear();
         COLS.put(k, new double[]{result});
         return result;
+    }
+
+    /**
+     * 0081a 中小尺度起伏层（见 {@link com.wegener.terrain.Relief}）作为最后一层覆盖：河、湖、小溪、小湖全按无起伏面算（行为不变），
+     * 起伏在水体附近渐隐——河谷半宽 1 倍内 0、2 倍外全幅；小溪槽 +2 格内 0、+12 格外全幅；小湖 rho&lt;1 为 0，正起伏 rho 1–1.6 渐起。
+     * 原试叠在刻河谷之前：小溪沿地形追踪，起伏的小洼地把溪截断（离线实测窗内主溪消失）。
+     * 0081b 防水外溢：湖/小湖附近，负起伏按"高出湖面多少"连续缩小（高出 0.5 格内为 0、12 格外全幅；小湖 rho 1.5–2 外恢复全幅），
+     * 地面不会低于湖面、处处连续。原"附近只抬不挖"按距离硬切换，小湖外一圈成环（离线图像火山口）、大湖按 512 格粗格成直线接缝；
+     * 试过硬下限（不低于湖面 +0.5）：查询方框内被截平成方形台地。
+     */
+    static double withRelief(double x, double z, double h) {
+        double[] rp = com.wegener.terrain.Relief.parts(x, z, h);
+        if (rp[0] == 0 && rp[1] == 0 && rp[2] == 0) return h;
+        double[] c = Creeks.at(x, z);
+        // 0083 谷—岭：离最近水道（河谷边缘 / 溪槽边）越远越高，1 − e^(−d/70) 饱和到谷—岭幅度——水道是谷底、分水岭是山脊；随机起伏降到六成作细节
+        // 距离只用溪/干沟（按外扩包围盒算，封顶 DRAIN_MAX，距离场连续）。0084：原也用"到河谷边缘的距离"——河段只在谷内（归一距离 &lt;1）查得到，
+        // 谷外即"无河段"，距离从 0 跳到封顶，谷—岭高度在谷边缘跳变（出生点南 (1670,1821) 一格 20 格的墙，叠了断层崖）。河谷本有刻出的谷坡
+        double dmin = Creeks.edgeDistance(x, z, DRAIN_MAX);
+        double r = 0.6 * rp[0] + rp[1] + rp[2] * (1 - Math.exp(-dmin / DRAIN_L));
+        // 原高出海面的地面不被压到 64 以下：海平面下的空气由底盘灌海水，内陆会出一块块"海水洼地"（实测负起伏 −20 把 76 压到 56）
+        if (h >= 64) r = Math.max(r, 64 - h);
+        if (r == 0) return h;
+        // 0084 河谷内渐隐：谷半宽 0.55 倍内 0、谷边缘全幅——原按 1–2 倍渐起，但河段在谷外查不到，渐起段从未生效，起伏在谷边缘 0→全幅跳变
+        double vn = MacroHydro.valleyNorm(x, z);
+        // 0086 另按到河槽边的绝对距离渐起（12 格内 0、70 格外全幅），取两者大者：宽谷（半宽 ~400）原按比例把河两侧 200 多格的起伏全抹掉，
+        // 山区河谷成一块块光滑平板；谷边缘处比例项 = 1，与谷外连续
+        if (vn < 1) r *= Math.max(sstep(0.55, 1.0, vn), sstep(12, 70, MacroHydro.riverEdgeDistance(x, z)));
+        // 0084 溪/干沟旁渐隐按连续距离（离水边 2 格内 0、12 格外全幅）——原按 Creeks.at（只在溪的包围盒内有值），盒边渐隐截断，
+        // 切出带陡壁的深槽（出生点南 z=1830→1831 一格降 12 格）
+        if (r != 0) r *= sstep(2, 12, dmin);
+        if (r == 0) return h;
+        double[] pn = Ponds.near(x, z);
+        if (pn != null) {
+            if (pn[0] < 1) return h;
+            // 0084 按到湖边的实际距离渐起（14 格）——原按 ρ 1–1.6，几格宽的小湖渐起段只 2–3 格，起伏 + 断层崖在湖边成竖井（出生点南一格降 12 格）
+            double de = (pn[0] - 1) * pn[2];
+            if (r > 0) r *= sstep(0, 14, de);
+            else r *= Math.max(sstep(pn[1] + 0.5, pn[1] + 12, h), sstep(14, 28, de));
+        }
+        if (r < 0) {
+            double lake = MacroHydro.nearWetLakeLevel(x, z);
+            if (!Double.isNaN(lake)) r *= sstep(lake + 0.5, lake + 12, h);
+        }
+        if (r > 0 && !Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return h;
+        return h + r;
+    }
+
+    // ===== 0082 火山口 =====
+
+    /** 火山口约束之前的最终面（火山口液面按它的口沿算——原按侵蚀前原地形算，侵蚀后实际地面低 ~20 格，口沿保护把整圈垫成平台）。 */
+    static double finalNoCrater(double x, double z) {
+        double result = Creeks.carve(x, z, baseFinal(x, z));   // 0080j：小溪层最后刻（沿最终地形走，A3 之后不会再被刻低）
+        result = Ponds.carve(x, z, result);                    // 0080p：小湖层在小溪之后（选址用刻溪后的面）
+        return withRelief(x, z, result);                       // 0081a：起伏层最后叠（水体全按无起伏面算）
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Double> CRATER_LV = new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile long craterSeed = Long.MIN_VALUE;
+
+    /**
+     * 火山口信息 {液面, 岩浆(1)/水(0), 到中心距离 / 火山口半径}：在火山口 1.35 倍半径内才有，否则 null。
+     * 液面 = 火山口外缘（1.15 倍口半径）一圈 24 点最终面（不含火山口约束）最低处 − 2（按火山的规范中心算，每座缓存——确定性、口内一个平液面）。
+     * 液面 &lt;66（贴近/低于海面，老火山沉成海山）或老火山口被相邻年轻火山盖住（中心处本锥占比 &lt;0.45；活火山不判）→ 不算火山口。
+     */
+    public static double[] crater(double x, double z) {
+        double[] vo = com.wegener.terrain.macro.MacroTerrain.volcanoAt(x, z);
+        if (vo == null) return null;
+        int j = (int) vo[4];
+        double rc = com.wegener.terrain.macro.MacroTerrain.craterRadius((long) vo[6], j) * vo[2];
+        if (rc <= 0) return null;
+        double d = Math.hypot(x - vo[0], z - vo[1]);
+        if (d >= 1.6 * rc) return null;
+        rc *= com.wegener.terrain.macro.MacroTerrain.craterShape((long) vo[6], j, Math.atan2(z - vo[1], x - vo[0]));   // 不规则轮廓（同地形）
+        if (d >= 1.35 * rc) return null;
+        long s = com.wegener.climate.MacroClimate.seed();
+        if (craterSeed != s) { CRATER_LV.clear(); craterSeed = s; }
+        long key = ((long) vo[6]) * 31 + j + (long) vo[7] * 7;
+        Double lv = CRATER_LV.get(key);
+        if (lv == null) {
+            lv = Double.NaN;
+            if (j == 0 || com.wegener.terrain.macro.MacroTerrain.volcanoShare(vo) >= 0.45) {
+                double mn = Double.MAX_VALUE;
+                double rc0 = com.wegener.terrain.macro.MacroTerrain.craterRadius((long) vo[6], j) * vo[2];
+                for (int k = 0; k < 36; k++) {
+                    double a = k * Math.PI / 18, rr = 1.15 * rc0 * com.wegener.terrain.macro.MacroTerrain.craterShape((long) vo[6], j, a);
+                    mn = Math.min(mn, finalNoCrater(vo[0] + rr * Math.cos(a), vo[1] + rr * Math.sin(a)));
+                }
+                double l = Math.floor(mn - 2) + 0.5;   // 半格：水顶/岩浆顶整格落在液面下
+                if (l >= 66) lv = l;
+            }
+            CRATER_LV.put(key, lv);
+        }
+        if (lv.isNaN()) return null;
+        return new double[] {lv, j == 0 ? 1 : 0, d / rc};
+    }
+
+    /**
+     * 火山口约束：只保证口沿（rc–1.35 rc）不低于液面 +1.5——液体不外溢。0085：去掉"口内一律压到液面下 1 格以下（碗形）"——
+     * 它把内壁在液面以上的部分全削平，内壁成口沿处一圈绝壁（用户"火山口里面都是陡壁"）；液体只灌口内低于液面处，内壁保留自然坡度/台阶。
+     */
+    static double withCrater(double x, double z, double h) {
+        double[] c = crater(x, z);
+        if (c == null) return h;
+        double lv = c[0], q = c[2];
+        // 口底中央保证在液面下（0.4 倍口半径内压到液面下 2 格，0.4–0.8 平滑过渡回自然内壁）——口沿外一圈采样被缺口/沟谷拉低时，
+        // 液面会低于口底成干火山口（实测活火山口底 130、液面 110.5）；过渡段连续，不在某个半径处切出陡壁
+        if (q < 0.8) return Math.min(h, (lv - 2) + (h - (lv - 2)) * sstep(0.4, 0.8, q));
+        if (q < 1) return h;
+        return Math.max(h, lv + 1.5);
+    }
+
+    /** 火山口液体顶 y（含）与类型：{顶, 岩浆(1)/水(0)}；不在口内或地面不低于液面 → null。 */
+    public static int[] craterFluid(double x, double z) {
+        double[] c = crater(x, z);
+        if (c == null || c[2] >= 1) return null;
+        if (c[0] < 66) return null;   // 液面贴近/低于海面：口内交给海水（底盘默认流体先灌），不在海水上铺岩浆
+        int t = (int) Math.ceil(c[0]) - 1;
+        if (t < (int) Math.ceil(finalHeight(x, z))) return null;
+        return new int[] {t, (int) c[1]};
+    }
+
+    static final double DRAIN_L = 70, DRAIN_MAX = 240;   // 0083 谷—岭 e 折距离 / 距离封顶（格）
+
+    /** 0081c 小气候用：到最近小溪槽边的距离（无 +∞）。 */
+    public static double creekDistance(double x, double z) {
+        double[] c = Creeks.at(x, z);
+        return c[0] == Double.MAX_VALUE ? Double.POSITIVE_INFINITY : Math.max(0, c[0] - c[1]);
+    }
+
+    /** 0081c 小气候用：最近小湖的归一化距离 rho（无 +∞）。 */
+    public static double pondRho(double x, double z) {
+        double[] pn = Ponds.near(x, z);
+        return pn == null ? Double.POSITIVE_INFINITY : pn[0];
+    }
+
+    /** 0081b 岛山选址用：(x,z) 半径 r 内（中心 + 两圈 8 点）有无河谷（归一距离 &lt;2）、溪（槽外 12 格内）、小湖（rho &lt;1.8）、湖。 */
+    static boolean wetWithin(double x, double z, double r) {
+        for (int ring = 0; ring <= 2; ring++) {
+            int n = ring == 0 ? 1 : 8;
+            for (int k = 0; k < n; k++) {
+                double a = k * Math.PI / 4, rr = r * ring / 2.0;
+                double px = x + rr * Math.cos(a), pz = z + rr * Math.sin(a);
+                if (MacroHydro.valleyNorm(px, pz) < 2) return true;
+                double[] c = Creeks.at(px, pz);
+                if (c[0] != Double.MAX_VALUE && c[0] < c[1] + 12) return true;
+                if (!Double.isNaN(MacroHydro.lakeWaterLevel(px, pz))) return true;
+            }
+        }
+        return Ponds.anyWithin(x, z, r);   // 小湖比抽样点间距还小：按湖心 + 湖半径直接查
+    }
+
+    static {
+        com.wegener.terrain.Relief.setWaterProbe(MacroErosion::wetWithin);
     }
 
     /** 刻溪前的最终面：河槽面 + 沉积 + 碎屑坡 − A3 解剖层。小溪沿它追踪。 */
@@ -107,7 +263,7 @@ public final class MacroErosion {
         // 0062b：河谷壁不受 talus 钳制。0080g：原"±300 格探到水即整列跳过"是硬开关（相邻列一跳一不跳 → 6–7 格台阶），
         // 改为按河谷几何连续减弱：河谷内（≤0.6 倍谷宽）不做、0.6–1.0 倍谷宽渐变、谷外照常
         double vwt = MacroHydro.valleyWeight(x, z);
-        if (vwt >= 1) return h;
+        if (vwt >= 1) return Math.min(h, mouthCap(x, z, h));
         double[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         // 0065：撤第二轮迭代（0062b 的递归轮）——邻域网是密度热路径大头（116µs/列）；talus裙门禁下限 30% 余量重标定
         // 0066：原 `round<1` 单圈 + 恒真三元的写法已摊平（另一半是死分支）
@@ -120,7 +276,27 @@ public final class MacroErosion {
             }
         }
         h += lift * (1 - vwt);
-        return h;
+        return Math.min(h, mouthCap(x, z, h));
+    }
+
+    /**
+     * 0089 河口展宽水道（喇叭口内、沙洲岛外）的地面上限 61.95（顶层实心 ≤ y61，y62 有海水），否则 +∞。
+     * 在碎屑坡之后再压一次：扇面只在低于扇面处刻水道、碎屑坡又会把紧贴原河岸的展宽水道边缘垫出水面——两者都在展宽水道中间留下
+     * 原河岸成 1–2 格宽的干条（实测 2115 河口干条 416 → 1267 → 1856）。
+     */
+    static double mouthCap(double x, double z, double h) {
+        if (h <= 61.95 || h > 66) return Double.POSITIVE_INFINITY;
+        double[] prof = MacroHydro.channelProfile(x, z);
+        if (prof == null || prof[4] > 0.5) return Double.POSITIVE_INFINITY;
+        for (double[] mo : fansNear((int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0))) {
+            double u = fanU(mo, x, z);
+            if (u >= 1.3) continue;
+            double hw = Math.max(1.5, prof[1]) * (1 + 1.5 * sstep(0.35, 1.1, u));
+            double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4])) * sstep(0.72, 0.85, u) * (1 - sstep(1.08, 1.22, u));
+            if (barW > 1.0 && prof[0] < barW) return Double.POSITIVE_INFINITY;   // 沙洲岛
+            if (prof[0] <= hw) return 61.95;
+        }
+        return Double.POSITIVE_INFINITY;
     }
 
     /** 0080h：talus 邻点高度 = 水文面在 16 格网格上的双线性插值（网格值缓存）。
@@ -218,12 +394,28 @@ public final class MacroErosion {
                     // 0080x 穿扇水道改成碟形横截面 + 天然堤 + 河口拦门沙。用户"河口处地形不够平滑，就像一块平滑的沙滩突然被扣了一块作为河流"：
                     // 原河槽线内一律压到水面下 1.5 格——实测扇面 63.8 一格内直落 61.5，竖直的墙、平底，且在水下扇上一直延伸成沟。
                     // 现实汊道：岸坡平缓、中间最深；两侧天然堤略高出三角洲平原；到扇的前缘变浅成拦门沙后消失
-                    double hw = Math.max(1.5, prof[1]), d = prof[0];
-                    double depth = (1.2 + 0.15 * Math.sqrt(mo[4])) * (1 - sstep(0.7, 1.25, u));   // 中线水深：扇前缘渐浅（拦门沙）
+                    // 0089 喇叭口：扇面内水道向前缘展宽（u 0.35→1.1 半宽 ×1 → ×2.5）——用户"河道冲积扇的前缘变浅，是不是应该要对应着河流的宽度也增加"：
+                    // 失去两岸约束、水深变浅 → 水流向两侧摊开（过水断面 ≈ 宽 × 深 大致守恒）；水深同比减小
+                    double hw0 = Math.max(1.5, prof[1]), d = prof[0];
+                    double flare = 1 + 1.5 * sstep(0.35, 1.1, u);
+                    double hw = hw0 * flare;
+                    double depth = (1.2 + 0.15 * Math.sqrt(mo[4])) * (1 - sstep(0.7, 1.25, u)) / Math.sqrt(flare);   // 中线水深：扇前缘渐浅
                     double rb = 1.45 * hw + 1.5;                                                   // 岸坡外缘：水边线约在 hw
                     double bed = 63.0 - depth + (depth + 1.2) * Math.min(1, (d / rb) * (d / rb));   // 碟形：中线最深，向两岸抛物线抬升
-                    double levee = 0.6 * Math.exp(-Math.pow((d - 1.4 * hw - 1) / (0.7 * hw + 1.5), 2)) * (1 - sstep(0.6, 1.0, u));
-                    nh = Math.min(nh + levee * fdep, bed);
+                    // 0089 河口拦门沙岛：流量 ≥6 的河在扇前缘（u 0.75–1.2）水道中央堆一块高出水面 ~1 格的沙洲（流速骤降、泥沙在河口中间沉积），
+                    // 水从两侧绕过 → 两股汊道入海（中等河流的分汊三角洲雏形；q ≥30 的大河另有 MacroHydro 汊道）
+                    double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4]))   // q ≥30 的大河已有 MacroHydro 汊道，叠加成细条纹
+                        * sstep(0.72, 0.85, u) * (1 - sstep(1.08, 1.22, u));
+                    // 天然堤只在扇根部（u &lt;0.35，未展宽处）——0089 展宽后堤落到扇面低处，堤后低地被海水灌成一格宽的细长水带（成排平行细线）
+                    double levee = 0.6 * Math.exp(-Math.pow((d - 1.4 * hw - 1) / (0.7 * hw + 1.5), 2)) * (1 - sstep(0.15, 0.35, u));
+                    if (barW > 1.0 && d < barW) {
+                        double t = d / barW;
+                        nh = 62.0 + 1.3 * (1 - t * t) * sstep(1.0, 2.5, barW);   // 沙洲顶 ~63.3（露出水面一格），边缘没入水下
+                    } else {
+                        // 0088 水道内河床封顶 61.95（顶层实心 ≤ y61，y62 有一格海水）——拦门沙不得把水道垫出水面（原横跨河口的一排干方块）
+                        if (d <= hw) bed = Math.min(bed, 61.95);
+                        nh = Math.min(nh + levee * fdep, bed);
+                    }
                 }
                 h3 = nh;
             }

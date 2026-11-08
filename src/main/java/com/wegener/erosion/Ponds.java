@@ -39,7 +39,7 @@ final class Ponds {
     static final int CELL = 256;
     static final double R_MIN = 3, R_MAX = 140;   // 半径（格；1 格 ≈ 0.83 km → 约 20 km² … 4 万 km²）
     static final double REACH_MAX = 248;          // 外廓上限 < 单元 256（查询看 3×3 单元，外廓再大会被截成直边）
-    static final double TRIES = 11;               // 每单元陆上候选数（满密度）：地球 N(≥A) ≈ 3×10⁵/A（全球陆地）→ 每 4.5 万 km² 约 4.5 个 ≥20 km²；按实测通过率标定
+    static final double TRIES = 13;               // 每单元陆上候选数（满密度）：地球 N(≥A) ≈ 3×10⁵/A（全球陆地）→ 每 4.5 万 km² 约 4.5 个 ≥20 km²；按实测通过率标定（0086 11→13：山形重做后通过率降，三档均只到地球比例 0.48–0.64 倍，重标）
     static final double CHAIN_R_MIN = 6;          // 0080r 湖串：作为汇入目标的最小半径
     static final int RIM_N = 24;                  // 湖岸取样角数
     static final int HARM = 6;                    // 谐波 k = 2..7
@@ -120,6 +120,67 @@ final class Ponds {
         return p.level;
     }
 
+    /** 0081b 最近小湖 {ρ, 湖面, 半径}（只查外廓 2 倍 + 24 格内的候选；无 → null）——起伏层湖边渐隐、地面不低于湖面用。 */
+    static double[] near(double x, double z) {
+        int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
+        double best = Double.POSITIVE_INFINITY, lv = Double.NaN, rad = 0;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int ox = gx + dx, oz = gz + dz;
+                double[][] raw = raw(ox, oz);
+                for (int i = 0; i < raw.length; i++) {
+                    double[] q = raw[i];
+                    double reach = 2 * reach(q) + 24;
+                    if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
+                    Pond p = eval(ox, oz, i);
+                    if (p == null) continue;
+                    double rho = p.rho(x, z);
+                    if (rho < best) { best = rho; lv = p.level; rad = p.r; }
+                }
+            }
+        }
+        return Double.isNaN(lv) ? null : new double[] {best, lv, rad};
+    }
+
+    /** 0081b 圆 (x,z,R) 内有无已选中的小湖（湖心距 &lt; R + 湖的外廓）——岛山选址用。 */
+    static boolean anyWithin(double x, double z, double rr) {
+        int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
+        int span = 1 + (int) Math.ceil(rr / CELL);
+        for (int dz = -span; dz <= span; dz++) {
+            for (int dx = -span; dx <= span; dx++) {
+                int ox = gx + dx, oz = gz + dz;
+                double[][] raw = raw(ox, oz);
+                for (int i = 0; i < raw.length; i++) {
+                    double[] q = raw[i];
+                    double reach = reach(q);
+                    if (Math.hypot(x - q[I_X], z - q[I_Z]) > rr + reach) continue;
+                    if (eval(ox, oz, i) != null) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 0081a 最近小湖的归一化距离 ρ（只查外廓 1.6 倍内的候选；无 → +∞）。 */
+    static double nearRho(double x, double z) {
+        int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
+        double best = Double.POSITIVE_INFINITY;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int ox = gx + dx, oz = gz + dz;
+                double[][] raw = raw(ox, oz);
+                for (int i = 0; i < raw.length; i++) {
+                    double[] q = raw[i];
+                    double reach = 1.6 * reach(q);
+                    if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
+                    Pond p = eval(ox, oz, i);
+                    if (p != null) best = Math.min(best, p.rho(x, z));
+                }
+            }
+        }
+        return best;
+    }
+
     /** 覆盖 (x,z) 的湖（ρ < 1），无则 null。候选按需评估：查询点落进某候选外廓才对它选址。 */
     static Pond at(double x, double z) {
         int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
@@ -137,6 +198,32 @@ final class Ponds {
             }
         }
         return null;
+    }
+
+    /**
+     * 0085 小溪追踪用：(x,z) 落进某个能成湖的小湖（半径 ≥6、宏观预筛过、成湖判定只看地形）ρ &lt; 0.9 内 → 该湖的基础湖面（小溪在此汇入），否则 NaN。
+     * 只用候选自身几何与 accepted（不依赖小溪层），小溪追踪里调用无循环。src = 出流溪的源湖中心（跳过自己的湖）。
+     */
+    static double pondJoin(double x, double z, double[] src) {
+        int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int ox = gx + dx, oz = gz + dz;
+                double[][] raw = raw(ox, oz);
+                for (int i = 0; i < raw.length; i++) {
+                    double[] q = raw[i];
+                    if (q[I_R] < 6) continue;
+                    double reach = reach(q);
+                    if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
+                    if (src != null && Math.abs(q[I_X] - src[0]) < 1 && Math.abs(q[I_Z] - src[1]) < 1) continue;
+                    // 先判几何（廉价），真进了湖再做成湖判定——成湖判定要沿湖岸一圈求高程，溪每走一步都对路过的候选算一遍会让冷启动 ×3
+                    if (new Pond(q, 0, 0).rho(x, z) >= 0.9 || !macroOk(q)) continue;
+                    double lv = accepted(ox, oz, i);
+                    if (!Double.isNaN(lv)) return lv;
+                }
+            }
+        }
+        return Double.NaN;
     }
 
     static double reach(double[] q) {

@@ -69,6 +69,33 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     private final java.util.concurrent.ConcurrentHashMap<Holder<net.minecraft.world.level.biome.Biome>,
         net.minecraft.world.level.biome.BiomeGenerationSettings> NO_CANYON = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** 0081a 地表护层厚度：地表（含海底）往下这么多格内不许雕刻。 */
+    static final int CARVE_SHIELD = 10;
+
+    /**
+     * 0081a 洞穴不开到地表：雕刻前给本区块的雕刻掩码挂一层"地表护层"（每列实心顶往下 CARVE_SHIELD 格）——
+     * 原版雕刻器遇到掩码已标记的格子直接跳过，洞穴只留在地下。用户"地表会生成一些 minecraft 的洞或者峡谷，可以不让它们生成在地表吗"：
+     * 峡谷已在 0080t 去掉，剩下的是原版洞穴（cave / cave_extra_underground）的粗隧道从地表切开，看起来像小峡谷。
+     * 掩码判定只取坐标低 4 位（CarvingMask.getIndex 同），按区块内局部坐标查表。
+     */
+    @Override
+    public void applyCarvers(net.minecraft.server.level.WorldGenRegion level, long seed, RandomState random,
+                             net.minecraft.world.level.biome.BiomeManager biomeManager,
+                             net.minecraft.world.level.StructureManager structureManager,
+                             net.minecraft.world.level.chunk.ChunkAccess chunk,
+                             net.minecraft.world.level.levelgen.GenerationStep.Carving step) {
+        if (chunk instanceof net.minecraft.world.level.chunk.ProtoChunk proto) {
+            int[] floor = new int[256];
+            for (int lz = 0; lz < 16; lz++) {
+                for (int lx = 0; lx < 16; lx++) {
+                    floor[lz << 4 | lx] = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz) - CARVE_SHIELD;
+                }
+            }
+            proto.getOrCreateCarvingMask(step).setAdditionalMask((x, y, z) -> y >= floor[(z & 15) << 4 | (x & 15)]);
+        }
+        super.applyCarvers(level, seed, random, biomeManager, structureManager, chunk, step);
+    }
+
     /** 0061：河湖灌水后处理——地形（含河槽）灌注后，把 ≥ 海平面的河/湖水面填为水。 */
     @Override
     public void buildSurface(net.minecraft.server.level.WorldGenRegion level,
@@ -79,14 +106,20 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         var pos = chunk.getPos();
         net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
+        dryBeds(chunk, x0, z0, bp);
         int yMax = level.getMaxBuildHeight() - 2, yMin = level.getMinBuildHeight();
         // 0080h：本区块水顶一次算完再灌（水文粗格状态有记忆，先后调用可差 1 格）；
         // 防悬空水的垫岸挪到装饰阶段按四邻区块的真实方块做，见 raiseBanks
         final int M = 0, W = 16;
         int[][] top = new int[W][W];
+        boolean[][] lava = new boolean[W][W];
         boolean any = false;
         for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
             top[j][i] = WaterFill.top(x0 + i - M, z0 + j - M);
+            if (top[j][i] == WaterFill.NONE) {   // 0082 活火山火山口岩浆湖
+                int lt = WaterFill.lavaTop(x0 + i - M, z0 + j - M);
+                if (lt != WaterFill.NONE) { top[j][i] = lt; lava[j][i] = true; }
+            }
             if (top[j][i] != WaterFill.NONE) any = true;
         }
         if (!any) return;   // 本区块无河湖水
@@ -98,9 +131,71 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 for (int y = Math.min(t, yMax); y >= yMin; y--) {
                     bp.set(x, y, z);
                     var st = chunk.getBlockState(bp);
-                    if (st.isAir()) chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.WATER.defaultBlockState(), false);
-                    else break;   // 遇实体（河床/岸）停止
+                    if (st.isAir()) chunk.setBlockState(bp, (lava[lz + M][lx + M] ? net.minecraft.world.level.block.Blocks.LAVA
+                        : net.minecraft.world.level.block.Blocks.WATER).defaultBlockState(), false);
+                    else {
+                        // 0084 河湖床：地表规则在灌水之前铺（床当时是干的 → 草方块），水底留着草。按列哈希换成沙砾/沙/黏土
+                        //（用户"河流两岸都有一个凹陷"——实为浅河谷泛滥平原，但水底草方块让河看着像草地凹下去一块）
+                        if (y < t && !lava[lz + M][lx + M] && (st.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
+                                || st.is(net.minecraft.world.level.block.Blocks.PODZOL) || st.is(net.minecraft.world.level.block.Blocks.MYCELIUM)
+                                || st.is(net.minecraft.world.level.block.Blocks.SNOW_BLOCK))) {
+                            long hsh = (x * 0x9E3779B97F4A7C15L) ^ (z * 0xC2B2AE3D27D4EB4FL);
+                            int k = (int) ((hsh >>> 33) % 10);
+                            chunk.setBlockState(bp, (k < 5 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                                : k < 8 ? net.minecraft.world.level.block.Blocks.SAND : net.minecraft.world.level.block.Blocks.CLAY).defaultBlockState(), false);
+                        }
+                        break;   // 遇实体（河床/岸）停止
+                    }
                 }
+            }
+        }
+    }
+
+    /**
+     * 0088 干谷河床（季节性干河道 / wadi）：干旱区（降水 &lt;~0.24）的谷底与干河床铺砂砾/沙。用户"空有河谷没有填水是对的吗"——
+     * 干旱区山谷本就多是干谷，但谷底与坡上一样长草，看着像漏了水的河；真实干河道谷底是洪水带下来的砾石与沙。
+     * 谷底 = 四个方向任一条轴上比两侧 10 格都低 ≥2.5 格（含山体侵蚀沟谷），或主河网干河床（wash）槽内。在地物之前，谷底不再长草。
+     */
+    private static void dryBeds(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
+                                net.minecraft.core.BlockPos.MutableBlockPos bp) {
+        double p00 = com.wegener.climate.MacroClimate.precipitation(x0, z0), p10 = com.wegener.climate.MacroClimate.precipitation(x0 + 16, z0);
+        double p01 = com.wegener.climate.MacroClimate.precipitation(x0, z0 + 16), p11 = com.wegener.climate.MacroClimate.precipitation(x0 + 16, z0 + 16);
+        if (Math.min(Math.min(p00, p10), Math.min(p01, p11)) >= 0.28) return;
+        final int[][] AX = {{10, 0}, {0, 10}, {7, 7}, {7, -7}};
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int x = x0 + lx, z = z0 + lz;
+                long hsh = (x * 0x9E3779B97F4A7C15L) ^ (z * 0xC2B2AE3D27D4EB4FL);
+                double u = lx / 16.0, v = lz / 16.0;
+                double pp = (p00 * (1 - u) + p10 * u) * (1 - v) + (p01 * (1 - u) + p11 * u) * v;
+                if (pp >= 0.22 + 0.04 * (((hsh >>> 40) & 0xFF) / 255.0)) continue;
+                if (WaterFill.top(x, z) != WaterFill.NONE) continue;
+                double h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+                if (h0 < 64) continue;
+                boolean bed = false;
+                double[] pr = com.wegener.hydro.MacroHydro.channelProfile(x, z);
+                if (pr != null && pr[4] > 0.5 && pr[0] <= pr[1] + 1) bed = true;
+                for (int k = 0; k < 4 && !bed; k++) {
+                    double ha = com.wegener.erosion.MacroErosion.finalHeight(x + AX[k][0], z + AX[k][1]);
+                    double hb = com.wegener.erosion.MacroErosion.finalHeight(x - AX[k][0], z - AX[k][1]);
+                    if (Math.min(ha, hb) - h0 >= 2.5) bed = true;
+                }
+                if (!bed) continue;
+                // 自地形面上方往下扫到首个非空气方块（不依赖 WG 高度图——首版用 OCEAN_FLOOR_WG，实测干谷窗一格都没换）
+                var st = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+                for (int y = (int) Math.ceil(h0) + 4, yEnd = (int) Math.floor(h0) - 4; y >= yEnd; y--) {
+                    bp.set(x, y, z);
+                    st = chunk.getBlockState(bp);
+                    if (!st.isAir()) break;
+                }
+                boolean soil = st.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) || st.is(net.minecraft.world.level.block.Blocks.DIRT)
+                    || st.is(net.minecraft.world.level.block.Blocks.COARSE_DIRT) || st.is(net.minecraft.world.level.block.Blocks.PODZOL);
+                boolean sand = st.is(net.minecraft.world.level.block.Blocks.SAND) || st.is(net.minecraft.world.level.block.Blocks.RED_SAND);
+                if (!soil && !sand) continue;
+                int k = (int) ((hsh >>> 33) % 10);
+                var nb = sand ? (k < 6 ? net.minecraft.world.level.block.Blocks.GRAVEL : st.getBlock())
+                              : (k < 6 ? net.minecraft.world.level.block.Blocks.GRAVEL : net.minecraft.world.level.block.Blocks.SAND);
+                chunk.setBlockState(bp, nb.defaultBlockState(), false);
             }
         }
     }

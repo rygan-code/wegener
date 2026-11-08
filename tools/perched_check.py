@@ -188,7 +188,7 @@ def main():
             river.append(b)
     print('列 %d，有水列 %d，悬空水列 %d（河湖 %d，原版泉水瀑布 %d，原版冰山 %d）'
           % (len(floor), len(water), len(bad), len(river), len(spring), len(berg)))
-    for b in river[:10]:
+    for b in (river if 'all' in sys.argv[6:] else river[:10]):   # 第 7 个参数 all：列出全部（与离线水体逐列比对用）
         print('   河湖', b)
     for b in spring[:3]:
         print('   泉', b)

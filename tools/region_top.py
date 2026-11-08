@@ -17,7 +17,9 @@ COL = {'water': (40, 90, 200), 'sand': (230, 215, 150), 'red_sand': (200, 120, 6
        'brown_terracotta': (110, 75, 55), 'light_gray_terracotta': (140, 115, 105), 'orange_terracotta': (165, 85, 40),
        'white_terracotta': (210, 180, 160), 'yellow_terracotta': (185, 135, 35), 'red_terracotta': (145, 60, 45), 'dead_bush': (150, 120, 70),
        'tube_coral_block': (50, 80, 210), 'brain_coral_block': (200, 90, 160), 'bubble_coral_block': (165, 30, 160),
-       'fire_coral_block': (165, 35, 40), 'horn_coral_block': (215, 200, 65)}
+       'fire_coral_block': (165, 35, 40), 'horn_coral_block': (215, 200, 65),
+       # 0082 火山
+       'basalt': (80, 80, 88), 'blackstone': (42, 36, 44), 'magma_block': (160, 70, 25), 'lava': (235, 110, 20), 'obsidian': (25, 15, 40)}
 
 
 def main():

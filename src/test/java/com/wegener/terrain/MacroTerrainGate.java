@@ -79,7 +79,8 @@ public final class MacroTerrainGate {
         System.out.printf("板块数    %d      （带 25-55，0079 重标：板块格距 12000→8500）%s%n", plates, band(plates >= 25 && plates <= 55));
         System.out.printf("前7份额   %.1f%%   （带 40-90，0079：窗口内板块变多）%s%n", top7, band(top7 >= 40 && top7 <= 90));
         System.out.printf("格点共振  %.3f    （<0.05，25600 vs ±2000 同距离对照）%s%n", corr, band(corr < 0.05));
-        System.out.printf("高程范围  %.0f..%.0f（地形带 -56..380，世界 -64..511，0066）%s%n", minH, maxH, band(minH >= -56 && maxH <= 380));
+        // 0087 上界 380→450：用户指示"地形生成的高度上限提高到450格"（设计上限变更，非放宽）
+        System.out.printf("高程范围  %.0f..%.0f（地形带 -56..450，世界 -64..511，0066/0087）%s%n", minH, maxH, band(minH >= -56 && maxH <= 450));
 
         // 确定性（P6）
         MacroTerrain.bindSeed(2115L);
@@ -106,7 +107,7 @@ public final class MacroTerrainGate {
         if (corr >= 0.05) {
             failures.add(String.format("格点共振 %.3f", corr));
         }
-        if (minH < -56 || maxH > 380) {
+        if (minH < -56 || maxH > 450) {   // 0087 用户指示上限 450
             failures.add(String.format("高程越界 %.0f..%.0f", minH, maxH));
         }
 

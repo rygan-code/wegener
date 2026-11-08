@@ -54,6 +54,7 @@ public final class WegenerSpawn {
                 if (hm < 68 || hm > 123) continue;
                 int[] p = check(x, z);
                 if (p == null) continue;
+                if (com.wegener.terrain.macro.MacroTerrain.activeVolcanoWithin(x, z, 1000)) continue;   // 0082 出生点 1000 格内不要活火山
                 if (first == null) first = p;
                 // 偏好可居处：不在冰原/苔原（≥3 °C）、不在极端干旱（降水 ≥0.15）——热带、沙漠边缘、温带都可以，随种子相位变化
                 double t = com.wegener.climate.MacroClimate.temperature(x, z), pr = com.wegener.climate.MacroClimate.precipitation(x, z);

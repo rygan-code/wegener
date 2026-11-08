@@ -33,7 +33,8 @@ public final class MacroTerrain {
     // ===== 世界与高程预算 =====
     static final double SEA_LEVEL = 63.0;
     static final double MIN_HEIGHT = -56;     // −64 底 + 8 格基岩带（软钳）
-    static final double MAX_HEIGHT = 380;     // 世界顶 511，留建造余量（软钳）
+    static final double MAX_HEIGHT = 450;     // 世界顶 511，留建造余量（软钳）。0087 380→450：用户"地形生成的高度上限提高到450格"（方案 A：主造山带 ≈ 阿尔卑斯/落基山级 4.3–4.6 km）
+    static final double SOFT_FROM = 400;      // 软钳起点（0087 345→400）
     static final double SURFACE_TRANSITION = 8.0;
 
     // ===== 板块镶嵌（0076：层级——细胞并板）=====
@@ -77,7 +78,15 @@ public final class MacroTerrain {
     static final int HS_VOLCANOES = 6;              // 每链火山数（由新到老）
     static final double HS_H = 118, HS_R = 380;     // 最新火山高度（自洋底）、底半径
     static final double HS_SUBSIDE = 0.80;          // 最老火山相对最新的下沉比例（海山/平顶海山）
-    static final double HS_LAND_AMP = 0.35, HS_LAND_WIDEN = 2.2;   // 陆上热点：宽缓火山高原
+    // 陆上热点：0081b 0.35/2.2 → 0.75/1.5——原为宽缓火山高原（高 ~40、底半径 ~840，远看不出是山）；现为盾状火山（高 ~88、底半径 ~570，
+    // 夏威夷/乞力马扎罗/提贝斯提型）。用户"经常找不到山峰"：板内山只有古造山带细节
+    // 0084：0.75/1.5 → 1.3/1.1——用户"火山是不是太平缓了，看不出一丝一毫的山的感觉"：原峰高 ~75、底半径 ~570，平均坡 ~7°；
+    // 现峰高 ~130–190、底半径 ~360，剖面七成凹形三成钟形（山顶突出），平均坡 ~20°（乞力马扎罗型）
+    static final double HS_LAND_AMP = 1.9, HS_LAND_WIDEN = 0.95;   // 0085 1.6→1.9：用户"火山可以考虑再加高一点，火山口和山体大小有点不成比例"   // 第二轮：1.3/1.1 时剖面峰顶 ~120 → 400 格外 ~53，平均坡 ~10°，仍不像山
+    // 0081b 克拉通穹隆（黑山/欧扎克/阿德朗达克/霍加尔型板内隆起）：3500 格一格、六成格有，半径 400–1100、高 50–120，
+    // 只在离板界 600–1800 格以外的大陆内部，避开造山带、沉积盆地里减弱（黑山就在大平原沉积盆地里，不全压掉）；
+    // 进构造增量（宏观面也有——水系绕行/放射状水系）
+    static final double DOME_GRID = 3500, DOME_PROB = 0.6, DOME_R0 = 400, DOME_R1 = 1100, DOME_H0 = 50, DOME_H1 = 120;
 
     // ===== 大陆（板块携带：大陆漂移）=====
     // 古大陆场 F 是全局静止场；每块板块按自身位移 D·v 取样 F —— 相邻板块分离处大陆被撕开
@@ -132,10 +141,12 @@ public final class MacroTerrain {
     static final double REGIONAL_AMP = 26, REGIONAL_WL = 6000;  // 大陆区域起伏（盆地/台地）
     static final double HILL_AMP = 14, HILL_WL = 1100;          // 板内丘陵
     static final double ABYSSAL_HILL_AMP = 6, ABYSSAL_HILL_WL = 700;
-    static final double PALEO_AMP = 75, PALEO_WL = 9000;        // 古造山带（克拉通内残余低山）
+    static final double PALEO_AMP = 100, PALEO_WL = 9000;   // 0081b 75→100        // 古造山带（克拉通内残余低山）
 
     // ===== 边界地貌幅度 =====
     static final double COLL_H_MIN = 180, COLL_H_MAX = 235;     // 碰撞造山（包络峰值，格）
+    // 0087 主造山带：汇聚 0.5→0.9 时包络峰值再 ×(1+0.7)（235 → ~400）。用户选方案 A：只给最强的碰撞带加高（阿尔卑斯/落基山级），普通山脉不变
+    static final double MAJOR_K = 0.7, MAJOR_CONV_LO = 0.5, MAJOR_CONV_HI = 0.9;
     static final double COLL_CENTER = 420, COLL_W_IN = 1350, COLL_W_OUT = 900;
     static final double PLATEAU_H = 72;                         // 碰撞高原（青藏型）
     static final double PLATEAU_PROB_LO = 0.45, PLATEAU_PROB_HI = 0.80;   // 0080：高原是少数碰撞带的属性（青藏/阿尔蒂普拉诺）
@@ -165,17 +176,19 @@ public final class MacroTerrain {
     static final double MTN_TEX_SHARE = 0.42;       // 包络中纹理占比（其余为平滑山体）
     static final double MTN_ALONG_VAR = 0.30, MTN_ALONG_WL = 3400;   // 沿走向峰群/鞍部起伏
     // ===== 侵蚀沟谷（0077：沿坡向逐级分叉的枝状水系纹理）=====
-    static final double ERO_WL = 420;              // 最粗一级沟谷间距（格）
-    static final int ERO_OCT = 3;                  // 级数（420 → 210 → 105）
-    static final double ERO_SHARE = 0.24;          // 沟谷切深占山体包络的比例
-    static final double ERO_PEAK_SHARE = 0.10;     // 峰群起伏（各向同性纹理）占比
+    // 0086 山形重做（用户"目前山的形状算不算好"→ 高原化：包络背坡 400–800 格一片 140–150 格的宽肩，沟谷只切十几格）：
+    // 主谷间距 420→600、级数 3→4、切深 0.24→0.42 倍包络、单级上限 40→85；切法改不对称（见 erosionGullies）
+    static final double ERO_WL = 600;              // 最粗一级沟谷间距（格）
+    static final int ERO_OCT = 4;                  // 级数（600 → 300 → 150 → 75）
+    static final double ERO_SHARE = 0.42;          // 沟谷切深占山体包络的比例
+    static final double ERO_PEAK_SHARE = 0.12;     // 峰群起伏（各向同性纹理）占比（0086 0.10→0.12）
     static final double ERO_PLATEAU_SHARE = 0.5;   // 高原起伏参与侵蚀的比例
-    static final double ERO_DECAY = 0.42;          // 下一级沟谷切深 / 本级
-    static final double ERO_CAP = 40;              // 单级切深上限（格）——高山上沟谷不成刀刃
+    static final double ERO_DECAY = 0.45;          // 下一级沟谷切深 / 本级（0086 0.42→0.45）
+    static final double ERO_CAP = 85;              // 单级切深上限（格）——高山上沟谷不成刀刃（0086 40→85；主谷间距同时加大，坡度不变陡太多）
     static final double ERO_FEED = 0.30;
     static final double ERO_AXIS_K = 30;              // 备用轴归一常数（山体包络 ≫30 格时≈满强度）
-    static final double ERO_COH_K = 0.0018;           // 走向场强度门 κ（|A| 量纲：坡度²）
-    static final double ERO_AXIS_EPS2 = 0.06 * 0.06;  // 坡度 < ~0.06 时沟谷走向让位于板界法向（备用轴）
+    static final double ERO_COH_K = 0.0018 * 6.25;    // 走向场强度门 κ（|A| 量纲：坡度²）。0086 随备用轴 ε² 同比放大（0.06²→0.15²）：坡向轴与备用轴正交相消处走向急转（种子 42 单格 18 格尖刺）
+    static final double ERO_AXIS_EPS2 = 0.15 * 0.15;  // 坡度 < ~0.15 时沟谷走向让位于板界法向（备用轴）。0086 0.06→0.15：沟谷加深加宽（核 780 格）后主脊上走向快速转动被放大成 4–5 格台阶
     static final double ERO_KERNEL = 1.3, ERO_JITTER = 0.6;   // 核半径（×级距）/格点抖动：最近格点 ≤ √2·0.8 < 1.3，±3 格 ≥ 2.2 → 核内恒有点、窗外无点           // 上一级沟谷坡度反馈给下一级的强度（=分叉）
     // ===== 褶皱冲断带（0077：平行于变形前缘的背斜山脊）=====
     static final double FOLD_H = 58;               // 褶皱山脊高度（格）
@@ -341,6 +354,16 @@ public final class MacroTerrain {
         return new double[] {d.base, d.tect, d.detail, h, d.mountain, d.plateau, d.fold, d.hillRel, d.conv, d.basinRange, d.crat, d.sed, d.hillProv};
     }
 
+    /**
+     * 0081a 地质省份分量（起伏层/小气候用，按 64 格网格缓存后插值）：
+     * {山体包络高, 克拉通(0..1), 沉积盆地(0..1), 丘陵省(0..1), 高原, 盆岭, 地壳值, 到板块边界距离, 边界类型, 热点(0/1), 褶皱, 汇聚, 穹隆高, 穹隆权重, 裂谷深}。
+     */
+    public static double[] geology(double x, double z) {
+        Diag d = new Diag();
+        eval(requireSeed(), x, z, d, true);
+        return new double[] {d.mountain, d.crat, d.sed, d.hillProv, d.plateau, d.basinRange, d.crust, d.e1, d.kind, d.hotspot, d.fold, d.conv, d.dome, d.domeW, d.rift};
+    }
+
     /** 诊断输出（探针用，生产路径传 null）。 */
     static final class Diag {
         long plate;
@@ -349,6 +372,9 @@ public final class MacroTerrain {
         int hotspot;   // 1 = 处于热点火山体内
         double e1 = Double.MAX_VALUE, e2 = Double.MAX_VALUE;
         double crust, base, tect, detail, mountain;
+        double dome, domeW;   // 0081b 克拉通穹隆高度 / 权重
+        double rift;          // 0081d 裂谷深度（格，≥0；断层崖用）
+        double vbx, vbz;      // 0082 混合板块速度（火山链规范中心用）
         double side;   // 主导边界的有向坐标（仰冲/陆壳侧为正）
         double fold;   // 褶皱带高度增量
         double hd, br, hillProv;   // 压扭平行山系 / 盆岭 / 丘陵省 权重
@@ -401,6 +427,8 @@ public final class MacroTerrain {
 
     /** 单次求值的工作区（线程本地复用）。 */
     private static final class Work {
+        long arcCell = Long.MIN_VALUE;   // 0082 岛弧火山站点线程内缓存（当前 1000 格格子）
+        double[][] arcSites;
         final Block[] blocks = {new Block(), new Block(), new Block(), new Block()};
         int blockNext;
         final double[] d = new double[FINE_N];
@@ -726,6 +754,8 @@ public final class MacroTerrain {
     }
 
     private static final ThreadLocal<Work> WORK = ThreadLocal.withInitial(Work::new);
+    private static final ThreadLocal<Work> WORK_NESTED = ThreadLocal.withInitial(Work::new);
+    private static final ThreadLocal<boolean[]> ARC_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
 
     // ===== 核心求值 =====
 
@@ -739,7 +769,7 @@ public final class MacroTerrain {
             + WARP_C_AMP * noise(seed ^ 0xA3D07L, x, z, WARP_C_WL, 1);
 
         // 2. 邻域细胞（块缓存）与距离
-        Work w = WORK.get();
+        Work w = ARC_GUARD.get()[0] ? WORK_NESTED.get() : WORK.get();   // 0082：岛弧火山选址的嵌套求值用独立缓存
         long gx0 = (long) Math.floor(wx / FINE_GRID), gz0 = (long) Math.floor(wz / FINE_GRID);
         // 细胞块：4 路缓存（水文/气候按粗网格查询时位置来回跳，单块会反复重建）
         long bkey = mix(mix(seed ^ 0xB1C4L, gx0), gz0);
@@ -853,6 +883,7 @@ public final class MacroTerrain {
         crust /= cw;
         vbx /= cw;
         vbz /= cw;
+        if (diag != null) { diag.vbx = vbx; diag.vbz = vbz; }
 
         // 5. 板块对边界作用（软最小加权，全部连续）
         double e1 = Double.MAX_VALUE, e2 = Double.MAX_VALUE;
@@ -943,7 +974,8 @@ public final class MacroTerrain {
                 // 0080d：快速汇聚的碰撞必然隆起高原（印度-亚洲 → 青藏）；地球 >4000 m 的陆地主要就是这类高原
                 platDev = 1 - (1 - platDev) * (1 - smoothstep(0.50, 0.90, conv));
                 if (wColl > 0 || convW * Math.max(cA, cB) > 0) {
-                    double hc = lerp(COLL_H_MIN, COLL_H_MAX, hash01(seed, pairKey, 102)) * strength;
+                    double hc = lerp(COLL_H_MIN, COLL_H_MAX, hash01(seed, pairKey, 102)) * strength
+                        * (1 + MAJOR_K * smoothstep(MAJOR_CONV_LO, MAJOR_CONV_HI, conv));   // 0087 主造山带：快速陆陆碰撞（印度—亚洲型）加高
                     for (int side = 0; side < 2; side++) {
                         double sw = side == 0 ? 1 - collUnderA : collUnderA;   // side0：A 仰冲
                         if (sw <= 0) continue;
@@ -1251,13 +1283,20 @@ public final class MacroTerrain {
         // 洋中脊=把洋底抬向脊顶深度（只抬比脊顶深的洋底；陆架/新生洋盆边的浅水不被顶出水面）
         double ridgeLift = Math.max(0, softMax(base, ABYSS + ridge, 6.0) - base);
         // 热点链：地幔固定热点 + 板块（混合）速度 → 由新到老、逐个下沉的火山链
-        // 洋上 = 火山岛/海山链；陆上 = 宽缓火山高原（锥体放宽 2.2 倍、幅度 0.35——斯内克河平原型，
-        // 不是一串孤立锥体）
-        double hs = (ocean > 0 ? ocean * hotspots(w, seed, wx, wz, vbx, vbz, 1.0) : 0)
-            + (ocean < 1 ? (1 - ocean) * HS_LAND_AMP * hotspots(w, seed, wx, wz, vbx, vbz, HS_LAND_WIDEN) : 0);
+        // 洋上 = 火山岛/海山链；陆上 = 盾状火山（0081b：锥体放宽 1.5 倍、幅度 0.75；原 2.2 倍、0.35 的宽缓火山高原远看不出是山）
+        // 0082：热点火山改在世界坐标（原在板块扭曲坐标）——火山口液面要按每座火山的确定中心算，扭曲坐标反解不稳
+        double hs = (ocean > 0 ? ocean * hotspots(w, seed, x, z, vbx, vbz, 1.0) : 0)
+            + (ocean < 1 ? (1 - ocean) * HS_LAND_AMP * hotspots(w, seed, x, z, vbx, vbz, HS_LAND_WIDEN) : 0);
         // 弧前陡坡只加深水下部分（cs 低于海岸值处）：活动陆缘离岸即陡降，陆架窄（地球 ~30 km）
         double faGate = 1 - smoothstep(0.48, 0.56, cs);
-        double tect = mountain + folds + basinRange + hillRel + cratH + plateau - trench - forearc * faGate + ridgeLift * ocean + rift + shoulder * land + transform - foreland + hs;
+        // 离板界 600–1800 格渐起：板块网格 8500，板内离边界 >3500 的陆地实测 0–11%（原门 1500–3500 让穹隆几乎全被压掉）
+        double domeW = land * smoothstep(600, 1800, e1 == Double.MAX_VALUE ? 1e9 : e1) * (1 - 0.4 * sed) * (1 - smoothstep(20, 60, mtn));
+        double dome = domeW > 0 ? domeW * domes(seed, wx, wz) : 0;   // 0081b 克拉通穹隆
+        if (diag != null) { diag.dome = dome; diag.domeW = domeW; diag.rift = Math.max(0, -rift); }
+        // 0082 俯冲带层状火山。0084：离板界 >3500 格的点跳过（火山前缘带 ≤1400 + 锥半径 ≤450 + 站点格内偏移 ≤1000，再留余量；
+        // 站点处的板界距离与本点相差不超过两点距离）——岛弧火山查表占冷启动 ~15%，绝大多数点离俯冲带很远
+        double arcV = ARC_GUARD.get()[0] || e1 > 3500 ? 0 : arcVolcanoes(w, seed, x, z);
+        double tect = mountain + folds + basinRange + hillRel + cratH + plateau - trench - forearc * faGate + ridgeLift * ocean + rift + shoulder * land + transform - foreland + hs + dome + arcV;
 
         // 8. 板内起伏：区域台地/盆地、丘陵、古造山带、深海丘陵（全部连续门控）
         // 门控为 0 时不求值（乘 0 的项跳过不影响连续性）
@@ -1276,7 +1315,7 @@ public final class MacroTerrain {
             double interior = land * smoothstep(1200, 3000, e1 == Double.MAX_VALUE ? 1e9 : e1) * coastRise * (1 - sed);
             if (interior > 0) {
                 double pn = noise(seed ^ 0x9A1E0L, wx, wz, PALEO_WL, 2);
-                double band = bell(pn / 0.22);
+                double band = bell(pn / 0.30);   // 0081b 0.22→0.30：古造山带残山更常见（阿巴拉契亚/乌拉尔型）
                 if (band > 0) {
                     detail += interior * PALEO_AMP * band * (0.7 + 0.6 * noise(seed ^ 0x9A2F1L, wx, wz, 2200, 2));
                 }
@@ -1295,7 +1334,7 @@ public final class MacroTerrain {
         if (cg > 0) detail += cg * COAST_REL_AMP * perlinFbmP(seed ^ 0xC0A58L, x, z, COAST_REL_WL, COAST_REL_OCT, COAST_REL_PERSIST);
         double h = base + tect + detail;
         // 软钳：极值渐近，不出平顶/平底
-        if (h > 345) h = 345 + (MAX_HEIGHT - 345) * StrictMath.tanh((h - 345) / (MAX_HEIGHT - 345));
+        if (h > SOFT_FROM) h = SOFT_FROM + (MAX_HEIGHT - SOFT_FROM) * StrictMath.tanh((h - SOFT_FROM) / (MAX_HEIGHT - SOFT_FROM));
         if (h < -36) h = -36 - (-36 - MIN_HEIGHT) * StrictMath.tanh((-36 - h) / (-36 - MIN_HEIGHT));
 
         if (diag != null) {
@@ -1323,6 +1362,8 @@ public final class MacroTerrain {
         int rad = (int) Math.ceil(reach / HS_GRID) + 1;
         long gx0 = (long) Math.floor(x / HS_GRID), gz0 = (long) Math.floor(z / HS_GRID);
         double sum = 0;
+        double[] crat = null;   // 0082 落在火山口里的锥：{锥值, 峰高, j, 归一距离} × n——两遍：先叠锥，再按本锥占比挖火山口
+        int nc = 0;
         for (long gz = gz0 - rad; gz <= gz0 + rad; gz++) {
             for (long gx = gx0 - rad; gx <= gx0 + rad; gx++) {
                 double[] hsr = hotspotSite(w, seed, gx, gz);
@@ -1331,13 +1372,39 @@ public final class MacroTerrain {
                 double ox = x - hx, oz = z - hz;
                 if (ox * ox + oz * oz > reach * reach) continue;
                 double amp = hsr[2];
+                long vkey = mix(mix(seed ^ 0x7017CL, gx), gz);   // 同 volcanoChain 的站点键（火山口轮廓）
                 for (int j = 0; j < HS_VOLCANOES; j++) {
                     double t = j / (double) (HS_VOLCANOES - 1);
                     double cx = hx + vx * HS_TRAIL * t, cz = hz + vz * HS_TRAIL * t;
-                    double r = Math.sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz)) / (HS_R * widen * (1 - 0.3 * t));
-                    if (r < 1) sum += amp * (1 - HS_SUBSIDE * t) * bell(r);
+                    double sz = volcSize(vkey, j);
+                    double rb = HS_R * widen * (1 - 0.3 * t) * Math.sqrt(sz);
+                    double r = Math.sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz)) / rb;
+                    if (r < 1) {
+                        double a = amp * (1 - HS_SUBSIDE * t) * sz, cone = a * hsShape(r, widen);
+                        sum += cone;
+                        double ang = Math.atan2(z - cz, x - cx);
+                        double shp = craterShape(vkey, j, ang), re = r / shp, rcj = craterRadius(vkey, j);   // 0082 火山口轮廓不规则
+                        if (re < rcj && widen != 1.0) {
+                            // 0084 陆上锥（含凹形分量）先在口沿高度截平再挖（同岛弧层状火山），火山口才有深度
+                            // 口沿截平高度随方向（不规则轮廓），往中心渐变到平均口沿高度——否则各方向的截平高度在中心汇成一个点状深坑/尖刺（0085 构造探针墙）
+                            double shpC = 1 + (shp - 1) * smoothstep(0, 0.6 * rcj, r);
+                            double rimH = a * hsShape(Math.min(0.99, rcj * shpC), widen);
+                            sum += Math.min(cone, rimH) - cone;
+                            cone = Math.min(cone, rimH);
+                        }
+                        if (re < 1.6 * rcj) {   // 含缺口
+                            if (crat == null) crat = new double[32];
+                            if (nc < 8) { crat[nc * 4] = cone; crat[nc * 4 + 1] = a * craterDepth(vkey, j, re, ang, 0.8 * rcj * rb / Math.max(1, a)); crat[nc * 4 + 2] = j; nc++; }
+                        }
+                    }
                 }
             }
+        }
+        // 0082 老火山口按本锥在此处的占比挖（≥0.55 全深、≤0.35 不挖），活火山全深——被年轻火山盖住的老火山口自然消失（原一律挖，老火山口在相邻新锥上咬出正圆坑）
+        for (int k = 0; k < nc; k++) {
+            double share = sum > 1e-9 ? crat[k * 4] / sum : 0;
+            int jj = (int) crat[k * 4 + 2];   // 活火山（链上最年轻）不会被盖住，全深
+            sum -= crat[k * 4 + 1] * (jj == 0 ? 1 : smoothstep(0.35, 0.55, share));
         }
         return sum;
     }
@@ -1619,7 +1686,7 @@ public final class MacroTerrain {
                 dx = s2 / (2 * dz);
             }
             double px = -dz, pz = dx;                            // 等高线方向：条纹沿坡向、跨等高线变化
-            double steep = 0.5 + 0.5 * smoothstep(0.0, 0.10, gl);   // 脊顶/平顶也被切（否则主脊成一条光带）
+            double steep = 0.9 + 0.1 * smoothstep(0.0, 0.10, gl);   // 脊顶/平顶也被切（0086 下限 0.5→0.9：包络宽肩平缓处原只切一半，高山区成台地）
             double R = ERO_KERNEL * L, R2 = R * R;   // 核小 → 方向转动引起的相位飞转小（相位 ∝ |q|）
             long gx0 = (long) Math.floor(x / L), gz0 = (long) Math.floor(z / L);
             double C = 0, S = 0, W = 0;
@@ -1655,7 +1722,9 @@ public final class MacroTerrain {
             double coh = (al - 1e-12) / (al + ERO_COH_K);
             double a = amp / Math.sqrt(1 + (amp / cap) * (amp / cap)) * steep * coh;   // 光滑饱和（硬 min 会沿等高线留折线）
             capDecay *= ERO_DECAY;
-            h += a * val;
+            // 0086 不对称：岭只比包络高 0.4a、谷切到 −a（真实山地 = 抬升的块体被河谷切开，山脊高度≈包络，谷才是"减出来的"）。
+            // 原对称 ±a 时岭谷高差只有 2a 且岭也被抬高——高山区成"抬高的台地 + 小鼓包"
+            h += a * (0.7 * val - 0.3);
             gx += ERO_FEED * a * k * px;
             gz += ERO_FEED * a * k * pz;
             L *= 0.5;
@@ -1818,6 +1887,319 @@ public final class MacroTerrain {
 
     private static double clamp01(double v) {
         return v < 0.0 ? 0.0 : Math.min(1.0, v);
+    }
+
+    // ===== 0082 火山 =====
+
+    /** 火山年龄类型：链上第 0 座（最年轻）活火山，第 1、2 座死火山（破火山口），更老的没有火山口。 */
+    public static final int VOLC_ACTIVE = 0, VOLC_EXTINCT = 1, VOLC_OLD = 2;
+
+    public static int volcanoKind(int j) {
+        return j == 0 ? VOLC_ACTIVE : j <= 2 ? VOLC_EXTINCT : VOLC_OLD;
+    }
+
+    /**
+     * 火山口半径（占锥体底半径的比例），按火山键随机：活火山口 6–14%，死火山破火山口 10–26%（偏小、偶有大破火山口）。
+     * 0085：原一律 14% / 20%——用户"火山口和火山的山体大小有点不成比例……火山口的大小是不是都是一样的"。
+     */
+    public static double craterRadius(long key, int j) {
+        if (j > 2) return 0;
+        double u = u01(mix(key, 0xC7A0L + j));
+        return j == 0 ? 0.06 + 0.08 * u : 0.10 + 0.16 * u * u;
+    }
+
+    /** 0085 火山大小系数 0.6–1.4（峰高 ×系数、底半径 ×√系数）——有大有小。 */
+    public static double volcSize(long key, int j) {
+        return 0.6 + 0.8 * u01(mix(key, 0x51E0L + j));
+    }
+
+    /**
+     * 火山口深度（占峰高比例），re = 归一距离 / 轮廓倍数。0085：用户"火山口里面都是陡壁，要有一点的变化"——
+     * 内壁两段（中间一级塌陷台阶，台阶位置与内壁宽度随方向变）；40% 的死火山口在一侧有缺口（口沿降低 ~0.6 倍口深，马蹄形）。
+     */
+    static double craterDepth(long key, int j, double re, double ang, double maxD) {
+        double rc = craterRadius(key, j);
+        if (rc <= 0 || re >= 1.6 * rc) return 0;
+        // 口深（占峰高）不超过 maxD（调用方按"0.8 × 火山口半径（格）/ 峰高"给）——火山口变小、山体加高后，按峰高比例的口深让内壁成墙
+        //（构造探针：岛弧层状火山 4 格落差 ≥24）
+        double d = Math.min(j == 0 ? 0.22 : 0.30, maxD);
+        double v = 0;
+        if (re < rc) {
+            double t = 1 - re / rc;   // 0 口沿 … 1 中心
+            double b = 0.35 + 0.15 * Math.sin(2 * ang + 6.283 * u01(mix(key, 0xB0L + j)));
+            double steep = 0.8 + 0.4 * (0.5 + 0.5 * Math.sin(3 * ang + 6.283 * u01(mix(key, 0xB1L + j))));
+            double tt = 1 - Math.pow(1 - t, steep);   // 口沿 0 → 中心 1（任何方向在中心都到 1；原 min(1, t·steep) 中心随方向不同，成一个点状深坑）
+            v = d * (0.55 * smoothstep(0, b, tt) + 0.45 * smoothstep(b + 0.12, Math.min(1, b + 0.5), tt));
+        }
+        if (j >= 1 && u01(mix(key, 0xB2L + j)) < 0.4) {   // 缺口只给死火山（活火山的岩浆会从缺口溢出）
+            double ba = 6.283 * u01(mix(key, 0xB3L + j));
+            double dth = Math.atan2(Math.sin(ang - ba), Math.cos(ang - ba));
+            v = Math.max(v, d * 0.6 * Math.exp(-(dth * dth) / (2 * 0.3 * 0.3)) * smoothstep(1.6 * rc, 0.9 * rc, re));
+        }
+        return v;
+    }
+
+    /** 0082 混合板块速度（火山链规范中心用；整套求值，只在火山登记时调用）。 */
+    public static double[] plateVelocity(double x, double z) {
+        Diag d = new Diag();
+        eval(requireSeed(), x, z, d, false);
+        return new double[] {d.vbx, d.vbz};
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Long, double[][]> VOLC_SITES = new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile long volcSeed = Long.MIN_VALUE;
+
+    /**
+     * 0082 热点站点 (gx,gz) 的火山链：每座 {中心 x, z, 锥体底半径（格）, 峰高（自基面）, 链序号 j, 洋上(1)/陆上(0), 站点键}；无站点 → 空。
+     * 规范中心：c = 站点 + v(c)·链长·t（地形里每点用本点的混合速度，锥体附近与 v(c) 一致；三次不动点迭代，确定性）。
+     * 洋/陆按中心地壳值（洋性 &gt; 0.5 为洋上火山：底半径 ×1、峰高 ×1；陆上 ×1.5、×0.75，同 eval 的两路热点）。
+     */
+    public static double[][] volcanoChain(long gx, long gz) {
+        long seed = requireSeed();
+        if (volcSeed != seed) { VOLC_SITES.clear(); volcSeed = seed; }
+        long k = mix(mix(seed ^ 0x7017CL, gx), gz);
+        double[][] v = VOLC_SITES.get(k);
+        if (v != null) return v;
+        double[] hsr = hotspotSite(WORK.get(), seed, gx, gz);
+        if (hsr.length == 1) {
+            v = new double[0][];
+        } else {
+            v = new double[HS_VOLCANOES][];
+            for (int j = 0; j < HS_VOLCANOES; j++) {
+                double t = j / (double) (HS_VOLCANOES - 1);
+                double cx = hsr[0], cz = hsr[1];
+                for (int it = 0; it < 3; it++) {
+                    double[] vel = plateVelocity(cx, cz);
+                    cx = hsr[0] + vel[0] * HS_TRAIL * t;
+                    cz = hsr[1] + vel[1] * HS_TRAIL * t;
+                }
+                double c = crustValue(cx, cz);
+                boolean ocean = 1 - smoothstep(0.30, 0.50, c) > 0.5;
+                double widen = ocean ? 1.0 : HS_LAND_WIDEN, sz = volcSize(k, j);
+                double peak = hsr[2] * (1 - HS_SUBSIDE * t) * (ocean ? 1 : HS_LAND_AMP) * sz;
+                v[j] = new double[] {cx, cz, HS_R * widen * (1 - 0.3 * t) * Math.sqrt(sz), peak, j, ocean ? 1 : 0, k, 0};
+            }
+        }
+        if (VOLC_SITES.size() > 50_000) VOLC_SITES.clear();
+        VOLC_SITES.put(k, v);
+        return v;
+    }
+
+    /**
+     * 0082 覆盖 (x,z) 的火山（中心距 &lt; 1.35 倍底半径）里归一距离最小的一座：
+     * {中心 x, z, 底半径, 峰高, j（0 活 / 1–2 死 / ≥3 老）, 洋上, 键, 类型（0 热点 / 1 岛弧层状）, 归一距离}；无 null。
+     */
+    public static double[] volcanoAt(double x, double z) {
+        double[] best = null;
+        double bq = 1.35;
+        for (double[] vo : volcanoCandidates(x, z)) {
+            double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
+            if (q < bq) { bq = q; best = vo; }
+        }
+        if (best == null) return null;
+        double[] r = java.util.Arrays.copyOf(best, 9);
+        r[8] = bq;
+        return r;
+    }
+
+    private static final class VMemo { long key = Long.MIN_VALUE; double[][] list; }
+    private static final ThreadLocal<VMemo> VMEMO = ThreadLocal.withInitial(VMemo::new);
+
+    /**
+     * 0082 (x,z) 所在 1000 格格子可能覆盖到的全部火山候选（热点链 ±2 热点格 + 岛弧站点 ±1 格），线程内按格子缓存（每列都要查）。
+     * 热点站点 ±2 格：火山离自己的站点最远 ~5200 格，查询点离火山 ≤1.35 倍底半径——±1 格在格边界附近会漏。
+     */
+    public static double[][] volcanoCandidates(double x, double z) {
+        long seed = requireSeed();
+        long ax0 = (long) Math.floor(x / ARC_GRID), az0 = (long) Math.floor(z / ARC_GRID);
+        long key = mix(mix(seed ^ 0x7C4DL, ax0), az0);
+        VMemo m = VMEMO.get();
+        if (m.key == key && m.list != null) return m.list;
+        java.util.List<double[]> l = new java.util.ArrayList<>();
+        double cx = (ax0 + 0.5) * ARC_GRID, cz = (az0 + 0.5) * ARC_GRID;
+        long gx0 = (long) Math.floor(cx / HS_GRID), gz0 = (long) Math.floor(cz / HS_GRID);
+        for (long gz = gz0 - 2; gz <= gz0 + 2; gz++) {
+            for (long gx = gx0 - 2; gx <= gx0 + 2; gx++) {
+                // 距离预筛：站点离本格超过链长 + 锥体半径的不登记（登记一条链要 ~24 次整套求值，冷启动大头）
+                double[] hsr = hotspotSite(WORK.get(), seed, gx, gz);
+                if (hsr.length == 1 || Math.hypot(hsr[0] - cx, hsr[1] - cz) > HS_TRAIL * 1.2 + HS_R * HS_LAND_WIDEN * 1.35 + ARC_GRID) continue;
+                for (double[] vo : volcanoChain(gx, gz)) {
+                    if (Math.abs(vo[0] - cx) < 1.35 * vo[2] + ARC_GRID && Math.abs(vo[1] - cz) < 1.35 * vo[2] + ARC_GRID) l.add(vo);
+                }
+            }
+        }
+        for (long gz = az0 - 1; gz <= az0 + 1; gz++) {
+            for (long gx = ax0 - 1; gx <= ax0 + 1; gx++) {
+                double[] vo = arcSite(seed, gx, gz);
+                if (vo.length > 1) l.add(vo);
+            }
+        }
+        m.list = l.toArray(new double[0][]);
+        m.key = key;
+        return m.list;
+    }
+
+    // ===== 0082 俯冲带层状火山（富士山/安第斯/日本岛弧型）=====
+
+    static final double ARC_GRID = 1000;   // 火山弧上火山间距密（实测洋–陆俯冲+岛弧上覆侧火山前缘带只占陆海 1.8–2.6%，1800 格网格 ±14000 内只 3 座）
+    private static final java.util.concurrent.ConcurrentHashMap<Long, double[]> ARC_SITES = new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile long arcSeed = Long.MIN_VALUE;
+
+    /**
+     * 岛弧火山站点（1000 格一格，格内随机一点）：站点处主导边界是洋–陆俯冲（安第斯型）或洋–洋岛弧，位于上覆板块一侧（有向坐标 &gt;0）、
+     * 离边界 200–1400 格（火山前缘带）→ 75% 的合格站点有火山；底半径 300–450、高 80–140，半数活火山（j=0）半数死火山（j=1）；洋上（岛弧）冒出海面成火山岛。
+     * 记录同 volcanoChain：{x, z, 底半径, 峰高, j, 洋上, 键, 类型 1}；无 {NaN}。站点判定要整套求值——在求值里调用时用嵌套标记 + 独立缓存，嵌套求值里不再算岛弧火山。
+     */
+    static double[] arcSite(long seed, long gx, long gz) {
+        if (arcSeed != seed) { ARC_SITES.clear(); arcSeed = seed; }
+        long k = mix(mix(seed ^ 0xA2C0L, gx), gz);
+        double[] v = ARC_SITES.get(k);
+        if (v != null) return v;
+        double cx = (gx + 0.2 + 0.6 * u01(mix(k, 1))) * ARC_GRID, cz = (gz + 0.2 + 0.6 * u01(mix(k, 2))) * ARC_GRID;
+        boolean[] g = ARC_GUARD.get();
+        boolean was = g[0];
+        Diag d = new Diag();
+        g[0] = true;
+        try {
+            eval(seed, cx, cz, d, false);   // 边界类型/侧/距离/地壳值宏观求值就有（省一半）
+        } finally {
+            g[0] = was;
+        }
+        boolean ok = (d.kind == KIND_SUBDUCTION || d.kind == KIND_ARC) && d.side > 0 && d.e1 > 200 && d.e1 < 1400
+            && u01(mix(k, 3)) < 0.75;
+        if (ok) {
+            double r = 300 + 150 * u01(mix(k, 4)), h = 110 + 80 * u01(mix(k, 5));   // 0085 高 80–140 → 110–190
+            int j = u01(mix(k, 6)) < 0.5 ? 0 : 1;
+            v = new double[] {cx, cz, r, h, j, d.crust < 0.5 ? 1 : 0, k, 1};
+        } else {
+            v = new double[] {Double.NaN};
+        }
+        if (ARC_SITES.size() > 200_000) ARC_SITES.clear();
+        ARC_SITES.put(k, v);
+        return v;
+    }
+
+    /** 岛弧层状火山高度：凹形锥 (1−q)^1.8（山坡陡、山顶尖），顶上火山口（轮廓不规则）。 */
+    private static double arcVolcanoes(Work w, long seed, double x, double z) {
+        long gx0 = (long) Math.floor(x / ARC_GRID), gz0 = (long) Math.floor(z / ARC_GRID);
+        long ck = mix(mix(seed ^ 0xA2C1L, gx0), gz0);
+        if (w.arcCell != ck || w.arcSites == null) {   // 线程内：同一 1000 格格子的 9 个站点只查一次（求值是最热路径）
+            java.util.List<double[]> l = new java.util.ArrayList<>(2);
+            for (long gz = gz0 - 1; gz <= gz0 + 1; gz++) {
+                for (long gx = gx0 - 1; gx <= gx0 + 1; gx++) {
+                    double[] v = arcSite(seed, gx, gz);
+                    if (v.length > 1) l.add(v);
+                }
+            }
+            w.arcSites = l.toArray(new double[0][]);
+            w.arcCell = ck;
+        }
+        double sum = 0;
+        for (double[] v : w.arcSites) {
+            double dx = x - v[0], dz = z - v[1];
+            double q = Math.sqrt(dx * dx + dz * dz) / v[2];
+            if (q >= 1) continue;
+            int j = (int) v[4];
+            double cone = v[3] * Math.pow(1 - q, 1.8);
+            double ang = Math.atan2(dz, dx);
+            double shp = craterShape((long) v[6], j, ang), re = q / shp;
+            double rc = craterRadius((long) v[6], j);
+            if (re < rc) {
+                // 尖锥在火山口半径处已比峰顶低 ~24%：先在口沿高度截平再挖（原直接从锥面减，口底与口沿几乎一样高，火山口只 ~5 格深）
+                double shpC = 1 + (shp - 1) * smoothstep(0, 0.6 * rc, q);   // 同热点：中心渐变到平均口沿高度
+                double rimH = v[3] * Math.pow(1 - Math.min(0.99, rc * shpC), 1.8);
+                cone = Math.min(cone, rimH);
+            }
+            sum += cone - v[3] * craterDepth((long) v[6], j, re, ang, 0.8 * rc * v[2] / Math.max(1, v[3]));
+        }
+        return sum;
+    }
+
+    /** 0082 火山口轮廓（按角度的半径倍数 0.75–1.3，三个谐波，相位随火山键）——地形与液面约束同一函数，两边吻合。 */
+    public static double craterShape(long key, int j, double ang) {
+        long h = mix(key, 0xC4A7L + j);
+        return 1 + 0.16 * Math.sin(2 * ang + 6.283 * u01(mix(h, 1))) + 0.10 * Math.sin(3 * ang + 6.283 * u01(mix(h, 2)))
+                 + 0.06 * Math.sin(5 * ang + 6.283 * u01(mix(h, 3)));
+    }
+
+    /** 0082 河网用：与方框 [x0,x1]×[z0,z1] 相交的火山锥上、框内离火山中心最近点的宏观高程最大值（无火山 NaN）——粗格水系不再从火山锥上穿过。 */
+    public static double volcanoPeakInBox(double x0, double z0, double x1, double z1) {
+        double cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+        double best = Double.NaN;
+        for (double[] vo : volcanoCandidates(cx, cz)) {
+            if (vo[4] > 2) continue;   // 老火山（沉没/侵蚀）不挡河
+            double px = Math.max(x0, Math.min(x1, vo[0])), pz = Math.max(z0, Math.min(z1, vo[1]));
+            if (Math.hypot(px - vo[0], pz - vo[1]) >= 0.7 * vo[2]) continue;
+            double h = heightMacro(px, pz);
+            if (Double.isNaN(best) || h > best) best = h;
+        }
+        return best;
+    }
+
+    /** 0082 火山 vo（volcanoChain 记录）中心处本锥占所有热点锥之和的比例（被相邻年轻火山盖住的老火山口 &lt;0.6）。 */
+    public static double volcanoShare(double[] vo) {
+        if (vo.length > 7 && vo[7] == 1) return 1;   // 岛弧层状火山不与热点链重叠
+        long gx0 = (long) Math.floor(vo[0] / HS_GRID), gz0 = (long) Math.floor(vo[1] / HS_GRID);
+        double own = vo[3], sum = 0;
+        for (long gz = gz0 - 1; gz <= gz0 + 1; gz++) {
+            for (long gx = gx0 - 1; gx <= gx0 + 1; gx++) {
+                for (double[] o : volcanoChain(gx, gz)) {
+                    double q = Math.hypot(vo[0] - o[0], vo[1] - o[1]) / o[2];
+                    if (q < 1) sum += o[3] * bell(q);
+                }
+            }
+        }
+        return sum > 1e-9 ? own / sum : 0;
+    }
+
+    /** 0082 (x,z) 半径 rad 内有无活火山（出生点避让用）。 */
+    public static boolean activeVolcanoWithin(double x, double z, double rad) {
+        long seed = requireSeed();
+        int span = 1 + (int) Math.ceil(rad / ARC_GRID);
+        long ax0 = (long) Math.floor(x / ARC_GRID), az0 = (long) Math.floor(z / ARC_GRID);
+        for (long gz = az0 - span; gz <= az0 + span; gz++) for (long gx = ax0 - span; gx <= ax0 + span; gx++) {
+            double[] vo = arcSite(seed, gx, gz);
+            if (vo.length > 1 && vo[4] == 0 && Math.hypot(x - vo[0], z - vo[1]) < rad + vo[2]) return true;
+        }
+        long gx0 = (long) Math.floor(x / HS_GRID), gz0 = (long) Math.floor(z / HS_GRID);
+        for (long gz = gz0 - 1; gz <= gz0 + 1; gz++) {
+            for (long gx = gx0 - 1; gx <= gx0 + 1; gx++) {
+                for (double[] vo : volcanoChain(gx, gz)) {
+                    if (vo[4] == 0 && Math.hypot(x - vo[0], z - vo[1]) < rad + vo[2]) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 0084 热点火山锥剖面：洋上钟形 (1−r²)²（盾状，夏威夷型）；陆上三成钟形七成凹形 (1−r)²（山顶突出，乞力马扎罗型）。 */
+    static double hsShape(double r, double widen) {
+        double b = bell(r);
+        return widen != 1.0 ? 0.3 * b + 0.7 * Math.pow(Math.max(0, 1 - r), 2.0) : b;
+    }
+
+    /** 0081b 克拉通穹隆高度（3×3 格内的穹隆站点，(1−q²)² 平滑穹顶，略呈椭圆）。 */
+    private static double domes(long seed, double x, double z) {
+        long gx0 = (long) Math.floor(x / DOME_GRID), gz0 = (long) Math.floor(z / DOME_GRID);
+        double sum = 0;
+        for (long gz = gz0 - 1; gz <= gz0 + 1; gz++) {
+            for (long gx = gx0 - 1; gx <= gx0 + 1; gx++) {
+                long h = mix(mix(seed ^ 0xD03EL, gx), gz);
+                if (u01(h) >= DOME_PROB) continue;
+                double cx = (gx + 0.15 + 0.7 * u01(mix(h, 1))) * DOME_GRID, cz = (gz + 0.15 + 0.7 * u01(mix(h, 2))) * DOME_GRID;
+                double r = DOME_R0 + (DOME_R1 - DOME_R0) * u01(mix(h, 3)), hh = DOME_H0 + (DOME_H1 - DOME_H0) * u01(mix(h, 4));
+                double ang = Math.PI * u01(mix(h, 5)), ex = 0.75 + 0.5 * u01(mix(h, 6));
+                double dx = x - cx, dz = z - cz, ca = Math.cos(ang), sa = Math.sin(ang);
+                double u = (dx * ca + dz * sa) / (r * ex), v = (-dx * sa + dz * ca) * ex / r;
+                double q2 = u * u + v * v;
+                if (q2 < 1) sum += hh * (1 - q2) * (1 - q2);
+            }
+        }
+        return sum;
+    }
+
+    private static double u01(long h) {
+        return (h >>> 11) * (1.0 / (1L << 53));
     }
 
     private static long mix(long a, long b) {

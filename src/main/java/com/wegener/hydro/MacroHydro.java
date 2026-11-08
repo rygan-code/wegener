@@ -36,9 +36,12 @@ public final class MacroHydro {
     static final double WASH_Q = 1.2;            // 0064 干河床门槛（q∈[WASH_Q,need) 且干旱）
     static final double WASH_ARID = 0.20;        // 0064 干河床气候门（降水 < 此值才刻——湿区无干床）
     static final double EVAP_MAX = 0.04;         // 干旱格沿程蒸发衰减（乘性）
-    static final double WIDTH_BASE = 0.6, WIDTH_PER_Q = 0.35;   // 0080j：1.2/1.9→0.6/0.35——用户"河宽相对长度太宽"：8.7 km 长的河宽 72 格、最细的溪 8 格（真实约 5–15 m / 1–2 m）；现最细 ~2 格、最大河 ~14 格（仍约真实 2 倍，留可玩性）   // 0063i：3/2.2→1.2/1.9——溪流细（q=1.8→宽 ~3.7，q=4→5.0）；大河微收（q=50→14.6）
+    // 0083：0.6/0.35 → 1.25/0.62——用户"河流我认为还是有点窄了"：实测水面宽 中位 2.7 格、前 10% 5.5、最大 10，一半的河比小溪（~5）还窄；
+    // 现最细 ~5、中等（q~37）~10、最大（q~160）~18
+    // 0085：1.25/0.62 → 2.0/0.8（用户"河流/小溪的宽度可以再加宽"）：最细 ~7、中等（q~37）~14、最大（q~160）~24
+    static final double WIDTH_BASE = 2.0, WIDTH_PER_Q = 0.8;   // 0080j：1.2/1.9→0.6/0.35——用户"河宽相对长度太宽"：8.7 km 长的河宽 72 格、最细的溪 8 格（真实约 5–15 m / 1–2 m）；现最细 ~2 格、最大河 ~14 格（仍约真实 2 倍，留可玩性）   // 0063i：3/2.2→1.2/1.9——溪流细（q=1.8→宽 ~3.7，q=4→5.0）；大河微收（q=50→14.6）
     static final double WASH_W0 = 0.9, WASH_WQ = 0.9;   // 干河床半宽（0064；0080j 试过随常流河同比收窄——错：间歇河由洪水塑形，真实的就是宽而浅，W4 干河床 73→28 列）
-    static final double DEPTH_BASE = 1.0, DEPTH_PER_Q = 0.2;   // 0080j：随河宽一起收（1.5/0.35→1.0/0.2），宽深比 ~3
+    static final double DEPTH_BASE = 1.5, DEPTH_PER_Q = 0.35;   // 0083：随河宽加深（1.0/0.2→1.3/0.3）；0085 → 1.5/0.35   // 0080j：随河宽一起收（1.5/0.35→1.0/0.2），宽深比 ~3
     static final double MAX_DROP = 200.0;        // 单格水面最大落差。0080k：30→200（实质放开）——审阅实测深切（>30 格）取样 74% 出在
                                                  // "格水位比粗格高程低 >20"处：陡山上地形每格降 >30，封顶把水位压到地面下，切出 60 格峡谷；真实山溪随坡急降
     static final double MEANDER_WL = 1400, MEANDER_AMP = 130;   // 0061f：域扭曲式（连续无缝）；幅度 130
@@ -268,7 +271,9 @@ public final class MacroHydro {
 
     /** 0080m 峡谷度（0 宽缓河谷 … 1 峡谷）：干旱且切深 > ~12，或任何地方切深 > ~25。真实峡谷多出在干旱抬升区（硬岩、少植被、谷坡不退）。 */
     static double canyon(Channel ch, double cut) {
-        return Math.max(ch.arid * sstep01((cut - 12) / 12), 0.6 * sstep01((cut - 25) / 25));
+        // 0086 + 0.35·sstep((切深−60)/60)：山区河（产流加成后河源上到山里）切 100+ 格时谷坡 0.52 → 谷半宽 ~290、谷底 ~200 格被 S 形剖面压成平板；
+        // 真实山区河谷越深越窄越 V（深切峡谷）
+        return Math.max(ch.arid * sstep01((cut - 12) / 12), 0.6 * sstep01((cut - 25) / 25) + 0.35 * sstep01((cut - 60) / 60));
     }
 
     static final double PLAIN_RUN = 36;   // 0080o：浅切谷坡最小铺开宽度（格）
@@ -293,6 +298,40 @@ public final class MacroHydro {
         Channel ch = channelAt(x, z);
         if (ch == null || ch.wash || ch.dist >= Math.max(1.0, ch.width)) return Double.NaN;   // 0080m：湿槽半宽 ≥ 1   // 0080j：原 width−1（半宽 ~1 的细溪会一格水都没有）   // 槽内必水（0061h）；0064 wash 干床不灌水
         return ch.level;
+    }
+
+    /** 0081a 河谷归一距离（到本段河谷中线 / 谷半宽；&lt;1 在谷内），无河段 +∞——起伏层谷内渐隐用。 */
+    public static double valleyNorm(double x, double z) {
+        Channel ch = channelAt(x, z);
+        return ch == null ? Double.POSITIVE_INFINITY : ch.norm;
+    }
+
+    /** 0086 到河槽边的距离（格；无河段 +∞）——起伏层谷内按绝对距离渐隐用。 */
+    public static double riverEdgeDistance(double x, double z) {
+        Channel ch = channelAt(x, z);
+        return ch == null ? Double.POSITIVE_INFINITY : Math.max(0, ch.dist - Math.max(1.0, ch.width));
+    }
+
+    /** 0083 到河谷边缘的距离（格；谷内 0，无河段 +∞）——起伏层"谷—岭"用。norm = min(dist, vdist)/谷半宽。 */
+    public static double valleyEdgeDistance(double x, double z) {
+        Channel ch = channelAt(x, z);
+        if (ch == null) return Double.POSITIVE_INFINITY;
+        if (ch.norm <= 1) return 0;
+        double m = Math.min(ch.dist, ch.vdist);
+        return m - m / ch.norm;
+    }
+
+    /** 0081b 本格与 8 邻格中湿湖的最高湖面，无 NaN——起伏层"地面不低于湖面"用。 */
+    public static double nearWetLakeLevel(double x, double z) {
+        int cx = cellX(x), cz = cellZ(z);
+        double lv = Double.NaN;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                HCell nb = cell(cx + dx, cz + dz);
+                if (nb.lake && !nb.dryLake && (Double.isNaN(lv) || nb.level > lv)) lv = nb.level;
+            }
+        }
+        return lv;
     }
 
     /** 湖面水位（渲染/度量用，不含河道水），非湖 NaN。 */
@@ -1466,7 +1505,7 @@ public final class MacroHydro {
         double h = height(cx, cz);
         double q = flow(cx, cz);
         // 0061h：降水感知门槛——干旱格需更大流量才成常流河（蒸发吃水；治门槛下调后干河床泛滥）
-        double pHere = precip(cx, cz);
+        double pHere = runoffP(cx, cz);
         double need = STREAM_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - pHere) / 0.30;
         // 0063c：山上河治——原始地形远高于平滑面时不成河
         double rawH = MacroTerrain.heightMacro(cellCenter(cx), cellCenter(cz));
@@ -1618,7 +1657,7 @@ public final class MacroHydro {
             if ((mask & (1 << u)) == 0) continue;
             int ux = cx - NEIGHBORS[u][0], uz = cz - NEIGHBORS[u][1];
             if (!flowsInto(ux, uz, cx, cz)) continue;
-            double pu = precip(ux, uz);
+            double pu = runoffP(ux, uz);
             double needU = STREAM_Q + ARID_RIVER_EXTRA * Math.max(0, 0.30 - pu) / 0.30;
             if (flow(ux, uz) < needU) continue;
             double hu = height(ux, uz);
@@ -1714,11 +1753,11 @@ public final class MacroHydro {
      *  湖面降水 Σp·AREA_UNIT + 边界入流 Σflow(邻陆格 whose 流向指入湖)。 */
     static double lakeDischarge(int ox, int oz) {
         HCell o = CELLS.get(key(ox, oz));
-        if (o == null) return precip(ox, oz) * AREA_UNIT;
+        if (o == null) return runoffP(ox, oz) * AREA_UNIT;
         // 0063m 重入门：两湖两格互喂（A 溢 X→X 流入 B；B 溢 Y→Y 流入 A）时
         // flow↔lakeDischarge 互拉无限递归（w2Check StackOverflow 实证）——按水位
         // 线程本地去重，重入返回本格降水份（截断一层嵌套；跨序取值差异入 D9 口径）
-        if (!DISCHARGING.get().add(o.level)) return precip(ox, oz) * AREA_UNIT;
+        if (!DISCHARGING.get().add(o.level)) return runoffP(ox, oz) * AREA_UNIT;
         try {
         double lvl = o.level;
         var seen = new java.util.HashSet<Long>();
@@ -1729,7 +1768,7 @@ public final class MacroHydro {
         while (!que.isEmpty()) {
             long k = que.poll();
             int x = (int) k, z = (int) (k >> 32);
-            q += precip(x, z) * AREA_UNIT;
+            q += runoffP(x, z) * AREA_UNIT;
             for (int d = 0; d < 8; d++) {
                 int nx = x + NEIGHBORS[d][0], nz = z + NEIGHBORS[d][1];
                 long nk = rawKey(nx, nz);
@@ -1769,7 +1808,7 @@ public final class MacroHydro {
             int x = (int) e[0], z = (int) e[1];
             long k = key(x, z);
             if (e[2] == 1) {   // 合并：只吸收真正流向本格的邻格流量（初版漏方向检查→Q 指数爆炸，D5 实证 qMax=3e15）
-                double p = precip(x, z) * AREA_UNIT;   // 面积归一：Q 保持 256 格降水单位语义
+                double p = runoffP(x, z) * AREA_UNIT;   // 面积归一：Q 保持 256 格降水单位语义
                 double decay = 1 - EVAP_MAX * Math.max(0, Math.min(1, (0.4 - p) / 0.4));
                 double q = p * decay;
                 for (int d = 0; d < 8; d++) {
@@ -1816,7 +1855,7 @@ public final class MacroHydro {
             }
         }
         Double q = Q.get(root);
-        return q == null ? precip(cx, cz) : q;
+        return q == null ? runoffP(cx, cz) : q;
     }
 
     /** (ux,uz) 是否经 D8 流向 (x,z)（其自身流量未解时才展开——已解格由合并阶段吸收）。 */
@@ -1846,6 +1885,9 @@ public final class MacroHydro {
         // 0063d：只保留真山峰（raw > PEAK_FLOOR）——低丘保留平滑面（谷地连通→河长保持），
         // 高山峰保留原始（治山上河）。全量峰保留曾把谷地也变粗糙→河碎短。
         double r = raw > PEAK_FLOOR ? Math.max(sm, raw - PEAK_KEEP) : sm;
+        // 0082 火山锥（活/死，底半径 0.7 倍内）按格内离火山中心最近点的高程抬高本格——512 格粗格把火山锥平滑掉，河从火山群中间横穿
+        double vp = MacroTerrain.volcanoPeakInBox(cx * CELL, cz * CELL, cx * CELL + CELL, cz * CELL + CELL);
+        if (!Double.isNaN(vp)) r = Math.max(r, vp - 5);   // 不减 PEAK_KEEP（40）：减了抬不够，河照样从火山群中间穿
         if (CELLHP.size() > CACHE_MAX) CELLHP.clear();
         CELLHP.put(k, new double[]{r});
         return r;
@@ -1859,9 +1901,36 @@ public final class MacroHydro {
         double[] cached = CELLP.get(k);
         if (cached != null) return cached[0];
         double p = MacroClimate.precipitation(cellCenter(cx), cellCenter(cz));
+        double r = p + mountainRunoff(cellCenter(cx), cellCenter(cz));
         if (CELLP.size() > CACHE_MAX) CELLP.clear();
-        CELLP.put(k, new double[]{p});
+        CELLP.put(k, new double[]{p, r});
         return p;
+    }
+
+    /**
+     * 0086 产流（有效降水）= 降水 + 山地产流加成：只进流量与成河门槛。湖的内/外流、干盐湖、干旱峡谷仍按气候降水 precip——
+     * 干旱盆地周围有雪山也照样内流（青藏、塔里木）；首版把加成并进 precip，内流盆地被判外流，≥1000 km² 大湖 35→32（W3 湖泊分布 FAIL）。
+     */
+    static double runoffP(int cx, int cz) {
+        double[] cached = CELLP.get(key(cx, cz));
+        if (cached != null) return cached[1];
+        precip(cx, cz);
+        double[] c2 = CELLP.get(key(cx, cz));
+        return c2 != null ? c2[1] : MacroClimate.precipitation(cellCenter(cx), cellCenter(cz)) + mountainRunoff(cellCenter(cx), cellCenter(cz));
+    }
+
+    /**
+     * 0086 山地产流加成（水文用的"有效降水"，不改气候/群系）：用户"山上的雪山融水会是很多河流的发源"——实测 200 格以上有水 0%：
+     * 雨影把整条山脉压到 P 0.11–0.24（迎风低地 0.78），干旱区成河门槛又抬高，山上一条河也出不来。
+     * 地球山地是河源：地形抬升降水（迎风坡到山脊最多）、低温少蒸发、积雪/冰川融水（天山、安第斯的河一路流进荒漠）。
+     * 原始高度 140→240 格渐起 +0.30；寒冷（年均 5 → −3 °C）再加融水 +0.15。
+     */
+    public static double mountainRunoff(double x, double z) {
+        double raw = MacroTerrain.heightMacro(x, z);
+        if (raw <= 140) return 0;
+        double m = sstep01((raw - 140) / 100);
+        double t = MacroClimate.temperature(x, z);
+        return m * (0.30 + 0.15 * sstep01((5 - t) / 8));
     }
 
     static HCell store(HCell c, int cx, int cz) {

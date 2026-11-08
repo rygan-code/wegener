@@ -20,7 +20,10 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MacroClimate {
 
     // ===== 纬度与温度（SPEC §3.4）=====
-    static final double LAT_PERIOD = 24000;   // 纬度周期：极地 z+φ≡0 mod 24000，赤道 z+φ≡12000（φ 随种子，见 latitude01）
+    // 纬度周期：极地 z+φ≡0，赤道 z+φ≡周期/2（φ 随种子，见 latitude01）。0081a：24000→16000（赤道到极地 12000→8000）——
+    // 用户"一个气候带平均多宽，好像有点太宽了"：实测各带 2000–3700 格（热带合计 4800），雪原/雪林连片等效直径 3700–3900 格（原版群系几百格）；
+    // 用户选缩到 2/3：各带约 1300–2500 格，一块大陆跨 2–3 种气候
+    static final double LAT_PERIOD = 16000;
     static final double T_EQUATOR = 28, T_POLE = -25;
     static final double TEMP_LAT_POWER = 1.5;   // 0057：温度-纬度幂曲线（线性曾使寒带占 47%）
     static final double LAPSE_PER_BLOCK = 0.06;      // 6°C/100格（重标定：温带雪线 h≈250）
@@ -218,6 +221,24 @@ public final class MacroClimate {
         if (!Double.isNaN(wl) && MacroTerrain.height(x, z) >= 63) {
             return temperature(x, z) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
         }
+        // 0082 火山：活火山上半锥（归一距离 <0.55）裸岩火山灰；年轻火山岛的下半锥（洋上活火山 <1.0）熔岩低地；
+        // 死火山破火山口及口沿（<0.32）。都只在海面以上（水下部分照常是海洋群系）
+        // 岛弧层状火山（凹形锥，山体窄）：活火山上部 <0.45、死火山顶 <0.25
+        // 0084：逐座看候选火山（原只看归一距离最近的一座——活火山与相邻死火山之间按"谁近"一刀切成直线）：任一活火山覆盖 → 活火山岩，
+        // 否则任一死火山顶覆盖 → 死火山，否则洋上活火山下半锥 → 火山岛
+        ClimateZone vz = null;
+        for (double[] vo : com.wegener.terrain.macro.MacroTerrain.volcanoCandidates(x, z)) {
+            double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
+            if (q >= 1.35) continue;
+            int kind = com.wegener.terrain.macro.MacroTerrain.volcanoKind((int) vo[4]);
+            if (kind == com.wegener.terrain.macro.MacroTerrain.VOLC_OLD) continue;
+            boolean arc = vo[7] == 1, active = kind == com.wegener.terrain.macro.MacroTerrain.VOLC_ACTIVE;
+            double qv = q / volcanicExtent(vo, x, z, q, active);
+            if (active && qv < (arc ? 0.45 : 0.55)) { vz = ClimateZone.ACTIVE_VOLCANO; break; }
+            if (!active && qv < (arc ? 0.25 : 0.32)) vz = ClimateZone.EXTINCT_VOLCANO;
+            else if (active && vo[5] > 0.5 && q < 1.0 && vz == null) vz = ClimateZone.VOLCANIC_ISLAND;
+        }
+        if (vz != null && com.wegener.erosion.MacroErosion.finalHeight(x, z) >= 63) return vz;
         double[] sm = smoothedClassification(x, z);
         // 0080t 海岸按实际地面判：原只看 256 格平滑高程——①平滑场 63–66 一圈全判沙滩，大片均匀、光滑；
         // ②实际已高出海面、平滑场仍低于 63 的岸判成海洋群系（寒带 frozen ocean），陆上铺草方块（用户第 5、6 条）。
@@ -234,8 +255,11 @@ public final class MacroClimate {
             if (ha < 66) return shore(x, z, ha, sm);
             sm = new double[]{Math.max(sm[0], 66), sm.length > 1 ? sm[1] : 0};
         }
+        // 0085 气温按本地实际高度（最终地形）递减——原换算到 512 格平滑高程，山峰与山谷同温，垂直分带出不来
+        double hL = com.wegener.erosion.MacroErosion.finalHeight(x, z);
         double t = temperature(x, z) + LAPSE_PER_BLOCK * Math.max(0, surfaceHeight(x, z) - 63)
-                 - LAPSE_PER_BLOCK * Math.max(0, sm[0] - 63);   // 温度换算到平滑高程（公开接口保持精确高程口径）
+                 - LAPSE_PER_BLOCK * Math.max(0, hL - 63);
+
         double steep = 0;
         for (int d = 0; d < 2; d++) {
             double dx = d == 0 ? CELL : 0, dz = d == 0 ? 0 : CELL;
@@ -253,13 +277,88 @@ public final class MacroClimate {
         if (prox < 1.4 && p < 0.45) {
             p = Math.min(0.45, p + 0.22 * (1 - prox / 1.4));
         }
+        // 0081c 局部小气候（地形位置/坡向、离水远近、土壤与岩性）：只改群系选择用的 t/p/区系变体，不进气温/降水场（水系不变）
+        double[] mc = microclimate(x, z, prox);
+        double slopeL = mc[4];   // 本地坡度用小气候里已算的梯度（起伏层 + 宏观面）——原另取 4 点最终面，冷启动群系 3→17 ms/chunk
+        t += mc[0];
+        p += mc[1];
+        double vMicro = clamp01(regionVariant(x, z) + mc[2]);
         // 0080y 河漫滩湿地：湿润温暖、低平（256 格内高差 <5）的低地河边（河宽 2 倍以内）判沼泽，按 λ300 噪声成片而非整条河岸。
         // 原湿地只有"降水 ≥0.8 的低地"一条，沼泽只占陆地 0.39%（地球湿地约 6%）
         if (prox < 2 && sm[0] < 76 && steep < 5 && p >= 0.55 && t >= 6 && t <= 24
                 && valueNoise(seed() ^ 0xC13F9L, x, z, 300) > 0.0) {
             return ClimateZone.SWAMP;
         }
-        return ClimateZone.classify(t, p, sm[0], Math.min(1, steep / 120), regionVariant(x, z));
+        // 0085 竹林斑块：湿热/亚热带湿润（≥16 °C、P ≥0.72）、山区以下，按 λ280 噪声成片——用户"发现竹林没有生成"：原只在区系变体 >0.85
+        //（λ7000 大区域）的湿热区出，竹林占陆地 0.61%、出生点（赤道雨林）最近一片在 5762 格外。现实竹林多是镶嵌在湿润森林里的斑块（东南亚/华南）
+        if (t >= 16 && p >= 0.72 && hL < 140 && valueNoise(seed() ^ 0xBA4B0L, x, z, 280) > 0.45) return ClimateZone.BAMBOO_JUNGLE;
+        // 0088 恶地省（层状台地峡谷型，见 Relief.badlands）：成片；较湿润（P ≥0.24）时一半台面成疏林恶地
+        if (hL < 220) {
+            double bw = com.wegener.terrain.Relief.badlands(x, z);
+            if (bw > 0.5) return p >= 0.24 && valueNoise(seed() ^ 0xBAD2L, x, z, 300) > 0.5 ? ClimateZone.WOODED_BADLANDS : ClimateZone.BADLANDS;
+        }
+        return ClimateZone.classify(t, p, sm[0], Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL);
+    }
+
+    /**
+     * 0081c 局部小气候 {Δt °C, Δp, Δ区系变体}。用户"难道说同湿度只有一种生态群系出现吗？地球中也存在有非常多的局部小气候吧"：
+     * 实测雪原/雪林/针叶林连片等效直径 2300–3600 格，同一气候里整片同一群系。按地球上决定局部植被的因素在相邻群系间切换：
+     * <ul>
+     *   <li>地形位置：起伏层值当相对高低（洼地/谷底 = 负）——洼地湿、冷空气沉积（Δt −0.8、Δp +0.10）；山脊风大偏干（Δt −0.4、Δp −0.10）；</li>
+     *   <li>坡向：起伏层 + 宏观面合成坡度，向赤道坡暖干（≤ +1.8 °C、−0.05），向极地坡冷湿（相位随种子，向极方向按纬度三角波求）；</li>
+     *   <li>离水远近：河道归一距离 &lt;3、溪 30 格内、小湖 rho &lt;2.5 → 河岸/湖滨湿（≤ +0.15）；</li>
+     *   <li>土壤与岩性：克拉通结晶岩土层薄偏干（−0.07×克拉通），沉积盆地土层深偏湿（+0.04×沉积）；区系变体随岩性与地形位置偏移
+     *       （地盾偏松林/老龄林一侧、深土偏另一侧），选同色系内的兄弟群系。</li>
+     * </ul>
+     * 都是连续场（起伏层 λ~150、岩性 64 格网格插值），切换成百格级斑块，不出椒盐（D7）。
+     */
+    static double[] microclimate(double x, double z, double prox) {
+        double h = MacroTerrain.height(x, z);
+        double r0 = com.wegener.terrain.Relief.at(x, z, h);
+        double k = Math.max(-1, Math.min(1, r0 / 6));                 // 相对高低：−1 洼地 … +1 丘顶
+        double vn = com.wegener.hydro.MacroHydro.valleyNorm(x, z);
+        if (vn < 2) k = Math.min(k, -0.6 * (2 - vn));                 // 河谷底按洼地算
+        double gx = (com.wegener.terrain.Relief.at(x + 6, z, h) - com.wegener.terrain.Relief.at(x - 6, z, h)) / 12
+                  + (MacroTerrain.heightMacro(x + 32, z) - MacroTerrain.heightMacro(x - 32, z)) / 64;
+        double gz = (com.wegener.terrain.Relief.at(x, z + 6, h) - com.wegener.terrain.Relief.at(x, z - 6, h)) / 12
+                  + (MacroTerrain.heightMacro(x, z + 32) - MacroTerrain.heightMacro(x, z - 32)) / 64;
+        double tz = Math.floorMod((long) Math.floor(z + phase), (long) LAT_PERIOD);
+        double poleSign = tz > LAT_PERIOD * 0.5 ? 1 : -1;              // z 增大方向是否朝极地
+        double asp = Math.max(-1, Math.min(1, gz * poleSign / 0.35));  // 上坡朝极 = 坡面朝赤道 = 暖
+        double wet = Math.max(Math.max(1 - Math.min(1, prox / 3), 0), 0);
+        double dc = com.wegener.erosion.MacroErosion.creekDistance(x, z);
+        if (dc < 30) wet = Math.max(wet, 1 - dc / 30);
+        double pr = com.wegener.erosion.MacroErosion.pondRho(x, z);
+        if (pr < 2.5) wet = Math.max(wet, Math.min(1, (2.5 - pr) / 1.5));
+        double[] g = com.wegener.terrain.Relief.geology(x, z);
+        double crat = g[1], sed = g[2];
+        double dt = -0.8 * Math.max(0, -k) - 0.4 * Math.max(0, k) + 1.8 * asp;
+        double dp = -0.10 * k - 0.05 * asp + 0.15 * wet - 0.07 * crat + 0.04 * sed;
+        double dv = 0.25 * (crat - 0.5 * sed) + 0.10 * k;
+        return new double[] {dt, dp, dv, k, Math.hypot(gx, gz)};
+    }
+
+    /**
+     * 0084 火山岩分布范围倍数（按方向）：用户"火山的周围的火山岩的分布太圆形了"——原按归一距离画正圆。现实里火山岩沿熔岩流成舌状向山下伸、
+     * 火山灰偏向下风。倍数 = 1 + 轮廓起伏（2/3 次谐波 ±18%）+ 熔岩流舌（3–6 条，宽 ~0.14 弧度、长 +40–110%）+ 下风偏移（+25%）+ 小尺度参差（λ48）。
+     * 活火山全幅、死火山减半（老熔岩流已被风化、植被覆盖）。
+     */
+    static double volcanicExtent(double[] vo, double x, double z, double q, boolean active) {
+        long key = (long) vo[6];
+        double th = Math.atan2(z - vo[1], x - vo[0]);
+        double e = 0.18 * Math.sin(2 * th + 6.283 * hash01(key, 11, 0)) + 0.10 * Math.sin(3 * th + 6.283 * hash01(key, 12, 0));
+        int nf = 3 + (int) (4 * hash01(key, 13, 0));
+        for (int k = 0; k < nf; k++) {
+            // 流舌方向随距离左右摆（顺坡蜿蜒）、越往下越宽（熔岩流在缓坡上摊开）
+            double phi = 6.283 * hash01(key, 14, k) + 0.35 * Math.sin(5 * q + 6.283 * hash01(key, 16, k)), len = 0.4 + 0.7 * hash01(key, 15, k);
+            double dth = Math.atan2(Math.sin(th - phi), Math.cos(th - phi)), sg = 0.08 + 0.10 * q;
+            e += len * Math.exp(-(dth * dth) / (2 * sg * sg));
+        }
+        double[] wind = windUpwind(latitude01(vo[1]));   // 上风方向 → 下风 = 反向
+        e += 0.25 * Math.cos(th - Math.atan2(-wind[1], -wind[0]));
+        e += 0.12 * valueNoise(key ^ 0x1A7AL, x, z, 48);
+        double f = 1 + (active ? 1.0 : 0.5) * e;
+        return Math.max(0.5, f);
     }
 
     /**

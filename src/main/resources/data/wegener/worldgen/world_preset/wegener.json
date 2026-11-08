@@ -55,7 +55,10 @@
             "minecraft:jagged_peaks",
             "minecraft:frozen_peaks",
             "minecraft:river",
-            "minecraft:frozen_river"
+            "minecraft:frozen_river",
+            "wegener:active_volcano",
+            "wegener:extinct_volcano",
+            "wegener:volcanic_island"
           ]
         },
         "settings": "wegener:overworld"

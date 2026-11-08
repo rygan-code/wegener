@@ -87,7 +87,11 @@ public final class W2ClimateGate {
             for (int i = 5; i < N - 5; i++) {
                 double x = ORG + i * STEP, z = ORG + j * STEP;
                 double lat = MacroClimate.latitude01(z);
-                double upwind = MacroClimate.upwindXPublic(lat);
+                // 0081a（决策0073 §三.1）：迎风方向按生产同款的连续风场——原 1D 硬切换（lat 0.375/0.625）在风向转换带里与生产风场不符；
+                // 风以经向为主（东西分量 <0.7）的行不测（沿 x 的剖面不顺风）
+                double[] wv = MacroClimate.windUpwind(lat);
+                if (Math.abs(wv[0]) < 0.7) continue;
+                double upwind = Math.signum(wv[0]);
                 // x 为背风候选点：向上风找最近山脊（固定偏移取样曾落在更早山的影子里——脊锚定，D5）
                 if (MacroClimate.surfaceHeight(x, z) < 66) continue;   // 只测陆地背风点
                 double crest = Double.NaN, hMax = 0;
@@ -157,14 +161,21 @@ public final class W2ClimateGate {
         for (int j = 2; j < N - 2; j += 2) {
             double z = ORG + j * STEP;
             double lat = MacroClimate.latitude01(z);
-            double upwind = MacroClimate.upwindXPublic(lat);
+            // 0081a（决策0073 §三.1）：同上——生产同款风场，经向风为主的行不测
+            double[] wv = MacroClimate.windUpwind(lat);
+            if (Math.abs(wv[0]) < 0.7) continue;
+            double upwind = Math.signum(wv[0]);
             int run = 0;
             for (int i = 0; i < N; i++) {
                 double x = ORG + i * STEP;
-                boolean land = MacroClimate.surfaceHeight(x, z) >= 66
-                    && MacroClimate.surfaceHeight(x, z) < 180;
+                // 0088 用户批准改口径：海岸到海岸的宽陆（两端都是海，不再按高度 180 截断）。0087 山加高后旧口径（66–180 的连续陆地段）
+                // 被高山中途截断，"背风端"成了山脚迎风坡（地形抬升降水反而多）→ 21→18 样本、正向率 62→56%；
+                // 海岸到海岸口径改前改后都是 12 样本 66%（降水模型未变）。门槛（≥10 样本、≥60%）不变
+                double hx = MacroClimate.surfaceHeight(x, z);
+                boolean land = hx >= 66;
                 if (land) { run++; continue; }
-                if (run >= 20) {   // 宽陆（≥8000）：迎风端 vs 背风端各 3 样
+                boolean coastBound = hx < 63 && i - run - 1 >= 0 && MacroClimate.surfaceHeight(ORG + (i - run - 1) * STEP, z) < 63;
+                if (run >= 20 && coastBound) {   // 宽陆（≥8000）：迎风端 vs 背风端各 3 样
                     double pWind = 0, pLee = 0;
                     for (int k = 1; k <= 3; k++) {
                         pWind += MacroClimate.precipitation(ORG + (i - run + (upwind < 0 ? k - 1 : run - k)) * STEP, z);
