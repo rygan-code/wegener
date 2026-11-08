@@ -63,6 +63,7 @@ public enum ClimateZone {
     // 0082 火山（模组自定义群系，data/wegener/worldgen/biome）
     ACTIVE_VOLCANO("wegener:active_volcano"),
     EXTINCT_VOLCANO("wegener:extinct_volcano"),
+    GEOTHERMAL_CALDERA("wegener:geothermal_caldera"),   // 0090 黄石型：破火山口熔岩高原（松林、草甸、热泉；陡壁彩色蚀变岩）
     VOLCANIC_ISLAND("wegener:volcanic_island");
 
     public final String biomeKey;

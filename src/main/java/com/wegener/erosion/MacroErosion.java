@@ -101,7 +101,14 @@ public final class MacroErosion {
         if (vn < 1) r *= Math.max(sstep(0.55, 1.0, vn), sstep(12, 70, MacroHydro.riverEdgeDistance(x, z)));
         // 0084 溪/干沟旁渐隐按连续距离（离水边 2 格内 0、12 格外全幅）——原按 Creeks.at（只在溪的包围盒内有值），盒边渐隐截断，
         // 切出带陡壁的深槽（出生点南 z=1830→1831 一格降 12 格）
-        if (r != 0) r *= sstep(2, 12, dmin);
+        // 0090 只按有水小溪渐隐（干沟无水不渐隐）：原按溪+干沟的距离，负起伏区（如断崖下盘整体 −5）里干沟两侧不压低、其余压低 → 干沟成凸起的直岭，
+        // 几段 20 格直线干沟围出方形小岛、直边（破火山口湖一淹最明显：2115 (5190,7640)）
+        if (r != 0) r *= sstep(2, 12, Creeks.edgeDistance(x, z, 12, false));
+        // 0090 破火山口底（湖相沉积平原）起伏降到 30%
+        if (r != 0) {
+            double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z);
+            if (ca != null) r *= 0.3 + 0.7 * sstep(0.9, 1.2, ca[1]);
+        }
         if (r == 0) return h;
         double[] pn = Ponds.near(x, z);
         if (pn != null) {
@@ -139,6 +146,7 @@ public final class MacroErosion {
     public static double[] crater(double x, double z) {
         double[] vo = com.wegener.terrain.macro.MacroTerrain.volcanoAt(x, z);
         if (vo == null) return null;
+        if (vo.length > 7 && vo[7] == 2) return calderaLake(x, z, vo);
         int j = (int) vo[4];
         double rc = com.wegener.terrain.macro.MacroTerrain.craterRadius((long) vo[6], j) * vo[2];
         if (rc <= 0) return null;
@@ -169,6 +177,31 @@ public final class MacroErosion {
     }
 
     /**
+     * 0090 黄石型破火山口湖：{液面, 0（水）, 归一距离 re, 2（破火山口）}。液面 = 口底（中心外 0.35–0.75 倍口径一圈 + 中心取样的最低处）+ 4.5——
+     * 只淹盆底低处（黄石湖只占破火山口一部分），不按火山口"口沿最低 − 2"把整个破火山口灌满。
+     */
+    static double[] calderaLake(double x, double z, double[] vo) {
+        double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z);
+        if (ca == null || ca[1] >= 1.35) return null;
+        long s = com.wegener.climate.MacroClimate.seed();
+        if (craterSeed != s) { CRATER_LV.clear(); craterSeed = s; }
+        long key = ((long) vo[6]) * 31 + 2 * 7 + 1;
+        Double lv = CRATER_LV.get(key);
+        if (lv == null) {
+            double rc = com.wegener.terrain.macro.MacroTerrain.CAL_RC * vo[2], mn = finalNoCrater(vo[0], vo[1]);
+            for (int k = 0; k < 24; k++) {
+                double a = k * Math.PI / 12;
+                for (double f : new double[] {0.35, 0.55, 0.75}) mn = Math.min(mn, finalNoCrater(vo[0] + f * rc * Math.cos(a), vo[1] + f * rc * Math.sin(a)));
+            }
+            double l = Math.floor(mn + 4) + 0.5;
+            lv = l >= 66 ? l : Double.NaN;
+            CRATER_LV.put(key, lv);
+        }
+        if (lv.isNaN()) return null;
+        return new double[] {lv, 0, ca[1], 2};
+    }
+
+    /**
      * 火山口约束：只保证口沿（rc–1.35 rc）不低于液面 +1.5——液体不外溢。0085：去掉"口内一律压到液面下 1 格以下（碗形）"——
      * 它把内壁在液面以上的部分全削平，内壁成口沿处一圈绝壁（用户"火山口里面都是陡壁"）；液体只灌口内低于液面处，内壁保留自然坡度/台阶。
      */
@@ -176,6 +209,7 @@ public final class MacroErosion {
         double[] c = crater(x, z);
         if (c == null) return h;
         double lv = c[0], q = c[2];
+        if (c.length > 3) return h;   // 0090 破火山口：湖只淹盆底低处，不改地形（口沿远高于湖面）
         // 口底中央保证在液面下（0.4 倍口半径内压到液面下 2 格，0.4–0.8 平滑过渡回自然内壁）——口沿外一圈采样被缺口/沟谷拉低时，
         // 液面会低于口底成干火山口（实测活火山口底 130、液面 110.5）；过渡段连续，不在某个半径处切出陡壁
         if (q < 0.8) return Math.min(h, (lv - 2) + (h - (lv - 2)) * sstep(0.4, 0.8, q));
@@ -285,9 +319,11 @@ public final class MacroErosion {
      * 原河岸成 1–2 格宽的干条（实测 2115 河口干条 416 → 1267 → 1856）。
      */
     static double mouthCap(double x, double z, double h) {
-        if (h <= 61.95 || h > 66) return Double.POSITIVE_INFINITY;
+        // 0090 只压"略高出海面"的残留岸（≤63.6）、且河面在海平面（≤63.1）处——原上限 66，扇外缘 u 1.2–1.3 上游河段（河面 64.9）的
+        // 65 格岸地被压到 61.95，沿 u=1.3 与展宽半宽两条线夹出尖角水楔、边缘 3 格陡坎
+        if (h <= 61.95 || h > 63.6) return Double.POSITIVE_INFINITY;
         double[] prof = MacroHydro.channelProfile(x, z);
-        if (prof == null || prof[4] > 0.5) return Double.POSITIVE_INFINITY;
+        if (prof == null || prof[4] > 0.5 || prof[2] > 63.1) return Double.POSITIVE_INFINITY;
         for (double[] mo : fansNear((int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0))) {
             double u = fanU(mo, x, z);
             if (u >= 1.3) continue;

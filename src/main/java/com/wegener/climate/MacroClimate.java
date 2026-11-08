@@ -230,6 +230,10 @@ public final class MacroClimate {
         for (double[] vo : com.wegener.terrain.macro.MacroTerrain.volcanoCandidates(x, z)) {
             double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
             if (q >= 1.35) continue;
+            if (vo.length > 7 && vo[7] == 2) {   // 0090 黄石型破火山口高原（不是锥体活火山）
+                if (q < 0.92) vz = ClimateZone.GEOTHERMAL_CALDERA;
+                continue;
+            }
             int kind = com.wegener.terrain.macro.MacroTerrain.volcanoKind((int) vo[4]);
             if (kind == com.wegener.terrain.macro.MacroTerrain.VOLC_OLD) continue;
             boolean arc = vo[7] == 1, active = kind == com.wegener.terrain.macro.MacroTerrain.VOLC_ACTIVE;

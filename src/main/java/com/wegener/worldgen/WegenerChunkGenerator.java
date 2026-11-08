@@ -107,6 +107,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
         dryBeds(chunk, x0, z0, bp);
+        hotSprings(chunk, x0, z0, bp);
         int yMax = level.getMaxBuildHeight() - 2, yMin = level.getMinBuildHeight();
         // 0080h：本区块水顶一次算完再灌（水文粗格状态有记忆，先后调用可差 1 格）；
         // 防悬空水的垫岸挪到装饰阶段按四邻区块的真实方块做，见 raiseBanks
@@ -196,6 +197,139 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 var nb = sand ? (k < 6 ? net.minecraft.world.level.block.Blocks.GRAVEL : st.getBlock())
                               : (k < 6 ? net.minecraft.world.level.block.Blocks.GRAVEL : net.minecraft.world.level.block.Blocks.SAND);
                 chunk.setBlockState(bp, nb.defaultBlockState(), false);
+            }
+        }
+    }
+
+    static final int HS_G = 14;   // 0090 热泉撒点网格（格）
+
+    /** 0090 平滑值噪声 0..1（格点哈希 + smoothstep 双线性）——热泉盆地 / 酸性区划分用。 */
+    static double vnoise(long seed, double x, double z, double wl) {
+        double fx = x / wl, fz = z / wl;
+        long i = (long) Math.floor(fx), j = (long) Math.floor(fz);
+        double tx = fx - i, tz = fz - j;
+        tx = tx * tx * (3 - 2 * tx); tz = tz * tz * (3 - 2 * tz);
+        double a = h01(seed, i, j), b = h01(seed, i + 1, j), c = h01(seed, i, j + 1), d = h01(seed, i + 1, j + 1);
+        return (a + (b - a) * tx) * (1 - tz) + (c + (d - c) * tx) * tz;
+    }
+
+    static double sstep01(double t) { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); }
+
+    static double h01(long seed, long i, long j) {
+        long h = seed + i * 0x9E3779B97F4A7C15L + j * 0xC2B2AE3D27D4EB4FL;
+        h ^= h >>> 31; h *= 0xBF58476D1CE4E5B9L; h ^= h >>> 29;
+        return ((h >>> 11) & 0xFFFFF) / (double) 0x100000;
+    }
+
+    /** 0090 热泉候选（只按格点哈希 + 破火山口位置 + 成簇概率）：{x, z, r, 泥泉, -, 硅华裙宽, 优先哈希}；无 null。 */
+    static double[] springRaw(long seed, int gi, int gj) {
+        long h = (seed ^ 0x40750F1L) + gi * 0x9E3779B97F4A7C15L + gj * 0xC2B2AE3D27D4EB4FL;
+        h ^= h >>> 31; h *= 0xBF58476D1CE4E5B9L; h ^= h >>> 29;
+        double u1 = ((h >>> 11) & 0xFFFF) / 65536.0, u2 = ((h >>> 27) & 0xFFFF) / 65536.0, u3 = ((h >>> 43) & 0xFFFF) / 65536.0;
+        double sx = Math.floor((gi + 0.2 + 0.6 * u1) * HS_G), sz = Math.floor((gj + 0.2 + 0.6 * u2) * HS_G);
+        double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(sx, sz);
+        if (ca == null) return null;
+        // 成簇：λ180 噪声划出"间歇泉盆地"（黄石上/中/下间歇泉盆地、诺里斯）——盆地里密、盆地外几乎没有；破火山口外的高原只零星
+        double basin = sstep01((vnoise(seed ^ 0xB451L, sx, sz, 140) - 0.70) / 0.12);   // 0090b 只取噪声最高 ~15%（盆地只占破火山口小部分）
+        double prob = (ca[1] < 0.95 ? 1.0 : ca[0] < 0.85 ? 0.35 : 0) * (0.01 + 0.80 * basin);
+        if (u3 >= prob) return null;
+        double ur = (h & 0x7FF) / 2048.0;
+        double r = 1.0 + 4.5 * ur * ur;                                   // 偏态：大多小泉，少数大池（大棱镜泉型）
+        boolean mud = vnoise(seed ^ 0xAC1DL, sx, sz, 120) > 0.62;         // 酸性区（泥泉成片）
+        return new double[] {sx, sz, r, mud ? 1 : 0, 0, 2 + 4 * basin, (h >>> 3) & 0xFFFFF};
+    }
+
+    /**
+     * 0090 黄石型破火山口热泉区：铺地表后在破火山口内（及高原上零星）撒热泉池与泥泉。热泉池：水面与池区最低地面齐平（四周不低于水面，不外溢），
+     * 中心水深 2、池底方解石、中心岩浆块（冒泡）；外圈黄陶土（嗜热菌席）→ 橙陶土 → 方解石/白陶土（硅华裙边）。泥泉：泥块 + 棕陶土 + 夯实泥。
+     * 只放在平坦处（周围高差 ≤2），避开河湖。站点按全局网格哈希，跨区块一致。
+     */
+    private static void hotSprings(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
+                                   net.minecraft.core.BlockPos.MutableBlockPos bp) {
+        if (com.wegener.terrain.macro.MacroTerrain.calderaAt(x0 + 8, z0 + 8) == null
+            && com.wegener.terrain.macro.MacroTerrain.calderaAt(x0 - 12, z0 - 12) == null
+            && com.wegener.terrain.macro.MacroTerrain.calderaAt(x0 + 28, z0 + 28) == null
+            && com.wegener.terrain.macro.MacroTerrain.calderaAt(x0 - 12, z0 + 28) == null
+            && com.wegener.terrain.macro.MacroTerrain.calderaAt(x0 + 28, z0 - 12) == null) return;
+        long seed = com.wegener.climate.MacroClimate.seed();
+        java.util.List<double[]> sites = new java.util.ArrayList<>();   // {x, z, r, 水面 y, 泥泉 0/1, 硅华裙宽}
+        for (int gj = Math.floorDiv(z0 - 14, HS_G); gj <= Math.floorDiv(z0 + 30, HS_G); gj++) {
+            for (int gi = Math.floorDiv(x0 - 14, HS_G); gi <= Math.floorDiv(x0 + 30, HS_G); gi++) {
+                double[] c = springRaw(seed, gi, gj);
+                if (c == null) continue;
+                // 相邻格有更大的候选泉与之重叠 → 舍弃（各池水面按自己的池区定，重叠会两水面相接而漫流）；只用候选自身，跨区块一致
+                boolean drop = false;
+                for (int dj = -1; dj <= 1 && !drop; dj++) {
+                    for (int di = -1; di <= 1 && !drop; di++) {
+                        if (di == 0 && dj == 0) continue;
+                        double[] o = springRaw(seed, gi + di, gj + dj);
+                        if (o == null) continue;
+                        if ((o[2] > c[2] || (o[2] == c[2] && o[6] > c[6])) && Math.hypot(o[0] - c[0], o[1] - c[1]) < c[2] + o[2] + 2) drop = true;
+                    }
+                }
+                if (drop) continue;
+                double sx = c[0], sz = c[1], r = c[2];
+                if (WaterFill.top((int) sx, (int) sz) != WaterFill.NONE) continue;
+                if (com.wegener.hydro.MacroHydro.channelProfile(sx, sz) != null) continue;
+                int lv = Integer.MAX_VALUE, hi = Integer.MIN_VALUE;
+                int R = (int) Math.ceil(r + 2);
+                for (int dz = -R; dz <= R; dz++) {
+                    for (int dx = -R; dx <= R; dx++) {
+                        double d = Math.hypot(dx, dz);
+                        if (d > r + 2) continue;
+                        int top = (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(sx + dx, sz + dz)) - 1;
+                        if (d <= r + 1.5) lv = Math.min(lv, top);
+                        hi = Math.max(hi, top);
+                    }
+                }
+                if (hi - lv > 2 || lv < 64) continue;   // 只放在平坦处
+                sites.add(new double[] {sx, sz, r, lv, c[3], c[5]});
+            }
+        }
+        if (sites.isEmpty()) return;
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int x = x0 + lx, z = z0 + lz;
+                double[] best = null;
+                double bd = Double.MAX_VALUE;
+                for (double[] st : sites) {
+                    double d = Math.hypot(x - st[0], z - st[1]);
+                    if (d <= st[2] + 2 + st[5] && d - st[2] < bd) { bd = d - st[2]; best = st; }
+                }
+                if (best == null) continue;
+                double d = Math.hypot(x - best[0], z - best[1]), r = best[2];
+                int L = (int) best[3];
+                boolean mud = best[4] > 0.5;
+                double h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+                int top = Integer.MIN_VALUE;
+                net.minecraft.world.level.block.state.BlockState stTop = null;
+                for (int y = (int) Math.ceil(h0) + 4, yEnd = (int) Math.floor(h0) - 4; y >= yEnd; y--) {
+                    bp.set(x, y, z);
+                    var st = chunk.getBlockState(bp);
+                    if (!st.isAir()) { top = y; stTop = st; break; }
+                }
+                if (top == Integer.MIN_VALUE || !stTop.getFluidState().isEmpty()) continue;
+                long hh = (x * 0x9E3779B97F4A7C15L) ^ (z * 0xC2B2AE3D27D4EB4FL);
+                if (d <= r) {
+                    int depth = mud ? 1 : (d < 0.5 * r ? 2 : 1);
+                    for (int y = top; y > L; y--) { bp.set(x, y, z); chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false); }
+                    for (int y = L; y > L - depth; y--) {
+                        bp.set(x, y, z);
+                        chunk.setBlockState(bp, (mud ? net.minecraft.world.level.block.Blocks.MUD : net.minecraft.world.level.block.Blocks.WATER).defaultBlockState(), false);
+                    }
+                    bp.set(x, L - depth, z);
+                    chunk.setBlockState(bp, (mud ? net.minecraft.world.level.block.Blocks.MUD
+                        : d < 1.0 ? net.minecraft.world.level.block.Blocks.MAGMA_BLOCK : net.minecraft.world.level.block.Blocks.CALCITE).defaultBlockState(), false);
+                } else {
+                    double e = d - r;
+                    var nb = e <= 1 ? (mud ? net.minecraft.world.level.block.Blocks.BROWN_TERRACOTTA : net.minecraft.world.level.block.Blocks.YELLOW_TERRACOTTA)
+                        : e <= 2 ? (mud ? net.minecraft.world.level.block.Blocks.PACKED_MUD : net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA)
+                        : (((hh >>> 33) % 10) < 10 - 6 * (e - 2) / best[5] ? (mud ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
+                            : ((hh >>> 40) & 1) == 0 ? net.minecraft.world.level.block.Blocks.CALCITE : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA) : null);
+                    if (nb == null) continue;
+                    bp.set(x, top, z);
+                    chunk.setBlockState(bp, nb.defaultBlockState(), false);
+                }
             }
         }
     }

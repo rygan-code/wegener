@@ -157,11 +157,16 @@ final class Creeks {
      *（at() 只在溪的包围盒内算，盒外一律"无溪"，谷—岭高度在盒边跳变成直线/方框）。
      */
     static double edgeDistance(double x, double z, double maxD) {
+        return edgeDistance(x, z, maxD, true);
+    }
+
+    /** 0090 withGullies=false：只算有水小溪（起伏层渐隐用——干沟无水，不需要渐隐）。 */
+    static double edgeDistance(double x, double z, double maxD, boolean withGullies) {
         int cx = Math.floorDiv((int) Math.floor(x), CELL), cz = Math.floorDiv((int) Math.floor(z), CELL);
         double edge = maxD;
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
-                for (double[][] g : gulliesOf(cx + dx, cz + dz)) {   // 干沟（无水），宽 0
+                if (withGullies) for (double[][] g : gulliesOf(cx + dx, cz + dz)) {   // 干沟（无水），宽 0
                     if (x < g[2][0] - maxD || x > g[2][1] + maxD || z < g[2][2] - maxD || z > g[2][3] + maxD) continue;
                     double[] xs = g[0], zs = g[1];
                     for (int i = 0; i + 1 < xs.length; i++) {

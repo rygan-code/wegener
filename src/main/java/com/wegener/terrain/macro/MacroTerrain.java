@@ -77,6 +77,9 @@ public final class MacroTerrain {
     static final double HS_TRAIL = 5200;            // 链长（格/单位速度）
     static final int HS_VOLCANOES = 6;              // 每链火山数（由新到老）
     static final double HS_H = 118, HS_R = 380;     // 最新火山高度（自洋底）、底半径
+    // 0090 黄石型破火山口（大陆热点上的超级火山）：内陆热点链最年轻的一座以 CAL_PROB 概率不成锥，成宽缓流纹岩熔岩高原 + 中央大破火山口
+    // （环形断层陡壁、平底、中央复活穹隆、低处积湖）。高原半径 = 锥底半径 × CAL_W，高 = 锥高 × CAL_H；破火山口半径 CAL_RC（占高原半径）、深 CAL_D（占高原高）
+    public static final double CAL_PROB = 0.40, CAL_W = 1.7, CAL_H = 0.55, CAL_RC = 0.42, CAL_D = 0.50;
     static final double HS_SUBSIDE = 0.80;          // 最老火山相对最新的下沉比例（海山/平顶海山）
     // 陆上热点：0081b 0.35/2.2 → 0.75/1.5——原为宽缓火山高原（高 ~40、底半径 ~840，远看不出是山）；现为盾状火山（高 ~88、底半径 ~570，
     // 夏威夷/乞力马扎罗/提贝斯提型）。用户"经常找不到山峰"：板内山只有古造山带细节
@@ -1357,8 +1360,35 @@ public final class MacroTerrain {
 
     /** 热点火山链高度增量：热点相对地幔固定；板块以速度 v 驶过，地壳上 t 时刻前的火山位于
      *  H + v·HS_TRAIL·t。火山由新到老线性下沉（夏威夷-天皇型），圆锥用 (1−r²)² 凸包（光滑）。 */
+    /** 0090 该热点火山是否成黄石型破火山口：陆上、链上最年轻（j=0）、按站点键 40%。 */
+    public static boolean isCaldera(long key, int j, boolean ocean) {
+        return !ocean && j == 0 && u01(mix(key, 0xCA1DL)) < CAL_PROB;
+    }
+
+    /** 0090 (x,z) 所在黄石型破火山口：{高原归一距离 rr, 破火山口归一距离 re（&lt;1 口内）, 中心 x, z, 高原半径}；不在任何破火山口高原上 null。 */
+    public static double[] calderaAt(double x, double z) {
+        for (double[] vo : volcanoCandidates(x, z)) {
+            if (vo.length < 8 || vo[7] != 2) continue;
+            double d = Math.hypot(x - vo[0], z - vo[1]), rr = d / vo[2];
+            if (rr >= 1) continue;
+            double shp = craterShape((long) vo[6], 0, Math.atan2(z - vo[1], x - vo[0]));
+            return new double[] {rr, rr / (1 + 0.6 * (shp - 1)) / CAL_RC, vo[0], vo[1], vo[2]};
+        }
+        return null;
+    }
+
+    /** 0090 破火山口高原剖面（以高原高为 1）：rr = 距中心 / 高原半径，re = rr / 轮廓（不规则）。 */
+    static double calderaShape(double rr, double re) {
+        if (rr >= 1) return 0;
+        double plateau = 1 - smoothstep(0.45, 1.0, rr);   // 平顶高原，外缘缓坡（流纹岩熔岩流前缘）
+        double rc = CAL_RC;
+        double dep = CAL_D * (1 - smoothstep(0.84 * rc, rc, re));   // 环形断层：口沿内侧 16% 半径带内陡降
+        double dome = 0.35 * CAL_D * bell(re / (0.38 * rc));        // 中央复活穹隆
+        return plateau - dep + dome;
+    }
+
     private static double hotspots(Work w, long seed, double x, double z, double vx, double vz, double widen) {
-        double reach = HS_TRAIL * Math.sqrt(vx * vx + vz * vz) + HS_R * widen;
+        double reach = HS_TRAIL * Math.sqrt(vx * vx + vz * vz) + HS_R * widen * CAL_W;
         int rad = (int) Math.ceil(reach / HS_GRID) + 1;
         long gx0 = (long) Math.floor(x / HS_GRID), gz0 = (long) Math.floor(z / HS_GRID);
         double sum = 0;
@@ -1378,7 +1408,18 @@ public final class MacroTerrain {
                     double cx = hx + vx * HS_TRAIL * t, cz = hz + vz * HS_TRAIL * t;
                     double sz = volcSize(vkey, j);
                     double rb = HS_R * widen * (1 - 0.3 * t) * Math.sqrt(sz);
-                    double r = Math.sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz)) / rb;
+                    double dist = Math.sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz));
+                    if (widen != 1.0 && isCaldera(vkey, j, false)) {
+                        // 0090 黄石型：高原 + 破火山口（不挖锥体火山口）
+                        double rr = dist / (rb * CAL_W);
+                        if (rr < 1) {
+                            double a = amp * (1 - HS_SUBSIDE * t) * sz * CAL_H;
+                            double shp = craterShape(vkey, j, Math.atan2(z - cz, x - cx));
+                            sum += a * calderaShape(rr, rr / (1 + 0.6 * (shp - 1)));
+                        }
+                        continue;
+                    }
+                    double r = dist / rb;
                     if (r < 1) {
                         double a = amp * (1 - HS_SUBSIDE * t) * sz, cone = a * hsShape(r, widen);
                         sum += cone;
@@ -1977,7 +2018,8 @@ public final class MacroTerrain {
                 boolean ocean = 1 - smoothstep(0.30, 0.50, c) > 0.5;
                 double widen = ocean ? 1.0 : HS_LAND_WIDEN, sz = volcSize(k, j);
                 double peak = hsr[2] * (1 - HS_SUBSIDE * t) * (ocean ? 1 : HS_LAND_AMP) * sz;
-                v[j] = new double[] {cx, cz, HS_R * widen * (1 - 0.3 * t) * Math.sqrt(sz), peak, j, ocean ? 1 : 0, k, 0};
+                boolean cal = isCaldera(k, j, ocean);   // 0090 类型 2 = 黄石型破火山口：底半径 = 高原半径，峰高 = 高原高
+                v[j] = new double[] {cx, cz, HS_R * widen * (1 - 0.3 * t) * Math.sqrt(sz) * (cal ? CAL_W : 1), peak * (cal ? CAL_H : 1), j, ocean ? 1 : 0, k, cal ? 2 : 0};
             }
         }
         if (VOLC_SITES.size() > 50_000) VOLC_SITES.clear();

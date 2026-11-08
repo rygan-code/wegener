@@ -406,6 +406,10 @@ final class Ponds {
 
     /** 宏观面预筛（与 site 同口径）：明显不会成湖的候选不撒出口溪（省追踪）。 */
     static boolean macroOk(double[] q) {
+        // 0090 破火山口内（1.3 倍口径内）不选址：盆底的湖由破火山口湖负责——两套湖叠加时，小湖把盆底挖成湖盆、水面又被优先的破火山口湖接管，
+        // 出现方形小岛、直边水汊、两水面一格台阶（实测 2115 (5190,7640) 一带盆底被小湖挖低 15–20 格）
+        double[] ca = MacroTerrain.calderaAt(q[I_X], q[I_Z]);
+        if (ca != null && ca[1] < 1.3 + q[I_R] / Math.max(1, MacroTerrain.CAL_RC * ca[4])) return false;
         Pond sh = new Pond(q, 0, 0);
         double r = q[I_R], mlo = Double.MAX_VALUE, mhi = -Double.MAX_VALUE;
         for (int k = 0; k < RIM_N; k++) {
