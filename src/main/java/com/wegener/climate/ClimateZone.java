@@ -103,6 +103,38 @@ public enum ClimateZone {
      * 林线 ~−1.5 °C、雪线 ~−8 °C（t 已按本地高度递减）；山脊（topo&gt;0）林线/雪线往暖移（更早成草甸、岩石），谷地往冷移（森林沿谷深入）；陡坡（&gt;1.1）裸岩。
      */
     public static ClimateZone classify(double t, double p, double h, double steep, double v, double topo, double hL, double slope) {
+        return snowConsistent(classifyRaw(t, p, h, steep, v, topo, hL, slope), t, hL);
+    }
+
+    /** 0091 原版群系温度（1.21，决定积雪与否）——只列会在可达高度积雪、又可能被分到温暖处的群系。 */
+    static double vanillaTemp(ClimateZone z) {
+        switch (z) {
+            case WINDSWEPT_HILLS: case WINDSWEPT_GRAVELLY_HILLS: case WINDSWEPT_FOREST: return 0.2;
+            case TAIGA: case OLD_GROWTH_SPRUCE_TAIGA: return 0.25;
+            case OLD_GROWTH_PINE_TAIGA: return 0.3;
+            default: return Double.NaN;
+        }
+    }
+
+    /**
+     * 0091 积雪一致性：原版按"群系温度 − 0.00125·(y − 80) &lt; 0.15"在高处铺雪，与本模组的气温（按本地高度递减）无关。
+     * 某群系在本地高度会被原版判下雪、而本地年均气温 ≥8 °C（冬季不成雪盖）→ 换成同类不积雪的群系（风袭森林 → 森林，
+     * 风袭丘陵 → 稀树高原/平原，针叶林 → 松木针叶林/森林）。
+     */
+    static ClimateZone snowConsistent(ClimateZone z, double t, double hL) {
+        double vt = vanillaTemp(z);
+        if (Double.isNaN(vt) || t < 8) return z;   // 年均 &lt;8 °C 的高地冬季积雪是常态（苏格兰高地年均 ~5 °C），允许原版铺雪
+        double ySnow = 80 + (vt - 0.15) / 0.00125;
+        if (hL + 1 < ySnow - 4) return z;
+        switch (z) {
+            case WINDSWEPT_FOREST: return FOREST;
+            case WINDSWEPT_HILLS: case WINDSWEPT_GRAVELLY_HILLS: return t >= 15 ? SAVANNA_PLATEAU : PLAINS;
+            case TAIGA: case OLD_GROWTH_SPRUCE_TAIGA: return hL + 1 < 196 ? OLD_GROWTH_PINE_TAIGA : FOREST;
+            default: return FOREST;
+        }
+    }
+
+    private static ClimateZone classifyRaw(double t, double p, double h, double steep, double v, double topo, double hL, double slope) {
         if (h < 63) {
             return ocean(t, h);
         }
@@ -138,10 +170,19 @@ public enum ClimateZone {
             if (t >= 18) return p >= 0.55 ? JUNGLE : p >= 0.3 ? SPARSE_JUNGLE : WINDSWEPT_SAVANNA;   // 热带山地雨林 / 稀树
             if (t >= 8) {
                 if (p >= 0.5) return v > 0.6 ? DARK_FOREST : FOREST;                     // 温带山地阔叶 / 混交林
-                return p >= 0.25 ? WINDSWEPT_FOREST : WINDSWEPT_HILLS;                    // 干山坡
+                // 0091 干山坡不用风袭类（原版群系温度 0.2 → y&gt;120 下雪、长云杉）：用户种子 -2587622184788812479 (-4161,-9351) 一带
+                // 本地年均 15 °C 的高原台面（~140 格）成了积雪云杉林
+                if (p >= 0.35) return FOREST;
+                return t >= 15 ? SAVANNA_PLATEAU : PLAINS;                                 // 暖干高地稀树 / 凉干高地草原
             }
             if (p >= 0.3) return v > 0.5 ? OLD_GROWTH_SPRUCE_TAIGA : TAIGA;              // 冷温带山地针叶林
             return WINDSWEPT_HILLS;
+        }
+        // 0091 凉温带暴露高地（苏格兰高地、挪威高原、巴塔哥尼亚丘陵型）：年均 2–8 °C、地势高（≥95）且起伏大或在丘顶/山脊 → 风袭类
+        //（原只在山地分带里零星出现，且多落在 15 °C 的温暖高原上成积雪云杉林；修正后无处可去——用户"windswept 系列不是基本就没有用武之地了"）
+        if (t >= 2 && t < 8 && hL >= 95 && (steep > 0.25 || topo > 0.3 || slope > 0.5)) {
+            if (topo > 0.55 || slope > 0.9) return WINDSWEPT_GRAVELLY_HILLS;   // 风蚀山脊、陡坡：碎石裸露
+            return p >= 0.45 ? WINDSWEPT_FOREST : WINDSWEPT_HILLS;           // 湿：风剪云杉林；干：草坡
         }
         // 低地：湿地特判
         if (p >= 0.8 && h < 82 && t >= 10 && t <= 24) {

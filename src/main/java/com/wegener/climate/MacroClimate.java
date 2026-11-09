@@ -255,7 +255,9 @@ public final class MacroClimate {
                 if (td >= 20) return ClimateZone.MANGROVE_SWAMP;
                 if (td >= 3) return ClimateZone.SWAMP;
             }
-            if (ha < 63) return ClimateZone.ocean(temperature(x, z), Math.min(sm[0], ha));
+            // 0091 顶块 y = ⌈ha⌉−1：62 < ha < 63 的列顶块在 y62、与海面齐平且露天（不在水下），原判海洋群系 → 海洋群系地表规则在露天陆地铺草，
+            // 沙滩外缘一圈草方块把沙滩与海隔开（用户"beach 的外侧有一层草方块隔绝了海洋和沙滩"；出生点一带 1200² 这样的列 11841，89% 判暖水海洋）
+            if (ha <= 62) return ClimateZone.ocean(temperature(x, z), Math.min(sm[0], ha));
             if (ha < 66) return shore(x, z, ha, sm);
             sm = new double[]{Math.max(sm[0], 66), sm.length > 1 ? sm[1] : 0};
         }

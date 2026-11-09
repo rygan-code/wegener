@@ -39,7 +39,8 @@ public final class Relief {
      */
     public static double[] parts(double x, double z, double h1) {
         double fc = sstep(64, 72, h1);   // 海岸低地渐隐
-        if (fc <= 0) return new double[3];
+        double fcE = sstep(63.5, 66, h1);  // 0092 大断崖只避开紧贴海面的一圈（它就立在离岸一两百格的海岸低地上，按 64–72 渐隐会被整个抹掉）
+        if (fcE <= 0) return new double[3];
         double[] g = geo(x, z);
         double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[4], t = g[5], p = g[6];
         long s = MacroClimate.seed();
@@ -58,10 +59,14 @@ public final class Relief {
         double knob = aKnob * (ridged(s ^ 0x5E12L, x, z, 90) - 0.555) * 2.5;
         double crag = aMtn * (ridged(s ^ 0x5E13L, x, z, 70) - 0.555) * 2.5;
         double micro = flat * (0.3 * (aBase + aHill + aKnob) + 2.5 * glac) * fbm(s ^ 0x5E14L, x, z, 35, 2, 0.5);
-        double cliffs = mesas(s, x, z, sed, t, p) + badlandsRelief(s, x, z, g, h1) + faultScarps(s, x, z, br, g[7]) + escarpment(s, x, z, crat) + inselbergs(s, x, z);
+        // 0092 断崖以被动陆缘大断崖为主（平行海岸），内陆克拉通边缘断崖只留约 1/4（λ2500 区域场）——用户"断崖改成平行海岸为主"
+        double interior = crat > 0.02 && crat < 0.98 ? sstep(0.60, 0.70, fbm(s ^ 0xE5CCL, x, z, 2500, 2, 0.5)) : 0;
+        double cliffs = mesas(s, x, z, sed, t, p) + badlandsRelief(s, x, z, g, h1) + faultScarps(s, x, z, br, g[7])
+            + interior * escarpment(s, x, z, crat) + inselbergs(s, x, z);
+        double ge = greatEscarpment(s, x, z, g);
         // 谷—岭幅度：同地质省份的起伏幅度（沉积平原 ~3、一般大陆 ~6、丘陵省 ~25、地盾 +6、山地 +0.5×岩脊），干旱区减半、平顶山台面压低
         double drain = flat * (1.6 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - 0.5 * arid);
-        return new double[] {fc * (meso + knob + crag + micro), fc * cliffs, fc * drain};
+        return new double[] {fc * (meso + knob + crag + micro), fc * cliffs + fcE * ge, fc * drain};
     }
 
     // ===== 0081b 陡崖与孤山（地质逻辑见各函数；都在覆盖层，水体附近由 MacroErosion.withRelief 渐隐）=====
@@ -80,7 +85,11 @@ public final class Relief {
     static double badlandsW(long s, double x, double z, double[] g) {
         double sub = Math.max(g[2], 0.8 * g[1]);
         if (sub <= 0.05) return 0;
-        double a = sstep(0.40, 0.26, g[6]) * sstep(4, 10, g[5]) * (1 - sstep(30, 80, g[0]));
+        // 0091 降水 0.40→0.26 收紧到 0.32→0.20（真实恶地是明显的半干旱草原；用户种子 -2587622184788812479 (-4138,-4387) 降水 0.28、周围桦木林/平原也判了恶地）
+        double a = sstep(0.32, 0.20, g[6]) * sstep(4, 10, g[5]) * (1 - sstep(30, 80, g[0]));
+        if (a <= 0) return 0;
+        // 0091 要有可切割的高差：地面（宏观面）72 以下不成恶地、72→90 渐起——沿海/低平原紧贴侵蚀基准面，切不出冲沟与台阶（同上例：地面 66.6、离海很近）
+        a *= sstep(72, 90, MacroTerrain.height(x, z));
         if (a <= 0) return 0;
         return sstep(0.15, 0.6, sub) * a * sstep(0.44, 0.56, fbm(s ^ 0xBAD1L, x, z, 2400, 2, 0.5));
     }
@@ -152,6 +161,32 @@ public final class Relief {
         // 0081d：22→32 格、过渡 0.47–0.53 → 0.488–0.512（原实测 24 格水平内升 27 格，是陡坡不是崖）；两级噪声让崖线弯曲、带凹口
         double c = crat + 0.08 * perlin(s ^ 0xE5CAL, x / 150, z / 150) + 0.02 * perlin(s ^ 0xE5CBL, x / 30, z / 30);
         return 32 * (sstep(0.488, 0.512, c) - crat);
+    }
+
+    static final double GE_H = 40, GE_C = 0.655, GE_GRAD = 0.0005;   // 0092 大断崖：崖高（格）、地壳值等值线（离海 ~100–220 格）、地壳值每格变化（换算格距）
+
+    /**
+     * 0092 被动陆缘大断崖（南部非洲大断崖 / 德拉肯斯山、西高止山、巴西海岸山脉、澳大利亚东部大断崖）：抬升的被动大陆边缘被侵蚀后退，
+     * 离海一两百格处一道平行海岸的连续陡崖，崖顶最高、背坡向内陆缓倾（崖顶 = 分水岭）。等值线取平滑地壳场（大尺度海岸的平行线，不随细碎海湾弯折），
+     * 两级噪声让崖线弯曲带凹口；崖面 ~10 格、崖脚碎石坡、背坡 ~300 格降到 0（不抬高整个内陆）。
+     * 只在被动陆缘（离板界 800→1800 渐起）、非造山带、非强沉积盆地、λ4000 区域场取约六成海岸。
+     */
+    static double greatEscarpment(long s, double x, double z, double[] g) {
+        double c = g[8], e1 = g[9];
+        if (c < GE_C - 0.15 || c > GE_C + 0.32) return 0;   // 弯曲加大（±0.063）后放宽提前退出
+        // 门控：离板界 800→1800（只排除紧贴活动陆缘的海岸）、非造山带、只排除很强的沉积盆地（崖前本就是沿海沉积平原）、λ4000 区域场取 ~60% 海岸
+        double w = sstep(800, 1800, e1) * (1 - sstep(30, 80, g[0])) * (1 - sstep(0.5, 0.9, g[2]))
+            * sstep(0.38, 0.48, fbm(s ^ 0x6E5CL, x, z, 4000, 2, 0.5));
+        if (w <= 0.02) return 0;
+        // 崖线弯曲 + 山嘴/沟谷：λ600 ±80 格、λ150 ±30 格、λ50 脊状 ±16 格（真实大断崖被溪流切得破碎）。原 λ180 ±24 / λ35 ±8，实测成一条笔直长崖带平行直纹
+        double cn = c + 0.040 * (fbm(s ^ 0x6E5DL, x, z, 600, 2, 0.5) - 0.5) * 2
+                      + 0.015 * (fbm(s ^ 0x6E5FL, x, z, 150, 2, 0.5) - 0.5) * 2
+                      + 0.008 * (ridged(s ^ 0x6E5EL, x, z, 50) - 0.555) * 2.5;
+        double u = (cn - GE_C) / GE_GRAD;                      // 到崖线的有向距离（格，内陆为正）
+        double face = sstep(-5, 5, u);
+        double back = Math.exp(-Math.max(0, u) / 300) * (1 - sstep(300, 480, u));   // 背坡 480 格内平滑归零（下面按地壳值提前退出处 u≈500，原剩 19% 成 7–8 格台阶）
+        double talus = 0.15 * (1 - face) * sstep(-22, -5, u);
+        return w * GE_H * (face * back + talus);
     }
 
     static final double INS_GRID = 700;
@@ -260,14 +295,14 @@ public final class Relief {
         return geo(x, z);
     }
 
-    /** {山体包络, 克拉通, 沉积, 丘陵省, 盆岭, 年均气温, 降水, 裂谷深}，双线性插值。 */
+    /** {山体包络, 克拉通, 沉积, 丘陵省, 盆岭, 年均气温, 降水, 裂谷深, 地壳值, 离板界距离（封顶 1e5）}，双线性插值。 */
     static double[] geo(double x, double z) {
         double fx = x / GEO, fz = z / GEO;
         int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
         double tx = fx - i, tz = fz - j;
         double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
-        double[] r = new double[8];
-        for (int k = 0; k < 8; k++) {
+        double[] r = new double[10];
+        for (int k = 0; k < 10; k++) {
             double h0 = a[k] + (b[k] - a[k]) * tx, h1 = c[k] + (d[k] - c[k]) * tx;
             r[k] = h0 + (h1 - h0) * tz;
         }
@@ -298,7 +333,7 @@ public final class Relief {
             double x = (double) i * GEO, z = (double) j * GEO;
             double[] g = MacroTerrain.geology(x, z);
             double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[5];
-            v = new double[] {mtn, crat, sed, hill, br, MacroClimate.temperature(x, z), MacroClimate.precipitation(x, z), g[14]};
+            v = new double[] {mtn, crat, sed, hill, br, MacroClimate.temperature(x, z), MacroClimate.precipitation(x, z), g[14], g[6], Math.min(1e5, g[7])};
             if (NODES.size() > 400_000) NODES.clear();
             NODES.put(key, v);
         }

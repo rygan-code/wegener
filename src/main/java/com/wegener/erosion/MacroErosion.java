@@ -121,6 +121,16 @@ public final class MacroErosion {
         if (r < 0) {
             double lake = MacroHydro.nearWetLakeLevel(x, z);
             if (!Double.isNaN(lake)) r *= sstep(lake + 0.5, lake + 12, h);
+            // 0091 负起伏不把溪岸压到溪水面 +1 以下（湖已有同类保护）：溪的水位按无起伏面定，起伏层后叠——岸地被压低时溪面高出两岸，
+            // 游戏里垫岸成一道堤上的悬空溪（2115 小溪 10% 有段水面高出岸地 &gt;1 格）。离溪槽边 25 格内全保护、25–40 渐弱
+            if (r < 0 && c[0] != Double.MAX_VALUE && !Double.isNaN(c[2])) {
+                double w = sstep(40, 25, c[0] - c[1]);
+                if (w > 0) {
+                    double floorH = c[2] + 1.0;
+                    double lim = Math.min(0, floorH - h);
+                    if (r < lim) r = r + (lim - r) * w;
+                }
+            }
         }
         if (r > 0 && !Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return h;
         return h + r;

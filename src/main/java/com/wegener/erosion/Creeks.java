@@ -37,6 +37,7 @@ final class Creeks {
     static final double STUCK_NET = 2.5;    //           净位移 < 2.5 步长
     static final double GRAD = 24;          // 坡度差分半距（6 时溪会困在细地形的噪声小洼里打转；24 跟大一点尺度的坡）
     static final double INSET = 0.25;       // 水面低于地面（0080t：1→0.25——用户"平原小溪应该和河岸一样高"）
+    static final double JOIN_RISE = 1.5;    // 0091 汇入水位最多高出沿程溪床这么多（格）
     static final double MAX_CUT = 12;       // 允许的最大切深（超过=要穿山梁，放弃）
     static final double MAX_CUT_MTN = 32;   // 0086 山地溪允许切深（溪源 140→240 格渐增）：山溪本就下切成峡谷；12 格时高山区的溪遇峰群起伏就整条丢弃（200 格以上有水 0%）
     static final double LOCAL_CUT = 1.5;    // 0080t：3 → 1.5（平原小溪与岸齐平）      // 溪面最多低于（溪节点处的）真实地面这么多（见 Creek.eff）
@@ -453,6 +454,10 @@ final class Creeks {
         // 困在封闭小洼的溪不留（试过就地成塘：39% 的溪以塘收尾，图上成一截截孤立短线，像断头溪）——每条溪都汇入河/湖/海
         if (stuck || Double.isNaN(join)) return null;
         if (n - 1 < MIN_STEPS) return null;
+        // 0091 不往上汇：汇入的河/湖/海水位比本溪沿程溪床（廉价面 − INSET 的最低处）高出 JOIN_RISE 以上 → 舍弃。原按"沿程最低与汇入水位取大"
+        // 把整条溪的水面抬到汇入水位，溪面高出两岸数格，游戏里垫岸成一道堤上的悬空河（用户种子 -2587622184788812479 (-4926,-11544)：
+        // 溪床 139–145、汇入水位 147）；2115 汇入河湖海的小溪 35% 高出 &gt;2 格
+        if (join > lvMin + JOIN_RISE) return null;
         double[] lv = new double[n];
         double cur = Double.MAX_VALUE;
         for (int i = 0; i < n; i++) {
@@ -472,7 +477,8 @@ final class Creeks {
      *  是追踪成本的 ~70%，W5 实证）。它恒 ≤ 真实地面（侵蚀只垫高、A3 近水少刻），所以按它定的水位不会悬空；
      *  反过来的"刻太深"由 {@link Creek#eff} 按溪节点的真实地面限住。 */
     static double dirSurf(double x, double z) {
-        return MacroHydro.finalHeight(x, z) - A3Dissection.depth(x, z);
+        // 0091 用实际施加的 A3（含湿区屏蔽、离海渐隐）——原减满额刻深，河边（A3 不刻）的廉价面比实际地面低 8–10 格，溪"以为"一路下坡到河，实际要爬坡
+        return A3Dissection.apply(x, z, MacroHydro.finalHeight(x, z));
     }
 
     static double snap(double v) { return Math.floor(v / 8 + 0.5) * 8; }
