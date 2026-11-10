@@ -59,6 +59,7 @@ final class Creeks {
         final int intoSeg;        // 并入点所在段与段内参数
         final double intoT;
         final double minX, maxX, minZ, maxZ;
+        final double[] sx, sz, sp;   // 0096 切角平滑后的几何（查询用）与各点在原折线上的参数（节点序号 + 段内比例）
         private volatile double[] eff;
         Creek(double[] xs, double[] zs, double[] lv, double joinLv, Creek into, int intoSeg, double intoT) {
             this.xs = xs; this.zs = zs; this.lv = lv;
@@ -68,6 +69,8 @@ final class Creeks {
                 a = Math.min(a, xs[i]); b = Math.max(b, xs[i]); c = Math.min(c, zs[i]); d = Math.max(d, zs[i]);
             }
             minX = a - MARGIN; maxX = b + MARGIN; minZ = c - MARGIN; maxZ = d + MARGIN;
+            double[][] sm = smooth(xs, zs);
+            sx = sm[0]; sz = sm[1]; sp = sm[2];
         }
 
         /**
@@ -126,9 +129,14 @@ final class Creeks {
             s = lv - Math.max(1.0, dep * (1 - t * t));   // 0080t：溪槽内水面下至少 1 格（原到槽边渐浅到 0，整数格放不下水 → 溪里一列列干"坝"）
         } else {
             s = lv + (d - w) * WALL;
+            // 0096 天然堤：槽外 LEVEE_W 格内原地面低于溪面（溪水位按节点处地面定，节点之间、侧旁地面更低）→ 垫到溪面 +0.6，
+            // 否则游戏里溪水漫出槽缘、高出岸地 1–3 格（实测约一成溪段）。河/湖水域里不垫（汇口不能堵）
+            if (d < w + LEVEE_W && h < lv && !inWater(x, z)) return lv + LEVEE_H;
         }
         return Math.min(h, s);
     }
+
+    static final double LEVEE_W = 2.5, LEVEE_H = 0.6;
 
     /** 溪水面，无溪 NaN（只在溪槽半宽内）。 */
     static double water(double x, double z) {
@@ -139,7 +147,7 @@ final class Creeks {
     /** 渲染/探针：本格的溪线（每条 {xs, zs}）。 */
     static List<double[][]> polylines(int cx, int cz) {
         List<double[][]> out = new ArrayList<>();
-        for (Creek c : creeksOf(cx, cz)) out.add(new double[][]{c.xs, c.zs});
+        for (Creek c : creeksOf(cx, cz)) out.add(new double[][]{c.sx, c.sz});
         return out;
     }
 
@@ -181,13 +189,13 @@ final class Creeks {
                 }
                 for (Creek c : creeksOf(cx + dx, cz + dz)) {
                     if (x < c.minX - maxD || x > c.maxX + maxD || z < c.minZ - maxD || z > c.maxZ + maxD) continue;
-                    int n = c.xs.length;
-                    for (int i = 0; i + 1 < n; i++) {
-                        double ax = c.xs[i], az = c.zs[i], ex = c.xs[i + 1] - ax, ez = c.zs[i + 1] - az;
+                    int n = c.xs.length, ns = c.sx.length;
+                    for (int k = 0; k + 1 < ns; k++) {
+                        double ax = c.sx[k], az = c.sz[k], ex = c.sx[k + 1] - ax, ez = c.sz[k + 1] - az;
                         double l2 = ex * ex + ez * ez;
                         double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
                         double px = ax + ex * t - x, pz = az + ez * t - z;
-                        double d = Math.sqrt(px * px + pz * pz) - (W0 + W1 * (i + t) / (n - 1));
+                        double d = Math.sqrt(px * px + pz * pz) - (W0 + W1 * (c.sp[k] + (c.sp[k + 1] - c.sp[k]) * t) / (n - 1));
                         if (d < edge) edge = Math.max(0, d);
                     }
                 }
@@ -239,7 +247,9 @@ final class Creeks {
                 z -= gz / gl * GULLY_STEP;
             }
             if (m < 3) continue;
-            double[] gx2 = java.util.Arrays.copyOf(xs, m), gz2 = java.util.Arrays.copyOf(zs, m);
+            double[][] sm = smooth(java.util.Arrays.copyOf(xs, m), java.util.Arrays.copyOf(zs, m));   // 0096 切角平滑
+            double[] gx2 = sm[0], gz2 = sm[1];
+            m = gx2.length;
             double mnx = Double.MAX_VALUE, mxx = -Double.MAX_VALUE, mnz = Double.MAX_VALUE, mxz = -Double.MAX_VALUE;
             for (int j = 0; j < m; j++) { mnx = Math.min(mnx, gx2[j]); mxx = Math.max(mxx, gx2[j]); mnz = Math.min(mnz, gz2[j]); mxz = Math.max(mxz, gz2[j]); }
             out.add(new double[][] {gx2, gz2, {mnx, mxx, mnz, mxz}});
@@ -255,14 +265,17 @@ final class Creeks {
             for (int dx = -1; dx <= 1; dx++) {
                 for (Creek c : creeksOf(cx + dx, cz + dz)) {
                     if (x < c.minX || x > c.maxX || z < c.minZ || z > c.maxZ) continue;
-                    int n = c.xs.length;
-                    for (int i = 0; i + 1 < n; i++) {
-                        double ax = c.xs[i], az = c.zs[i], ex = c.xs[i + 1] - ax, ez = c.zs[i + 1] - az;
+                    int n = c.xs.length, ns = c.sx.length;
+                    for (int k = 0; k + 1 < ns; k++) {
+                        double ax = c.sx[k], az = c.sz[k], ex = c.sx[k + 1] - ax, ez = c.sz[k + 1] - az;
                         double l2 = ex * ex + ez * ez;
-                        double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
-                        double px = ax + ex * t - x, pz = az + ez * t - z;
+                        double tk = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
+                        double px = ax + ex * tk - x, pz = az + ez * tk - z;
                         double d = Math.sqrt(px * px + pz * pz);
-                        double f = (i + t) / (n - 1);   // 0 源头 → 1 汇口
+                        double pp = c.sp[k] + (c.sp[k + 1] - c.sp[k]) * tk;   // 原折线参数
+                        int i = Math.min(n - 2, (int) pp);
+                        double t = pp - i;
+                        double f = pp / (n - 1);   // 0 源头 → 1 汇口
                         double w = W0 + W1 * f;
                         // 按"距水缘"（距离 − 半宽）选：两溪相汇处细溪的中线可能更近，按中线距离选会把宽的那条水丢掉
                         if (d - w < edge) {
@@ -527,6 +540,31 @@ final class Creeks {
 
     private static boolean inWater(double x, double z) {
         return !Double.isNaN(joinLevel(x, z));
+    }
+
+    /**
+     * 0096 Chaikin 切角两遍（保留两端点）：溪/干沟每段 20–24 格是直线、节点处折角，近看成折线；两遍后每个折角变成 4 段的圆弧，
+     * 端点不动（汇口、并入点不变）。返回 {xs, zs, 参数}，参数 = 原折线上的"节点序号 + 段内比例"（水位、宽度按它插值）。
+     */
+    static double[][] smooth(double[] xs, double[] zs) {
+        int n = xs.length;
+        double[] p = new double[n];
+        for (int i = 0; i < n; i++) p[i] = i;
+        double[][] cur = {xs, zs, p};
+        for (int pass = 0; pass < 2 && cur[0].length >= 3; pass++) {
+            int m = cur[0].length;
+            double[] ox = new double[2 * m], oz = new double[2 * m], op = new double[2 * m];
+            int k = 0;
+            ox[k] = cur[0][0]; oz[k] = cur[1][0]; op[k] = cur[2][0]; k++;
+            for (int i = 0; i + 1 < m; i++) {
+                double[] a = cur[0], b = cur[1], c = cur[2];
+                if (i > 0) { ox[k] = 0.75 * a[i] + 0.25 * a[i + 1]; oz[k] = 0.75 * b[i] + 0.25 * b[i + 1]; op[k] = 0.75 * c[i] + 0.25 * c[i + 1]; k++; }
+                if (i + 2 < m) { ox[k] = 0.25 * a[i] + 0.75 * a[i + 1]; oz[k] = 0.25 * b[i] + 0.75 * b[i + 1]; op[k] = 0.25 * c[i] + 0.75 * c[i + 1]; k++; }
+            }
+            ox[k] = cur[0][m - 1]; oz[k] = cur[1][m - 1]; op[k] = cur[2][m - 1]; k++;
+            cur = new double[][] {java.util.Arrays.copyOf(ox, k), java.util.Arrays.copyOf(oz, k), java.util.Arrays.copyOf(op, k)};
+        }
+        return cur;
     }
 
     // ===== 基元 =====

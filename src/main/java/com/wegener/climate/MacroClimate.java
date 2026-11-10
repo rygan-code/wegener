@@ -257,8 +257,12 @@ public final class MacroClimate {
             }
             // 0091 顶块 y = ⌈ha⌉−1：62 < ha < 63 的列顶块在 y62、与海面齐平且露天（不在水下），原判海洋群系 → 海洋群系地表规则在露天陆地铺草，
             // 沙滩外缘一圈草方块把沙滩与海隔开（用户"beach 的外侧有一层草方块隔绝了海洋和沙滩"；出生点一带 1200² 这样的列 11841，89% 判暖水海洋）
-            if (ha <= 62) return ClimateZone.ocean(temperature(x, z), Math.min(sm[0], ha));
-            if (ha < 66) return shore(x, z, ha, sm);
+            if (ha <= 62) {
+                // 0101 封闭的内陆低洼水体（不连外洋）是湖，不是海：同大湖判河流/冻河群系（原成暖水海洋珊瑚礁、冰冻海洋冰山）
+                if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return temperature(x, z) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+                return ClimateZone.ocean(temperature(x, z), Math.min(sm[0], ha));
+            }
+            if (ha < SHORE_TOP) return shore(x, z, ha, sm);
             sm = new double[]{Math.max(sm[0], 66), sm.length > 1 ? sm[1] : 0};
         }
         // 0085 气温按本地实际高度（最终地形）递减——原换算到 512 格平滑高程，山峰与山谷同温，垂直分带出不来
@@ -371,16 +375,20 @@ public final class MacroClimate {
      * 0080t 岸带（实际高出海面 0–3 格、10 格内有海）：陡岸（±3 格内高差 > 2）石岸；否则按噪声（λ160）分沙滩 / 石岸 / 植被直到岸边，
      * 寒带沙滩换雪滩。真实海岸沙滩、砾石滩、岩岸、草木到岸交替出现，不是一圈均匀的沙。
      */
+    // 0104 沙滩加宽（用户"沙滩宽度确实可以增大"）：岸带上限 高出海面 3 → 5 格（66 → 68）、离海 10 → 18 格。
+    // 实测原沙滩占海岸线 26–29%（地球沙质海岸 ~31%），射线量宽平均 13–16 格；缓坡海岸上岸带随之约宽一倍，陡岸（坡 &gt;2 → 石岸）不变
+    static final double SHORE_TOP = 68, SHORE_REACH = 18;
+
     private static ClimateZone shore(double x, double z, double ha, double[] sm) {
         double t = temperature(x, z);
         // 只在海边成岸带：10 格内（8 个方向）有海（宏观面低于海平面）。原只看高度——三角洲平原、海边低平原整片高出海面 <3 格，
         // 全判成沙滩（寒带三角洲窗 200 多格见方一片沙）
         boolean nearSea = false;
-        for (int k = 0; k < 8 && !nearSea; k++) {
-            double a = k * Math.PI / 4;
-            nearSea = MacroTerrain.height(x + 10 * Math.cos(a), z + 10 * Math.sin(a)) < 63;
+        for (int k = 0; k < 16 && !nearSea; k++) {   // 0104 两圈（9 / 18 格）
+            double a = (k & 7) * Math.PI / 4, rr = k < 8 ? SHORE_REACH / 2 : SHORE_REACH;
+            nearSea = MacroTerrain.height(x + rr * Math.cos(a), z + rr * Math.sin(a)) < 63;
         }
-        if (!nearSea) return ClimateZone.classify(t, precipitation(x, z), Math.max(sm[0], 66), 0, regionVariant(x, z));
+        if (!nearSea) return ClimateZone.classify(t, precipitation(x, z), Math.max(sm[0], SHORE_TOP), 0, regionVariant(x, z));
         double slope = 0;
         for (int k = 0; k < 4; k++) {
             double dx = k == 0 ? 3 : k == 1 ? -3 : 0, dz = k == 2 ? 3 : k == 3 ? -3 : 0;

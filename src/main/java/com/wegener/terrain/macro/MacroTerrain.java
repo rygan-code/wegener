@@ -35,7 +35,10 @@ public final class MacroTerrain {
     static final double MIN_HEIGHT = -56;     // −64 底 + 8 格基岩带（软钳）
     static final double MAX_HEIGHT = 450;     // 世界顶 511，留建造余量（软钳）。0087 380→450：用户"地形生成的高度上限提高到450格"（方案 A：主造山带 ≈ 阿尔卑斯/落基山级 4.3–4.6 km）
     static final double SOFT_FROM = 400;      // 软钳起点（0087 345→400）
-    static final double SURFACE_TRANSITION = 8.0;
+    // 0094 8 → 32：密度只在过零处定地表（final_density 只有 macro_height 一项，地表位置不变）；它的斜率决定原版结构地形适配
+    //（Beardifier 往密度上加 ±0.8 量级：村庄/前哨站底下垫地基、嵌进山的部分削开）。斜率 1/8 时 1 格就到 ±0.125，2–3 格外垫不动 →
+    // 斜坡上的村庄房屋悬空 3–5 格。原版地表附近斜率 ~0.03/格，取 1/32 与之相当
+    static final double SURFACE_TRANSITION = 32.0;
 
     // ===== 板块镶嵌（0076：层级——细胞并板）=====
     // 细胞 = 3000 格抖动格点 Voronoi；板块 = 细胞按"最近加权板块中心"合并（巨板 + 少量微板块）。
@@ -76,10 +79,12 @@ public final class MacroTerrain {
     static final double HS_GRID = 11000, HS_PROB = 0.40;
     static final double HS_TRAIL = 5200;            // 链长（格/单位速度）
     static final int HS_VOLCANOES = 6;              // 每链火山数（由新到老）
-    static final double HS_H = 118, HS_R = 380;     // 最新火山高度（自洋底）、底半径
+    // 0100 火山尺寸统一标定（方案 C，用户选定）：按 1 格 ≈ 0.83 km，原层状火山 ×16、盾状 ×5–6、黄石 ×5–7 倍放大不一——普通火山锥比黄石破火山口还大，
+    // 山顶火山口占底座 10–14%（富士 ~1%、夏威夷 ~3–4%）。→ 盾状 380 → 456（×1.2，CAL_W 同比缩，黄石不变），层状 ×0.6、高 ×0.85，山顶火山口 4–6%
+    static final double HS_H = 118, HS_R = 456;     // 最新火山高度（自洋底）、底半径
     // 0090 黄石型破火山口（大陆热点上的超级火山）：内陆热点链最年轻的一座以 CAL_PROB 概率不成锥，成宽缓流纹岩熔岩高原 + 中央大破火山口
     // （环形断层陡壁、平底、中央复活穹隆、低处积湖）。高原半径 = 锥底半径 × CAL_W，高 = 锥高 × CAL_H；破火山口半径 CAL_RC（占高原半径）、深 CAL_D（占高原高）
-    public static final double CAL_PROB = 0.40, CAL_W = 1.7, CAL_H = 0.55, CAL_RC = 0.42, CAL_D = 0.50;
+    public static final double CAL_PROB = 0.40, CAL_W = 1.7 * 380 / 456, CAL_H = 0.55, CAL_RC = 0.42, CAL_D = 0.50;   // 0100 CAL_W 随 HS_R 反比：破火山口绝对大小不变
     static final double HS_SUBSIDE = 0.80;          // 最老火山相对最新的下沉比例（海山/平顶海山）
     // 陆上热点：0081b 0.35/2.2 → 0.75/1.5——原为宽缓火山高原（高 ~40、底半径 ~840，远看不出是山）；现为盾状火山（高 ~88、底半径 ~570，
     // 夏威夷/乞力马扎罗/提贝斯提型）。用户"经常找不到山峰"：板内山只有古造山带细节
@@ -1435,7 +1440,10 @@ public final class MacroTerrain {
                         }
                         if (re < 1.6 * rcj) {   // 含缺口
                             if (crat == null) crat = new double[32];
-                            if (nc < 8) { crat[nc * 4] = cone; crat[nc * 4 + 1] = a * craterDepth(vkey, j, re, ang, 0.8 * rcj * rb / Math.max(1, a)); crat[nc * 4 + 2] = j; nc++; }
+                            // 0100 口深上限按最终高度算：陆上整体再 ×HS_LAND_AMP（调用方），原上限没算这一倍——火山口缩小后口深达 0.8×半径×1.9，
+                            // 口壁成墙（构造探针 seed 7 (8225,6204) 4 格落差 26.9）
+                            double fin = a * (widen != 1.0 ? HS_LAND_AMP : 1);
+                            if (nc < 8) { crat[nc * 4] = cone; crat[nc * 4 + 1] = a * craterDepth(vkey, j, re, ang, 0.8 * rcj * rb / Math.max(1, fin)); crat[nc * 4 + 2] = j; nc++; }
                         }
                     }
                 }
@@ -1662,16 +1670,32 @@ public final class MacroTerrain {
 
     /** 平行于变形前缘的背斜山脊：t = 离板界的有向距离（其等值线与板界平行），
      *  ((1+cos)/2)² → 背斜窄圆、向斜宽缓（扎格罗斯型）；沿走向相位漂移（雁列）与倾伏（首尾收敛）。 */
+    /**
+     * 褶皱波（0..1）。0093：原按到板界距离 t 画正弦 + 大尺度相位漂移（λ3200）/倾伏（λ1900），在玩家尺度上是几千格长、等间距的笔直平行线
+     * （用户"过直的褶皱带是什么意思"→"做吧"）。真实褶皱带（扎格罗斯、阿巴拉契亚岭谷、侏罗山）：鲸背状背斜，长十几到几十公里、两端倾伏，
+     * 相邻背斜雁列错开，整体弧形弯曲、间距不一。→ ① t 随 λ600 噪声左右扭 ±60 格（山脊弯曲）；② 相位再加 λ800 ±0.45 波长（雁列错开）；
+     * ③ 每条背斜（按脊序号 k）用各自种子的 λ350 二维噪声分段，段间倾伏到 45%（剖面仍可数出 ≥3 条，构造探针）；高度 0.75–1.0 倍。
+     */
     private static double foldWave(long seed, double wx, double wz, double t, double[] dOut) {
         dOut[0] = 0;
-        double phase = FOLD_PHASE_VAR * noise(seed ^ 0xF01D1L, wx, wz, FOLD_PHASE_WL, 2);
+        double phase = FOLD_PHASE_VAR * noise(seed ^ 0xF01D1L, wx, wz, FOLD_PHASE_WL, 2)
+                     + 0.45 * noise(seed ^ 0xF01D3L, wx, wz, 800, 2);
         double plunge = smoothstep(-0.25, 0.35, noise(seed ^ 0xF01D2L, wx, wz, FOLD_PLUNGE_WL, 2));
         if (plunge <= 0) return 0;
+        double tw = t + 60 * noise(seed ^ 0xF01D4L, wx, wz, 600, 2);
+        double u = tw / FOLD_WL + phase;
         double[] sc = new double[2];
-        sinCosP(2 * Math.PI * (t / FOLD_WL + phase), sc);
+        sinCosP(2 * Math.PI * u, sc);
         double r = 0.5 + 0.5 * sc[1];
-        dOut[0] = plunge * 2 * r * (-0.5 * sc[0]) * 2 * Math.PI / FOLD_WL;   // d/dt
-        return plunge * r * r;
+        // 背斜分段：脊序号 k（槽底处 r=0，序号在此切换不留痕）
+        long k = (long) Math.floor(u + 0.5);
+        double amp = 0.75 + 0.25 * hash01(seed, k, 0xF01D7L);
+        // 分段用按脊序号换种子的二维噪声（λ350）——首版用沿走向坐标 along = −wx·nz + wz·nx，远坐标（~10⁶）处法向微变即让 along 大跳、
+        // 分段相位乱跳成单格 19 格的墙（构造探针远坐标窗 3831 对）
+        double whale = 0.45 + 0.55 * smoothstep(-0.2, 0.3, noise(mix(seed ^ 0xF01D5L, k), wx, wz, 350, 2));
+        double g = 1.25 * plunge * whale * amp;   // ×1.25：分段与高度差使平均降到 ~0.6，补回大半（背斜核部最高 ~1.25 倍原高）
+        dOut[0] = g * 2 * r * (-0.5 * sc[0]) * 2 * Math.PI / FOLD_WL;   // d/dt（忽略分段与扭曲的导数：只用于沟谷定向）
+        return g * r * r;
     }
 
     // ===== 沟谷定向用的坡度替代（0078）=====
@@ -1946,7 +1970,8 @@ public final class MacroTerrain {
     public static double craterRadius(long key, int j) {
         if (j > 2) return 0;
         double u = u01(mix(key, 0xC7A0L + j));
-        return j == 0 ? 0.06 + 0.08 * u : 0.10 + 0.16 * u * u;
+        // 0100 0.06–0.14 / 0.10–0.26 → 0.035–0.06 / 0.04–0.14（多数 ~5%，死火山偶有大火山口）：原火山口占底座 10–14%，每座火山顶都像破火山口
+        return j == 0 ? 0.035 + 0.025 * u : 0.04 + 0.10 * u * u * u;
     }
 
     /** 0085 火山大小系数 0.6–1.4（峰高 ×系数、底半径 ×√系数）——有大有小。 */
@@ -2089,7 +2114,7 @@ public final class MacroTerrain {
 
     /**
      * 岛弧火山站点（1000 格一格，格内随机一点）：站点处主导边界是洋–陆俯冲（安第斯型）或洋–洋岛弧，位于上覆板块一侧（有向坐标 &gt;0）、
-     * 离边界 200–1400 格（火山前缘带）→ 75% 的合格站点有火山；底半径 300–450、高 80–140，半数活火山（j=0）半数死火山（j=1）；洋上（岛弧）冒出海面成火山岛。
+     * 离边界 200–1400 格（火山前缘带）→ 75% 的合格站点有火山；底半径 180–270、高 95–165（0100），半数活火山（j=0）半数死火山（j=1）；洋上（岛弧）冒出海面成火山岛。
      * 记录同 volcanoChain：{x, z, 底半径, 峰高, j, 洋上, 键, 类型 1}；无 {NaN}。站点判定要整套求值——在求值里调用时用嵌套标记 + 独立缓存，嵌套求值里不再算岛弧火山。
      */
     static double[] arcSite(long seed, long gx, long gz) {
@@ -2110,7 +2135,7 @@ public final class MacroTerrain {
         boolean ok = (d.kind == KIND_SUBDUCTION || d.kind == KIND_ARC) && d.side > 0 && d.e1 > 200 && d.e1 < 1400
             && u01(mix(k, 3)) < 0.75;
         if (ok) {
-            double r = 300 + 150 * u01(mix(k, 4)), h = 110 + 80 * u01(mix(k, 5));   // 0085 高 80–140 → 110–190
+            double r = 180 + 90 * u01(mix(k, 4)), h = 95 + 70 * u01(mix(k, 5));   // 0085 高 80–140 → 110–190；0100 半径 300–450 → 180–270、高 → 95–165（层状火山原放大 ×16，比黄石还大）
             int j = u01(mix(k, 6)) < 0.5 ? 0 : 1;
             v = new double[] {cx, cz, r, h, j, d.crust < 0.5 ? 1 : 0, k, 1};
         } else {

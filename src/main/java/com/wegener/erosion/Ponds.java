@@ -39,7 +39,7 @@ final class Ponds {
     static final int CELL = 256;
     static final double R_MIN = 3, R_MAX = 140;   // 半径（格；1 格 ≈ 0.83 km → 约 20 km² … 4 万 km²）
     static final double REACH_MAX = 248;          // 外廓上限 < 单元 256（查询看 3×3 单元，外廓再大会被截成直边）
-    static final double TRIES = 13;               // 每单元陆上候选数（满密度）：地球 N(≥A) ≈ 3×10⁵/A（全球陆地）→ 每 4.5 万 km² 约 4.5 个 ≥20 km²；按实测通过率标定（0086 11→13：山形重做后通过率降，三档均只到地球比例 0.48–0.64 倍，重标）
+    static final double TRIES = 40;               // 每单元陆上候选数（满密度）：地球 N(≥A) ≈ 3×10⁵/A（全球陆地）→ 每 4.5 万 km² 约 4.5 个 ≥20 km²；按实测通过率标定（0086 11→13：山形重做后通过率降，三档均只到地球比例 0.48–0.64 倍，重标）；0102 13→40：湖面占陆 0.74–0.99% → 1.6–2.0%（地球 ~2%；原报"4.4% 偏多"是 0080i 旧数）
     static final double CHAIN_R_MIN = 6;          // 0080r 湖串：作为汇入目标的最小半径
     static final int RIM_N = 24;                  // 湖岸取样角数
     static final int HARM = 6;                    // 谐波 k = 2..7

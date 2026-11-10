@@ -108,6 +108,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
         dryBeds(chunk, x0, z0, bp);
         hotSprings(chunk, x0, z0, bp);
+        travertine(chunk, x0, z0, bp);   // 0098
+        braidBars(chunk, x0, z0, bp);    // 0105
         int yMax = level.getMaxBuildHeight() - 2, yMin = level.getMinBuildHeight();
         // 0080h：本区块水顶一次算完再灌（水文粗格状态有记忆，先后调用可差 1 格）；
         // 防悬空水的垫岸挪到装饰阶段按四邻区块的真实方块做，见 raiseBanks
@@ -157,6 +159,35 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
      * 干旱区山谷本就多是干谷，但谷底与坡上一样长草，看着像漏了水的河；真实干河道谷底是洪水带下来的砾石与沙。
      * 谷底 = 四个方向任一条轴上比两侧 10 格都低 ≥2.5 格（含山体侵蚀沟谷），或主河网干河床（wash）槽内。在地物之前，谷底不再长草。
      */
+    /** 0105 辫状河砾石滩：河槽内（距中线 ≤ 半宽）却没灌水的列 = 露出水面的沙洲（MacroHydro.braid），顶面土/草/沙换砾石。 */
+    private static void braidBars(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
+                                  net.minecraft.core.BlockPos.MutableBlockPos bp) {
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int x = x0 + lx, z = z0 + lz;
+                double[] pr = com.wegener.hydro.MacroHydro.channelProfile(x, z);
+                if (pr == null || pr[4] > 0.5 || pr[0] > pr[1]) continue;
+                if (WaterFill.top(x, z) != WaterFill.NONE) continue;
+                double h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+                for (int y = (int) Math.ceil(h0) + 3, yEnd = (int) Math.floor(h0) - 3; y >= yEnd; y--) {
+                    bp.set(x, y, z);
+                    var st = chunk.getBlockState(bp);
+                    if (st.isAir() || st.is(net.minecraft.world.level.block.Blocks.SNOW)) continue;   // 薄雪留着
+                    if (st.canBeReplaced() && st.getFluidState().isEmpty()) {   // 草、花：清掉
+                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false);
+                        continue;
+                    }
+                    if (st.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) || st.is(net.minecraft.world.level.block.Blocks.DIRT)
+                        || st.is(net.minecraft.world.level.block.Blocks.SAND) || st.is(net.minecraft.world.level.block.Blocks.COARSE_DIRT)
+                        || st.is(net.minecraft.world.level.block.Blocks.PODZOL) || st.is(net.minecraft.world.level.block.Blocks.MUD)) {
+                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState(), false);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
     private static void dryBeds(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
                                 net.minecraft.core.BlockPos.MutableBlockPos bp) {
         double p00 = com.wegener.climate.MacroClimate.precipitation(x0, z0), p10 = com.wegener.climate.MacroClimate.precipitation(x0 + 16, z0);
@@ -203,6 +234,16 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
     static final int HS_G = 14;   // 0090 热泉撒点网格（格）
 
+    /**
+     * 0098 热水（热泉池、钙华阶地池）：含水的光源方块（光照 0，不发光）。原版只冻结"液体方块"形式的水（Biome.shouldFreeze 判 LiquidBlock）——
+     * 热泉区多在高海拔寒冷处，生成时的地表冻结与游戏里下雪都会把池子冻成冰（实测阶地池大片成冰）；含水方块的水外观相同、永不结冰。
+     */
+    static net.minecraft.world.level.block.state.BlockState hotWater() {
+        return net.minecraft.world.level.block.Blocks.LIGHT.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.LightBlock.LEVEL, 0)
+            .setValue(net.minecraft.world.level.block.LightBlock.WATERLOGGED, true);
+    }
+
     /** 0090 平滑值噪声 0..1（格点哈希 + smoothstep 双线性）——热泉盆地 / 酸性区划分用。 */
     static double vnoise(long seed, double x, double z, double wl) {
         double fx = x / wl, fz = z / wl;
@@ -236,7 +277,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         double ur = (h & 0x7FF) / 2048.0;
         double r = 1.0 + 4.5 * ur * ur;                                   // 偏态：大多小泉，少数大池（大棱镜泉型）
         boolean mud = vnoise(seed ^ 0xAC1DL, sx, sz, 120) > 0.62;         // 酸性区（泥泉成片）
-        return new double[] {sx, sz, r, mud ? 1 : 0, 0, 2 + 4 * basin, (h >>> 3) & 0xFFFFF};
+        // 0098 间歇泉：盆地里的小泉（非泥泉）约四成——硅华锥 + 喷口方块（会周期性喷发）
+        boolean geyser = !mud && r < 2.2 && basin > 0.4 && ((h >>> 52) & 0xFF) < 102;
+        if (geyser) r = 1.8;   // 锥半径
+        return new double[] {sx, sz, r, mud ? 1 : 0, 0, 2 + 4 * basin, (h >>> 3) & 0xFFFFF, geyser ? 1 : 0};
     }
 
     /**
@@ -283,7 +327,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     }
                 }
                 if (hi - lv > 2 || lv < 64) continue;   // 只放在平坦处
-                sites.add(new double[] {sx, sz, r, lv, c[3], c[5]});
+                sites.add(new double[] {sx, sz, r, lv, c[3], c[5], c[7]});
             }
         }
         if (sites.isEmpty()) return;
@@ -310,12 +354,34 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 }
                 if (top == Integer.MIN_VALUE || !stTop.getFluidState().isEmpty()) continue;
                 long hh = (x * 0x9E3779B97F4A7C15L) ^ (z * 0xC2B2AE3D27D4EB4FL);
+                if (best[6] > 0.5 && d <= r) {
+                    // 0098 间歇泉（只用原版方块，不喷发）：方解石硅华锥，锥顶 1 格水口——灵魂沙上的上升气泡柱持续翻滚冒泡（气泡柱不是液体方块，不结冰）。
+                    // 以泉口中心列地面 B 为基准（各列地面可差 1–2 格）：中心 B+1 灵魂沙、B+2 气泡柱；四邻（d = 1）实心到 B+2 围住水口；外圈实心到 B+1
+                    int B = (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(best[0], best[1])) - 1;
+                    int capY = d < 0.71 ? B : d < 1.2 ? B + 2 : B + 1;
+                    for (int y = top + 1; y <= capY; y++) {
+                        bp.set(x, y, z);
+                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.CALCITE.defaultBlockState(), false);
+                    }
+                    if (d < 0.71) {
+                        bp.set(x, B + 1, z);
+                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.SOUL_SAND.defaultBlockState(), false);
+                        bp.set(x, B + 2, z);
+                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.BUBBLE_COLUMN.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.BubbleColumnBlock.DRAG_DOWN, false), false);
+                        for (int y = B + 3; y <= B + 6; y++) {
+                            bp.set(x, y, z);
+                            chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false);
+                        }
+                    }
+                    continue;
+                }
                 if (d <= r) {
                     int depth = mud ? 1 : (d < 0.5 * r ? 2 : 1);
                     for (int y = top; y > L; y--) { bp.set(x, y, z); chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false); }
                     for (int y = L; y > L - depth; y--) {
                         bp.set(x, y, z);
-                        chunk.setBlockState(bp, (mud ? net.minecraft.world.level.block.Blocks.MUD : net.minecraft.world.level.block.Blocks.WATER).defaultBlockState(), false);
+                        chunk.setBlockState(bp, mud ? net.minecraft.world.level.block.Blocks.MUD.defaultBlockState() : hotWater(), false);
                     }
                     bp.set(x, L - depth, z);
                     chunk.setBlockState(bp, (mud ? net.minecraft.world.level.block.Blocks.MUD
@@ -329,6 +395,66 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     if (nb == null) continue;
                     bp.set(x, top, z);
                     chunk.setBlockState(bp, nb.defaultBlockState(), false);
+                }
+            }
+        }
+    }
+
+    /**
+     * 0098 钙华阶地（猛犸温泉型）：破火山口外坡（re ~1.15–1.9）上 λ160 噪声最高 ~12% 的片区，缓—中坡（每格 0.12–0.8 格）；片区边界加噪声抖动。
+     * 台阶层 L = 顶面层号 top = ceil(最终面) − 1 按 TR_STEP 格取整（全局纯函数，跨区块一致）：4 邻有更低层者 → 池缘（顶面方解石，在 L），
+     * 否则 → 池（L 处换水、池底方解石）；高出 L 的那一格削掉。池四邻都不低于池面（同层是池/池缘，高层在 L 处实心），不外溢；
+     * 更高的池不会挨着更低的列（那样它自己就是池缘）。台阶 1 格时池与池缘一两列就交替一次（细条纹）→ 2 格：坡度 0.3 时每级池宽 ~6 格、前缘 2 格高的钙华坎。
+     */
+    static final int TR_STEP = 2;
+
+    private static int trLevel(double h) {
+        return Math.floorDiv((int) Math.ceil(h) - 1, TR_STEP) * TR_STEP;
+    }
+
+    private static void travertine(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
+                                   net.minecraft.core.BlockPos.MutableBlockPos bp) {
+        double[] cc = com.wegener.terrain.macro.MacroTerrain.calderaAt(x0 + 8, z0 + 8);
+        if (cc == null || cc[1] < 1.0 || cc[1] > 2.05) return;
+        long seed = com.wegener.climate.MacroClimate.seed();
+        if (vnoise(seed ^ 0x7EA7L, x0 + 8, z0 + 8, 160) < 0.66) return;   // 片区外（留 ~半个波长余量）
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int x = x0 + lx, z = z0 + lz;
+                double zone = vnoise(seed ^ 0x7EA7L, x, z, 160) + 0.06 * (vnoise(seed ^ 0x7EA8L, x, z, 22) - 0.5);
+                if (zone < 0.78) continue;
+                double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z);
+                double reLo = 1.15 + 0.16 * (vnoise(seed ^ 0x7EA9L, x, z, 45) - 0.5);
+                if (ca == null || ca[1] < reLo || ca[1] > 1.9) continue;
+                if (WaterFill.top(x, z) != WaterFill.NONE || com.wegener.hydro.MacroHydro.channelProfile(x, z) != null) continue;
+                double h = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+                double hx = com.wegener.erosion.MacroErosion.finalHeight(x + 1, z), hxm = com.wegener.erosion.MacroErosion.finalHeight(x - 1, z);
+                double hz = com.wegener.erosion.MacroErosion.finalHeight(x, z + 1), hzm = com.wegener.erosion.MacroErosion.finalHeight(x, z - 1);
+                double g = Math.max(Math.abs(hx - hxm), Math.abs(hz - hzm)) * 0.5;
+                if (g < 0.12 || g > 0.8) continue;
+                int t = (int) Math.ceil(h) - 1, L = trLevel(h);
+                boolean rim = trLevel(hx) < L || trLevel(hxm) < L || trLevel(hz) < L || trLevel(hzm) < L;
+                bp.set(x, t, z);
+                var cur = chunk.getBlockState(bp);
+                if (cur.isAir() || !cur.getFluidState().isEmpty()) continue;   // 顶面不在预期处（被别的后处理改过）→ 不动
+                bp.set(x, t + 1, z);
+                if (!chunk.getBlockState(bp).isAir() && !chunk.getBlockState(bp).canBeReplaced()) continue;
+                for (int y = t + 1; y > L; y--) {   // 削到台阶面（含顶上的草/花）
+                    bp.set(x, y, z);
+                    chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false);
+                }
+                long hh = (x * 0x9E3779B97F4A7C15L) ^ (z * 0xC2B2AE3D27D4EB4FL) ^ seed;
+                bp.set(x, L, z);
+                if (rim) {
+                    chunk.setBlockState(bp, (((hh >>> 41) & 7) < 2 ? net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA
+                        : net.minecraft.world.level.block.Blocks.CALCITE).defaultBlockState(), false);
+                    bp.set(x, L - 1, z);
+                    chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.CALCITE.defaultBlockState(), false);
+                } else {
+                    chunk.setBlockState(bp, hotWater(), false);
+                    bp.set(x, L - 1, z);
+                    chunk.setBlockState(bp, (((hh >>> 37) & 7) < 1 ? net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA
+                        : net.minecraft.world.level.block.Blocks.CALCITE).defaultBlockState(), false);
                 }
             }
         }

@@ -187,8 +187,8 @@ public final class MacroErosion {
     }
 
     /**
-     * 0090 黄石型破火山口湖：{液面, 0（水）, 归一距离 re, 2（破火山口）}。液面 = 口底（中心外 0.35–0.75 倍口径一圈 + 中心取样的最低处）+ 4.5——
-     * 只淹盆底低处（黄石湖只占破火山口一部分），不按火山口"口沿最低 − 2"把整个破火山口灌满。
+     * 0090 黄石型破火山口湖：{液面, 0（水）, 归一距离 re, 2（破火山口）}。只淹盆底低处（黄石湖只占破火山口一部分），
+     * 不按火山口"口沿最低 − 2"把整个破火山口灌满；0098 液面按盆底高度第 18 百分位定（见下）。
      */
     static double[] calderaLake(double x, double z, double[] vo) {
         double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z);
@@ -198,12 +198,26 @@ public final class MacroErosion {
         long key = ((long) vo[6]) * 31 + 2 * 7 + 1;
         Double lv = CRATER_LV.get(key);
         if (lv == null) {
-            double rc = com.wegener.terrain.macro.MacroTerrain.CAL_RC * vo[2], mn = finalNoCrater(vo[0], vo[1]);
+            // 0098 湖面按盆底高度分布定：极坐标 24 向 × 0.1–0.8 倍口径 8 圈 + 中心，取第 18 百分位 + 1（覆盖盆底 ~20%）。
+            // 原"最低点 + 4.5"按盆底起伏不同覆盖 2%–79%（15 个破火山口实测）：有的只剩一个小水坑。上限：外溢口（各方向口沿脊的最低者）− 2，不外溢
+            double rc = com.wegener.terrain.macro.MacroTerrain.CAL_RC * vo[2];
+            double[] hs = new double[24 * 8 + 1];
+            int n = 0;
+            hs[n++] = finalNoCrater(vo[0], vo[1]);
+            double rim = Double.MAX_VALUE;
             for (int k = 0; k < 24; k++) {
                 double a = k * Math.PI / 12;
-                for (double f : new double[] {0.35, 0.55, 0.75}) mn = Math.min(mn, finalNoCrater(vo[0] + f * rc * Math.cos(a), vo[1] + f * rc * Math.sin(a)));
+                double shp = 1 + 0.6 * (com.wegener.terrain.macro.MacroTerrain.craterShape((long) vo[6], 0, a) - 1);
+                for (int f = 1; f <= 8; f++) {
+                    double r = 0.1 * f * rc * shp;
+                    hs[n++] = finalNoCrater(vo[0] + r * Math.cos(a), vo[1] + r * Math.sin(a));
+                }
+                double crest = -Double.MAX_VALUE;   // 本方向的口沿脊：0.9–1.25 倍口径内最高处
+                for (double f = 0.9; f <= 1.251; f += 0.05) crest = Math.max(crest, finalNoCrater(vo[0] + f * rc * shp * Math.cos(a), vo[1] + f * rc * shp * Math.sin(a)));
+                rim = Math.min(rim, crest);
             }
-            double l = Math.floor(mn + 4) + 0.5;
+            java.util.Arrays.sort(hs, 0, n);
+            double l = Math.floor(Math.min(hs[(int) (0.18 * n)] + 1, rim - 2)) + 0.5;
             lv = l >= 66 ? l : Double.NaN;
             CRATER_LV.put(key, lv);
         }

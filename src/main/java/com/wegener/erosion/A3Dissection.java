@@ -89,6 +89,7 @@ public final class A3Dissection {
     /** P6：与 MacroTerrain/MacroHydro/MacroErosion 同种子生命周期（由 MacroErosion.bindSeed 转调）。 */
     static void bindSeed(long seed) {
         BOUND_SEED.set(seed);
+        warpSeed = seed;
         RAW.clear();
         DEPTH.clear();
         WETN.clear();
@@ -131,7 +132,8 @@ public final class A3Dissection {
     /** 列刻深（64 格节点场，三次 B 样条）。公开：门禁/墙普查按"是否被 A3 刻过"分类时用。
      *  0080e：原为双线性——高度连续但坡度在 64 格格线上折（刻深 ~54 格 → 光照下成棋盘方块纹）。
      *  B 样条 C2、权重非负（不过冲、刻深不出负值），代价是 4×4 节点（节点有缓存）。 */
-    public static double depth(double x, double z) {
+    public static double depth(double x0, double z0) {
+        double x = x0 + warpX(x0, z0), z = z0 + warpZ(x0, z0);
         double u = (x - HALF) / STEP, v = (z - HALF) / STEP;
         long i = (long) Math.floor(u), j = (long) Math.floor(v);
         double[] wx = bspline(u - i), wz = bspline(v - j);
@@ -142,6 +144,21 @@ public final class A3Dissection {
             sum += wz[b] * row;
         }
         return sum;
+    }
+
+    /**
+     * 0096 节点场查询点域扭曲（刻深与湿掩码共用同一场，保护区跟着移）：B 样条仍沿 64 格轴向，平坦浅水处
+     * 刻深等值线 = 水岸线，露出方岛、直边水汊；扭曲 ±~6 格（峰 ~18）把轴向打散。
+     */
+    static final double WARP_A = 12, WARP_WL = 220;
+    private static volatile long warpSeed;
+
+    static double warpX(double x, double z) {
+        return WARP_A * com.wegener.terrain.Relief.fbmPublic(warpSeed ^ 0xA3E1L, x, z, WARP_WL, 2, 0.5);
+    }
+
+    static double warpZ(double x, double z) {
+        return WARP_A * com.wegener.terrain.Relief.fbmPublic(warpSeed ^ 0xA3E2L, x, z, WARP_WL, 2, 0.5);
     }
 
     /** 均匀三次 B 样条权重（节点 i−1..i+2，t∈[0,1)），和为 1、恒非负。 */
@@ -259,7 +276,8 @@ public final class A3Dissection {
     // ===== 节点"有水"掩码（WET_MODE=3）=====
 
     /** 节点掩码双线性：1=可刻，0=膨胀邻域内有水。 */
-    static double wetField(double x, double z) {
+    static double wetField(double x0, double z0) {
+        double x = x0 + warpX(x0, z0), z = z0 + warpZ(x0, z0);
         double u = (x - HALF) / STEP, v = (z - HALF) / STEP;
         long i = (long) Math.floor(u), j = (long) Math.floor(v);
         double[] wx = bspline(u - i), wz = bspline(v - j);   // 0080e：同 depth，双线性 → B 样条（去格线折痕）
@@ -304,7 +322,8 @@ public final class A3Dissection {
         double x0 = i * (double) STEP + HALF, z0 = j * (double) STEP + HALF;
         for (int a = -WET_SAMPLES; a <= WET_SAMPLES; a++) {
             for (int b = -WET_SAMPLES; b <= WET_SAMPLES; b++) {
-                double[] prof = MacroHydro.channelProfile(x0 + a * WET_STEP, z0 + b * WET_STEP);
+                // 0097 粗查询（平滑面代替细地形，不进列缓存）：原逐点求细地形占冷启动细地形求值近一半；判定与精确查询 16 万点仅 3 点不同
+                double[] prof = MacroHydro.channelProfileCoarse(x0 + a * WET_STEP, z0 + b * WET_STEP);
                 if (prof != null && prof[4] < 0.5 && prof[0] <= prof[1] + WET_PAD) return true;
             }
         }

@@ -65,7 +65,7 @@
     [],
     [
       "minecraft:spring_water",
-      "minecraft:spring_lava"
+      "wegener:spring_lava_deep"
     ],
     [
       "minecraft:glow_lichen",

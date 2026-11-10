@@ -106,6 +106,7 @@ public final class MacroHydro {
         Q.clear();
         HCOLS.clear();
         CELLHP.clear();
+        INLAND.clear();
         CHCOLS.clear();
         D8IN.clear();
         LakeShore.clear();
@@ -152,6 +153,8 @@ public final class MacroHydro {
         double h1 = MacroTerrain.height(x, z);
         Channel ch = channelAt(x, z);
         double h;
+        double[] cq = CARVE_Q.get();   // 0105 刻槽列坐标（Channel 对象跨列共用，不能存坐标）
+        cq[0] = x; cq[1] = z;
         if (ch == null) {
             h = h1;
         } else {
@@ -220,7 +223,19 @@ public final class MacroHydro {
         double bankW = BANK_W * (1 + 3 * ch.shoal);
         if (ch.dist <= ww) {
             double t = ch.dist / ww;
-            return Math.min(h1, ch.level - Math.max(1.0, ch.depth * (1 - t * t)));
+            double bed = ch.level - Math.max(1.0, ch.depth * (1 - t * t));
+            double br = braid(ch, ww);
+            if (br > 0) {
+                // 0105 辫状河：槽内河床变浅，按块状噪声抬出砾石滩（最高出水面 ~1 格、约三成面积），水在滩间分股流；
+                // 河宽、水面不变（灌水范围不变、不悬空）。滩面换砾石在 WegenerChunkGenerator.dryBeds
+                double shallow = ch.level - Math.max(1.0, 0.55 * ch.depth * (1 - t * t));
+                double[] cq = CARVE_Q.get();
+                double n = com.wegener.terrain.Relief.fbmPublic(BOUND_SEED.get() ^ 0xB2A1DL, cq[0], cq[1], BRAID_WL, 2, 0.5);   // 固定波长（随河宽变的波长在远坐标处等于逐列随机——0093 同型 bug）
+                // 中线 ±~20% 槽宽不起滩（主流线连通——沙洲横跨全槽时河被截断）；门槛 0.25：沙洲约占两侧三成
+                double bar = sstep01((n - 0.25) / 0.45) * sstep01((t - 0.18) / 0.22);
+                bed += (shallow - bed) * br + br * bar * (ch.level + 1.0 - shallow);
+            }
+            return Math.min(h1, bed);
         }
         if (ch.dist <= ww + bankW) {
             double u = (ch.dist - ww) / bankW;
@@ -250,6 +265,19 @@ public final class MacroHydro {
             steep = steep + (terr - steep) * kt;
         }
         return Math.min(h1, base + smooth + (steep - smooth) * k);
+    }
+
+    /**
+     * 0105 辫状度 0..1：山前/山间宽谷（起伏系数 0.35–0.85）、槽半宽 ≥4 格、河面高出海面 ≥8、非干河床、非峡湾——现实辫状河在
+     * 冰川外缘与山前（泥沙多、坡度中等、两岸不受约束）：新西兰坎特伯雷平原、阿拉斯加、喜马拉雅山前。
+     */
+    static final double BRAID_WL = 16;
+    private static final ThreadLocal<double[]> CARVE_Q = ThreadLocal.withInitial(() -> new double[2]);
+
+    static double braid(Channel ch, double ww) {
+        if (ch.wash || ch.fj > 0.05) return 0;
+        return sstep01((ch.relief - 0.35) / 0.2) * (1 - sstep01((ch.relief - 0.75) / 0.1))
+             * sstep01((ww - 3.5) / 2.5) * sstep01((ch.level - SEA - 8) / 8);
     }
 
     /** 峡湾（冰川 U 谷）：0080g 原剖面——宽平谷底 + 陡立谷壁。
@@ -391,6 +419,11 @@ public final class MacroHydro {
     private static final class NullMark {}
 
     static Channel channelAtUncached(double x, double z) {
+        return channelAtUncached(x, z, Double.NaN);
+    }
+
+    /** @param h1pre 本列原地形的预填值（NaN = 惰性求细地形）。 */
+    static Channel channelAtUncached(double x, double z, double h1pre) {
         Channel best = null;
         // 蜿蜒：连续向量场扭曲查询点（0061f），对所有河段一致
         double wx = x - meander(x, z + 7.3), wz = z - meander(x + 11.1, z);
@@ -399,7 +432,7 @@ public final class MacroHydro {
         // → 河谷在格边界被齐刷刷截断（0080i 水文图实证）
         int cx = cellX(wx), cz = cellZ(wz);
         double[] bz = new double[2];
-        double[] h1q = {Double.NaN};   // 0080j：本列原地形，惰性求（窗内没有河段的查询——大多数——不必算，W5/小溪实证）
+        double[] h1q = {h1pre};   // 0080j：本列原地形，惰性求（窗内没有河段的查询——大多数——不必算，W5/小溪实证）
         Piece[] win = window(cx, cz);
         for (Piece pc : win) best = consider(best, wx, wz, x, z, pc, bz, h1q);
         // 0080e：截断改为谷壁全宽（原 2.5×河宽 < 谷壁宽 3.2×河宽+1.54×河深 → 谷壁总在 2.5 倍河宽处被齐切，留陡坎/干槽）
@@ -905,7 +938,7 @@ public final class MacroHydro {
     static double lowland(double x, double z) {
         double gx = MacroClimate.smoothedHeight(x + 256, z) - MacroClimate.smoothedHeight(x - 256, z);
         double gz = MacroClimate.smoothedHeight(x, z + 256) - MacroClimate.smoothedHeight(x, z - 256);
-        return 1.0 / (1.0 + Math.hypot(gx, gz) / 512.0 / MEANDER_FLAT);
+        return Math.max(MEANDER_MTN_MIN, 1.0 / (1.0 + Math.hypot(gx, gz) / 512.0 / MEANDER_FLAT));
     }
 
     static final double[] MW_K = {24, 48, 96, 192, 384};   // 0080n 蜿蜒噪声格距（≈ 半波长）
@@ -913,6 +946,7 @@ public final class MacroHydro {
     static final double MEANDER_REL = 3.5;                 // 摆幅系数（× 格距 × 噪声；值噪声典型幅度 ~0.45 → 实际摆幅 ~0.9 × 格距）。试过 0.5 / 1.2：实测蜿蜒度中位 1.07 / 1.16
     static final double MEANDER_FULL_W = 4;                // 半宽 ≥4 格才用满摆幅
     static final double MEANDER_FLAT = 0.03;               // 坡度 0.03 时摆幅减半
+    static final double MEANDER_MTN_MIN = 0.35;            // 0096 山区下限：坡度 0.15 时原只剩 0.17，河成直槽；真实山溪随交错山嘴弯曲（蜿蜒度 1.1–1.3）
     static final double POLY_STEP = 4;                     // 折线点距（格）——最细一层蜿蜒半波长 ~24 格，点距 8 时一个弯只有几个点、折成尖角
 
     /**
@@ -1177,6 +1211,17 @@ public final class MacroHydro {
     /** 0064 公开河槽剖面（MacroErosion 沉积项/探针用）：[dist, width, level, depth, wash(1/0)]，无槽 null。 */
     public static double[] channelProfile(double x, double z) {
         Channel ch = channelAt(x, z);
+        if (ch == null) return null;
+        return new double[] {ch.dist, ch.width, ch.level, ch.depth, ch.wash ? 1 : 0};
+    }
+
+    /**
+     * 0097 A3 湿节点采样专用：只问"离河槽多远、河多宽"（[dist, width, level, depth, wash]），原地形用平滑面代替细地形，
+     * 不读写列缓存。细地形只进谷半宽估计（剪枝与谷外判定）与河面封顶，槽边几十格内的距离/河宽与 channelProfile 相同。
+     * 原走 channelProfile：每个 64 格节点 25 个采样点各求一次细地形（冷启动细地形求值的近一半，W5 剖析）。
+     */
+    public static double[] channelProfileCoarse(double x, double z) {
+        Channel ch = channelAtUncached(x, z, MacroClimate.smoothedHeight(x, z));
         if (ch == null) return null;
         return new double[] {ch.dist, ch.width, ch.level, ch.depth, ch.wash ? 1 : 0};
     }
@@ -1872,6 +1917,53 @@ public final class MacroHydro {
         HCell c = CELLS.get(key(ux, uz));
         int d = c != null ? c.dir : d8(ux, uz, h);
         return d >= 0 && ux + NEIGHBORS[d][0] == x && uz + NEIGHBORS[d][1] == z;
+    }
+
+    static final int INLAND_MAX = 24;   // 0101 封闭海区上限（粗格数）
+    private static final ConcurrentHashMap<Long, Boolean> INLAND = new ConcurrentHashMap<>();
+
+    /**
+     * 0101 (x,z) 处低于海平面的水是否属于封闭的内陆洼地（不连外洋）：从所在粗格（本格是陆则取 3×3 邻格中的海格）沿粗格高程 &lt;63 的 8 邻 BFS，
+     * 连通区 &lt;INLAND_MAX 格即封闭；3×3 内没有海格（细地形低洼、粗格全陆）也算封闭。群系用：原一律判海洋群系——
+     * 内陆洼地成暖水海洋（珊瑚礁）、冰冻海洋（冰山）（3 种子 11 处实测）。按连通区缓存（区内各格同结果）。
+     * 局限：窄于粗格的海峡分辨不出，经窄峡相连的小边缘海也会判成封闭。
+     */
+    public static boolean inlandSea(double x, double z) {
+        int cx = cellX(x), cz = cellZ(z);
+        boolean any = false;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if ((dx != 0 || dz != 0) && height(cx, cz) < SEA) continue;   // 本格是海：只看本格
+                if (height(cx + dx, cz + dz) >= SEA) continue;
+                any = true;
+                if (!seaEnclosed(cx + dx, cz + dz)) return false;
+            }
+        }
+        return true;   // 全是封闭海区，或 3×3 无海格
+    }
+
+    private static boolean seaEnclosed(int cx, int cz) {
+        Boolean c = INLAND.get(key(cx, cz));
+        if (c != null) return c;
+        java.util.List<long[]> seen = new java.util.ArrayList<>();
+        java.util.Set<Long> vis = new java.util.HashSet<>();
+        Deque<int[]> q = new ArrayDeque<>();
+        q.add(new int[]{cx, cz});
+        vis.add(key(cx, cz));
+        boolean enclosed = true;
+        while (!q.isEmpty()) {
+            int[] p = q.poll();
+            seen.add(new long[]{p[0], p[1]});
+            if (vis.size() >= INLAND_MAX) { enclosed = false; break; }
+            for (int[] d : NEIGHBORS) {
+                int nx = p[0] + d[0], nz = p[1] + d[1];
+                if (height(nx, nz) >= SEA || !vis.add(key(nx, nz))) continue;
+                q.add(new int[]{nx, nz});
+            }
+        }
+        if (enclosed) for (long[] e : seen) INLAND.put(key((int) e[0], (int) e[1]), true);
+        else INLAND.put(key(cx, cz), false);
+        return enclosed;
     }
 
     /** 粗格高程：平滑面 + 峰保留（0063c：max(平滑, 原始-PEAK_KEEP)——平滑面曾把 400 格山峰

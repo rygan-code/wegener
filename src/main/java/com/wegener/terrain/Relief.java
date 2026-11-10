@@ -54,7 +54,10 @@ public final class Relief {
         double mesaW = Math.max(sed * sstep(0.28, 0.15, p) * sstep(5, 12, t), badlandsW(s, x, z, g));   // 0088 恶地省同为水平岩层台地
         double mesaTop = mesaW > 0.02 ? mesaW * sstep(0.35, 0.39, fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5)) : 0;
         double flat = 1 - 0.8 * mesaTop;   // 平顶山台面平整（硬帽岩），丘陵起伏压低
-        double meso = flat * (aBase + aHill) * (1 - 0.5 * arid) * fbm(s ^ 0x5E11L, x, z, 150 - 40 * hill, 3, 0.5);
+        // 0093 两个固定波长按丘陵权重混合——原 fbm(…, 150 − 40·hill) 波长随空间变：采样坐标 = 世界坐标/波长，世界坐标 ~10⁴ 时波长每格变一点就让采样坐标急移，
+        // 等效频率放大几十倍，丘陵省边缘成一排排 ~20 格周期的平行直纹（用户"过直的褶皱带"一问时实测：2115 (−5500,−6650) 一带南北直纹）
+        double mesoN = fbm(s ^ 0x5E11L, x, z, 150, 3, 0.5) + (fbm(s ^ 0x5E19L, x, z, 110, 3, 0.5) - fbm(s ^ 0x5E11L, x, z, 150, 3, 0.5)) * Math.min(1, hill);
+        double meso = flat * (aBase + aHill) * (1 - 0.5 * arid) * mesoN;
         // 脊状噪声实测均值 0.555、标准差 0.202：居中并缩放到标准差 0.5（不整体抬高地面）
         double knob = aKnob * (ridged(s ^ 0x5E12L, x, z, 90) - 0.555) * 2.5;
         double crag = aMtn * (ridged(s ^ 0x5E13L, x, z, 70) - 0.555) * 2.5;
@@ -348,6 +351,11 @@ public final class Relief {
         double t = (v - a) / (b - a);
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         return t * t * (3 - 2 * t);
+    }
+
+    /** 0096 供别的包用（小溪域扭曲）。 */
+    public static double fbmPublic(long seed, double x, double z, double wl, int oct, double persist) {
+        return fbm(seed, x, z, wl, oct, persist);
     }
 
     /** 分形梯度噪声 ∈ 约 [−1,1]。 */

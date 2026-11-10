@@ -37,6 +37,8 @@ def main():
             while y > mh.MIN_Y and pc.passable(w.block(x, y, z)):
                 y -= 1
             b = w.block(x, y, z)
+            if b == 'light':   # 0098 热泉/阶地的含水光源方块 = 热水
+                b = 'water'
             c = COL.get(b)
             if c is None:
                 c = (60, 120, 50) if b.endswith('leaves') or b.endswith('log') else (180, 0, 180)
