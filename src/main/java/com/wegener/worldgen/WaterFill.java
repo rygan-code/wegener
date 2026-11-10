@@ -30,6 +30,7 @@ public final class WaterFill {
         double wl = MacroHydro.waterLevel(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.pondWater(x, z);    // 0080p 小湖（湖内小溪并入湖面）
         if (Double.isNaN(wl)) wl = MacroErosion.creekWater(x, z);   // 0080j 小溪
+        if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z);   // 0106 牛轭湖
         // 0066：有限性守卫（NaN/±∞ 不灌水）
         if (!Double.isFinite(wl) || wl < SEA) return NONE;
         // 0080m：最高水块 = ⌈水位⌉ − 1（水面 wl 处于该块顶面或其下）。原取 ⌊水位⌋，水位恰为整数时高一格——

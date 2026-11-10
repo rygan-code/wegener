@@ -50,6 +50,7 @@ public final class MacroErosion {
         FANS.clear();   // 0080w
         Creeks.bindSeed(seed);   // 0080j 小溪层
         Ponds.bindSeed(seed);    // 0080p 小湖层
+        Oxbows.bindSeed(seed);   // 0106 牛轭湖
         TALUS_NODES.clear();
         A3Dissection.bindSeed(seed);   // 0074：解剖层缓存随种子失效（P6）
     }
@@ -67,6 +68,7 @@ public final class MacroErosion {
         double[] cached = COLS.get(k);
         if (cached != null) return cached[0];
         double result = withCrater(x, z, finalNoCrater(x, z));   // 0082：火山口（液面以下的口内、液面以上的口沿）
+        result = Oxbows.carve(x, z, result);   // 0106 牛轭湖（最后叠加；水位按叠加前的面定）
         // 0087 最终地形软上限 450（用户指示）：宏观面已在 400 起软钳，起伏层/峰群在其后叠加，实测种子 42 到 458
         if (result > TOP_SOFT) result = TOP_SOFT + (TOP_MAX - TOP_SOFT) * Math.tanh((result - TOP_SOFT) / (TOP_MAX - TOP_SOFT));
         if (COLS.size() > COL_CACHE_MAX) COLS.clear();
@@ -304,6 +306,11 @@ public final class MacroErosion {
     /** 0080p 小湖水面（湖内且地面低于湖面），否则 NaN。 */
     public static double pondWater(double x, double z) {
         return Ponds.water(x, z, finalHeight(x, z));
+    }
+
+    /** 0106 牛轭湖水面（湖内且地面低于水面），否则 NaN。 */
+    public static double oxbowWater(double x, double z) {
+        return Oxbows.water(x, z, finalHeight(x, z));
     }
 
     /** 0080p 渲染/探针：单元 (gx,gz)（256 格）的小湖 {cx, cz, r, level}。 */
