@@ -67,10 +67,9 @@ public final class Relief {
         double lowland = (1 - Math.min(1, hill)) * (1 - sstep(20, 60, mtn)) * flat;
         double undul = lowland * (1 - 0.4 * sed) * (1 - 0.5 * arid)
             * (3.2 * fbm(s ^ 0x5E21L, x, z, 64, 2, 0.5) + 1.3 * fbm(s ^ 0x5E22L, x, z, 28, 2, 0.5));
-        // 0092 断崖以被动陆缘大断崖为主（平行海岸），内陆克拉通边缘断崖只留约 1/4（λ2500 区域场）——用户"断崖改成平行海岸为主"
-        double interior = crat > 0.02 && crat < 0.98 ? sstep(0.60, 0.70, fbm(s ^ 0xE5CCL, x, z, 2500, 2, 0.5)) : 0;
+        // 0092 断崖以被动陆缘大断崖为主（平行海岸），内陆克拉通边缘断崖为少数——用户"断崖改成平行海岸为主"；0119 有无由干旱 × 台面高差决定（见 escarpment）
         double cliffs = mesas(s, x, z, sed, t, p) + badlandsRelief(s, x, z, g, h1) + faultScarps(s, x, z, br, g[7])
-            + interior * escarpment(s, x, z, crat) + inselbergs(s, x, z);
+            + escarpment(s, x, z, crat, p) + inselbergs(s, x, z);
         double ge = greatEscarpment(s, x, z, g);
         // 谷—岭幅度：同地质省份的起伏幅度（沉积平原 ~3、一般大陆 ~6、丘陵省 ~25、地盾 +6、山地 +0.5×岩脊），干旱区减半、平顶山台面压低
         // 0111 山地 + 0.2×山体包络、高地 + 0.15×(海拔 − 100)：用户"山脉、丘陵比较少，大多数是平原"——玩家尺度（64 格 ≈ 53 km 窗）高差 &gt;300 m
@@ -166,7 +165,7 @@ public final class Relief {
     }
 
     /** 高原陡坎：克拉通高原边缘（大断崖型）——把克拉通值的平缓过渡收紧到中点附近（加噪声免直线），台面与低地之间一道 ~20 格陡坎。 */
-    static double escarpment(long s, double x, double z, double crat) {
+    static double escarpment(long s, double x, double z, double crat, double p) {
         if (crat <= 0.02 || crat >= 0.98) return 0;
         // 0081d：两级噪声让崖线弯曲、带凹口
         double c = crat + 0.08 * perlin(s ^ 0xE5CAL, x / 150, z / 150) + 0.02 * perlin(s ^ 0xE5CBL, x / 30, z / 30);
@@ -175,10 +174,53 @@ public final class Relief {
         // 凹陷盆地的直边（用户种子 4974871473676422092 (1600,5400) 一带方形凹地）
         double u = (c - 0.5) / ESC_GRAD;   // 到崖线的有向距离（格，高原侧为正）
         if (u < -40 || u > 520) return 0;
+        // 0119 有无（原 λ2500 区域场取约 1/4）：高原边缘在干旱区保持成陡崖（风化慢、坡面以崩落为主——科罗拉多高原 Mogollon Rim、马里 Bandiagara、
+        // 撒哈拉塔西利），湿润区被土壤蠕移与流水磨成圆缓坡；且台面须明显高出周边（高差 35→50 格 ≈ 770→1100 m 渐起；边缘高差中位 ~20 格）。
+        // 只按干旱：有崖边缘 10–15% → 50–64%（内陆断崖成主流，违背"以大断崖为主"）
+        double gate = sstep(0.45, 0.25, p) * sstep(ESC_REL_LO, ESC_REL_HI, cratContrastAt(x, z));
+        if (gate <= 0.02) return 0;
         double face = sstep(-5, 5, u);
         double back = Math.exp(-Math.max(0, u) / 250) * (1 - sstep(320, 500, u));
         double talus = 0.15 * (1 - face) * sstep(-20, -5, u);
-        return ESC_H * (face * back + talus);
+        return gate * ESC_H * (face * back + talus);
+    }
+
+    static final double ESC_REL_LO = 35, ESC_REL_HI = 50;   // 0119 内陆断崖台面高差门槛（格）
+
+    /** 0119 克拉通高原边缘高差（格）：64 格节点双线性插值。 */
+    static double cratContrastAt(double x, double z) {
+        double fx = x / GEO, fz = z / GEO;
+        int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
+        double tx = fx - i, tz = fz - j;
+        double a = cratContrast(i, j), b = cratContrast(i + 1, j), c = cratContrast(i, j + 1), d = cratContrast(i + 1, j + 1);
+        double h0 = a + (b - a) * tx, h1 = c + (d - c) * tx;
+        return h0 + (h1 - h0) * tz;
+    }
+
+    private static final ConcurrentHashMap<Long, Double> CONTR = new ConcurrentHashMap<>();
+    private static volatile long contrSeed = Long.MIN_VALUE;
+
+    /** 节点处：沿克拉通值上升方向 ±400 格的宏观高程差（台面 − 周边低地）；只在高原边缘带求（其余 0）。 */
+    static double cratContrast(int i, int j) {
+        long s = MacroClimate.seed();
+        if (contrSeed != s) { CONTR.clear(); contrSeed = s; }
+        long key = ((long) i << 32) ^ (j & 0xFFFFFFFFL);
+        Double v = CONTR.get(key);
+        if (v != null) return v;
+        double[] n0 = node(i, j);
+        double r = 0;
+        // 只取克拉通自身轮廓形成的边缘：克拉通范围另乘"离板界 1200→2600 格"与"非造山带"渐变，这两段边缘平行于板界/造山带（近直线），
+        // 地质上是朝活动带缓倾、不成崖（实测直段：弦 2192 km、偏离 0.06）
+        if (n0[1] > 0.02 && n0[1] < 0.98 && n0[9] > 2900 && n0[0] < 8) {
+            double gx = node(i + 1, j)[1] - node(i - 1, j)[1], gz = node(i, j + 1)[1] - node(i, j - 1)[1], gl = Math.hypot(gx, gz);
+            if (gl > 1e-6) {
+                double x = (double) i * GEO, z = (double) j * GEO;
+                r = MacroTerrain.height(x + gx / gl * 400, z + gz / gl * 400) - MacroTerrain.height(x - gx / gl * 400, z - gz / gl * 400);
+            }
+        }
+        if (CONTR.size() > 400_000) CONTR.clear();
+        CONTR.put(key, r);
+        return r;
     }
 
     static final double ESC_H = 26, ESC_GRAD = 0.0008;   // 0109 内陆断崖高、克拉通值每格变化（换算格距）
