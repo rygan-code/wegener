@@ -192,21 +192,78 @@ public final class Relief {
      * 只在被动陆缘（离板界 800→1800 渐起）、非造山带、非强沉积盆地、λ4000 区域场取约六成海岸。
      */
     static double greatEscarpment(long s, double x, double z, double[] g) {
-        double c = g[8], e1 = g[9];
-        if (c < GE_C - 0.15 || c > GE_C + 0.32) return 0;   // 弯曲加大（±0.063）后放宽提前退出
-        // 门控：离板界 800→1800（只排除紧贴活动陆缘的海岸）、非造山带、只排除很强的沉积盆地（崖前本就是沿海沉积平原）、λ4000 区域场取 ~60% 海岸
-        double w = sstep(800, 1800, e1) * (1 - sstep(30, 80, g[0])) * (1 - sstep(0.5, 0.9, g[2]))
-            * sstep(0.38, 0.48, fbm(s ^ 0x6E5CL, x, z, 4000, 2, 0.5));
-        if (w <= 0.02) return 0;
-        // 崖线弯曲 + 山嘴/沟谷：λ600 ±80 格、λ150 ±30 格、λ50 脊状 ±16 格（真实大断崖被溪流切得破碎）。原 λ180 ±24 / λ35 ±8，实测成一条笔直长崖带平行直纹
-        double cn = c + 0.040 * (fbm(s ^ 0x6E5DL, x, z, 600, 2, 0.5) - 0.5) * 2
-                      + 0.015 * (fbm(s ^ 0x6E5FL, x, z, 150, 2, 0.5) - 0.5) * 2
-                      + 0.008 * (ridged(s ^ 0x6E5EL, x, z, 50) - 0.555) * 2.5;
-        double u = (cn - GE_C) / GE_GRAD;                      // 到崖线的有向距离（格，内陆为正）
+        double[] wu = greatEscarpmentLine(s, x, z, g);
+        if (wu == null) return 0;
+        double w = wu[0], u = wu[1];
         double face = sstep(-5, 5, u);
         double back = Math.exp(-Math.max(0, u) / 300) * (1 - sstep(300, 480, u));   // 背坡 480 格内平滑归零（下面按地壳值提前退出处 u≈500，原剩 19% 成 7–8 格台阶）
         double talus = 0.15 * (1 - face) * sstep(-22, -5, u);
         return w * GE_H * (face * back + talus);
+    }
+
+    /** 大断崖门控权重与到崖线的有向距离 {w, u}（格，内陆为正）；不在大断崖带 → null。探针测崖线长度/弯曲度也用它。 */
+    static double[] greatEscarpmentLine(long s, double x, double z, double[] g) {
+        double c = g[8], e1 = g[9];
+        if (c < GE_C - 0.15 || c > GE_C + 0.38) return null;   // 弯曲（±0.063）+ 后退距离（−0.03…+0.11）后放宽提前退出
+        // 门控：离板界 800→1800（被动陆缘，只排除紧贴活动陆缘的海岸）、非造山带、只排除很强的沉积盆地（崖前本就是沿海沉积平原）
+        double w = sstep(800, 1800, e1) * (1 - sstep(30, 80, g[0])) * (1 - sstep(0.5, 0.9, g[2]));
+        if (w <= 0.02) return null;
+        // 0118 有无由"内陆是否被抬高"决定（原 λ4000 区域场取 ~60% 海岸）：大断崖都在海岸后紧挨高原的抬升被动陆缘
+        //（南部非洲高地 ~1500 m、德干、巴西高原、澳大利亚东部高地）；内陆低平的被动陆缘没有（美国东岸、阿根廷、西伯利亚）。
+        // 内陆高 = 朝内陆 300/600/900 格处宏观高程的最大值 − 63（格；1 格 = 22 m）：30 → 55 格（~660 → ~1200 m）渐起。高原成片不连续 → 崖段自然分段
+        // 崖线弯曲 + 山嘴/沟谷：λ600 ±80 格、λ150 ±30 格、λ50 脊状 ±16 格（真实大断崖被溪流切得破碎）。原 λ180 ±24 / λ35 ±8，实测成一条笔直长崖带平行直纹
+        double cn = c + 0.040 * (fbm(s ^ 0x6E5DL, x, z, 600, 2, 0.5) - 0.5) * 2
+                      + 0.015 * (fbm(s ^ 0x6E5FL, x, z, 150, 2, 0.5) - 0.5) * 2
+                      + 0.008 * (ridged(s ^ 0x6E5EL, x, z, 50) - 0.555) * 2.5;
+        // 0118 崖线后退距离 ∝ 侵蚀速率（可蚀性 × 径流）：大断崖是古裂谷肩向内陆侵蚀后退的产物，地球上离海 50–200 km 不等。
+        // 可蚀性 k = 岩性（沉积软岩 1、基底 0.25）× 降水（0.6 以上饱和）；后退 −70…+220 格（相对等值线）。沿海岸随气候/岩性大尺度进退——
+        // 原崖线贴平滑地壳等值线，覆盖一长就成几千格笔直长墙（离线实测弦 >800 km、偏离比 <0.08 的直段 1–7 条）
+        double soft = g[2] + 0.15 * (1 - g[2]);
+        double k = (0.25 + 0.75 * soft) * (0.4 + 0.6 * Math.min(1, g[6] / 0.6));
+        double retreat = GE_RETREAT * k - 100;
+        double u = (cn - GE_C) / GE_GRAD - retreat;               // 到崖线的有向距离（格，内陆为正）
+        if (u < -30 || u > 490) return null;                      // 崖脚碎石坡 −22、背坡 480 外为 0——内陆高只在崖带内求（全陆地求让冷启动 ×3）
+        w *= sstep(GE_HINT_LO, GE_HINT_HI, hinterlandAt(x, z));
+        if (w <= 0.02) return null;
+        return new double[] {w, u};
+    }
+
+    static final double GE_HINT_LO = 30, GE_HINT_HI = 55;   // 0118 大断崖内陆高（格，高出海面）
+    static final double GE_RETREAT = 320;                    // 0118 崖线后退距离 = 320·可蚀性 − 100（格）
+
+    /** 0118 内陆高（格）：64 格节点双线性插值。 */
+    static double hinterlandAt(double x, double z) {
+        double fx = x / GEO, fz = z / GEO;
+        int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
+        double tx = fx - i, tz = fz - j;
+        double a = hinterland(i, j), b = hinterland(i + 1, j), c = hinterland(i, j + 1), d = hinterland(i + 1, j + 1);
+        double h0 = a + (b - a) * tx, h1 = c + (d - c) * tx;
+        return h0 + (h1 - h0) * tz;
+    }
+
+    private static final ConcurrentHashMap<Long, Double> HINT = new ConcurrentHashMap<>();
+    private static volatile long hintSeed = Long.MIN_VALUE;
+
+    /** 节点处：沿地壳值上升方向（朝内陆，取相邻节点地壳值差）300/600/900 格的宏观高程最大值 − 63；只在大断崖带附近求（其余 0，不费时）。 */
+    static double hinterland(int i, int j) {
+        long s = MacroClimate.seed();
+        if (hintSeed != s) { HINT.clear(); hintSeed = s; }
+        long key = ((long) i << 32) ^ (j & 0xFFFFFFFFL);
+        Double v = HINT.get(key);
+        if (v != null) return v;
+        double[] n0 = node(i, j);
+        double r = 0;
+        if (n0[8] > GE_C - 0.2 && n0[8] < GE_C + 0.4 && n0[9] > 600 && n0[0] < 90) {
+            double gx = node(i + 1, j)[8] - node(i - 1, j)[8], gz = node(i, j + 1)[8] - node(i, j - 1)[8], gl = Math.hypot(gx, gz);
+            if (gl > 1e-6) {
+                double x = (double) i * GEO, z = (double) j * GEO, m = -1e9;
+                for (double d : new double[] {300, 600, 900}) m = Math.max(m, MacroTerrain.height(x + gx / gl * d, z + gz / gl * d));
+                r = Math.max(0, m - 63);
+            }
+        }
+        if (HINT.size() > 400_000) HINT.clear();
+        HINT.put(key, r);
+        return r;
     }
 
     static final double INS_GRID = 700;
