@@ -520,6 +520,23 @@ public final class MacroClimate {
         return com.wegener.util.HashKeys.of(cx, cz);
     }
 
+    static final double RECYCLE_MAX = 0.5;   // 0117 热带湿润带陆面再循环（蒸腾回送）抵消的陆上损耗份额
+
+    /**
+     * 0117 陆面水汽再循环：热带湿润带（ITCZ）雨林蒸腾把降水送回气团，陆上损耗减半——亚马孙/刚果雨林深入内陆 ~3000 km
+     * （地球亚马孙降水再循环率 ~25–35%）；副热带干带与中高纬弱（欧亚、北美内陆照常变干）。只按纬度（行进途经点），不读降水——无环。
+     */
+    static double recycling(double lat01) {
+        double warm = 1 - smooth01((lat01 - 0.10) / 0.12);                          // 南北纬 ~9° 内全额、~20° 外为 0
+        double wet = smooth01((latitudePrecip(lat01) - 0.60) / 0.35);
+        return RECYCLE_MAX * warm * wet;
+    }
+
+    private static double smooth01(double t) {
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        return t * t * (3 - 2 * t);
+    }
+
     /** 粗格：h=地表高程（格心），moisture=上风行进后的剩余水分 0..1。
      *  0055b：初值 1.0→0——湿气必须从海上挣来（原设计让板内永远满载，大陆性与信风东湿西干均被吞）；
      *  陆上基础损耗 LAND_RAINOUT/格（大陆性梯度）+ 抬升耗水（雨影）；海上补水。 */
@@ -537,15 +554,17 @@ public final class MacroClimate {
         double moistureSum = 0;
         for (int line = -1; line <= 1; line++) {
             double lx = hx - uz * line * CELL * 0.5, lz = hz + ux * line * CELL * 0.5;   // 垂直风向偏移
+            // 0117 行进方向改为"远上风 → 本格"（气团的实际行进方向）。原从本格往上风走、取最远端的水分——结果与离海远近无关
+            //（实测上风连续陆地 >4000 km 的深内陆水分 0.80–0.84，比海岸 0.72–0.80 还湿），大陆性只剩纬度带（解释降水方差 63–73%）
             double moisture = 0.0;
-            double prevH = heightBilinear(lx, lz);
-            for (int i = 1; i <= WIND_CELLS; i++) {
+            double prevH = heightBilinear(lx + ux * (WIND_CELLS + 1) * CELL, lz + uz * (WIND_CELLS + 1) * CELL);
+            for (int i = WIND_CELLS; i >= 1; i--) {
                 double sx = lx + ux * i * CELL, sz = lz + uz * i * CELL;   // 沿上风矢量行进
                 double sh = heightBilinear(sx, sz);
                 if (sh < 63) {
                     moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
                 } else {
-                    moisture -= LAND_RAINOUT + ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
+                    moisture -= LAND_RAINOUT * (1 - recycling(latitude01(sz))) + ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
                     moisture = Math.max(0, moisture);
                 }
                 prevH = sh;

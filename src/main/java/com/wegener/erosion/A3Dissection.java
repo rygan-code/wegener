@@ -123,8 +123,7 @@ public final class A3Dissection {
         if (seaMode == 1) dd *= MacroErosion.sstep(0.0, HEAD, h - SEA);   // 离海余量渐隐
         // 0090 破火山口底不解剖（湖相沉积平原）：口径 1.1 倍内 0、1.4 倍外全幅——64 格节点刻深 + 湿节点整格屏蔽在平坦盆底露出方岛、直边沟，
         // 破火山口湖一淹就成方形小岛与直边水汊（实测 2115 (5190,7640)：A3 刻低 11–15 格）
-        double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z);
-        if (ca != null) dd *= MacroErosion.sstep(1.1, 1.4, ca[1]);
+        dd *= WaterMask.calderaFloor(x, z, 0, 1.1, 1.4);
         double out = h - dd;
         return out < SEA ? SEA : out;                   // 数值兜底（SEA_MODE=1 下不会触发）
     }
@@ -182,8 +181,7 @@ public final class A3Dissection {
 
     /** 与 {@code MacroHydro.waterLevel} 的河道分支同口径（不含湖：湖要链式求解，太贵——见设计 §7 风险 R4）。 */
     static boolean isWetColumn(double x, double z) {
-        double[] prof = MacroHydro.channelProfile(x, z);   // CHCOLS 缓存，1 次查表
-        return prof != null && prof[4] < 0.5 && prof[0] <= prof[1] - 1.0;
+        return WaterMask.riverWetColumn(x, z);   // 0115 同口径移到 WaterMask
     }
 
     /** WET_MODE=2：按河宽归一渐隐。 */

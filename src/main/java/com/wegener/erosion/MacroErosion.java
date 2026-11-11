@@ -87,7 +87,6 @@ public final class MacroErosion {
     static double withRelief(double x, double z, double h) {
         double[] rp = com.wegener.terrain.Relief.parts(x, z, h);
         if (rp[0] == 0 && rp[1] == 0 && rp[2] == 0) return h;
-        double[] c = Creeks.at(x, z);
         // 0083 谷—岭：离最近水道（河谷边缘 / 溪槽边）越远越高，1 − e^(−d/70) 饱和到谷—岭幅度——水道是谷底、分水岭是山脊；随机起伏降到六成作细节
         // 距离只用溪/干沟（按外扩包围盒算，封顶 DRAIN_MAX，距离场连续）。0084：原也用"到河谷边缘的距离"——河段只在谷内（归一距离 &lt;1）查得到，
         // 谷外即"无河段"，距离从 0 跳到封顶，谷—岭高度在谷边缘跳变（出生点南 (1670,1821) 一格 20 格的墙，叠了断层崖）。河谷本有刻出的谷坡
@@ -95,48 +94,7 @@ public final class MacroErosion {
         double r = 0.6 * rp[0] + rp[1] + rp[2] * (1 - Math.exp(-dmin / DRAIN_L));
         // 原高出海面的地面不被压到 64 以下：海平面下的空气由底盘灌海水，内陆会出一块块"海水洼地"（实测负起伏 −20 把 76 压到 56）
         if (h >= 64) r = Math.max(r, 64 - h);
-        if (r == 0) return h;
-        // 0084 河谷内渐隐：谷半宽 0.55 倍内 0、谷边缘全幅——原按 1–2 倍渐起，但河段在谷外查不到，渐起段从未生效，起伏在谷边缘 0→全幅跳变
-        double vn = MacroHydro.valleyNorm(x, z);
-        // 0086 另按到河槽边的绝对距离渐起（12 格内 0、70 格外全幅），取两者大者：宽谷（半宽 ~400）原按比例把河两侧 200 多格的起伏全抹掉，
-        // 山区河谷成一块块光滑平板；谷边缘处比例项 = 1，与谷外连续
-        // 0112 峡湾（冰川 U 谷）谷底整片不加起伏：按绝对距离渐起会把宽平的 U 谷底弄糙（W4 峡湾 U 谷：寒带平底占比 79% → 74%，与温带 73% 无差）
-        if (vn < 1) r *= Math.max(sstep(0.55, 1.0, vn), sstep(12, 70, MacroHydro.riverEdgeDistance(x, z)) * (1 - MacroHydro.fjordness(x, z)));
-        // 0084 溪/干沟旁渐隐按连续距离（离水边 2 格内 0、12 格外全幅）——原按 Creeks.at（只在溪的包围盒内有值），盒边渐隐截断，
-        // 切出带陡壁的深槽（出生点南 z=1830→1831 一格降 12 格）
-        // 0090 只按有水小溪渐隐（干沟无水不渐隐）：原按溪+干沟的距离，负起伏区（如断崖下盘整体 −5）里干沟两侧不压低、其余压低 → 干沟成凸起的直岭，
-        // 几段 20 格直线干沟围出方形小岛、直边（破火山口湖一淹最明显：2115 (5190,7640)）
-        if (r != 0) r *= sstep(2, 12, Creeks.edgeDistance(x, z, 12, false));
-        // 0090 破火山口底（湖相沉积平原）起伏降到 30%
-        if (r != 0) {
-            double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z);
-            if (ca != null) r *= 0.3 + 0.7 * sstep(0.9, 1.2, ca[1]);
-        }
-        if (r == 0) return h;
-        double[] pn = Ponds.near(x, z);
-        if (pn != null) {
-            if (pn[0] < 1) return h;
-            // 0084 按到湖边的实际距离渐起（14 格）——原按 ρ 1–1.6，几格宽的小湖渐起段只 2–3 格，起伏 + 断层崖在湖边成竖井（出生点南一格降 12 格）
-            double de = (pn[0] - 1) * pn[2];
-            if (r > 0) r *= sstep(0, 14, de);
-            else r *= Math.max(sstep(pn[1] + 0.5, pn[1] + 12, h), sstep(14, 28, de));
-        }
-        if (r < 0) {
-            double lake = MacroHydro.nearWetLakeLevel(x, z);
-            if (!Double.isNaN(lake)) r *= sstep(lake + 0.5, lake + 12, h);
-            // 0091 负起伏不把溪岸压到溪水面 +1 以下（湖已有同类保护）：溪的水位按无起伏面定，起伏层后叠——岸地被压低时溪面高出两岸，
-            // 游戏里垫岸成一道堤上的悬空溪（2115 小溪 10% 有段水面高出岸地 &gt;1 格）。离溪槽边 25 格内全保护、25–40 渐弱
-            if (r < 0 && c[0] != Double.MAX_VALUE && !Double.isNaN(c[2])) {
-                double w = sstep(40, 25, c[0] - c[1]);
-                if (w > 0) {
-                    double floorH = c[2] + 1.0;
-                    double lim = Math.min(0, floorH - h);
-                    if (r < lim) r = r + (lim - r) * w;
-                }
-            }
-        }
-        if (r > 0 && !Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return h;
-        return h + r;
+        return h + WaterMask.relief(x, z, h, r);   // 0115 近水渐隐/保护集中到 WaterMask（规则与沿革见该类）
     }
 
     // ===== 0082 火山口 =====

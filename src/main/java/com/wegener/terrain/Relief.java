@@ -38,8 +38,8 @@ public final class Relief {
      * 随机起伏降为细节。用户"水系的形成还是不够真实"：原地形起伏是与水流无关的噪声，河谷是事后挖进去的。
      */
     public static double[] parts(double x, double z, double h1) {
-        double fc = sstep(64, 72, h1);   // 海岸低地渐隐
-        double fcE = sstep(63.5, 66, h1);  // 0092 大断崖只避开紧贴海面的一圈（它就立在离岸一两百格的海岸低地上，按 64–72 渐隐会被整个抹掉）
+        double fc = com.wegener.erosion.WaterMask.coastFade(h1);   // 海岸低地渐隐（0115 近水掩膜）
+        double fcE = com.wegener.erosion.WaterMask.coastFadeEscarp(h1);  // 0092 大断崖只避开紧贴海面的一圈（它就立在离岸一两百格的海岸低地上，按 64–72 渐隐会被整个抹掉）
         if (fcE <= 0) return new double[3];
         double[] g = geo(x, z);
         double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[4], t = g[5], p = g[6];
