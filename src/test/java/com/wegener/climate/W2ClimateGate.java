@@ -11,7 +11,7 @@ import java.util.Locale;
  * <p>指标（SPEC §3.4）：
  * <ul>
  *   <li>纬度单调：温度沿纬度带均值必须单调降（赤道→极地），噪声不破序（带均值差 &gt; 噪声）；</li>
- *   <li>雪线标定：温带纬度海平面 T∈(0,10)，h=250 处 T&lt;0（雪线 ~250，W1 高程谱重标）；</li>
+ *   <li>雪线标定：温带纬度海平面 T∈(0,14)，h=195 处 T&lt;−7.5+2.6（0114 1 格 = 22 m：温带雪线 ~2.9 km ≈ y195，年均 ~−7.5 °C；原 h=250 处 T&lt;0）；</li>
  *   <li>雨影成立：跨山剖面上风侧降水均值 &gt; 下风侧（显著性：成对差 &gt; 0.05）；</li>
  *   <li>群系-气候一致：热带群系不出现在 |lat01|&gt;0.45 的低地；雪原不出现在 |lat01|&lt;0.35 的低海拔；
  *       违例率 &lt;1%（噪声/陡度边缘容差）；</li>
@@ -19,6 +19,7 @@ import java.util.Locale;
  * </ul></p>
  */
 public final class W2ClimateGate {
+    static final double SNOW_LINE_T = -7.5;   // 0114 同 ClimateZone.SNOW_T
 
     static final long[] SEEDS = {2115L, 7L, 42L, -1L, 12345L, 999L, -777L, 31L};
     static final double STEP = 400.0, ORG = -25000.0;
@@ -41,10 +42,10 @@ public final class W2ClimateGate {
                     double x = ORG + i * STEP, z = ORG + j * STEP;
                     double h = MacroClimate.surfaceHeight(x, z);
                     double lat = MacroClimate.latitude01(z);
-                    // 雪线：温带带（lat01 0.40-0.55）海平面与 h=245-255 处（先于低地过滤——曾放 continue 后采不到）
+                    // 雪线：温带带（lat01 0.40-0.55）海平面与 h=190-200 处（0114）（先于低地过滤——曾放 continue 后采不到）
                     if (lat >= 0.40 && lat < 0.55) {
                         if (h >= 63 && h < 70) { temperateSeaT += MacroClimate.temperature(x, z); tn++; }
-                        if (h >= 245 && h < 255) { temperateSnowline += MacroClimate.temperature(x, z); sn++; }
+                        if (h >= 190 && h < 200) { temperateSnowline += MacroClimate.temperature(x, z); sn++; }
                     }
                     if (h < 63 || h >= 100) continue;   // 低地带：纬度温度不带高程污染
                     int b = (int) Math.min(9, lat * 10);
@@ -72,9 +73,9 @@ public final class W2ClimateGate {
         if (!mono) failures.add("纬度温度非单调");
         double sea = temperateSeaT / Math.max(1, tn);
         double snow = temperateSnowline / Math.max(1, sn);
-        boolean snowline = sea > 0 && sea < 14 && snow < 2.6;   // 0063g 重标 2→2.6：盆地地板改变温带低地样本群（海平面 T 10.6→11.3，lapse 不变 0.051/格——纯采样位移，D5）
-        System.out.printf("温带雪线  海平面T=%.1f°C, h250处T=%.1f°C %s%n", sea, snow, snowline ? "[PASS]" : "[FAIL]");
-        if (!snowline) failures.add(String.format("温带雪线出带: 海平面 %.1f, h250 %.1f", sea, snow));
+        boolean snowline = sea > 0 && sea < 14 && snow < SNOW_LINE_T + 2.6;   // 0114 22 m/格重标：温带雪线 ~y195（年均 ~−7.5 °C）   // 0063g 重标 2→2.6：盆地地板改变温带低地样本群（海平面 T 10.6→11.3，lapse 不变 0.051/格——纯采样位移，D5）
+        System.out.printf("温带雪线  海平面T=%.1f°C, h195处T=%.1f°C（须 <%.1f）%s%n", sea, snow, SNOW_LINE_T + 2.6, snowline ? "[PASS]" : "[FAIL]");
+        if (!snowline) failures.add(String.format("温带雪线出带: 海平面 %.1f, h195 %.1f", sea, snow));
 
         // 3) 雨影：找跨山剖面（沿主导风向穿 h>=200 的山；0069 门槛按新地形尺度重推）
         // 0063g 改多种子聚合（2115 单种子 n=35 曾在布局运气内翻带 57%<60——与 0056b 大陆性同因同修）

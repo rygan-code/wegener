@@ -39,7 +39,8 @@ public final class MacroHydro {
     // 0083：0.6/0.35 → 1.25/0.62——用户"河流我认为还是有点窄了"：实测水面宽 中位 2.7 格、前 10% 5.5、最大 10，一半的河比小溪（~5）还窄；
     // 现最细 ~5、中等（q~37）~10、最大（q~160）~18
     // 0085：1.25/0.62 → 2.0/0.8（用户"河流/小溪的宽度可以再加宽"）：最细 ~7、中等（q~37）~14、最大（q~160）~24
-    static final double WIDTH_BASE = 2.0, WIDTH_PER_Q = 0.8;   // 0080j：1.2/1.9→0.6/0.35——用户"河宽相对长度太宽"：8.7 km 长的河宽 72 格、最细的溪 8 格（真实约 5–15 m / 1–2 m）；现最细 ~2 格、最大河 ~14 格（仍约真实 2 倍，留可玩性）   // 0063i：3/2.2→1.2/1.9——溪流细（q=1.8→宽 ~3.7，q=4→5.0）；大河微收（q=50→14.6）
+    static final double WIDTH_BASE = 1.2, WIDTH_PER_Q = 1.05;   // 0108 2.0/0.8 → 1.2/1.05：用户"很多很短的河流径流量非常大"——q=4 已 7 格宽、q=100 才 20 格（流量差 25 倍宽只差 3 倍）→ q=4 6.6 格、q=100 23 格
+    static final double WIDTH_VAR = 1.6;   // 0108 宽度变化（弯道 ≤+35%、沿程 ±15%）上界——剪枝用的最大宽要乘上它   // 0080j：1.2/1.9→0.6/0.35——用户"河宽相对长度太宽"：8.7 km 长的河宽 72 格、最细的溪 8 格（真实约 5–15 m / 1–2 m）；现最细 ~2 格、最大河 ~14 格（仍约真实 2 倍，留可玩性）   // 0063i：3/2.2→1.2/1.9——溪流细（q=1.8→宽 ~3.7，q=4→5.0）；大河微收（q=50→14.6）
     static final double WASH_W0 = 0.9, WASH_WQ = 0.9;   // 干河床半宽（0064；0080j 试过随常流河同比收窄——错：间歇河由洪水塑形，真实的就是宽而浅，W4 干河床 73→28 列）
     static final double DEPTH_BASE = 1.5, DEPTH_PER_Q = 0.35;   // 0083：随河宽加深（1.0/0.2→1.3/0.3）；0085 → 1.5/0.35   // 0080j：随河宽一起收（1.5/0.35→1.0/0.2），宽深比 ~3
     static final double MAX_DROP = 200.0;        // 单格水面最大落差。0080k：30→200（实质放开）——审阅实测深切（>30 格）取样 74% 出在
@@ -244,7 +245,7 @@ public final class MacroHydro {
         // 0080n：谷底 = 整条蜿蜒带 + 河槽/岸/泛滥平原，按到平滑中线的距离量；河在平坦谷底里蜿蜒，谷坡不跟着每个弯走
         //（原先整条谷都按到蜿蜒河道的距离刻，宽谷里距离场处处折角 → 谷壁成放射状细纹）
         double fpW = floorHalfWidth(ch);
-        double bw = BEACH_W * ch.shoal;
+        double bw = (BEACH_W + BEACH_WQ * ww) * ch.shoal;
         double fp = bw > 1e-6 ? Math.min(base, edge + (base - edge) * (ch.dist - ww - bankW) / bw) : base;
         if (ch.vdist <= fpW) return Math.min(h1, fp);
         double cut = h1 - base;
@@ -325,7 +326,16 @@ public final class MacroHydro {
         if (!Double.isNaN(lake)) return lake;
         Channel ch = channelAt(x, z);
         if (ch == null || ch.wash || ch.dist >= Math.max(1.0, ch.width)) return Double.NaN;   // 0080m：湿槽半宽 ≥ 1   // 0080j：原 width−1（半宽 ~1 的细溪会一格水都没有）   // 槽内必水（0061h）；0064 wash 干床不灌水
+        // 0112 悬河：床面比本河河床（水面 − 河深）还低 3 格以上 = 这里被别的（更低的）河谷刻穿了，本河的水不灌（停在谷缘）——
+        // 用户种子 4974871473676422092 (3389,10980)：邻河谷底刻到 81.9，本河水位 121–128，成 40 格高的水柱
+        if (ch.level - bed > ch.depth + 3) return Double.NaN;
         return ch.level;
+    }
+
+    /** 0112 本列河段的峡湾度 0..1（寒带近海 U 谷），无河段 0——起伏层在峡湾谷底整片渐隐用。 */
+    public static double fjordness(double x, double z) {
+        Channel ch = channelAt(x, z);
+        return ch == null ? 0 : ch.fj;
     }
 
     /** 0081a 河谷归一距离（到本段河谷中线 / 谷半宽；&lt;1 在谷内），无河段 +∞——起伏层谷内渐隐用。 */
@@ -745,7 +755,7 @@ public final class MacroHydro {
         double bx = Math.max(0, Math.max(pl.minX - wx, wx - pl.maxX)), bzd = Math.max(0, Math.max(pl.minZ - wz, wz - pl.maxZ));
         double thr = kthNorm(best);
         double qMax = Math.max(0, Math.max(q0, Math.max(q1, q2)) + jnSum(jn));
-        double wMax = (WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(qMax)) * (1 + est), dMax = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(qMax);
+        double wMax = (WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(qMax)) * (1 + est) * WIDTH_VAR, dMax = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(qMax);
         double h1q = h1(h1box, x, z);
         double vMax = Math.max(Math.min(VALLEY_MAX, 1 + BANK_W * 4 + (FP_W + 1) * wMax + Math.max(PLAIN_RUN, Math.max(0, h1q - SEA) / V_SLOPE)),
                                Math.max(3.2 * wMax + Math.max(dMax / 0.649, Math.max(0, h1q - SEA) / 0.6), FJORD_MIN_HALF));
@@ -813,7 +823,13 @@ public final class MacroHydro {
         } else {
             fw = 1 + est * t * t;
         }
-        ch.width = (WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(q)) * fw;
+        double w0 = WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(q);
+        // 0108 宽度沿程变化：弯道越急越宽（曲率 × 半宽 0.04→0.24 渐起，最多 +35%）+ 沿河 λ120 固定波长 ±~15%——原同一段河从头到尾等宽，像管子
+        double bendW = 1 + 0.35 * sstep01((Math.abs(kap) * w0 - 0.04) / 0.2);
+        double varW = 1 + 0.3 * Math.max(-0.5, Math.min(0.5, com.wegener.terrain.Relief.fbmPublic(seed() ^ 0x81D7L, cpx, cpz, 120, 2, 0.5)));
+        // 0112 河源收窄：流量 2→10 宽度 0.45→1 倍——原河一出现（q≈4）就 6 格多宽、上游无渐细，看着像断流（用户 (4192,11503)）
+        double headW = 0.45 + 0.55 * sstep01((q - 2) / 8);
+        ch.width = w0 * fw * bendW * varW * headW;
         double b0 = (1 - tv) * (1 - tv), b1 = 2 * tv * (1 - tv), b2 = tv * tv;
         ch.vlevel = Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2) ? lv : b0 * l0 + b1 * l1 + b2 * l2;
         ch.depth = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(q);
@@ -943,7 +959,7 @@ public final class MacroHydro {
 
     static final double[] MW_K = {24, 48, 96, 192, 384};   // 0080n 蜿蜒噪声格距（≈ 半波长）
     static final double MEANDER_PER_W = 12;                // 偏好格距 = 12 × 半宽（≈ 6 × 全宽）
-    static final double MEANDER_REL = 3.5;                 // 摆幅系数（× 格距 × 噪声；值噪声典型幅度 ~0.45 → 实际摆幅 ~0.9 × 格距）。试过 0.5 / 1.2：实测蜿蜒度中位 1.07 / 1.16
+    static final double MEANDER_REL = 5.0;   // 0108 3.5→5.0：实测蜿蜒度中位 1.29、平原 1.35（真实平原曲流 1.5–2+）                 // 摆幅系数（× 格距 × 噪声；值噪声典型幅度 ~0.45 → 实际摆幅 ~0.9 × 格距）。试过 0.5 / 1.2：实测蜿蜒度中位 1.07 / 1.16
     static final double MEANDER_FULL_W = 4;                // 半宽 ≥4 格才用满摆幅
     static final double MEANDER_FLAT = 0.03;               // 坡度 0.03 时摆幅减半
     static final double MEANDER_MTN_MIN = 0.35;            // 0096 山区下限：坡度 0.15 时原只剩 0.17，河成直槽；真实山溪随交错山嘴弯曲（蜿蜒度 1.1–1.3）
@@ -974,7 +990,7 @@ public final class MacroHydro {
     }
 
     static final double ARID_P0 = 0.22, ARID_P1 = 0.40;   // 0080m：降水 ≤0.22 全干、≥0.40 全湿
-    static final double SHOAL_R = 150, SHOAL_WL = 140, BEACH_W = 4;   // 0080l：满滩的弯道半径 / 浅滩斑块尺度 / 滩宽（×shoal）
+    static final double SHOAL_R = 150, SHOAL_WL = 140, BEACH_W = 4, BEACH_WQ = 0.6;   // 0108 点坝滩宽 (BEACH_W + 0.6·半宽)·浅滩度   // 0080l：满滩的弯道半径 / 浅滩斑块尺度 / 滩宽（×shoal）
 
     private static double h1(double[] box, double x, double z) {
         if (Double.isNaN(box[0])) box[0] = MacroTerrain.height(x, z);
@@ -1212,7 +1228,7 @@ public final class MacroHydro {
     public static double[] channelProfile(double x, double z) {
         Channel ch = channelAt(x, z);
         if (ch == null) return null;
-        return new double[] {ch.dist, ch.width, ch.level, ch.depth, ch.wash ? 1 : 0};
+        return new double[] {ch.dist, ch.width, ch.level, ch.depth, ch.wash ? 1 : 0, ch.shoal};   // 0108 +浅滩度（点坝）
     }
 
     /**
@@ -1223,7 +1239,7 @@ public final class MacroHydro {
     public static double[] channelProfileCoarse(double x, double z) {
         Channel ch = channelAtUncached(x, z, MacroClimate.smoothedHeight(x, z));
         if (ch == null) return null;
-        return new double[] {ch.dist, ch.width, ch.level, ch.depth, ch.wash ? 1 : 0};
+        return new double[] {ch.dist, ch.width, ch.level, ch.depth, ch.wash ? 1 : 0, ch.shoal};
     }
 
     /** 探针（0063l D5 证据）：等高线连通域 [SHORE 缓存条数, 下降链执行次数]。 */

@@ -26,7 +26,9 @@ public final class MacroClimate {
     static final double LAT_PERIOD = 16000;
     static final double T_EQUATOR = 28, T_POLE = -25;
     static final double TEMP_LAT_POWER = 1.5;   // 0057：温度-纬度幂曲线（线性曾使寒带占 47%）
-    static final double LAPSE_PER_BLOCK = 0.06;      // 6°C/100格（重标定：温带雪线 h≈250）
+    // 0114 垂直比例尺统一为 1 格 = 22 m（用户选 A：地形上限 450 ≈ 8.5 km ≈ 珠峰、陆地均高 ≈ 770 m ≈ 地球 840 m）→ 递减率 6.5 °C/km × 0.022 = 0.143 °C/格。
+    // 原 0.06 °C/格（隐含 1 格 ≈ 9–11 m）与构造探针的 30 m/格两套口径并存
+    static final double LAPSE_PER_BLOCK = 0.143;
     static final double TEMP_NOISE_AMP = 2.0, TEMP_NOISE_WL = 1024;   // 有机边界（不破单调：±2 < 带间差）
 
     // ===== 降水 =====
@@ -231,7 +233,13 @@ public final class MacroClimate {
             double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
             if (q >= 1.35) continue;
             if (vo.length > 7 && vo[7] == 2) {   // 0090 黄石型破火山口高原（不是锥体活火山）
-                if (q < 0.92) vz = ClimateZone.GEOTHERMAL_CALDERA;
+                if (q < 0.92) {
+                    // 0110 按类型：黄石型热泉群系；草原穹隆型草甸（暖区稀树草原，恩戈罗恩戈罗）；火山口湖型/中央锥型按本地气候
+                    int ct = com.wegener.terrain.macro.MacroTerrain.calderaType((long) vo[6]);
+                    if (ct == com.wegener.terrain.macro.MacroTerrain.CAL_YELLOWSTONE) vz = ClimateZone.GEOTHERMAL_CALDERA;
+                    else if (ct == com.wegener.terrain.macro.MacroTerrain.CAL_MEADOW && q < 0.5)
+                        vz = temperature(x, z) > 18 ? ClimateZone.SAVANNA : ClimateZone.MEADOW;
+                }
                 continue;
             }
             int kind = com.wegener.terrain.macro.MacroTerrain.volcanoKind((int) vo[4]);

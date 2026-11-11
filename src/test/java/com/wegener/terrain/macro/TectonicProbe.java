@@ -632,7 +632,8 @@ public final class TectonicProbe {
     }
 
     // ===== 3b. 地球对照（0080）：高程分布、最高点、陆架分型、洋内边界组成、海岸分形 =====
-    // 换算：垂直 1 格 = 30 m（海平面 63，地形上限 380 ≈ 9500 m）；水平 1 格 ≈ 0.83 km（纬度周期 24000 = 赤道→极→赤道）
+    // 换算：垂直 1 格 = 22 m（0114 统一口径，与气温递减 0.143 °C/格一致；原 30 m）；水平 1 格 ≈ 0.83 km（纬度周期 24000 = 赤道→极→赤道）
+    static final double M_PER_BLOCK = 22;
 
     static List<String> earthCompare(long seed) {
         List<String> fails = new ArrayList<>();
@@ -647,7 +648,7 @@ public final class TectonicProbe {
         for (double[] r : h) for (double v : r) {
             max = Math.max(max, v);
             if (v < 63) continue;
-            double m = (v - 63) * 30;
+            double m = (v - 63) * M_PER_BLOCK;
             land++; sum += m;
             if (m < 500) below500++;
             if (m > 2000) above2000++;
@@ -671,7 +672,7 @@ public final class TectonicProbe {
             for (int d = 0; d < 16; d++) {
                 double an = Math.PI * 2 * d / 16;
                 for (int k = 1; k < 300; k++) {
-                    if (MacroTerrain.height(x + Math.cos(an) * k * 10, z + Math.sin(an) * k * 10) < 63 - 200.0 / 30) { best = Math.min(best, k * 10); break; }
+                    if (MacroTerrain.height(x + Math.cos(an) * k * 10, z + Math.sin(an) * k * 10) < 63 - 200.0 / M_PER_BLOCK) { best = Math.min(best, k * 10); break; }
                 }
             }
             if (best < 1e9) { sw[cls] += best; sn[cls]++; }

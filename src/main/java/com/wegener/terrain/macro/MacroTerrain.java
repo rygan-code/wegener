@@ -149,13 +149,13 @@ public final class MacroTerrain {
     static final double REGIONAL_AMP = 26, REGIONAL_WL = 6000;  // 大陆区域起伏（盆地/台地）
     static final double HILL_AMP = 14, HILL_WL = 1100;          // 板内丘陵
     static final double ABYSSAL_HILL_AMP = 6, ABYSSAL_HILL_WL = 700;
-    static final double PALEO_AMP = 100, PALEO_WL = 9000;   // 0081b 75→100        // 古造山带（克拉通内残余低山）
+    static final double PALEO_AMP = 100, PALEO_WL = 9000;   // 0112 0111 的 160 撤回（构造探针 seed 42 陆地均高 1444 m 超 1400、低平原不足）   // 0081b 75→100        // 古造山带（克拉通内残余低山）
 
     // ===== 边界地貌幅度 =====
     static final double COLL_H_MIN = 180, COLL_H_MAX = 235;     // 碰撞造山（包络峰值，格）
     // 0087 主造山带：汇聚 0.5→0.9 时包络峰值再 ×(1+0.7)（235 → ~400）。用户选方案 A：只给最强的碰撞带加高（阿尔卑斯/落基山级），普通山脉不变
     static final double MAJOR_K = 0.7, MAJOR_CONV_LO = 0.5, MAJOR_CONV_HI = 0.9;
-    static final double COLL_CENTER = 420, COLL_W_IN = 1350, COLL_W_OUT = 900;
+    static final double COLL_CENTER = 420, COLL_W_IN = 1350, COLL_W_OUT = 900;   // 0112 撤回 0111 的 ×1.35（同上；对玩家尺度山地占比几乎无贡献）
     static final double PLATEAU_H = 72;                         // 碰撞高原（青藏型）
     static final double PLATEAU_PROB_LO = 0.45, PLATEAU_PROB_HI = 0.80;   // 0080：高原是少数碰撞带的属性（青藏/阿尔蒂普拉诺）
     static final double PLATEAU_IN = 2000, PLATEAU_FADE_LO = 2600, PLATEAU_FADE_HI = 3800;
@@ -1370,26 +1370,58 @@ public final class MacroTerrain {
         return !ocean && j == 0 && u01(mix(key, 0xCA1DL)) < CAL_PROB;
     }
 
-    /** 0090 (x,z) 所在黄石型破火山口：{高原归一距离 rr, 破火山口归一距离 re（&lt;1 口内）, 中心 x, z, 高原半径}；不在任何破火山口高原上 null。 */
+    /**
+     * 0110 破火山口类型（用户"破火山口基本上只有一种结构"）：0 黄石型（热泉区、局部湖，40%）、1 火山口湖型（火山口湖/十和田：湖几乎灌满，25%）、
+     * 2 草原穹隆型（瓦耶斯/恩戈罗恩戈罗：开阔草地 + 加高的复活穹隆、无湖、热泉稀少，20%）、3 中央火山锥型（阿苏：口底 2–3 座小锥、小湖，15%）。
+     * 键统一按登记表的 double 往返值算（登记表存 double，大整数会丢精度——地形与登记表须判出同一类型）。
+     */
+    public static final int CAL_YELLOWSTONE = 0, CAL_CRATER_LAKE = 1, CAL_MEADOW = 2, CAL_CONES = 3;
+
+    public static int calderaType(long key) {
+        // SplitMix64 终结器：double 往返后键的低位全 0，mix 对它混不开；且须与 isCaldera（0xCA1D）无关——首版只差一位的盐让 6 座全成黄石型
+        long z = (long) (double) key + 0x9E3779B97F4A7C15L * 7;
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        z ^= z >>> 31;
+        double u = (z >>> 11) * (1.0 / (1L << 53));
+        return u < 0.40 ? CAL_YELLOWSTONE : u < 0.65 ? CAL_CRATER_LAKE : u < 0.85 ? CAL_MEADOW : CAL_CONES;
+    }
+
+    /** 0090 (x,z) 所在黄石型破火山口：{高原归一距离 rr, 破火山口归一距离 re（&lt;1 口内）, 中心 x, z, 高原半径, 0110 类型}；不在任何破火山口高原上 null。 */
     public static double[] calderaAt(double x, double z) {
         for (double[] vo : volcanoCandidates(x, z)) {
             if (vo.length < 8 || vo[7] != 2) continue;
             double d = Math.hypot(x - vo[0], z - vo[1]), rr = d / vo[2];
             if (rr >= 1) continue;
             double shp = craterShape((long) vo[6], 0, Math.atan2(z - vo[1], x - vo[0]));
-            return new double[] {rr, rr / (1 + 0.6 * (shp - 1)) / CAL_RC, vo[0], vo[1], vo[2]};
+            return new double[] {rr, rr / (1 + 0.6 * (shp - 1)) / CAL_RC, vo[0], vo[1], vo[2], calderaType((long) vo[6])};
         }
         return null;
     }
 
     /** 0090 破火山口高原剖面（以高原高为 1）：rr = 距中心 / 高原半径，re = rr / 轮廓（不规则）。 */
     static double calderaShape(double rr, double re) {
+        return calderaShape(rr, re, CAL_YELLOWSTONE, 0, 0, 0);
+    }
+
+    /** @param type 0110 类型；(lx, lz) 本点相对中心（以高原半径为单位）；key 站点键（中央锥位置） */
+    static double calderaShape(double rr, double re, int type, double lx, double lz, long key) {
         if (rr >= 1) return 0;
         double plateau = 1 - smoothstep(0.45, 1.0, rr);   // 平顶高原，外缘缓坡（流纹岩熔岩流前缘）
         double rc = CAL_RC;
         double dep = CAL_D * (1 - smoothstep(0.84 * rc, rc, re));   // 环形断层：口沿内侧 16% 半径带内陡降
-        double dome = 0.35 * CAL_D * bell(re / (0.38 * rc));        // 中央复活穹隆
-        return plateau - dep + dome;
+        double domeH = type == CAL_MEADOW ? 0.6 : type == CAL_CRATER_LAKE ? 0.45 : 0.35;   // 草原型穹隆加高；火山口湖型穹隆成湖心岛
+        double dome = domeH * CAL_D * bell(re / (0.38 * rc));        // 中央复活穹隆
+        double cones = 0;
+        if (type == CAL_CONES) {   // 0110 阿苏型：口底 3 座小锥（距中心 0.12–0.30 高原半径、底半径 0.055、高 0.4 倍口深）
+            long k = (long) (double) key;
+            for (int i = 0; i < 3; i++) {
+                double a = 2 * Math.PI * u01(mix(k, 0xC0E0L + i)), r0 = 0.12 + 0.18 * u01(mix(k, 0xC0F0L + i));
+                double d = Math.hypot(lx - r0 * Math.cos(a), lz - r0 * Math.sin(a)) / (0.055 * (0.8 + 0.4 * u01(mix(k, 0xC100L + i))));
+                if (d < 1) cones = Math.max(cones, 0.4 * CAL_D * Math.pow(1 - d, 1.4));
+            }
+        }
+        return plateau - dep + dome + cones;
     }
 
     private static double hotspots(Work w, long seed, double x, double z, double vx, double vz, double widen) {
@@ -1420,7 +1452,8 @@ public final class MacroTerrain {
                         if (rr < 1) {
                             double a = amp * (1 - HS_SUBSIDE * t) * sz * CAL_H;
                             double shp = craterShape(vkey, j, Math.atan2(z - cz, x - cx));
-                            sum += a * calderaShape(rr, rr / (1 + 0.6 * (shp - 1)));
+                            double cr = rb * CAL_W;
+                            sum += a * calderaShape(rr, rr / (1 + 0.6 * (shp - 1)), calderaType(vkey), (x - cx) / cr, (z - cz) / cr, vkey);
                         }
                         continue;
                     }

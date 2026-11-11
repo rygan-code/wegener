@@ -47,7 +47,7 @@ public final class Relief {
         // 幅度（半峰谷，格）
         double aBase = 4.0 * (1 - 0.5 * sed);
         double aKnob = 6.0 * crat;
-        double aHill = 12.0 * hill + 5.0 * br;
+        double aHill = 18.0 * hill + 5.0 * br;   // 0111 12→18
         double aMtn = 0.06 * Math.max(0, mtn);   // 0086 0.15→0.06：λ70 各向同性岩脊在山高 150 处 ±22 格，盖过了定向的岭谷（"橘皮"）
         double arid = sstep(0.25, 0.10, p);                 // 干旱：中尺度减弱
         double glac = sstep(-2, -9, t);                     // 寒带：冰碛丘
@@ -62,14 +62,21 @@ public final class Relief {
         double knob = aKnob * (ridged(s ^ 0x5E12L, x, z, 90) - 0.555) * 2.5;
         double crag = aMtn * (ridged(s ^ 0x5E13L, x, z, 70) - 0.555) * 2.5;
         double micro = flat * (0.3 * (aBase + aHill + aKnob) + 2.5 * glac) * fbm(s ^ 0x5E14L, x, z, 35, 2, 0.5);
+        // 0112 低地缓丘（游戏尺度）：用户"森林平原几乎没有地形起伏，全是平地"——水平 1 格 ≈ 0.83 km，真实平原几十米高、一两公里宽的缓丘不到 2 格画不出，
+        // 平原起伏只 ±1–2 格。λ64 + λ28 两层、幅 ~±3–5 格，只给非丘陵/非山地（它们已有起伏），沉积平原、干旱区减弱；水体附近照常渐隐（MacroErosion.withRelief）
+        double lowland = (1 - Math.min(1, hill)) * (1 - sstep(20, 60, mtn)) * flat;
+        double undul = lowland * (1 - 0.4 * sed) * (1 - 0.5 * arid)
+            * (3.2 * fbm(s ^ 0x5E21L, x, z, 64, 2, 0.5) + 1.3 * fbm(s ^ 0x5E22L, x, z, 28, 2, 0.5));
         // 0092 断崖以被动陆缘大断崖为主（平行海岸），内陆克拉通边缘断崖只留约 1/4（λ2500 区域场）——用户"断崖改成平行海岸为主"
         double interior = crat > 0.02 && crat < 0.98 ? sstep(0.60, 0.70, fbm(s ^ 0xE5CCL, x, z, 2500, 2, 0.5)) : 0;
         double cliffs = mesas(s, x, z, sed, t, p) + badlandsRelief(s, x, z, g, h1) + faultScarps(s, x, z, br, g[7])
             + interior * escarpment(s, x, z, crat) + inselbergs(s, x, z);
         double ge = greatEscarpment(s, x, z, g);
         // 谷—岭幅度：同地质省份的起伏幅度（沉积平原 ~3、一般大陆 ~6、丘陵省 ~25、地盾 +6、山地 +0.5×岩脊），干旱区减半、平顶山台面压低
-        double drain = flat * (1.6 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - 0.5 * arid);
-        return new double[] {fc * (meso + knob + crag + micro), fc * cliffs + fcE * ge, fc * drain};
+        // 0111 山地 + 0.2×山体包络、高地 + 0.15×(海拔 − 100)：用户"山脉、丘陵比较少，大多数是平原"——玩家尺度（64 格 ≈ 53 km 窗）高差 &gt;300 m
+        // 只占陆地 ~10%（地球 ~1/4）：山体是宽缓的大鼓包，缺深切的谷—岭。四种子平均 ~10% → ~21%
+        double drain = flat * (1.6 * (aBase + aHill) + aKnob + 0.5 * aMtn + 0.28 * Math.max(0, mtn) + 0.2 * Math.max(0, h1 - 100)) * (1 - 0.5 * arid);   // 0112 0.2/0.15 → 0.28/0.2（宏观回退后补回山地占比）
+        return new double[] {fc * (meso + knob + crag + micro + undul), fc * cliffs + fcE * ge, fc * drain};
     }
 
     // ===== 0081b 陡崖与孤山（地质逻辑见各函数；都在覆盖层，水体附近由 MacroErosion.withRelief 渐隐）=====
@@ -161,10 +168,20 @@ public final class Relief {
     /** 高原陡坎：克拉通高原边缘（大断崖型）——把克拉通值的平缓过渡收紧到中点附近（加噪声免直线），台面与低地之间一道 ~20 格陡坎。 */
     static double escarpment(long s, double x, double z, double crat) {
         if (crat <= 0.02 || crat >= 0.98) return 0;
-        // 0081d：22→32 格、过渡 0.47–0.53 → 0.488–0.512（原实测 24 格水平内升 27 格，是陡坡不是崖）；两级噪声让崖线弯曲、带凹口
+        // 0081d：两级噪声让崖线弯曲、带凹口
         double c = crat + 0.08 * perlin(s ^ 0xE5CAL, x / 150, z / 150) + 0.02 * perlin(s ^ 0xE5CBL, x / 30, z / 30);
-        return 32 * (sstep(0.488, 0.512, c) - crat);
+        // 0109 改成局部陡崖（同大断崖）：崖线附近崖顶一侧抬起 ESC_H、向高原内部 ~250 格回落，崖下一侧不动。
+        // 原 32·(阶跃 − 克拉通值) 把克拉通值的平缓过渡收成一道崖——崖下整片压低 ~15、崖上整片抬高，再乘"只取 1/4"的区域场后，区域场边界成了
+        // 凹陷盆地的直边（用户种子 4974871473676422092 (1600,5400) 一带方形凹地）
+        double u = (c - 0.5) / ESC_GRAD;   // 到崖线的有向距离（格，高原侧为正）
+        if (u < -40 || u > 520) return 0;
+        double face = sstep(-5, 5, u);
+        double back = Math.exp(-Math.max(0, u) / 250) * (1 - sstep(320, 500, u));
+        double talus = 0.15 * (1 - face) * sstep(-20, -5, u);
+        return ESC_H * (face * back + talus);
     }
+
+    static final double ESC_H = 26, ESC_GRAD = 0.0008;   // 0109 内陆断崖高、克拉通值每格变化（换算格距）
 
     static final double GE_H = 40, GE_C = 0.655, GE_GRAD = 0.0005;   // 0092 大断崖：崖高（格）、地壳值等值线（离海 ~100–220 格）、地壳值每格变化（换算格距）
 

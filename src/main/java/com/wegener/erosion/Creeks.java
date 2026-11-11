@@ -32,7 +32,7 @@ final class Creeks {
     static final int MAX_STEPS = 20;        // 最长 480 格（< 1 格 → 查询窗 3×3；0080m 试过 768/5×5：冷启动 +~20 ms/chunk，密度提升主要来自溪流门槛）
     static final int MIN_STEPS = 2;         // 最短 48 格
     static final int OUT_STEPS = MAX_STEPS; // 0080q 湖出流溪最多步数（480 格；试过 240：多数湖接不上任何溪/河/海）
-    static final int SEA_MIN_STEPS = 4;     // 直接入海的溪最短 96 格
+    static final int SEA_MIN_STEPS = 8;     // 直接入海的溪最短 192 格（0112 4→8：用户 4974871473676422092 (1649,10961)"大量平行河流"——海岸坡上一排短溪各自入海成梳状）
     static final int STUCK_N = 5;           // 打转判据：最近 5 步
     static final double STUCK_NET = 2.5;    //           净位移 < 2.5 步长
     static final double GRAD = 24;          // 坡度差分半距（6 时溪会困在细地形的噪声小洼里打转；24 跟大一点尺度的坡）
@@ -42,11 +42,14 @@ final class Creeks {
     static final double MAX_CUT_MTN = 32;   // 0086 山地溪允许切深（溪源 140→240 格渐增）：山溪本就下切成峡谷；12 格时高山区的溪遇峰群起伏就整条丢弃（200 格以上有水 0%）
     static final double LOCAL_CUT = 1.5;    // 0080t：3 → 1.5（平原小溪与岸齐平）      // 溪面最多低于（溪节点处的）真实地面这么多（见 Creek.eff）
     static final double FLAT_SLOPE = 0.02;  // 0080m：坡度 ≈ 此值时粗格流向与细坡度各占一半
-    static final double MERGE_D = 16;       // 0085 8→16：小溪加宽到 6–9 格后，相距十几格的平行小溪挤在一起        // 追到离先前的溪这么近就并进去
+    static final double MERGE_D = 28;       // 0112 16→28：相邻溪更早并入（同上）；0085 8→16
     static final double P_MIN = 0.2;        // 降水下限（干旱区无常流溪）
     static final double SEEDS_PER_P = 8;    // 每格溪源数 ≈ SEEDS_PER_P · 降水（河网密度目标 ~2 km/km²，地球湿润区 1–3）
     // 0085：2.0/1.0 → 3.0/1.5（水面 6–9 格宽）——用户"河流/小溪的宽度可以再加宽"
-    static final double W0 = 3.0, W1 = 1.5; // 半宽：源头 → 汇口（再加 W0）。0080t：0.6/1.2 → 2.0/1.0（水面 4–6 格宽）——用户"小溪太窄，水面得差不多 5 格宽"
+    static final double W0 = 2.25, W1 = 2.25; // 半宽 = W0 + W1·√(上游长/W_LREF)（封顶 1）。0080t 用户"水面得差不多 5 格宽"；0107 原按本溪自身长度的比例渐宽
+                                              // （48 格的短溪末端也 9 格宽，像大流量）→ 按离源实际距离 + 已汇入支流总长：短溪 ~4.5 格、长溪/汇流后到 9 格
+    static final double W_LREF = 800;
+    static final double MEANDER_K = 1.2, MEANDER_A0 = 2.0, MEANDER_SLOPE = 0.012;   // 0107 小溪蜿蜒：幅 (A0 + K·半宽)·平地系数，坡 0.012 时减半
     static final double D0 = 1.3, D1 = 0.5; // 深：源头 → 汇口（0085：1.0/0.4 → 1.3/0.5，随宽加深）
     static final double WALL = 1.0;         // 岸坡（45°）
     static final double MARGIN = 2 * (W0 + W1) + MAX_CUT_MTN / WALL + 2;   // 查询包围盒外扩（0086 按山地切深上限）
@@ -59,18 +62,61 @@ final class Creeks {
         final int intoSeg;        // 并入点所在段与段内参数
         final double intoT;
         final double minX, maxX, minZ, maxZ;
-        final double[] sx, sz, sp;   // 0096 切角平滑后的几何（查询用）与各点在原折线上的参数（节点序号 + 段内比例）
+        final double[] sx, sz, sp;   // 0096 切角平滑后的几何（查询用）与各点在原折线上的参数（节点序号 + 段内比例）；0107 含蜿蜒偏移
+        final double[] cum;          // 0107 原节点离源头的累计长度
+        final double[] trib;         // 0107 各节点处汇入的支流上游总长（并入本溪的溪在建完后回填）
         private volatile double[] eff;
         Creek(double[] xs, double[] zs, double[] lv, double joinLv, Creek into, int intoSeg, double intoT) {
+            if (into != null) {   // 0107 并入点落到下游溪蜿蜒后的实际位置（原按其原折线定，蜿蜒后会偏开几格）
+                double[] q = into.pointAt(intoSeg + intoT);
+                xs[xs.length - 1] = q[0]; zs[zs.length - 1] = q[1];
+            }
             this.xs = xs; this.zs = zs; this.lv = lv;
             this.joinLv = joinLv; this.into = into; this.intoSeg = intoSeg; this.intoT = intoT;
             double a = Double.MAX_VALUE, b = -Double.MAX_VALUE, c = Double.MAX_VALUE, d = -Double.MAX_VALUE;
             for (int i = 0; i < xs.length; i++) {
                 a = Math.min(a, xs[i]); b = Math.max(b, xs[i]); c = Math.min(c, zs[i]); d = Math.max(d, zs[i]);
             }
-            minX = a - MARGIN; maxX = b + MARGIN; minZ = c - MARGIN; maxZ = d + MARGIN;
-            double[][] sm = smooth(xs, zs);
+            int n = xs.length;
+            cum = new double[n];
+            for (int i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
+            trib = new double[n];
+            double[][] sm = meander(smooth(xs, zs), lv, cum, xs[0] * 0.0137 + zs[0] * 0.0291);
             sx = sm[0]; sz = sm[1]; sp = sm[2];
+            for (int i = 0; i < sx.length; i++) {
+                a = Math.min(a, sx[i]); b = Math.max(b, sx[i]); c = Math.min(c, sz[i]); d = Math.max(d, sz[i]);
+            }
+            minX = a - MARGIN; maxX = b + MARGIN; minZ = c - MARGIN; maxZ = d + MARGIN;
+        }
+
+        /** 0107 原折线参数 pp 处的上游长度（离源距离 + 上游已汇入支流的总长）。 */
+        double upLen(double pp) {
+            int n = cum.length, i = Math.min(n - 2, Math.max(0, (int) pp));
+            double L = cum[i] + (cum[i + 1] - cum[i]) * (pp - i);
+            for (int k = 0; k <= Math.min(n - 1, (int) Math.floor(pp)); k++) L += trib[k];
+            return L;
+        }
+
+        double halfWidth(double pp) {
+            return W0 + W1 * Math.min(1, Math.sqrt(upLen(pp) / W_LREF));
+        }
+
+        /** 本溪全长 + 汇入它的支流总长（回填给下游的溪）。 */
+        double totalUp() {
+            double t = cum[cum.length - 1];
+            for (double v : trib) t += v;
+            return t;
+        }
+
+        /** 0107 原折线参数处的实际（含蜿蜒）位置——支流并入点落在这里。 */
+        double[] pointAt(double pp) {
+            for (int k = 0; k + 1 < sp.length; k++) {
+                if (sp[k + 1] >= pp) {
+                    double t = sp[k + 1] - sp[k] < 1e-9 ? 0 : (pp - sp[k]) / (sp[k + 1] - sp[k]);
+                    return new double[] {sx[k] + (sx[k + 1] - sx[k]) * t, sz[k] + (sz[k + 1] - sz[k]) * t};
+                }
+            }
+            return new double[] {sx[sx.length - 1], sz[sz.length - 1]};
         }
 
         /**
@@ -195,7 +241,7 @@ final class Creeks {
                         double l2 = ex * ex + ez * ez;
                         double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
                         double px = ax + ex * t - x, pz = az + ez * t - z;
-                        double d = Math.sqrt(px * px + pz * pz) - (W0 + W1 * (c.sp[k] + (c.sp[k + 1] - c.sp[k]) * t) / (n - 1));
+                        double d = Math.sqrt(px * px + pz * pz) - c.halfWidth(c.sp[k] + (c.sp[k + 1] - c.sp[k]) * t);
                         if (d < edge) edge = Math.max(0, d);
                     }
                 }
@@ -275,7 +321,7 @@ final class Creeks {
                         double pp = c.sp[k] + (c.sp[k + 1] - c.sp[k]) * tk;   // 原折线参数
                         int i = Math.min(n - 2, (int) pp);
                         double t = pp - i;
-                        double f = pp / (n - 1);   // 0 源头 → 1 汇口
+                        double f = Math.min(1, Math.sqrt(c.upLen(pp) / W_LREF));   // 0107 0 源头 → 1（按实际上游长度）
                         double w = W0 + W1 * f;
                         // 按"距水缘"（距离 − 半宽）选：两溪相汇处细溪的中线可能更近，按中线距离选会把宽的那条水丢掉
                         if (d - w < edge) {
@@ -311,7 +357,9 @@ final class Creeks {
         if (p < P_MIN) return NONE;
         // 0088 山区溪源加密 ×(1 + 1.5·山地度)：用户"山脉的河流、小溪还是太少了"——山地坡陡产流快，一级小溪密度明显高于平原
         double mtnF = Math.max(0, Math.min(1, (com.wegener.terrain.macro.MacroTerrain.heightMacro(ccx, ccz) - 140) / 100));
-        int n = (int) Math.floor(SEEDS_PER_P * p * (1 + 1.5 * mtnF) + hash01(cx, cz, 0));
+        // 0112 平原 ×0.75（山区不变：0.75 + 1.75·山地度，山地度 1 时仍 ×2.5）——用户 (1649,10961)"大量平行河流"：按 0.83 km/格，每条溪都相当于几百 km 的河，
+        // 平原上溪太密、跨单元又不合并，成一排排平行线
+        int n = (int) Math.floor(SEEDS_PER_P * p * (0.75 + 1.75 * mtnF) + hash01(cx, cz, 0));
         List<Creek> out = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             double sx = cx * CELL + hash01(cx, cz, 2 * i + 1) * CELL;
@@ -355,6 +403,11 @@ final class Creeks {
                     }
                 }
             }
+        }
+        // 0107 回填支流上游长度（逆序：支流的支流先累加进支流）——下游溪在汇口以下按"本溪 + 全部上游支流"的总长加宽
+        for (int i = out.size() - 1; i >= 0; i--) {
+            Creek c = out.get(i);
+            if (c.into != null) c.into.trib[Math.min(c.into.trib.length - 1, c.intoSeg + (c.intoT > 0.5 ? 1 : 0))] += c.totalUp();
         }
         return out.toArray(NONE);
     }
@@ -435,6 +488,27 @@ final class Creeks {
                 if (l < 1e-6) return null;
                 nx /= l; nz /= l;
             }
+            // 0107 斜向汇入：大河谷底（谷归一距离 <0.8）里偏向河的下游方向（最多 45°）——用户"小溪经常垂直于河流"：谷坡最陡方向垂直于河，
+            // 真实支流多以 40–70° 锐角朝下游汇入（宽谷里先在泛滥平原上顺河走一段）
+            double vn = MacroHydro.valleyNorm(x, z);
+            if (vn < 0.8) {
+                double[] pa = MacroHydro.channelProfile(x + 3, z), pb = MacroHydro.channelProfile(x - 3, z);
+                double[] pc = MacroHydro.channelProfile(x, z + 3), pd = MacroHydro.channelProfile(x, z - 3);
+                if (pa != null && pb != null && pc != null && pd != null) {
+                    double tx = -(pc[0] - pd[0]), tz = pa[0] - pb[0], tl = Math.hypot(tx, tz);
+                    if (tl > 1e-6) {
+                        tx /= tl; tz /= tl;
+                        double[] f1 = MacroHydro.channelProfile(x + 12 * tx, z + 12 * tz), f2 = MacroHydro.channelProfile(x - 12 * tx, z - 12 * tz);
+                        if (f1 != null && f2 != null && Math.abs(f1[2] - f2[2]) > 1e-3) {
+                            if (f1[2] > f2[2]) { tx = -tx; tz = -tz; }   // 指向水位低的一侧（下游）
+                            double wb = sstep01((0.8 - vn) / 0.5);
+                            nx += wb * tx; nz += wb * tz;
+                            double l = Math.hypot(nx, nz);
+                            if (l > 1e-6) { nx /= l; nz /= l; }
+                        }
+                    }
+                }
+            }
             if (step > 0) {                                   // 惯性：溪不急转（0080m：0.35→0.5——窄 V 谷里每步在两壁间来回翻，走成锯齿）
                 nx = 0.5 * nx + 0.5 * dx;
                 nz = 0.5 * nz + 0.5 * dz;
@@ -455,6 +529,9 @@ final class Creeks {
             // 首版拿它判海 → 溪在陆地中间"入海"收尾，成一截截孤立短线（0080j 水文图实证）
             if (MacroHydro.finalHeight(snap(x), snap(z)) < SEA) {                                   // 入海：够长才留（近岸短溪不要，免得又成梳状）
                 if (n < SEA_MIN_STEPS) return null;
+                // 0112 沿原方向再走到真海里（原地形 &lt;61，起伏层/沿海断崖在那里已渐隐）——水系层地面先落到海平面下，但最终面近岸还有起伏/石岸，
+                // 溪尾停在离水 10–30 格处、像一道坝（用户 (1742,10236)）
+                for (int k = 0; k < 12 && com.wegener.terrain.macro.MacroTerrain.height(x, z) >= 61; k++) { x += rx * 4; z += rz * 4; }
                 xs[n] = x; zs[n] = z; hs[n] = SEA + INSET; n++;
                 join = SEA;
                 break;
@@ -565,6 +642,42 @@ final class Creeks {
             cur = new double[][] {java.util.Arrays.copyOf(ox, k), java.util.Arrays.copyOf(oz, k), java.util.Arrays.copyOf(op, k)};
         }
         return cur;
+    }
+
+    /**
+     * 0107 小溪蜿蜒：在切角平滑后的溪线上沿法向叠加不规则正弦摆动（两个波长叠加），幅 (A0 + K·半宽)·平地系数 1/(1 + 坡/0.012)，
+     * 波长 24 + 8·半宽（~42–60 格）；两端 30 格内渐收到 0（源头与汇口不动）。用户"河流是蜿蜒的，很多小溪是直插的直来直去的"——
+     * 原只有每段 20–24 格的直线（0096 磨圆了折角）。半宽按未回填支流的离源距离估（建线时支流还没并入）。
+     */
+    static double[][] meander(double[][] sm, double[] lv, double[] cum, double phase) {
+        double[] x = sm[0], z = sm[1], p = sm[2];
+        int m = x.length, n = lv.length;
+        if (m < 3) return sm;
+        double[] s = new double[m];
+        for (int i = 1; i < m; i++) s[i] = s[i - 1] + Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]);
+        double total = s[m - 1];
+        double[] ox = x.clone(), oz = z.clone();
+        for (int k = 1; k + 1 < m; k++) {
+            int i = Math.min(n - 2, Math.max(0, (int) p[k]));
+            double seg = Math.max(1e-6, cum[i + 1] - cum[i]);
+            double slope = Math.max(0, lv[i] - lv[i + 1]) / seg;
+            double L = cum[i] + (cum[i + 1] - cum[i]) * (p[k] - i);
+            double hw = W0 + W1 * Math.min(1, Math.sqrt(L / W_LREF));
+            double amp = (MEANDER_A0 + MEANDER_K * hw) / (1 + slope / MEANDER_SLOPE)
+                * sstep01(s[k] / 30) * sstep01((total - s[k]) / 30);
+            double lam = 24 + 8 * hw;
+            double off = amp * (0.75 * Math.sin(2 * Math.PI * s[k] / lam + phase) + 0.25 * Math.sin(2 * Math.PI * s[k] / (0.47 * lam) + 1.7 * phase));
+            double tx = x[k + 1] - x[k - 1], tz = z[k + 1] - z[k - 1], tl = Math.hypot(tx, tz);
+            if (tl < 1e-9) continue;
+            ox[k] = x[k] - tz / tl * off;
+            oz[k] = z[k] + tx / tl * off;
+        }
+        return new double[][] {ox, oz, p};
+    }
+
+    private static double sstep01(double t) {
+        t = Math.max(0, Math.min(1, t));
+        return t * t * (3 - 2 * t);
     }
 
     // ===== 基元 =====

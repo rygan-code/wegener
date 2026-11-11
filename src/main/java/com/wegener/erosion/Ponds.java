@@ -438,8 +438,10 @@ final class Ponds {
     /** 密度系数：降水 0.30→0.55 由 0 升到 1；寒冷（冰川湖区）再 ×(1 + 1.5·冷度)。 */
     static double climate(int gx, int gz) {
         double x = (gx + 0.5) * CELL, z = (gz + 0.5) * CELL;
-        double wet = sstep((MacroClimate.precipitation(x, z) - 0.30) / 0.25);
-        return wet * (1 + 1.5 * coldness(gx, gz));
+        // 0109 0.30–0.55 → 0.38–0.68（用户选 A：湖集中在湿润/寒冷区）：TRIES 40 后新增的湖多落在半干旱区（降水 0.3–0.5），无大河的半干旱高原上
+        // 小湖成片、小溪全围着小湖一簇簇长（用户种子 4974871473676422092 (1720,5466)"河流集中的地方很集中，分散的地方又很分散"）
+        double wet = sstep((MacroClimate.precipitation(x, z) - 0.38) / 0.30);
+        return wet * (1 + 3.0 * coldness(gx, gz));   // 0109 寒冷加权 1.5→3（地球的湖多在曾受冰川作用的寒冷区）
     }
 
     static double coldness(int gx, int gz) {

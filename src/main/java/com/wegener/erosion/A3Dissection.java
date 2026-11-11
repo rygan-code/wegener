@@ -34,7 +34,7 @@ public final class A3Dissection {
     static final boolean ENABLED = true;
 
     // ===== 解剖参数（0074 §一.4；待登记 docs/PARAMETERS.md）=====
-    static final double K = 18.0;          // 解剖强度（激进备选 24/50）
+    static final double K = 24.0;   // 0111 18→24（高地河谷下切加深）         // 解剖强度（激进备选 24/50）
     static final double CAP = 40.0;        // raw 封顶（不是场的上界：val 再加 0.35×max）
     static final double A0 = 64.0;         // 面积归一
     static final double S0 = 0.12;         // 坡度归一

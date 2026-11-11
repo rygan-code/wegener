@@ -128,6 +128,27 @@ class World:
                 pass
         return False
 
+    def upstream_fall(self, x, y, z, rad=48, cap=3000):
+        """0113 瀑布/跌水：沿相连的水往上游搜（水平 + 向上），找到高出起点 3 格以上的水源（河水从谷缘倾泻而下）即 True。"""
+        from collections import deque
+        seen = {(x, y, z)}
+        q = deque([(x, y, z)])
+        while q and len(seen) < cap:
+            cx, cy, cz = q.popleft()
+            try:
+                if cy >= y + 3 and self.is_source(cx, cy, cz):
+                    return True
+                for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0)):
+                    nx, ny, nz = cx + dx, cy + dy, cz + dz
+                    if (nx, ny, nz) in seen or abs(nx - x) > rad or abs(nz - z) > rad:
+                        continue
+                    if self.block(nx, ny, nz) == 'water':
+                        seen.add((nx, ny, nz))
+                        q.append((nx, ny, nz))
+            except (OSError, struct.error, zlib.error, KeyError):
+                pass
+        return False
+
     def near_iceberg(self, x, z, r=6):
         for dz in range(-r, r + 1):
             for dx in range(-r, r + 1):
@@ -216,6 +237,7 @@ def main():
     spring = []
     berg = []
     river = []
+    fall = []
     for b in bad:
         (x, z), s = b[0], b[1]
         top = w.state(x, s - 1, z)
@@ -224,10 +246,12 @@ def main():
             spring.append(b)
         elif w.near_iceberg(x, z):
             berg.append(b)
+        elif flowing and w.upstream_fall(x, s - 1, z):
+            fall.append(b)
         else:
             river.append(b)
-    print('列 %d，有水列 %d，悬空水列 %d（河湖 %d，原版泉水瀑布 %d，原版冰山 %d）'
-          % (len(floor), len(water), len(bad), len(river), len(spring), len(berg)))
+    print('列 %d，有水列 %d，悬空水列 %d（河湖 %d，原版泉水瀑布 %d，原版冰山 %d，河流瀑布 %d）'
+          % (len(floor), len(water), len(bad), len(river), len(spring), len(berg), len(fall)))
     for b in (river if 'all' in sys.argv[6:] else river[:10]):   # 第 7 个参数 all：列出全部（与离线水体逐列比对用）
         print('   河湖', b)
     for b in spring[:3]:

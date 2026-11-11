@@ -100,7 +100,8 @@ public final class MacroErosion {
         double vn = MacroHydro.valleyNorm(x, z);
         // 0086 另按到河槽边的绝对距离渐起（12 格内 0、70 格外全幅），取两者大者：宽谷（半宽 ~400）原按比例把河两侧 200 多格的起伏全抹掉，
         // 山区河谷成一块块光滑平板；谷边缘处比例项 = 1，与谷外连续
-        if (vn < 1) r *= Math.max(sstep(0.55, 1.0, vn), sstep(12, 70, MacroHydro.riverEdgeDistance(x, z)));
+        // 0112 峡湾（冰川 U 谷）谷底整片不加起伏：按绝对距离渐起会把宽平的 U 谷底弄糙（W4 峡湾 U 谷：寒带平底占比 79% → 74%，与温带 73% 无差）
+        if (vn < 1) r *= Math.max(sstep(0.55, 1.0, vn), sstep(12, 70, MacroHydro.riverEdgeDistance(x, z)) * (1 - MacroHydro.fjordness(x, z)));
         // 0084 溪/干沟旁渐隐按连续距离（离水边 2 格内 0、12 格外全幅）——原按 Creeks.at（只在溪的包围盒内有值），盒边渐隐截断，
         // 切出带陡壁的深槽（出生点南 z=1830→1831 一格降 12 格）
         // 0090 只按有水小溪渐隐（干沟无水不渐隐）：原按溪+干沟的距离，负起伏区（如断崖下盘整体 −5）里干沟两侧不压低、其余压低 → 干沟成凸起的直岭，
@@ -203,12 +204,12 @@ public final class MacroErosion {
             // 0098 湖面按盆底高度分布定：极坐标 24 向 × 0.1–0.8 倍口径 8 圈 + 中心，取第 18 百分位 + 1（覆盖盆底 ~20%）。
             // 原"最低点 + 4.5"按盆底起伏不同覆盖 2%–79%（15 个破火山口实测）：有的只剩一个小水坑。上限：外溢口（各方向口沿脊的最低者）− 2，不外溢
             double rc = com.wegener.terrain.macro.MacroTerrain.CAL_RC * vo[2];
-            double[] hs = new double[24 * 8 + 1];
+            double[] hs = new double[48 * 8 + 1];
             int n = 0;
             hs[n++] = finalNoCrater(vo[0], vo[1]);
             double rim = Double.MAX_VALUE;
-            for (int k = 0; k < 24; k++) {
-                double a = k * Math.PI / 12;
+            for (int k = 0; k < 48; k++) {   // 0110 48 向（火山口湖型灌到外溢口附近，窄缺口不能漏采）
+                double a = k * Math.PI / 24;
                 double shp = 1 + 0.6 * (com.wegener.terrain.macro.MacroTerrain.craterShape((long) vo[6], 0, a) - 1);
                 for (int f = 1; f <= 8; f++) {
                     double r = 0.1 * f * rc * shp;
@@ -219,8 +220,12 @@ public final class MacroErosion {
                 rim = Math.min(rim, crest);
             }
             java.util.Arrays.sort(hs, 0, n);
-            double l = Math.floor(Math.min(hs[(int) (0.18 * n)] + 1, rim - 2)) + 0.5;
-            lv = l >= 66 ? l : Double.NaN;
+            // 0110 按类型：火山口湖型灌到外溢口 − 2；草原穹隆型无湖；中央锥型第 10 百分位小湖；黄石型第 18 百分位
+            int type = com.wegener.terrain.macro.MacroTerrain.calderaType((long) vo[6]);
+            double l = type == com.wegener.terrain.macro.MacroTerrain.CAL_CRATER_LAKE ? Math.floor(rim - 3) + 0.5
+                : type == com.wegener.terrain.macro.MacroTerrain.CAL_MEADOW ? Double.NaN
+                : Math.floor(Math.min(hs[(int) ((type == com.wegener.terrain.macro.MacroTerrain.CAL_CONES ? 0.10 : 0.18) * n)] + 1, rim - 2)) + 0.5;
+            lv = !Double.isNaN(l) && l >= 66 ? l : Double.NaN;
             CRATER_LV.put(key, lv);
         }
         if (lv.isNaN()) return null;

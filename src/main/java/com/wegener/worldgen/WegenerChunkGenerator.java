@@ -159,16 +159,23 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
      * 干旱区山谷本就多是干谷，但谷底与坡上一样长草，看着像漏了水的河；真实干河道谷底是洪水带下来的砾石与沙。
      * 谷底 = 四个方向任一条轴上比两侧 10 格都低 ≥2.5 格（含山体侵蚀沟谷），或主河网干河床（wash）槽内。在地物之前，谷底不再长草。
      */
-    /** 0105 辫状河砾石滩：河槽内（距中线 ≤ 半宽）却没灌水的列 = 露出水面的沙洲（MacroHydro.braid），顶面土/草/沙换砾石。 */
+    /** 0105 辫状河砾石滩：河槽内（距中线 ≤ 半宽）却没灌水的列 = 露出水面的沙洲（MacroHydro.braid），顶面土/草/沙换砾石；0108 弯道内侧滩坡（点坝）换沙。 */
     private static void braidBars(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
                                   net.minecraft.core.BlockPos.MutableBlockPos bp) {
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx, z = z0 + lz;
                 double[] pr = com.wegener.hydro.MacroHydro.channelProfile(x, z);
-                if (pr == null || pr[4] > 0.5 || pr[0] > pr[1]) continue;
+                if (pr == null || pr[4] > 0.5) continue;
+                // 0108 点坝：弯道内侧（浅滩度 &gt;0.5）水边外的滩坡（岸 + 滩宽，同 MacroHydro.carveRiver）、地面不高出水面 2 格 → 沙
+                boolean bar = pr[0] <= pr[1];
+                boolean pointBar = !bar && pr.length > 5 && pr[5] > 0.5
+                    && pr[0] <= pr[1] + 1.0 * (1 + 3 * pr[5]) + (4 + 0.6 * pr[1]) * pr[5];
+                if (!bar && !pointBar) continue;
                 if (WaterFill.top(x, z) != WaterFill.NONE) continue;
                 double h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+                if (pointBar && h0 > pr[2] + 2) continue;
+                var barBlock = (pointBar ? net.minecraft.world.level.block.Blocks.SAND : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
                 for (int y = (int) Math.ceil(h0) + 3, yEnd = (int) Math.floor(h0) - 3; y >= yEnd; y--) {
                     bp.set(x, y, z);
                     var st = chunk.getBlockState(bp);
@@ -180,7 +187,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     if (st.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) || st.is(net.minecraft.world.level.block.Blocks.DIRT)
                         || st.is(net.minecraft.world.level.block.Blocks.SAND) || st.is(net.minecraft.world.level.block.Blocks.COARSE_DIRT)
                         || st.is(net.minecraft.world.level.block.Blocks.PODZOL) || st.is(net.minecraft.world.level.block.Blocks.MUD)) {
-                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState(), false);
+                        chunk.setBlockState(bp, barBlock, false);
                     }
                     break;
                 }
@@ -272,13 +279,16 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         if (ca == null) return null;
         // 成簇：λ180 噪声划出"间歇泉盆地"（黄石上/中/下间歇泉盆地、诺里斯）——盆地里密、盆地外几乎没有；破火山口外的高原只零星
         double basin = sstep01((vnoise(seed ^ 0xB451L, sx, sz, 140) - 0.70) / 0.12);   // 0090b 只取噪声最高 ~15%（盆地只占破火山口小部分）
-        double prob = (ca[1] < 0.95 ? 1.0 : ca[0] < 0.85 ? 0.35 : 0) * (0.01 + 0.80 * basin);
+        // 0110 按破火山口类型：火山口湖型无（被湖淹）、草原穹隆型稀少、中央锥型少量
+        int ctype = (int) ca[5];
+        double tf = ctype == 0 ? 1.0 : ctype == 1 ? 0.0 : ctype == 2 ? 0.12 : 0.3;
+        double prob = tf * (ca[1] < 0.95 ? 1.0 : ca[0] < 0.85 ? 0.35 : 0) * (0.01 + 0.80 * basin);
         if (u3 >= prob) return null;
         double ur = (h & 0x7FF) / 2048.0;
         double r = 1.0 + 4.5 * ur * ur;                                   // 偏态：大多小泉，少数大池（大棱镜泉型）
         boolean mud = vnoise(seed ^ 0xAC1DL, sx, sz, 120) > 0.62;         // 酸性区（泥泉成片）
         // 0098 间歇泉：盆地里的小泉（非泥泉）约四成——硅华锥 + 喷口方块（会周期性喷发）
-        boolean geyser = !mud && r < 2.2 && basin > 0.4 && ((h >>> 52) & 0xFF) < 102;
+        boolean geyser = ctype == 0 && !mud && r < 2.2 && basin > 0.4 && ((h >>> 52) & 0xFF) < 102;   // 0110 只黄石型
         if (geyser) r = 1.8;   // 锥半径
         return new double[] {sx, sz, r, mud ? 1 : 0, 0, 2 + 4 * basin, (h >>> 3) & 0xFFFFF, geyser ? 1 : 0};
     }
@@ -415,7 +425,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     private static void travertine(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
                                    net.minecraft.core.BlockPos.MutableBlockPos bp) {
         double[] cc = com.wegener.terrain.macro.MacroTerrain.calderaAt(x0 + 8, z0 + 8);
-        if (cc == null || cc[1] < 1.0 || cc[1] > 2.05) return;
+        if (cc == null || cc[1] < 1.0 || cc[1] > 2.05 || cc[5] != 0) return;   // 0110 钙华阶地只在黄石型
         long seed = com.wegener.climate.MacroClimate.seed();
         if (vnoise(seed ^ 0x7EA7L, x0 + 8, z0 + 8, 160) < 0.66) return;   // 片区外（留 ~半个波长余量）
         for (int lz = 0; lz < 16; lz++) {
@@ -562,6 +572,20 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             if (t != Integer.MIN_VALUE) continue;
             int from = of[j][i];                                 // 河床/地面之上第一格
             if (t == Integer.MIN_VALUE && need < from) continue;  // 无水且地面已够高
+            // 0113 瀑布口：本列在某河的河槽里、却被更低的河谷刻穿（床面低于本河河床 3 格以上，MacroHydro.waterLevel 在此不灌水）→ 不垫，
+            // 上游的水从谷缘倾泻而下（原版流体）。用户"现在应该要允许瀑布"——0112 起这里留一段干河床，像河中途断了
+            if (isFallLip(x, z)) {
+                // 生成时放下的水是静止的（setBlockState 不排流体刻；原版只在邻格变化时才流）——不排刻的话水停在崖口成一面水墙（实测 2 窗悬空 2/6 列）。
+                // 给四邻里高于本列地面的水排一个流体刻（同原版泉眼地物），区块转正后水自谷缘倾泻而下
+                for (int[] d : new int[][] {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+                    int wn = wt[j + d[1]][i + d[0]];
+                    if (wn == Integer.MIN_VALUE || wn < from) continue;
+                    bp.set(x + d[0], wn, z + d[1]);
+                    var fs = level.getFluidState(bp);
+                    if (!fs.isEmpty()) level.scheduleTick(bp.immutable(), fs.getType(), 1);
+                }
+                continue;
+            }
             bp.set(x, from - 1, z);
             var fill = chunk.getBlockState(bp);
             if (fill.isAir() || !fill.getFluidState().isEmpty()) fill = net.minecraft.world.level.block.Blocks.DIRT.defaultBlockState();
@@ -572,6 +596,13 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (!st.blocksMotion()) chunk.setBlockState(bp, fill, false);
             }
         }
+    }
+
+    /** 0113 瀑布口判定（与 MacroHydro.waterLevel 的"被刻穿"条件同口径）。 */
+    static boolean isFallLip(int x, int z) {
+        double[] pr = com.wegener.hydro.MacroHydro.channelProfile(x, z);
+        if (pr == null || pr[4] > 0.5 || pr[0] > Math.max(1.0, pr[1])) return false;
+        return pr[2] - com.wegener.hydro.MacroHydro.finalHeight(x, z) > pr[3] + 3;
     }
 
     /** W1（决策0029 §三）：ChunkMap 在构造时先建 RandomState 再调 createState，先于任何区块生成；
