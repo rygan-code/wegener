@@ -91,6 +91,8 @@ public final class Relief {
 
     static final double LAYER = 10;   // 0088 恶地岩层厚（格）
 
+    static final double BAD_INC_LO = 12, BAD_INC_HI = 20;   // 0120 恶地下切门槛（A3 刻深，格）
+
     static double badlandsW(long s, double x, double z, double[] g) {
         double sub = Math.max(g[2], 0.8 * g[1]);
         if (sub <= 0.05) return 0;
@@ -100,7 +102,9 @@ public final class Relief {
         // 0091 要有可切割的高差：地面（宏观面）72 以下不成恶地、72→90 渐起——沿海/低平原紧贴侵蚀基准面，切不出冲沟与台阶（同上例：地面 66.6、离海很近）
         a *= sstep(72, 90, MacroTerrain.height(x, z));
         if (a <= 0) return 0;
-        return sstep(0.15, 0.6, sub) * a * sstep(0.44, 0.56, fbm(s ^ 0xBAD1L, x, z, 2400, 2, 0.5));
+        // 0120 有无由下切强度决定（原 λ2400 区域场取候选 12–23%）：恶地是软沉积岩被河流快速下切的谷坡（南达科他 White River 恶地、蒙大拿 Missouri Breaks）——
+        // 用 A3 解剖层的刻深（汇水面积 × 坡度的河流功率代理）12→20 格（~260→440 m）渐起，取候选 14–32%，恶地沿下切最强的水系带分布
+        return sstep(0.15, 0.6, sub) * a * sstep(BAD_INC_LO, BAD_INC_HI, com.wegener.erosion.A3Dissection.depth(x, z));
     }
 
     /**
@@ -322,7 +326,8 @@ public final class Relief {
                 double dx = x - cx, dz = z - cz;
                 if (dx * dx + dz * dz > 4 * r * r) continue;
                 double[] g = geo(cx, cz);
-                double prob = (1 - g[2]) * (0.12 + 0.5 * g[1]) * sstep(8, 16, g[5]);
+                // 0120 + 非山地：岛山是夷平面上的剥蚀残丘（结晶基底、湿热/稀树深风化、低起伏）；位置按哈希——对应未模拟的花岗岩体，随机合理
+                double prob = (1 - g[2]) * (0.12 + 0.5 * g[1]) * sstep(8, 16, g[5]) * (1 - sstep(20, 60, g[0]));
                 if (u01(hash(h, 4, 0)) >= prob) continue;
                 if (!dryFootprint(gx, gz, cx, cz, r)) continue;   // 占地内有河谷/溪/小湖就不放（岛山是剥蚀残留的硬岩，水不会在山体里）
                 double hh = 25 + 40 * u01(hash(h, 5, 0));
