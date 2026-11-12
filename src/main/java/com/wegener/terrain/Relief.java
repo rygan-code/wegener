@@ -215,7 +215,7 @@ public final class Relief {
         double r = 0;
         // 只取克拉通自身轮廓形成的边缘：克拉通范围另乘"离板界 1200→2600 格"与"非造山带"渐变，这两段边缘平行于板界/造山带（近直线），
         // 地质上是朝活动带缓倾、不成崖（实测直段：弦 2192 km、偏离 0.06）
-        if (n0[1] > 0.02 && n0[1] < 0.98 && n0[9] > 2900 && n0[0] < 8) {
+        if (n0[1] > 0.02 && n0[1] < 0.98 && n0[9] > 2100 && n0[0] < 8) {
             double gx = node(i + 1, j)[1] - node(i - 1, j)[1], gz = node(i, j + 1)[1] - node(i, j - 1)[1], gl = Math.hypot(gx, gz);
             if (gl > 1e-6) {
                 double x = (double) i * GEO, z = (double) j * GEO;

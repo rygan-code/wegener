@@ -137,7 +137,9 @@ public final class MacroTerrain {
     static final double LOWLAND = 66;               // 海岸平原（0080：70→66）
     static final double INLAND = 67;                // 大陆内部（0080：92→80，陆地均高回到地球量级）
     static final double SED_WL = 7500, SED_LO = -0.35, SED_HI = 0.30;   // 沉积盆地（大片低平原）
-    static final double CRAT_WL = 11000, CRAT_LO = 0.14, CRAT_HI = 0.21, CRAT_H = 28;   // 0080d：克拉通高原
+    static final double CRAT_WL = 11000, CRAT_LO = 0.10, CRAT_HI = 0.30, CRAT_H = 28;   // 0080d：克拉通高原；0121 λ11000 场 = 动力地形（抬升 → 地盾高原，否则地台盖层）
+    static final double CRAT_CORE_LO = 0.05, CRAT_CORE_HI = 0.30;   // 0121 克拉通范围：陆核深度
+    static final double SED_COAST_LO = 0.66, SED_COAST_HI = 0.82;   // 0121 被动陆缘海岸平原（地壳值，海岸 ~0.56）
     static final double SED_FLOOR = 64.8;             // 盆地底面
     static final double COAST_FINE_AMP = 0.45, COAST_FINE_WL = 2000, COAST_FINE_PERSIST = 0.72;   // 海岸分形细节
     static final int COAST_FINE_OCT = 5;            // 2000 → 125 格
@@ -224,7 +226,8 @@ public final class MacroTerrain {
     static final double BR_HALF = 2600;            // 伸展带半宽
     static final double BR_PROB_LO = 0.40, BR_PROB_HI = 0.75;
     // ===== 丘陵省（0079：成片低山丘陵——老造山带残余、隆起地台）=====
-    static final double HILLPROV_WL = 9000, HILLPROV_LO = -0.12, HILLPROV_HI = 0.25;
+    static final double SUTURE_W = 0.08, SUTURE_WIDE = 2.5;   // 0121 古缝合带半宽（陆核瓣差，1−r/R 单位；瓣半径 ~2700–6300 格 → ~±200–500 格）/ 丘陵省带倍宽
+    static final double HILL_UPL = 0.6;                        // 0121 克拉通外动态抬升高地的丘陵省权重
     static final double HILLS2_AMP = 100, HILLS2_WL = 1100, HILLS2_MEAN = 0.20;
     static final double FOLD_PHASE_VAR = 0.9, FOLD_PHASE_WL = 3200;  // 沿走向相位漂移（雁列）
     static final double FOLD_PLUNGE_WL = 1900;     // 沿走向倾伏（褶皱首尾收敛）
@@ -364,12 +367,12 @@ public final class MacroTerrain {
 
     /**
      * 0081a 地质省份分量（起伏层/小气候用，按 64 格网格缓存后插值）：
-     * {山体包络高, 克拉通(0..1), 沉积盆地(0..1), 丘陵省(0..1), 高原, 盆岭, 地壳值, 到板块边界距离, 边界类型, 热点(0/1), 褶皱, 汇聚, 穹隆高, 穹隆权重, 裂谷深}。
+     * {山体包络高, 克拉通(0..1), 沉积盆地(0..1), 丘陵省(0..1), 高原, 盆岭, 地壳值, 到板块边界距离, 边界类型, 热点(0/1), 褶皱, 汇聚, 穹隆高, 穹隆权重, 裂谷深, 陆核深度(0121)}。
      */
     public static double[] geology(double x, double z) {
         Diag d = new Diag();
         eval(requireSeed(), x, z, d, true);
-        return new double[] {d.mountain, d.crat, d.sed, d.hillProv, d.plateau, d.basinRange, d.crust, d.e1, d.kind, d.hotspot, d.fold, d.conv, d.dome, d.domeW, d.rift};
+        return new double[] {d.mountain, d.crat, d.sed, d.hillProv, d.plateau, d.basinRange, d.crust, d.e1, d.kind, d.hotspot, d.fold, d.conv, d.dome, d.domeW, d.rift, d.core};
     }
 
     /** 诊断输出（探针用，生产路径传 null）。 */
@@ -382,6 +385,7 @@ public final class MacroTerrain {
         double crust, base, tect, detail, mountain;
         double dome, domeW;   // 0081b 克拉通穹隆高度 / 权重
         double rift;          // 0081d 裂谷深度（格，≥0；断层崖用）
+        double core;          // 0121 陆核深度（陆核形状场，中心 ~1、海岸 ~0）
         double vbx, vbz;      // 0082 混合板块速度（火山链规范中心用）
         double side;   // 主导边界的有向坐标（仰冲/陆壳侧为正）
         double fold;   // 褶皱带高度增量
@@ -452,6 +456,8 @@ public final class MacroTerrain {
         final double[] vx = new double[MAX_PLATES], vz = new double[MAX_PLATES];
         final double[] crust = new double[MAX_PLATES];
         final double[] fRaw = new double[MAX_PLATES], om = new double[MAX_PLATES];   // 陆核场原值 / 地壳混合权
+        final double[] gapRaw = new double[MAX_PLATES], secRaw = new double[MAX_PLATES];   // 0121 最大瓣与次大瓣之差 / 次大瓣值（古缝合线）
+        double lastGap, lastSec;
         final boolean[] cont = new boolean[MAX_PLATES], crustDone = new boolean[MAX_PLATES];
         final ContBlock[] cblk = new ContBlock[CB_WAYS];
         int cbNext;
@@ -490,6 +496,8 @@ public final class MacroTerrain {
         double fx = wx - DRIFT * w.vx[a], fz = wz - DRIFT * w.vz[a];
         double f = pangaea(w, seed, fx, fz, 0.0) - PANGAEA_THRESHOLD;
         w.fRaw[a] = f;
+        w.gapRaw[a] = w.lastGap;
+        w.secRaw[a] = w.lastSec;
         w.crust[a] = smoothstep(-PANGAEA_RAMP, PANGAEA_RAMP, f + coastN);
         w.cont[a] = f > 0;
         w.crustDone[a] = true;
@@ -875,7 +883,7 @@ public final class MacroTerrain {
         double coastN = PANGAEA_SHAPE * perlinFbm(seed ^ 0x9A27L, wx, wz, PANGAEA_SHAPE_WL, PANGAEA_SHAPE_OCT);
 
         // 4. 地壳软划分（板界处两侧陆核混合）+ 混合速度（热点链用）
-        double crust = 0, cw = 0, vbx = 0, vbz = 0;
+        double crust = 0, cw = 0, vbx = 0, vbz = 0, core = 0, gap = 0, sec = 0;
         for (int a = 0; a < m; a++) {
             w.om[a] = 0;
             if (w.delta[a] - CRUST_JITTER > CRUST_SKIP) continue;   // exp(−(δ+jit)/τ) < 1e-5
@@ -884,11 +892,20 @@ public final class MacroTerrain {
             if (om < NEGLIGIBLE) continue;
             w.om[a] = om;
             crust += om * candCrust(w, seed, a, wx, wz, coastN);
+            core += om * w.fRaw[a];   // 0121 陆核深度（陆核形状场 1−r/R，中心 ~1、海岸 ~0）——克拉通 = 大陆古老核心
+            gap += om * w.gapRaw[a];
+            sec += om * w.secRaw[a];
             vbx += om * w.vx[a];
             vbz += om * w.vz[a];
             cw += om;
         }
         crust /= cw;
+        core /= cw;
+        gap /= cw;
+        sec /= cw;
+        // 0121 古缝合带：两陆核瓣接缝（差小、次大瓣也在陆内）。窄带 = 古造山带残山，宽带 = 两侧丘陵省
+        double suture = bell(gap / SUTURE_W) * smoothstep(0.0, 0.15, sec);
+        double sutureWide = bell(gap / (SUTURE_WIDE * SUTURE_W)) * smoothstep(0.0, 0.15, sec);
         vbx /= cw;
         vbz /= cw;
         if (diag != null) { diag.vbx = vbx; diag.vbz = vbz; }
@@ -1217,16 +1234,27 @@ public final class MacroTerrain {
         double land = smoothstep(0.50, 0.66, c);       // 陆性（内陆起伏门）
         // 沉积盆地：大片低平原（亚马逊/西西伯利亚/北美内陆平原型）——内陆基面压到 SED_FLOOR、板内起伏抹平；
         // 只在造山带以外（山前盆地由前陆凹陷另算）
-        double sed = 0, crat = 0, cratH = 0;
+        double sed = 0, crat = 0, cratH = 0, upl = 0, cratExt = 0;
         if (land > 0) {
             // 0080d：克拉通高原（非洲/伊朗/蒙古/科罗拉多型）——大陆内部、远离板界与造山带的平顶高地，
             // 边缘 ~200 格陡坎（大断崖型）。1–2 km 的陆地应以高原为主，而不是被抬高的丘陵
+            // 0121 范围由陆核深度决定（克拉通 = 大陆古老稳定核心，在大陆内部）：原范围是 λ11000 噪声斑块，与陆核深度无关（各深度区间均 4–8%）。
+            // λ11000 场改为只调高度（0.25–1.2 倍）：克拉通有高有低（非洲高原 ~1000 m+、加拿大地盾 ~300 m），取决于地幔上涌（动力地形，未模拟 → 随机）
+            // 克拉通基底范围 = 陆核内部 × 远离造山带与活动边界。λ11000 场 = 动力地形（地幔上涌/下沉，未模拟 → 随机）把它一分为二：
+            // 抬升部分剥去盖层、露出地盾 = 克拉通高原（crat）；未抬升部分保留沉积盖层 = 地台平原（俄罗斯地台、北美内陆平原）→ 计入沉积盆地。
+            // 两者之间的剥蚀边缘即内陆单面山崖（尼亚加拉断崖型）
             double cv = noise(seed ^ 0xC8A70L, wx, wz, CRAT_WL, 2);
-            crat = smoothstep(CRAT_LO, CRAT_HI, cv) * smoothstep(0.75, 0.95, c) * (1 - smoothstep(10, 60, mtn))
-                * smoothstep(1200, 2600, e1 == Double.MAX_VALUE ? 1e9 : e1);
+            cratExt = smoothstep(CRAT_CORE_LO, CRAT_CORE_HI, core) * smoothstep(0.70, 0.90, c) * (1 - smoothstep(10, 60, mtn))
+                * smoothstep(600, 1800, e1 == Double.MAX_VALUE ? 1e9 : e1);
+            upl = smoothstep(CRAT_LO, CRAT_HI, cv);
+            crat = cratExt * upl;
             if (crat > 0) cratH = crat * CRAT_H * (0.8 + 0.4 * (0.5 + 0.5 * noise(seed ^ 0xC8A71L, wx, wz, 6000, 1)));
-            sed = land * smoothstep(SED_LO, SED_HI, noise(seed ^ 0x5ED1L, wx, wz, SED_WL, 2))
-                * (1 - smoothstep(10, 90, mtn)) * (1 - crat);
+            // 0121 沉积盆地按成因（原 λ7500 噪声斑块，与构造无关）：① 地台盖层（克拉通未抬升部分）；② 前陆盆地（造山带前方凹陷，恒河平原/磨拉石盆地）；
+            // ③ 被动陆缘海岸平原（美国大西洋/墨西哥湾岸，离岸 ~100–300 格）
+            double platform = cratExt * (1 - upl);
+            double forelandB = smoothstep(1.0, 7.0, foreland);
+            double coastal = passive * (1 - smoothstep(SED_COAST_LO, SED_COAST_HI, c));
+            sed = land * Math.max(platform, Math.max(forelandB, coastal)) * (1 - smoothstep(10, 90, mtn)) * (1 - crat);
             base -= sed * Math.max(0, base - SED_FLOOR);
         }
         double ocean = 1 - smoothstep(0.30, 0.50, c);  // 洋性（洋脊/深海丘陵门）
@@ -1247,9 +1275,10 @@ public final class MacroTerrain {
         // 丘陵省：大尺度区域场划出的成片低山丘陵（老造山带残余/隆起地台），离岸渐起
         double hillProv = 0, hillRel = 0, hgx = 0, hgz = 0;
         if (land > 0) {
-            double pv = noise(seed ^ 0x41117L, wx, wz, HILLPROV_WL, 2);
+            // 0121 丘陵省按成因（原 λ9000 噪声斑块）：古缝合带两侧的残余低山丘陵 + 克拉通以外被动态抬升、被切割的高地（欧扎克/阿巴拉契亚高原型）
+            double pv = Math.max(smoothstep(0.25, 0.75, sutureWide), HILL_UPL * upl * (1 - cratExt));
             // 门控用平滑地壳值 c，不用基面：丘陵起伏 ~70 格，按基面门控会把基面的坡度放大 ~10 倍（海岸细节/沉积盆地处成墙）
-            hillProv = smoothstep(HILLPROV_LO, HILLPROV_HI, pv) * land * smoothstep(0.62, 0.90, c) * (1 - sed) * (1 - 0.5 * crat);   // 高原台面允许被切割（科罗拉多型）
+            hillProv = pv * land * smoothstep(0.62, 0.90, c) * (1 - sed) * (1 - 0.5 * crat);   // 高原台面允许被切割（科罗拉多型）
             if (hillProv > 0 && !fine) {
                 hillRel = hillProv * HILLS2_AMP * HILLS2_MEAN;   // 宏观：丘陵包络取均值
             } else if (hillProv > 0) {
@@ -1322,8 +1351,7 @@ public final class MacroTerrain {
             detail += land * (1 - 0.85 * sed) * (regional * smoothstep(0.55, 0.80, c) + hills * coastRise);
             double interior = land * smoothstep(1200, 3000, e1 == Double.MAX_VALUE ? 1e9 : e1) * coastRise * (1 - sed);
             if (interior > 0) {
-                double pn = noise(seed ^ 0x9A1E0L, wx, wz, PALEO_WL, 2);
-                double band = bell(pn / 0.30);   // 0081b 0.22→0.30：古造山带残山更常见（阿巴拉契亚/乌拉尔型）
+                double band = suture;   // 0121 古造山带沿陆核瓣接缝（古缝合线）；原 λ9000 噪声零线带 bell(pn/0.30)
                 if (band > 0) {
                     detail += interior * PALEO_AMP * band * (0.7 + 0.6 * noise(seed ^ 0x9A2F1L, wx, wz, 2200, 2));
                 }
@@ -1354,6 +1382,7 @@ public final class MacroTerrain {
             diag.e1 = e1;
             diag.e2 = e2;
             diag.crust = c;
+            diag.core = core;
             diag.base = base;
             diag.tect = tect;
             diag.detail = detail;
@@ -1654,6 +1683,16 @@ public final class MacroTerrain {
         }
         double sp = softTerm(best - PANGAEA_FLOOR, SOFT_PANGAEA);
         for (int i = 0; i < nv; i++) sp += softTerm(best - w.lobeV[i], SOFT_PANGAEA);
+        // 0121 次大瓣：陆块由陆核瓣拼成，相邻两瓣的接缝 = 古缝合线（古造山带：阿巴拉契亚/乌拉尔型）
+        double sec = PANGAEA_FLOOR;
+        boolean skipped = false;
+        for (int i = 0; i < nv; i++) {
+            double v = w.lobeV[i];
+            if (!skipped && v == best) { skipped = true; continue; }
+            if (v > sec) sec = v;
+        }
+        w.lastGap = best - sec;
+        w.lastSec = sec;
         return best + SOFT_PANGAEA * (sp - 1) / 6 - sea + shape;
     }
 
