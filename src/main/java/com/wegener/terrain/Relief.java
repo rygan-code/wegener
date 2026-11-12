@@ -172,7 +172,9 @@ public final class Relief {
     static double escarpment(long s, double x, double z, double crat, double p) {
         if (crat <= 0.02 || crat >= 0.98) return 0;
         // 0081d：两级噪声让崖线弯曲、带凹口
-        double c = crat + 0.08 * perlin(s ^ 0xE5CAL, x / 150, z / 150) + 0.02 * perlin(s ^ 0xE5CBL, x / 30, z / 30);
+        // 0122 + λ1200 ±0.15（崖线千公里尺度进退 ~190 格）：陆核瓣是简单椭圆，边缘是半径数千公里的平滑大弧（2000 km 段偏离比 ~0.07，近直）；
+        // 真实克拉通边缘很不规则（形态细节，同海岸分形，登记为尺度代理）
+        double c = crat + 0.15 * perlin(s ^ 0xE5C9L, x / 1200, z / 1200) + 0.08 * perlin(s ^ 0xE5CAL, x / 150, z / 150) + 0.02 * perlin(s ^ 0xE5CBL, x / 30, z / 30);
         // 0109 改成局部陡崖（同大断崖）：崖线附近崖顶一侧抬起 ESC_H、向高原内部 ~250 格回落，崖下一侧不动。
         // 原 32·(阶跃 − 克拉通值) 把克拉通值的平缓过渡收成一道崖——崖下整片压低 ~15、崖上整片抬高，再乘"只取 1/4"的区域场后，区域场边界成了
         // 凹陷盆地的直边（用户种子 4974871473676422092 (1600,5400) 一带方形凹地）
@@ -181,7 +183,9 @@ public final class Relief {
         // 0119 有无（原 λ2500 区域场取约 1/4）：高原边缘在干旱区保持成陡崖（风化慢、坡面以崩落为主——科罗拉多高原 Mogollon Rim、马里 Bandiagara、
         // 撒哈拉塔西利），湿润区被土壤蠕移与流水磨成圆缓坡；且台面须明显高出周边（高差 35→50 格 ≈ 770→1100 m 渐起；边缘高差中位 ~20 格）。
         // 只按干旱：有崖边缘 10–15% → 50–64%（内陆断崖成主流，违背"以大断崖为主"）
-        double gate = sstep(0.45, 0.25, p) * sstep(ESC_REL_LO, ESC_REL_HI, cratContrastAt(x, z));
+        // 0122 湿润区也有崖（单面山崖靠坚硬盖层，尼亚加拉断崖在湿润区），只是被磨得较圆缓：高度 ×0.5；原湿润区为 0 → 有崖边缘只 1–10%
+        double rel = cratContrastAt(x, z);
+        double gate = (0.5 + 0.5 * sstep(0.45, 0.25, p)) * sstep(ESC_REL_LO, ESC_REL_HI, rel) * Math.min(1, rel / ESC_H);   // 0122 崖高不超过台面高差
         if (gate <= 0.02) return 0;
         double face = sstep(-5, 5, u);
         double back = Math.exp(-Math.max(0, u) / 250) * (1 - sstep(320, 500, u));
@@ -189,7 +193,7 @@ public final class Relief {
         return gate * ESC_H * (face * back + talus);
     }
 
-    static final double ESC_REL_LO = 35, ESC_REL_HI = 50;   // 0119 内陆断崖台面高差门槛（格）
+    static final double ESC_REL_LO = 12, ESC_REL_HI = 25;   // 0119 内陆断崖台面高差门槛（格）；0122 35/50 → 12/25（地盾比地台只高 ~28 格，边缘高差中位 9–22；地球单面山崖落差 100–600 m）
 
     /** 0119 克拉通高原边缘高差（格）：64 格节点双线性插值。 */
     static double cratContrastAt(double x, double z) {
@@ -215,7 +219,7 @@ public final class Relief {
         double r = 0;
         // 只取克拉通自身轮廓形成的边缘：克拉通范围另乘"离板界 1200→2600 格"与"非造山带"渐变，这两段边缘平行于板界/造山带（近直线），
         // 地质上是朝活动带缓倾、不成崖（实测直段：弦 2192 km、偏离 0.06）
-        if (n0[1] > 0.02 && n0[1] < 0.98 && n0[9] > 2100 && n0[0] < 8) {
+        if (n0[1] > 0.02 && n0[1] < 0.98 && n0[8] > 0.87 && n0[0] < 15 && n0[9] > 600) {
             double gx = node(i + 1, j)[1] - node(i - 1, j)[1], gz = node(i, j + 1)[1] - node(i, j - 1)[1], gl = Math.hypot(gx, gz);
             if (gl > 1e-6) {
                 double x = (double) i * GEO, z = (double) j * GEO;
@@ -256,7 +260,7 @@ public final class Relief {
         if (w <= 0.02) return null;
         // 0118 有无由"内陆是否被抬高"决定（原 λ4000 区域场取 ~60% 海岸）：大断崖都在海岸后紧挨高原的抬升被动陆缘
         //（南部非洲高地 ~1500 m、德干、巴西高原、澳大利亚东部高地）；内陆低平的被动陆缘没有（美国东岸、阿根廷、西伯利亚）。
-        // 内陆高 = 朝内陆 300/600/900 格处宏观高程的最大值 − 63（格；1 格 = 22 m）：30 → 55 格（~660 → ~1200 m）渐起。高原成片不连续 → 崖段自然分段
+        // 内陆高 = 朝内陆 300/600/900 格处宏观高程的最大值 − 63（格；1 格 = 22 m）：20 → 40 格（~440 → ~880 m）渐起（0122）。高原成片不连续 → 崖段自然分段
         // 崖线弯曲 + 山嘴/沟谷：λ600 ±80 格、λ150 ±30 格、λ50 脊状 ±16 格（真实大断崖被溪流切得破碎）。原 λ180 ±24 / λ35 ±8，实测成一条笔直长崖带平行直纹
         double cn = c + 0.040 * (fbm(s ^ 0x6E5DL, x, z, 600, 2, 0.5) - 0.5) * 2
                       + 0.015 * (fbm(s ^ 0x6E5FL, x, z, 150, 2, 0.5) - 0.5) * 2
@@ -274,7 +278,7 @@ public final class Relief {
         return new double[] {w, u};
     }
 
-    static final double GE_HINT_LO = 30, GE_HINT_HI = 55;   // 0118 大断崖内陆高（格，高出海面）
+    static final double GE_HINT_LO = 20, GE_HINT_HI = 40;   // 0118 大断崖内陆高（格，高出海面）；0122 30/55 → 20/40（0121 宏观重做后覆盖降到 2.9–3.6%，地球粗估 5–10%；德干高原 600–900 m）
     static final double GE_RETREAT = 320;                    // 0118 崖线后退距离 = 320·可蚀性 − 100（格）
 
     /** 0118 内陆高（格）：64 格节点双线性插值。 */

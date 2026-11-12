@@ -1244,8 +1244,9 @@ public final class MacroTerrain {
             // 抬升部分剥去盖层、露出地盾 = 克拉通高原（crat）；未抬升部分保留沉积盖层 = 地台平原（俄罗斯地台、北美内陆平原）→ 计入沉积盆地。
             // 两者之间的剥蚀边缘即内陆单面山崖（尼亚加拉断崖型）
             double cv = noise(seed ^ 0xC8A70L, wx, wz, CRAT_WL, 2);
-            cratExt = smoothstep(CRAT_CORE_LO, CRAT_CORE_HI, core) * smoothstep(0.70, 0.90, c) * (1 - smoothstep(10, 60, mtn))
-                * smoothstep(600, 1800, e1 == Double.MAX_VALUE ? 1e9 : e1);
+            // 0122 去掉"离板界 600→1800 格"渐变：克拉通不受现今板界距离约束（非洲、巴西克拉通直抵被动陆缘），活动带附近的地壳改造由"非造山带"处理；
+            // 该渐变平行于近直线的板界，造出直线边缘（内陆断崖须整片排除，有崖边缘只剩 1–10%）
+            cratExt = smoothstep(CRAT_CORE_LO, CRAT_CORE_HI, core) * smoothstep(0.70, 0.90, c) * (1 - smoothstep(10, 60, mtn));
             upl = smoothstep(CRAT_LO, CRAT_HI, cv);
             crat = cratExt * upl;
             if (crat > 0) cratH = crat * CRAT_H * (0.8 + 0.4 * (0.5 + 0.5 * noise(seed ^ 0xC8A71L, wx, wz, 6000, 1)));
