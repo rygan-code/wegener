@@ -48,23 +48,27 @@ final class Creeks {
     // 0085：2.0/1.0 → 3.0/1.5（水面 6–9 格宽）——用户"河流/小溪的宽度可以再加宽"
     static final double W0 = 2.25, W1 = 2.25; // 半宽 = W0 + W1·√(上游长/W_LREF)（封顶 1）。0080t 用户"水面得差不多 5 格宽"；0107 原按本溪自身长度的比例渐宽
                                               // （48 格的短溪末端也 9 格宽，像大流量）→ 按离源实际距离 + 已汇入支流总长：短溪 ~4.5 格、长溪/汇流后到 9 格
-    static final double W_LREF = 800;
+    static final double W_LREF = 800;   // 0123 只剩蜿蜒幅度的参考半宽用（溪宽改由 Discharge 按流量定）
+    static final double W_MAX = 3.5;      // 0123 小溪最大半宽（Discharge：q ≤ ~0.5 → ≤ 2.0 + 1.3·0.5^0.4 ≈ 3.0），查询外扩用
     static final double MEANDER_K = 1.2, MEANDER_A0 = 2.0, MEANDER_SLOPE = 0.012;   // 0107 小溪蜿蜒：幅 (A0 + K·半宽)·平地系数，坡 0.012 时减半
     static final double D0 = 1.3, D1 = 0.5; // 深：源头 → 汇口（0085：1.0/0.4 → 1.3/0.5，随宽加深）
     static final double WALL = 1.0;         // 岸坡（45°）
-    static final double MARGIN = 2 * (W0 + W1) + MAX_CUT_MTN / WALL + 2;   // 查询包围盒外扩（0086 按山地切深上限）
+    static final double MARGIN = 2 * W_MAX + MAX_CUT_MTN / WALL + 2;   // 查询包围盒外扩（0086 按山地切深上限）
 
     /** 一条溪：节点坐标、水位、包围盒。 */
     static final class Creek {
         final double[] xs, zs, lv;
         final double joinLv;      // 汇入的河/湖/海水位（并入别的溪时不用）
-        final Creek into;         // 并入的溪（本格先追出的），否则 null
+        double p = 0.5;           // 0123 源格降水 + 山地产流（流量换算用；build 末尾统一赋值）
+        final Creek into;         // 并入的溪（本格先追出的，或 0126 更高优先级邻格的终稿溪），否则 null
         final int intoSeg;        // 并入点所在段与段内参数
         final double intoT;
+        int cellX, cellZ, idx;    // 0126 本溪的稳定键（所在单元 + 在该单元数组里的序号）；建格时入表前赋值
+        final int intoCellX, intoCellZ, intoIdx;   // 0126 并入目标的稳定键（不按对象身份认——缓存可清空重建）
         final double minX, maxX, minZ, maxZ;
         final double[] sx, sz, sp;   // 0096 切角平滑后的几何（查询用）与各点在原折线上的参数（节点序号 + 段内比例）；0107 含蜿蜒偏移
         final double[] cum;          // 0107 原节点离源头的累计长度
-        final double[] trib;         // 0107 各节点处汇入的支流上游总长（并入本溪的溪在建完后回填）
+        private volatile double[] tribCum;   // 0107 各节点处汇入的支流上游总长（0126 改为首次查宽时按键收集本格 + 低优先级邻格的支流，存前缀和）
         private volatile double[] eff;
         Creek(double[] xs, double[] zs, double[] lv, double joinLv, Creek into, int intoSeg, double intoT) {
             if (into != null) {   // 0107 并入点落到下游溪蜿蜒后的实际位置（原按其原折线定，蜿蜒后会偏开几格）
@@ -73,6 +77,7 @@ final class Creeks {
             }
             this.xs = xs; this.zs = zs; this.lv = lv;
             this.joinLv = joinLv; this.into = into; this.intoSeg = intoSeg; this.intoT = intoT;
+            intoCellX = into != null ? into.cellX : 0; intoCellZ = into != null ? into.cellZ : 0; intoIdx = into != null ? into.idx : -1;
             double a = Double.MAX_VALUE, b = -Double.MAX_VALUE, c = Double.MAX_VALUE, d = -Double.MAX_VALUE;
             for (int i = 0; i < xs.length; i++) {
                 a = Math.min(a, xs[i]); b = Math.max(b, xs[i]); c = Math.min(c, zs[i]); d = Math.max(d, zs[i]);
@@ -80,7 +85,6 @@ final class Creeks {
             int n = xs.length;
             cum = new double[n];
             for (int i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
-            trib = new double[n];
             double[][] sm = meander(smooth(xs, zs), lv, cum, xs[0] * 0.0137 + zs[0] * 0.0291);
             sx = sm[0]; sz = sm[1]; sp = sm[2];
             for (int i = 0; i < sx.length; i++) {
@@ -93,19 +97,54 @@ final class Creeks {
         double upLen(double pp) {
             int n = cum.length, i = Math.min(n - 2, Math.max(0, (int) pp));
             double L = cum[i] + (cum[i + 1] - cum[i]) * (pp - i);
-            for (int k = 0; k <= Math.min(n - 1, (int) Math.floor(pp)); k++) L += trib[k];
+            int k = (int) Math.floor(pp);
+            if (k >= 0) L += tribCum()[Math.min(n - 1, k)];
             return L;
         }
 
-        double halfWidth(double pp) {
-            return W0 + W1 * Math.min(1, Math.sqrt(upLen(pp) / W_LREF));
+        /**
+         * 0126 支流上游长度的前缀和（节点 k 处 = 节点 0..k 汇入的全部支流的 totalUp 之和），首次查宽时求。
+         * 支流只可能来自：本格后追出的溪（格内并入只看先追出的），或优先级更低的邻格（跨格只并入更高优先级的）——
+         * 按并入目标的稳定键（单元 + 序号）认领。低优先级邻格的建格只依赖更高优先级的格（含本格），不查宽度 → 无环；
+         * 支流的 totalUp 再递归到更低一级，深度受 4 级优先级所限。
+         */
+        double[] tribCum() {
+            double[] t = tribCum;
+            if (t != null) return t;
+            int n = cum.length;
+            t = new double[n];
+            collectTribs(t, creeksOf(cellX, cellZ));
+            int r = rank(cellX, cellZ);
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if ((dx != 0 || dz != 0) && rank(cellX + dx, cellZ + dz) < r) collectTribs(t, creeksOf(cellX + dx, cellZ + dz));
+                }
+            }
+            for (int k = 1; k < n; k++) t[k] += t[k - 1];
+            tribCum = t;
+            return t;
         }
 
-        /** 本溪全长 + 汇入它的支流总长（回填给下游的溪）。 */
+        private void collectTribs(double[] t, Creek[] cs) {
+            for (Creek d : cs) {
+                if (d.into == null || d.intoIdx != idx || d.intoCellX != cellX || d.intoCellZ != cellZ) continue;
+                t[Math.min(t.length - 1, d.intoSeg + (d.intoT > 0.5 ? 1 : 0))] += d.totalUp();
+            }
+        }
+
+        double halfWidth(double pp) {
+            return com.wegener.hydro.Discharge.halfWidth(q(upLen(pp)));
+        }
+
+        /** 0123 上游长度 → 流量（Hack 定律，同河流的流量单位与宽深定律）。 */
+        double q(double upLen) {
+            return com.wegener.hydro.Discharge.fromLength(upLen, p);
+        }
+
+        /** 本溪全长 + 汇入它的支流总长（计入下游溪的上游长度）。 */
         double totalUp() {
-            double t = cum[cum.length - 1];
-            for (double v : trib) t += v;
-            return t;
+            double[] t = tribCum();
+            return cum[cum.length - 1] + t[t.length - 1];
         }
 
         /** 0107 原折线参数处的实际（含蜿蜒）位置——支流并入点落在这里。 */
@@ -156,6 +195,7 @@ final class Creeks {
 
     static void bindSeed(long s) {
         seed = s;
+        RANK = rankPerm(s);   // 0126
         CELLS.clear();
         GULLIES.clear();   // 0083
         COLS.clear();
@@ -321,14 +361,14 @@ final class Creeks {
                         double pp = c.sp[k] + (c.sp[k + 1] - c.sp[k]) * tk;   // 原折线参数
                         int i = Math.min(n - 2, (int) pp);
                         double t = pp - i;
-                        double f = Math.min(1, Math.sqrt(c.upLen(pp) / W_LREF));   // 0107 0 源头 → 1（按实际上游长度）
-                        double w = W0 + W1 * f;
+                        double qq = c.q(c.upLen(pp));   // 0123 按流量（与河流同一定律）
+                        double w = com.wegener.hydro.Discharge.halfWidth(qq);
                         // 按"距水缘"（距离 − 半宽）选：两溪相汇处细溪的中线可能更近，按中线距离选会把宽的那条水丢掉
                         if (d - w < edge) {
                             edge = d - w;
                             best = d;
                             bw = w;
-                            bd = D0 + D1 * f;
+                            bd = com.wegener.hydro.Discharge.depth(qq);
                             blv = c.levelAt(i, t);
                         }
                     }
@@ -361,11 +401,12 @@ final class Creeks {
         // 平原上溪太密、跨单元又不合并，成一排排平行线
         int n = (int) Math.floor(SEEDS_PER_P * p * (0.75 + 1.75 * mtnF) + hash01(cx, cz, 0));
         List<Creek> out = new ArrayList<>();
+        List<Creek> ext = higherNeighbors(cx, cz);   // 0126 跨格合并：更高优先级邻格的终稿溪
         for (int i = 0; i < n; i++) {
             double sx = cx * CELL + hash01(cx, cz, 2 * i + 1) * CELL;
             double sz = cz * CELL + hash01(cx, cz, 2 * i + 2) * CELL;
-            Creek cr = trace(sx, sz, cx * 1_000_003L + cz * 7919L + i, out);
-            if (cr != null) out.add(cr);
+            Creek cr = trace(sx, sz, cx * 1_000_003L + cz * 7919L + i, out, ext);
+            add(out, cr, cx, cz);
         }
         // 0080q 湖的出流溪：本格内（4 个 256 小湖单元）抽到出流、过了宏观预筛的候选湖，以出口为溪源。湖若选址不过，这条就是普通的溪
         for (int gz = 2 * cz; gz <= 2 * cz + 1; gz++) {
@@ -375,9 +416,9 @@ final class Creeks {
                     if (raw[i][Ponds.I_OUT] < 0.5 || !Ponds.macroOk(raw[i])) continue;   // 抽到出流的只有 r ≥ 8 的（少），预筛开销可忽略
                     double[][] st = Ponds.outletStart(raw[i]);   // {湖内点, 湖岸外溢出点}
                     // 从湖岸外的溢出点往下追（湖本在洼地里，从湖内追会困在湖盆）；最多 OUT_STEPS 步——只需接上最近的溪/河，接不上就是渗流湖
-                    Creek cr = trace(st[1][0], st[1][1], 0x0D0DL * 1_000_003L + gx * 7919L + gz * 104729L + i, out, OUT_STEPS, st[0],
+                    Creek cr = trace(st[1][0], st[1][1], 0x0D0DL * 1_000_003L + gx * 7919L + gz * 104729L + i, out, ext, OUT_STEPS, st[0],
                                      new double[]{raw[i][Ponds.I_X], raw[i][Ponds.I_Z]});
-                    if (cr != null) out.add(cr);
+                    add(out, cr, cx, cz);
                 }
             }
         }
@@ -398,27 +439,72 @@ final class Creeks {
                         double ang = up + (nIn == 1 ? 0 : -1.05 + 2.1 * k / (nIn - 1)) + 0.3 * (hash01(gx, gz * 17L + i, 7002 + k) - 0.5);
                         double dist = Ponds.reach(q) + 40 + 50 * hash01(gx, gz, 7100 + 13 * i + k);
                         double sx = q[Ponds.I_X] + dist * Math.cos(ang), sz = q[Ponds.I_Z] + dist * Math.sin(ang);
-                        Creek cr = trace(sx, sz, 0x1A5EL * 1_000_003L + gx * 7919L + gz * 104729L + i * 31L + k, out);
-                        if (cr != null) out.add(cr);
+                        Creek cr = trace(sx, sz, 0x1A5EL * 1_000_003L + gx * 7919L + gz * 104729L + i * 31L + k, out, ext);
+                        add(out, cr, cx, cz);
                     }
                 }
             }
         }
-        // 0107 回填支流上游长度（逆序：支流的支流先累加进支流）——下游溪在汇口以下按"本溪 + 全部上游支流"的总长加宽
-        for (int i = out.size() - 1; i >= 0; i--) {
-            Creek c = out.get(i);
-            if (c.into != null) c.into.trib[Math.min(c.into.trib.length - 1, c.intoSeg + (c.intoT > 0.5 ? 1 : 0))] += c.totalUp();
-        }
+        // 0107 支流上游长度（下游溪在汇口以下按"本溪 + 全部上游支流"的总长加宽）：0126 起不在建格时回填，改由 Creek.tribCum 首次查宽时按键收集
+        //（跨格支流并入的是邻格已缓存的终稿溪，不能改它）
+        for (Creek c : out) c.p = Math.max(P_MIN, p);   // 0123 流量换算用
         return out.toArray(NONE);
     }
 
-    private static Creek trace(double x, double z, long tag, List<Creek> earlier) {
-        return trace(x, z, tag, earlier, MAX_STEPS, null, null);
+    private static void add(List<Creek> out, Creek cr, int cx, int cz) {
+        if (cr == null) return;
+        cr.cellX = cx; cr.cellZ = cz; cr.idx = out.size();
+        out.add(cr);
+    }
+
+    // ===== 0126 跨单元合并的单元优先级 =====
+
+    /**
+     * 0126 单元优先级：按 (cx&1, cz&1) 分 4 类（王步邻接下相邻格必不同类——8 邻域的正常着色），4 类的先后按种子 SplitMix 打乱。
+     * 建格时追踪可并入 8 邻域里优先级更高的格的终稿溪；更低的格看不见（它们反过来并入本格）。依赖成 DAG（链长 ≤ 3），与求解顺序无关。
+     * 为什么不按 (种子, cx, cz) 的散列随机定优先级：随机序上"单调升序路径"不封顶——模拟 2000 格，冷建一格平均要连带建 15 格、最多 93 格；
+     * 4 类着色平均 8 格、最多 17 格（与原本查询必建的 3×3 相当）。
+     */
+    static int rank(int cx, int cz) {
+        return RANK[(cx & 1) | ((cz & 1) << 1)];
+    }
+
+    private static volatile int[] RANK = rankPerm(0);
+
+    private static int[] rankPerm(long s) {
+        int[] r = {0, 1, 2, 3};
+        long h = s ^ 0x6A09E667F3BCC909L;   // 去相关盐
+        for (int i = 3; i > 0; i--) {
+            h += 0x9E3779B97F4A7C15L;
+            long z = h;
+            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+            z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+            z ^= z >>> 31;
+            int j = (int) Long.remainderUnsigned(z, i + 1);
+            int tmp = r[i]; r[i] = r[j]; r[j] = tmp;
+        }
+        return r;
+    }
+
+    /** 8 邻域里优先级高于 (cx,cz) 的格的全部溪（终稿、已缓存）。 */
+    private static List<Creek> higherNeighbors(int cx, int cz) {
+        List<Creek> ext = new ArrayList<>();
+        int r = rank(cx, cz);
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if ((dx != 0 || dz != 0) && rank(cx + dx, cz + dz) > r) ext.addAll(java.util.Arrays.asList(creeksOf(cx + dx, cz + dz)));
+            }
+        }
+        return ext;
+    }
+
+    private static Creek trace(double x, double z, long tag, List<Creek> earlier, List<Creek> ext) {
+        return trace(x, z, tag, earlier, ext, MAX_STEPS, null, null);
     }
 
     /** maxSteps：最多步数；head：非空时作为溪的第 0 个节点（湖的出流溪从湖内接出，见 build）；
      *  src：出流溪的源湖中心——0080r 湖串：追到别的湖（Ponds.chainLevel）就汇入。 */
-    private static Creek trace(double x, double z, long tag, List<Creek> earlier, int maxSteps, double[] head, double[] src) {
+    private static Creek trace(double x, double z, long tag, List<Creek> earlier, List<Creek> ext, int maxSteps, double[] head, double[] src) {
         if (inWater(x, z)) return null;
         if (MacroHydro.finalHeight(snap(x), snap(z)) < SEA + 2) return null;   // 海/海边（陆海按河槽面判，见下；吸附格点与 dirSurf 共用缓存）
         double h = dirSurf(x, z);
@@ -452,9 +538,10 @@ final class Creeks {
                 if (e != null) { xs[n] = e[0]; zs[n] = e[1]; hs[n] = jl + INSET; n++; }
                 break;
             }
-            // 并入本格先追出的溪（同一条谷里的几条溪不再并排平行走——0080j 水文图实证）。只看本格：格内追踪顺序固定，结果与求解顺序无关
+            // 并入本格先追出的溪（同一条谷里的几条溪不再并排平行走——0080j 水文图实证）。格内追踪顺序固定，结果与求解顺序无关。
+            // 0126 也并入更高优先级邻格的终稿溪（ext）：原只看本格，跨格的溪互相看不见，均匀坡上一排排平行（用户 4974871473676422092 (1649,10961)）
             if (step > 0) {
-                Object[] m = nearCreek(earlier, x, z);
+                Object[] m = nearCreek(earlier, ext, x, z);
                 if (m != null) {
                     double[] p = (double[]) m[1];
                     into = (Creek) m[0]; intoSeg = (int) p[3]; intoT = p[4];
@@ -573,11 +660,11 @@ final class Creeks {
 
     static double snap(double v) { return Math.floor(v / 8 + 0.5) * 8; }
 
-    /** 离 (x,z) MERGE_D 以内的先前溪线上的最近点：{那条溪, {x, z, 廉价面水位, 段号, 段内参数}}，没有则 null。 */
-    private static Object[] nearCreek(List<Creek> cs, double x, double z) {
+    /** 离 (x,z) MERGE_D 以内的先前溪线（本格先追出的 + 0126 高优先级邻格的）上的最近点：{那条溪, {x, z, 廉价面水位, 段号, 段内参数}}，没有则 null。 */
+    private static Object[] nearCreek(List<Creek> cs, List<Creek> ext, double x, double z) {
         double best = MERGE_D;
         Object[] r = null;
-        for (Creek c : cs) {
+        for (int pass = 0; pass < 2; pass++) for (Creek c : pass == 0 ? cs : ext) {
             if (x < c.minX - MERGE_D || x > c.maxX + MERGE_D || z < c.minZ - MERGE_D || z > c.maxZ + MERGE_D) continue;   // 0085 包围盒外扩
             for (int i = 0; i + 1 < c.xs.length; i++) {
                 double ax = c.xs[i], az = c.zs[i], ex = c.xs[i + 1] - ax, ez = c.zs[i + 1] - az;

@@ -179,7 +179,7 @@ public final class MacroErosion {
             }
             java.util.Arrays.sort(hs, 0, n);
             // 0110 按类型：火山口湖型灌到外溢口 − 2；草原穹隆型无湖；中央锥型第 10 百分位小湖；黄石型第 18 百分位
-            int type = com.wegener.terrain.macro.MacroTerrain.calderaType((long) vo[6]);
+            int type = com.wegener.terrain.macro.MacroTerrain.calderaType(vo);
             double l = type == com.wegener.terrain.macro.MacroTerrain.CAL_CRATER_LAKE ? Math.floor(rim - 3) + 0.5
                 : type == com.wegener.terrain.macro.MacroTerrain.CAL_MEADOW ? Double.NaN
                 : Math.floor(Math.min(hs[(int) ((type == com.wegener.terrain.macro.MacroTerrain.CAL_CONES ? 0.10 : 0.18) * n)] + 1, rim - 2)) + 0.5;

@@ -118,6 +118,37 @@ public enum ClimateZone {
         }
     }
 
+    /** 0124 全部群系的原版群系温度（数据包 temperature；模组火山群系按 data/wegener/worldgen/biome/*.json）。 */
+    public static double biomeTemp(ClimateZone z) {
+        switch (z) {
+            case FROZEN_OCEAN: case DEEP_FROZEN_OCEAN: return 0.0;   // 冰冻海洋（deep 原版 0.5 + frozen 修饰，按积雪算）
+            case JUNGLE: case BAMBOO_JUNGLE: case SPARSE_JUNGLE: return 0.95;
+            case SAVANNA: case SAVANNA_PLATEAU: case WINDSWEPT_SAVANNA: case DESERT:
+            case BADLANDS: case WOODED_BADLANDS: case ERODED_BADLANDS: return 2.0;
+            case SWAMP: case MANGROVE_SWAMP: case PLAINS: case SUNFLOWER_PLAINS: case BEACH: return 0.8;
+            case BIRCH_FOREST: case OLD_GROWTH_BIRCH_FOREST: return 0.6;
+            case FOREST: case FLOWER_FOREST: case DARK_FOREST: return 0.7;
+            case TAIGA: case OLD_GROWTH_SPRUCE_TAIGA: case GEOTHERMAL_CALDERA: return 0.25;
+            case OLD_GROWTH_PINE_TAIGA: return 0.3;
+            case SNOWY_TAIGA: return -0.5;
+            case SNOWY_PLAINS: case ICE_SPIKES: case FROZEN_RIVER: return 0.0;
+            case GROVE: return -0.2;
+            case SNOWY_SLOPES: return -0.3;
+            case JAGGED_PEAKS: case FROZEN_PEAKS: return -0.7;
+            case SNOWY_BEACH: return 0.05;
+            case STONY_SHORE: case WINDSWEPT_HILLS: case WINDSWEPT_GRAVELLY_HILLS: case WINDSWEPT_FOREST: case EXTINCT_VOLCANO: return 0.2;
+            case STONY_PEAKS: return 1.0;
+            case ACTIVE_VOLCANO: return 1.2;
+            case VOLCANIC_ISLAND: return 0.9;
+            default: return 0.5;   // 海洋、草甸、樱花林、河流
+        }
+    }
+
+    /** 0124 原版在高度 y 处是否下雪/铺雪（Biome.coldEnoughToSnow：群系温度 − 0.00125·(y − 80) &lt; 0.15；忽略原版 ±8 格温度噪声）。 */
+    public static boolean snowsAt(ClimateZone z, double y) {
+        return biomeTemp(z) - 0.00125 * Math.max(0, y - 80) < 0.15;
+    }
+
     /**
      * 0091 积雪一致性：原版按"群系温度 − 0.00125·(y − 80) &lt; 0.15"在高处铺雪，与本模组的气温（按本地高度递减）无关。
      * 某群系在本地高度会被原版判下雪、而本地年均气温 ≥8 °C（冬季不成雪盖）→ 换成同类不积雪的群系（风袭森林 → 森林，

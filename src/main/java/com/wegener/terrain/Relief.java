@@ -25,6 +25,10 @@ public final class Relief {
     private Relief() {}
 
     static final int GEO = 64;   // 地质网格（格）
+    // 0125 谷—岭抬升下切项 = 0.42·max(0, U − 10)·(0.5 + K)。U0 = 10 格（~220 m）：低于此的抬升（平原上的微弱山体包络、穹隆边缘）河流已近均衡、不深切
+    //（原项的 "海拔 − 100" 门槛同义；不减 U0 时平原中位 2 → 7 格，低地起伏整体变多）。系数按 4 种子随机陆地点与原项均值匹配 0.38–0.45；
+    // 取 0.42 时 64 格窗高差 ≥14 格（&gt;300 m）40.2% → 43.1%（山地已偏多，见 0122），降到 0.38
+    static final double DRAIN_UK = 0.38, DRAIN_U0 = 10, DRAIN_KB = 0.5;
 
     /** 起伏增量（格，有正有负）。h1 = 本列原地形。 */
     public static double at(double x, double z, double h1) {
@@ -74,7 +78,11 @@ public final class Relief {
         // 谷—岭幅度：同地质省份的起伏幅度（沉积平原 ~3、一般大陆 ~6、丘陵省 ~25、地盾 +6、山地 +0.5×岩脊），干旱区减半、平顶山台面压低
         // 0111 山地 + 0.2×山体包络、高地 + 0.15×(海拔 − 100)：用户"山脉、丘陵比较少，大多数是平原"——玩家尺度（64 格 ≈ 53 km 窗）高差 &gt;300 m
         // 只占陆地 ~10%（地球 ~1/4）：山体是宽缓的大鼓包，缺深切的谷—岭。四种子平均 ~10% → ~21%
-        double drain = flat * (1.6 * (aBase + aHill) + aKnob + 0.5 * aMtn + 0.28 * Math.max(0, mtn) + 0.2 * Math.max(0, h1 - 100)) * (1 - 0.5 * arid);   // 0112 0.2/0.15 → 0.28/0.2（宏观回退后补回山地占比）
+        // 0125 抬升下切项改由 U × K 驱动（原 0.28·山体 + 0.2·(海拔 − 100)：海拔是 U 的粗代理，实测二者 R² ≈ 0.9，但与岩性、气候无关）：
+        // 谷深 ∝ 被抬起的高度 U（可下切的势能）× (b + K)（下切效率：软岩、湿润、冻融快）——同样抬升的软岩褶皱带/湿润山地沟谷深、干旱结晶岩高原浅。
+        // b = 0.5：硬岩也会被切（K 只到 0.1–0.2，纯 U·K 让干旱地盾与山地谷—岭几乎消失：对原项拟合 R² 0.63–0.72，b = 0.5 时 0.81–0.87、减 U0 后相关 0.92–0.96）。干旱由 K 承担，不再乘外层 (1 − 0.5·干旱)
+        double inc = DRAIN_UK * Math.max(0, g[10] - DRAIN_U0) * (DRAIN_KB + g[11]);
+        double drain = flat * ((1.6 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - 0.5 * arid) + inc);
         return new double[] {fc * (meso + knob + crag + micro + undul), fc * cliffs + fcE * ge, fc * drain};
     }
 
@@ -423,14 +431,14 @@ public final class Relief {
         return geo(x, z);
     }
 
-    /** {山体包络, 克拉通, 沉积, 丘陵省, 盆岭, 年均气温, 降水, 裂谷深, 地壳值, 离板界距离（封顶 1e5）}，双线性插值。 */
+    /** {山体包络, 克拉通, 沉积, 丘陵省, 盆岭, 年均气温, 降水, 裂谷深, 地壳值, 离板界距离（封顶 1e5）, 0125 抬升量 U, 可蚀性 K}，双线性插值。 */
     static double[] geo(double x, double z) {
         double fx = x / GEO, fz = z / GEO;
         int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
         double tx = fx - i, tz = fz - j;
         double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
-        double[] r = new double[10];
-        for (int k = 0; k < 10; k++) {
+        double[] r = new double[12];
+        for (int k = 0; k < 12; k++) {
             double h0 = a[k] + (b[k] - a[k]) * tx, h1 = c[k] + (d[k] - c[k]) * tx;
             r[k] = h0 + (h1 - h0) * tz;
         }
@@ -461,7 +469,9 @@ public final class Relief {
             double x = (double) i * GEO, z = (double) j * GEO;
             double[] g = MacroTerrain.geology(x, z);
             double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[5];
-            v = new double[] {mtn, crat, sed, hill, br, MacroClimate.temperature(x, z), MacroClimate.precipitation(x, z), g[14], g[6], Math.min(1e5, g[7])};
+            double t = MacroClimate.temperature(x, z), p = MacroClimate.precipitation(x, z);
+            double[] q = Geology.fromGeology(g, p, t);   // 0125 抬升量 U、可蚀性 K（谷—岭幅度用）
+            v = new double[] {mtn, crat, sed, hill, br, t, p, g[14], g[6], Math.min(1e5, g[7]), q[Geology.U], q[Geology.K]};
             if (NODES.size() > 400_000) NODES.clear();
             NODES.put(key, v);
         }

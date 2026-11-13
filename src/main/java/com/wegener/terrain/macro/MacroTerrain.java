@@ -82,9 +82,9 @@ public final class MacroTerrain {
     // 0100 火山尺寸统一标定（方案 C，用户选定）：按 1 格 ≈ 0.83 km，原层状火山 ×16、盾状 ×5–6、黄石 ×5–7 倍放大不一——普通火山锥比黄石破火山口还大，
     // 山顶火山口占底座 10–14%（富士 ~1%、夏威夷 ~3–4%）。→ 盾状 380 → 456（×1.2，CAL_W 同比缩，黄石不变），层状 ×0.6、高 ×0.85，山顶火山口 4–6%
     static final double HS_H = 118, HS_R = 456;     // 最新火山高度（自洋底）、底半径
-    // 0090 黄石型破火山口（大陆热点上的超级火山）：内陆热点链最年轻的一座以 CAL_PROB 概率不成锥，成宽缓流纹岩熔岩高原 + 中央大破火山口
+    // 0090 黄石型破火山口（大陆热点上的超级火山）：内陆热点链最年轻的一座在厚陆壳上（0124 calderaKind，原 40% 哈希）不成锥，成宽缓流纹岩熔岩高原 + 中央大破火山口
     // （环形断层陡壁、平底、中央复活穹隆、低处积湖）。高原半径 = 锥底半径 × CAL_W，高 = 锥高 × CAL_H；破火山口半径 CAL_RC（占高原半径）、深 CAL_D（占高原高）
-    public static final double CAL_PROB = 0.40, CAL_W = 1.7 * 380 / 456, CAL_H = 0.55, CAL_RC = 0.42, CAL_D = 0.50;   // 0100 CAL_W 随 HS_R 反比：破火山口绝对大小不变
+    public static final double CAL_W = 1.7 * 380 / 456, CAL_H = 0.55, CAL_RC = 0.42, CAL_D = 0.50;   // 0100 CAL_W 随 HS_R 反比：破火山口绝对大小不变
     static final double HS_SUBSIDE = 0.80;          // 最老火山相对最新的下沉比例（海山/平顶海山）
     // 陆上热点：0081b 0.35/2.2 → 0.75/1.5——原为宽缓火山高原（高 ~40、底半径 ~840，远看不出是山）；现为盾状火山（高 ~88、底半径 ~570，
     // 夏威夷/乞力马扎罗/提贝斯提型）。用户"经常找不到山峰"：板内山只有古造山带细节
@@ -148,7 +148,7 @@ public final class MacroTerrain {
     static final double COAST_REL_HB = 30;          // 门控：离海平面 ±30 格钟形带
     static final double COAST_REL_C = 0.55, COAST_REL_CW = 0.42;   // 近岸门：地壳值 0.13–0.97 钟形带（内陆 ≈1 排除）
     static final double COAST_FINE_ACTIVE = 0.12;   // 活动陆缘海岸细节比例
-    static final double REGIONAL_AMP = 26, REGIONAL_WL = 6000;  // 大陆区域起伏（盆地/台地）
+    static final double REGIONAL_AMP = 26, REGIONAL_WL = 6000;  // 大陆区域起伏（盆地/台地）；0125 登记为动力地形代理（③，未模拟的地幔流，见第 8 步）
     static final double HILL_AMP = 14, HILL_WL = 1100;          // 板内丘陵
     static final double ABYSSAL_HILL_AMP = 6, ABYSSAL_HILL_WL = 700;
     static final double PALEO_AMP = 100, PALEO_WL = 9000;   // 0112 0111 的 160 撤回（构造探针 seed 42 陆地均高 1444 m 超 1400、低平原不足）   // 0081b 75→100        // 古造山带（克拉通内残余低山）
@@ -203,7 +203,10 @@ public final class MacroTerrain {
     // ===== 褶皱冲断带（0077：平行于变形前缘的背斜山脊）=====
     static final double FOLD_H = 58;               // 褶皱山脊高度（格）
     static final double FOLD_WL = 270;             // 褶皱波长（格）
-    static final double FOLD_PROB_LO = 0.40, FOLD_PROB_HI = 0.70;   // 板块对褶皱发育度（哈希 → 0..1；约三成造山带发育）
+    // 0125 褶皱发育度 = 前陆盖层厚度（动力地形场 cv：低 → 厚盖层）× 缩短量（汇聚 + 走滑分量）；原 FOLD_PROB 0.40/0.70 为板块对哈希
+    static final double FOLD_CV_LO = -0.30, FOLD_CV_HI = 0.30;     // cv ≤ −0.30 厚盖层（满）… ≥ 0.30 地盾剥露（无盖层；= 克拉通抬升上沿 CRAT_HI）
+    static final double FOLD_RATE_LO = 0.20, FOLD_RATE_HI = 0.80, FOLD_OBL = 0.5, FOLD_RATE_BASE = 0.6;   // 缩短量门：conv + 0.5·剪切
+    static final double FOLD_DEV_LO = 0.28, FOLD_DEV_HI = 0.42;
     static final double FOLD_COLL_IN = 650, FOLD_COLL_OUT = 1900;   // 碰撞前陆褶皱带（俯冲侧离板界；紧贴山前）
     static final double FOLD_ANDES_IN = 1750, FOLD_ANDES_OUT = 2700; // 安第斯后陆（次安第斯）褶皱带
     static final double FOLD_TAPER = 0.75;          // 离山前越远褶皱越低（外缘降到 1−0.75）
@@ -375,6 +378,62 @@ public final class MacroTerrain {
         return new double[] {d.mountain, d.crat, d.sed, d.hillProv, d.plateau, d.basinRange, d.crust, d.e1, d.kind, d.hotspot, d.fold, d.conv, d.dome, d.domeW, d.rift, d.core};
     }
 
+    /** 0126 第 8 步板内起伏（陆上部分；从 eval 拆出——eval 字节码须留在 JVM 8000 字节 JIT 上限以内）。 */
+    private static double intraplate(long seed, double x, double z, double wx, double wz, double base, double c, double sed, double land,
+                                     double e1, double suture, boolean fine) {
+        double detail = 0;
+        // 0125 登记为"动力地形代理"（③ 未模拟过程）：±26 格（~±570 m）、λ6000（~5000 km）的板内长波隆坳——
+        // 地球上对应地幔对流的动力地形（非洲超级隆起、刚果/密歇根/巴黎盆地型克拉通内坳陷，幅 ±0.5–1 km）与岩石圈热沉降，本模型都没有模拟，
+        // 不能由 U/L/板界推出（挠曲已由前陆凹陷 foreland 给出，裂谷肩、穹隆各自单列）。不并入 λ11000 场 cv：cv 已决定地盾/地台与褶皱盖层，
+        // 再让它定高低会把三者绑成同一张图；两场独立相当于两个波段的地幔流。见 COMPONENT_INVENTORY"区域起伏"
+        double regional = REGIONAL_AMP * noise(seed ^ 0xC7D8EL, wx, wz, REGIONAL_WL, 2);
+        if (regional < 0) {
+            // 0080b：内陆基面降低后（92→76），−26 的区域洼地会压到海平面下成内陆积水斑。负向软饱和到"基面−66"深
+            //（零点两侧斜率都为 1 → C1）
+            double rLim = Math.max(0.5, base - 66);
+            regional = -rLim * (1 - StrictMath.exp(regional / rLim));
+        }
+        double coastRise = smoothstep(0.58, 0.88, c);   // 离岸渐起（地壳值门控，同上）
+        double hills = fine && coastRise > 0 ? HILL_AMP * perlinFbm(seed ^ 0x5B23FL, x, z, HILL_WL, 3) : 0;
+        detail += land * (1 - 0.85 * sed) * (regional * smoothstep(0.55, 0.80, c) + hills * coastRise);
+        double interior = land * smoothstep(1200, 3000, e1 == Double.MAX_VALUE ? 1e9 : e1) * coastRise * (1 - sed);
+        if (interior > 0) {
+            double band = suture;   // 0121 古造山带沿陆核瓣接缝（古缝合线）；原 λ9000 噪声零线带 bell(pn/0.30)
+            if (band > 0) {
+                detail += interior * PALEO_AMP * band * (0.7 + 0.6 * noise(seed ^ 0x9A2F1L, wx, wz, 2200, 2));
+            }
+        }
+        return detail;
+    }
+
+    /** 0126 第 6 步克拉通 / 沉积盆地（从 eval 拆出，见调用处）：返回压低后的基面，{沉积, 克拉通, 克拉通高, 抬升, 克拉通基底} 写进 w.cs。 */
+    private static double cratonSed(Work w, long seed, double wx, double wz, double core, double c, double mtn, double foreland,
+                                    double passive, double land, double cvPt, double base) {
+        // 0080d：克拉通高原（非洲/伊朗/蒙古/科罗拉多型）——大陆内部、远离板界与造山带的平顶高地，
+        // 边缘 ~200 格陡坎（大断崖型）。1–2 km 的陆地应以高原为主，而不是被抬高的丘陵
+        // 0121 范围由陆核深度决定（克拉通 = 大陆古老稳定核心，在大陆内部）：原范围是 λ11000 噪声斑块，与陆核深度无关（各深度区间均 4–8%）。
+        // λ11000 场改为只调高度（0.25–1.2 倍）：克拉通有高有低（非洲高原 ~1000 m+、加拿大地盾 ~300 m），取决于地幔上涌（动力地形，未模拟 → 随机）
+        // 克拉通基底范围 = 陆核内部 × 远离造山带与活动边界。λ11000 场 = 动力地形（地幔上涌/下沉，未模拟 → 随机）把它一分为二：
+        // 抬升部分剥去盖层、露出地盾 = 克拉通高原（crat）；未抬升部分保留沉积盖层 = 地台平原（俄罗斯地台、北美内陆平原）→ 计入沉积盆地。
+        // 两者之间的剥蚀边缘即内陆单面山崖（尼亚加拉断崖型）
+        double cv = Double.isNaN(cvPt) ? noise(seed ^ 0xC8A70L, wx, wz, CRAT_WL, 2) : cvPt;
+        // 0122 去掉"离板界 600→1800 格"渐变：克拉通不受现今板界距离约束（非洲、巴西克拉通直抵被动陆缘），活动带附近的地壳改造由"非造山带"处理；
+        // 该渐变平行于近直线的板界，造出直线边缘（内陆断崖须整片排除，有崖边缘只剩 1–10%）
+        double cratExt = smoothstep(CRAT_CORE_LO, CRAT_CORE_HI, core) * smoothstep(0.70, 0.90, c) * (1 - smoothstep(10, 60, mtn));
+        double upl = smoothstep(CRAT_LO, CRAT_HI, cv);
+        double crat = cratExt * upl, cratH = 0;
+        if (crat > 0) cratH = crat * CRAT_H * (0.8 + 0.4 * (0.5 + 0.5 * noise(seed ^ 0xC8A71L, wx, wz, 6000, 1)));
+        // 0121 沉积盆地按成因（原 λ7500 噪声斑块，与构造无关）：① 地台盖层（克拉通未抬升部分）；② 前陆盆地（造山带前方凹陷，恒河平原/磨拉石盆地）；
+        // ③ 被动陆缘海岸平原（美国大西洋/墨西哥湾岸，离岸 ~100–300 格）
+        double platform = cratExt * (1 - upl);
+        double forelandB = smoothstep(1.0, 7.0, foreland);
+        double coastal = passive * (1 - smoothstep(SED_COAST_LO, SED_COAST_HI, c));
+        double sed = land * Math.max(platform, Math.max(forelandB, coastal)) * (1 - smoothstep(10, 90, mtn)) * (1 - crat);
+        base -= sed * Math.max(0, base - SED_FLOOR);
+        w.cs[0] = sed; w.cs[1] = crat; w.cs[2] = cratH; w.cs[3] = upl; w.cs[4] = cratExt;
+        return base;
+    }
+
     /** 诊断输出（探针用，生产路径传 null）。 */
     static final class Diag {
         long plate;
@@ -456,7 +515,8 @@ public final class MacroTerrain {
         final double[] vx = new double[MAX_PLATES], vz = new double[MAX_PLATES];
         final double[] crust = new double[MAX_PLATES];
         final double[] fRaw = new double[MAX_PLATES], om = new double[MAX_PLATES];   // 陆核场原值 / 地壳混合权
-        final double[] gapRaw = new double[MAX_PLATES], secRaw = new double[MAX_PLATES];   // 0121 最大瓣与次大瓣之差 / 次大瓣值（古缝合线）
+        final double[] gapRaw = new double[MAX_PLATES], secRaw = new double[MAX_PLATES];
+        final double[] cs = new double[5];   // 0126 cratonSed 输出   // 0121 最大瓣与次大瓣之差 / 次大瓣值（古缝合线）
         double lastGap, lastSec;
         final boolean[] cont = new boolean[MAX_PLATES], crustDone = new boolean[MAX_PLATES];
         final ContBlock[] cblk = new ContBlock[CB_WAYS];
@@ -772,6 +832,8 @@ public final class MacroTerrain {
     private static final ThreadLocal<Work> WORK = ThreadLocal.withInitial(Work::new);
     private static final ThreadLocal<Work> WORK_NESTED = ThreadLocal.withInitial(Work::new);
     private static final ThreadLocal<boolean[]> ARC_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
+    private static final ThreadLocal<Work> WORK_CAL = ThreadLocal.withInitial(Work::new);
+    private static final ThreadLocal<boolean[]> CAL_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
 
     // ===== 核心求值 =====
 
@@ -785,7 +847,7 @@ public final class MacroTerrain {
             + WARP_C_AMP * noise(seed ^ 0xA3D07L, x, z, WARP_C_WL, 1);
 
         // 2. 邻域细胞（块缓存）与距离
-        Work w = ARC_GUARD.get()[0] ? WORK_NESTED.get() : WORK.get();   // 0082：岛弧火山选址的嵌套求值用独立缓存
+        Work w = CAL_GUARD.get()[0] ? WORK_CAL.get() : ARC_GUARD.get()[0] ? WORK_NESTED.get() : WORK.get();   // 0082：岛弧火山选址的嵌套求值用独立缓存；0124 破火山口地质另一份
         long gx0 = (long) Math.floor(wx / FINE_GRID), gz0 = (long) Math.floor(wz / FINE_GRID);
         // 细胞块：4 路缓存（水文/气候按粗网格查询时位置来回跳，单块会反复重建）
         long bkey = mix(mix(seed ^ 0xB1C4L, gx0), gz0);
@@ -929,6 +991,7 @@ public final class MacroTerrain {
         }
         double tau = PAIR_TAU0 + PAIR_TAU_K * (e1 == Double.MAX_VALUE ? 0 : e1);
         double openJit = Double.NaN;   // 按需（只有快速离散边界用）
+        double cvPt = Double.NaN;      // 0125 动力地形场（按需；褶皱盖层与第 6 步克拉通共用）
         double strikeVar = CONV_STRIKE_VAR * noise(seed ^ 0x5A1E7L, wx, wz, CONV_STRIKE_WL, 2);
         double sumW = 0;
         double forearc = 0;   // 0080d：弧前陡坡（活动陆缘陆架窄）
@@ -989,11 +1052,21 @@ public final class MacroTerrain {
 
                 double pm = 0, pmD = 0, pp = 0, ppD = 0, pt = 0, pr = 0, pg = 0, pgs = 0, px = 0, pc = 0, pf = 0;
                 double pfold = 0, phd = 0, pbr = 0, pbrW = 0, pfa = 0;
-                // 褶皱发育度（板块对属性：有的造山带褶皱冲断带发育——扎格罗斯/侏罗型，有的几乎没有）
-                double foldDev = smoothstep(FOLD_PROB_LO, FOLD_PROB_HI, hash01(seed, pairKey, 130));
                 // 褶皱冲断带只在强汇聚造山带前发育（弱汇聚边界前没有山，也不该有前陆褶皱）
                 // 0080：陆块板变慢后陆陆汇聚多在 0.2–0.6；褶皱冲断带在中等汇聚下就普遍发育（扎格罗斯/侏罗/谷岭区）
                 double orogeny = smoothstep(0.18, 0.5, conv) * smoothstep(0.4, 0.9, convW);
+                // 0125 褶皱发育度由地质决定（原 hash(pairKey,130) 板块对属性、约三成造山带发育，与前陆是什么岩石无关）：
+                // 薄皮褶皱冲断带要前陆有厚沉积盖层（滑脱面在盖层底部的软岩/膏盐里）——扎格罗斯（阿拉伯被动陆缘 10 km+ 盖层）、侏罗山、
+                // 次安第斯玻利维亚段（厚古生界）发育；前陆是出露的地盾时（印度地盾南缘、加拿大地盾）不发育、只有基底卷入的断块。
+                // 盖层厚度 = 本点（前陆/后陆）动力地形场 cv（λ11000，0121 克拉通高原/地台的同一场）：下沉区保留厚盖层，抬升区剥露基底；
+                // 缩短量 = 汇聚 + 走滑分量（斜向汇聚总相对位移大、楔体宽：扎格罗斯、次安第斯弯段）。沿走向随 cv 分段（同一造山带有的段发育、有的段不发育）
+                double foldDev = 0;
+                if (orogeny > 0) {
+                    if (Double.isNaN(cvPt)) cvPt = noise(seed ^ 0xC8A70L, wx, wz, CRAT_WL, 2);
+                    double cover = 1 - smoothstep(FOLD_CV_LO, FOLD_CV_HI, cvPt);
+                    double rate = smoothstep(FOLD_RATE_LO, FOLD_RATE_HI, conv + FOLD_OBL * shear);
+                    foldDev = smoothstep(FOLD_DEV_LO, FOLD_DEV_HI, cover * lerp(FOLD_RATE_BASE, 1.0, rate));
+                }
                 // 高原发育度（板块对属性：青藏/阿尔蒂普拉诺是少数，大多数造山带背后不是 4000 m 高原）
                 double platDev = smoothstep(PLATEAU_PROB_LO, PLATEAU_PROB_HI, hash01(seed, pairKey, 103));
                 // 0080d：快速汇聚的碰撞必然隆起高原（印度-亚洲 → 青藏）；地球 >4000 m 的陆地主要就是这类高原
@@ -1234,29 +1307,11 @@ public final class MacroTerrain {
         double land = smoothstep(0.50, 0.66, c);       // 陆性（内陆起伏门）
         // 沉积盆地：大片低平原（亚马逊/西西伯利亚/北美内陆平原型）——内陆基面压到 SED_FLOOR、板内起伏抹平；
         // 只在造山带以外（山前盆地由前陆凹陷另算）
+        // 0126 克拉通 / 沉积盆地拆成独立方法（cratonSed）：eval 字节码超过 JVM 8000 字节上限后不再 JIT 编译、整体解释执行（0124+0125 合并后 8053 字节，冷启动 ×3.5）
         double sed = 0, crat = 0, cratH = 0, upl = 0, cratExt = 0;
         if (land > 0) {
-            // 0080d：克拉通高原（非洲/伊朗/蒙古/科罗拉多型）——大陆内部、远离板界与造山带的平顶高地，
-            // 边缘 ~200 格陡坎（大断崖型）。1–2 km 的陆地应以高原为主，而不是被抬高的丘陵
-            // 0121 范围由陆核深度决定（克拉通 = 大陆古老稳定核心，在大陆内部）：原范围是 λ11000 噪声斑块，与陆核深度无关（各深度区间均 4–8%）。
-            // λ11000 场改为只调高度（0.25–1.2 倍）：克拉通有高有低（非洲高原 ~1000 m+、加拿大地盾 ~300 m），取决于地幔上涌（动力地形，未模拟 → 随机）
-            // 克拉通基底范围 = 陆核内部 × 远离造山带与活动边界。λ11000 场 = 动力地形（地幔上涌/下沉，未模拟 → 随机）把它一分为二：
-            // 抬升部分剥去盖层、露出地盾 = 克拉通高原（crat）；未抬升部分保留沉积盖层 = 地台平原（俄罗斯地台、北美内陆平原）→ 计入沉积盆地。
-            // 两者之间的剥蚀边缘即内陆单面山崖（尼亚加拉断崖型）
-            double cv = noise(seed ^ 0xC8A70L, wx, wz, CRAT_WL, 2);
-            // 0122 去掉"离板界 600→1800 格"渐变：克拉通不受现今板界距离约束（非洲、巴西克拉通直抵被动陆缘），活动带附近的地壳改造由"非造山带"处理；
-            // 该渐变平行于近直线的板界，造出直线边缘（内陆断崖须整片排除，有崖边缘只剩 1–10%）
-            cratExt = smoothstep(CRAT_CORE_LO, CRAT_CORE_HI, core) * smoothstep(0.70, 0.90, c) * (1 - smoothstep(10, 60, mtn));
-            upl = smoothstep(CRAT_LO, CRAT_HI, cv);
-            crat = cratExt * upl;
-            if (crat > 0) cratH = crat * CRAT_H * (0.8 + 0.4 * (0.5 + 0.5 * noise(seed ^ 0xC8A71L, wx, wz, 6000, 1)));
-            // 0121 沉积盆地按成因（原 λ7500 噪声斑块，与构造无关）：① 地台盖层（克拉通未抬升部分）；② 前陆盆地（造山带前方凹陷，恒河平原/磨拉石盆地）；
-            // ③ 被动陆缘海岸平原（美国大西洋/墨西哥湾岸，离岸 ~100–300 格）
-            double platform = cratExt * (1 - upl);
-            double forelandB = smoothstep(1.0, 7.0, foreland);
-            double coastal = passive * (1 - smoothstep(SED_COAST_LO, SED_COAST_HI, c));
-            sed = land * Math.max(platform, Math.max(forelandB, coastal)) * (1 - smoothstep(10, 90, mtn)) * (1 - crat);
-            base -= sed * Math.max(0, base - SED_FLOOR);
+            base = cratonSed(w, seed, wx, wz, core, c, mtn, foreland, passive, land, cvPt, base);
+            sed = w.cs[0]; crat = w.cs[1]; cratH = w.cs[2]; upl = w.cs[3]; cratExt = w.cs[4];
         }
         double ocean = 1 - smoothstep(0.30, 0.50, c);  // 洋性（洋脊/深海丘陵门）
 
@@ -1316,6 +1371,9 @@ public final class MacroTerrain {
             diag.basinRange = basinRange;
             diag.crat = crat;
             diag.sed = sed;
+            // 0124 破火山口地质的嵌套求值：只要板块陆壳值（未计板界增厚/减薄——大陆裂谷里仍是陆壳，东非裂谷带有众多破火山口）与陆核深度，
+            // 到此返回（不进热点/岛弧火山——它们正要问这一结果）
+            if (CAL_GUARD.get()[0]) { diag.crust = crust; diag.core = core; diag.mountain = mEnv; return base; }
         }
         // 裂谷肩只在陆上隆起（浅水里会成细长针岛）
         // 洋中脊=把洋底抬向脊顶深度（只抬比脊顶深的洋底；陆架/新生洋盆边的浅水不被顶出水面）
@@ -1338,26 +1396,7 @@ public final class MacroTerrain {
 
         // 8. 板内起伏：区域台地/盆地、丘陵、古造山带、深海丘陵（全部连续门控）
         // 门控为 0 时不求值（乘 0 的项跳过不影响连续性）
-        double detail = 0;
-        if (land > 0) {
-            double regional = REGIONAL_AMP * noise(seed ^ 0xC7D8EL, wx, wz, REGIONAL_WL, 2);
-            if (regional < 0) {
-                // 0080b：内陆基面降低后（92→76），−26 的区域洼地会压到海平面下成内陆积水斑。负向软饱和到"基面−66"深
-                //（零点两侧斜率都为 1 → C1）
-                double rLim = Math.max(0.5, base - 66);
-                regional = -rLim * (1 - StrictMath.exp(regional / rLim));
-            }
-            double coastRise = smoothstep(0.58, 0.88, c);   // 离岸渐起（地壳值门控，同上）
-            double hills = fine && coastRise > 0 ? HILL_AMP * perlinFbm(seed ^ 0x5B23FL, x, z, HILL_WL, 3) : 0;
-            detail += land * (1 - 0.85 * sed) * (regional * smoothstep(0.55, 0.80, c) + hills * coastRise);
-            double interior = land * smoothstep(1200, 3000, e1 == Double.MAX_VALUE ? 1e9 : e1) * coastRise * (1 - sed);
-            if (interior > 0) {
-                double band = suture;   // 0121 古造山带沿陆核瓣接缝（古缝合线）；原 λ9000 噪声零线带 bell(pn/0.30)
-                if (band > 0) {
-                    detail += interior * PALEO_AMP * band * (0.7 + 0.6 * noise(seed ^ 0x9A2F1L, wx, wz, 2200, 2));
-                }
-            }
-        }
+        double detail = land > 0 ? intraplate(seed, x, z, wx, wz, base, c, sed, land, e1, suture, fine) : 0;   // 0126 拆出（eval 字节码上限，见 cratonSed）
         if (fine && ocean > 0) {
             detail += ocean * ABYSSAL_HILL_AMP * noise(seed ^ 0xAB155L, x, z, ABYSSAL_HILL_WL, 2);
         }
@@ -1395,26 +1434,71 @@ public final class MacroTerrain {
 
     /** 热点火山链高度增量：热点相对地幔固定；板块以速度 v 驶过，地壳上 t 时刻前的火山位于
      *  H + v·HS_TRAIL·t。火山由新到老线性下沉（夏威夷-天皇型），圆锥用 (1−r²)² 凸包（光滑）。 */
-    /** 0090 该热点火山是否成黄石型破火山口：陆上、链上最年轻（j=0）、按站点键 40%。 */
-    public static boolean isCaldera(long key, int j, boolean ocean) {
-        return !ocean && j == 0 && u01(mix(key, 0xCA1DL)) < CAL_PROB;
-    }
-
     /**
-     * 0110 破火山口类型（用户"破火山口基本上只有一种结构"）：0 黄石型（热泉区、局部湖，40%）、1 火山口湖型（火山口湖/十和田：湖几乎灌满，25%）、
-     * 2 草原穹隆型（瓦耶斯/恩戈罗恩戈罗：开阔草地 + 加高的复活穹隆、无湖、热泉稀少，20%）、3 中央火山锥型（阿苏：口底 2–3 座小锥、小湖，15%）。
-     * 键统一按登记表的 double 往返值算（登记表存 double，大整数会丢精度——地形与登记表须判出同一类型）。
+     * 0110 破火山口类型（用户"破火山口基本上只有一种结构"）：0 黄石型（热泉区、局部湖）、1 火山口湖型（火山口湖/十和田：湖几乎灌满）、
+     * 2 草原穹隆型（瓦耶斯/恩戈罗恩戈罗：开阔草地 + 加高的复活穹隆、无湖、热泉稀少）、3 中央火山锥型（阿苏：口底 2–3 座小锥、小湖）。
+     * 0124 有无与类型由 {@link #calderaKind} 按地质/气候定，写进登记表第 8 位（{@link #calderaType(double[])} 读）。
      */
     public static final int CAL_YELLOWSTONE = 0, CAL_CRATER_LAKE = 1, CAL_MEADOW = 2, CAL_CONES = 3;
 
-    public static int calderaType(long key) {
-        // SplitMix64 终结器：double 往返后键的低位全 0，mix 对它混不开；且须与 isCaldera（0xCA1D）无关——首版只差一位的盐让 6 座全成黄石型
+    /** 0124 登记表记录（volcanoCandidates / volcanoAt）的破火山口类型；非破火山口 −1。 */
+    public static int calderaType(double[] vo) {
+        return vo.length > 8 ? (int) vo[8] : -1;
+    }
+
+    // 0124 破火山口地质门槛：陆核深度（大陆内部厚而老的陆壳）与地壳值（陆壳饱和）。见 calderaKind
+    // 6 种子 ±40000 陆上 j=0 热点 54 座：陆核深度 0.2→0.5 时破火山口 ~4 成（同原 40%），只落在大陆内部；海岸带（陆壳值 &lt;0.8）的热点一律成盾状火山
+    static final double CAL_CORE_LO = 0.2, CAL_CORE_HI = 0.5, CAL_CRUST_LO = 0.80, CAL_CRUST_HI = 0.95;
+    // 湿度 = 纬度带降水 × 大陆度：≥0.48 火山口湖型、≤0.25 草原穹隆型（半干旱）（破火山口站点湿度 0.11–0.55）
+    static final double CAL_WET = 0.48, CAL_DRY = 0.25;
+    private static final java.util.concurrent.ConcurrentHashMap<Long, double[]> CAL_GEO = new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile long calSeed = Long.MIN_VALUE;
+
+    /**
+     * 0124 热点站点 (hx, hz) 处的地质：{地壳值, 陆核深度, 纬度带降水}（按站点键缓存）。嵌套求值用独立缓存且在热点之前返回（不递归）。
+     * 降水只取纬度带（MacroClimate.latitudePrecip，种子决定的纬度相位）——完整降水场要用地形高度，地形又要用破火山口类型，成环。
+     */
+    static double[] calGeo(long seed, long key, double hx, double hz) {
+        if (calSeed != seed) { CAL_GEO.clear(); calSeed = seed; }
+        long k = (long) (double) key;
+        double[] g = CAL_GEO.get(k);
+        if (g != null) return g;
+        boolean[] gd = CAL_GUARD.get();
+        boolean was = gd[0];
+        Diag d = new Diag();
+        gd[0] = true;
+        try {
+            eval(seed, hx, hz, d, false);
+        } finally {
+            gd[0] = was;
+        }
+        g = new double[] {d.crust, d.core, com.wegener.climate.MacroClimate.latitudePrecip(com.wegener.climate.MacroClimate.latitude01(seed, hz))};
+        CAL_GEO.put(k, g);
+        return g;
+    }
+
+    /**
+     * 0124 陆上热点链最年轻一座（j=0）是否成破火山口、成哪一型：−1 盾状/层状锥，否则类型。原有无按站点键 40% 哈希、类型按键 40/25/20/15% 哈希（清单 ②）。
+     * <ul>
+     *   <li><b>有无</b>：流纹质超级火山要热点玄武岩浆在厚陆壳底部积聚、熔融地壳（黄石、托巴、陶波在厚/老陆壳上；薄壳与洋壳上的热点出玄武岩盾 = 夏威夷、冰岛）
+     *       → 陆核深度 CAL_CORE_LO→HI × 地壳值 CAL_CRUST_LO→HI。渐变带内按站点键取舍——那一段取决于地壳成分、岩浆通量史，未模拟。</li>
+     *   <li><b>类型</b>：纬度带降水 ≥ CAL_WET → 火山口湖型（湿润区口内积水成湖：火山口湖、十和田、托巴）；≤ CAL_DRY → 草原穹隆型（半干旱：瓦耶斯、恩戈罗恩戈罗）；
+     *       之间黄石型 / 中央锥型按站点键 70/30——取决于岩浆房现今状态（热液活动强弱 vs 口内再喷发成锥），未模拟，保留随机。</li>
+     * </ul>
+     */
+    static int calderaKind(long seed, long key, double hx, double hz) {
+        double[] g = calGeo(seed, key, hx, hz);
+        double p = smoothstep(CAL_CORE_LO, CAL_CORE_HI, g[1]) * smoothstep(CAL_CRUST_LO, CAL_CRUST_HI, g[0]);
+        if (u01(mix(key, 0xCA1DL)) >= p) return -1;
+        double wet = g[2] * (1 - 0.5 * Math.max(0, g[1]));   // 纬度带降水 × 大陆度（陆核越深离海越远越干，同降水场的陆上耗水）
+        if (wet >= CAL_WET) return CAL_CRATER_LAKE;
+        if (wet <= CAL_DRY) return CAL_MEADOW;
+        // SplitMix64 终结器：double 往返后键的低位全 0，mix 对它混不开（同 0110）
         long z = (long) (double) key + 0x9E3779B97F4A7C15L * 7;
         z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
         z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
         z ^= z >>> 31;
-        double u = (z >>> 11) * (1.0 / (1L << 53));
-        return u < 0.40 ? CAL_YELLOWSTONE : u < 0.65 ? CAL_CRATER_LAKE : u < 0.85 ? CAL_MEADOW : CAL_CONES;
+        return (z >>> 11) * (1.0 / (1L << 53)) < 0.70 ? CAL_YELLOWSTONE : CAL_CONES;
     }
 
     /** 0090 (x,z) 所在黄石型破火山口：{高原归一距离 rr, 破火山口归一距离 re（&lt;1 口内）, 中心 x, z, 高原半径, 0110 类型}；不在任何破火山口高原上 null。 */
@@ -1424,7 +1508,7 @@ public final class MacroTerrain {
             double d = Math.hypot(x - vo[0], z - vo[1]), rr = d / vo[2];
             if (rr >= 1) continue;
             double shp = craterShape((long) vo[6], 0, Math.atan2(z - vo[1], x - vo[0]));
-            return new double[] {rr, rr / (1 + 0.6 * (shp - 1)) / CAL_RC, vo[0], vo[1], vo[2], calderaType((long) vo[6])};
+            return new double[] {rr, rr / (1 + 0.6 * (shp - 1)) / CAL_RC, vo[0], vo[1], vo[2], calderaType(vo)};
         }
         return null;
     }
@@ -1476,14 +1560,15 @@ public final class MacroTerrain {
                     double sz = volcSize(vkey, j);
                     double rb = HS_R * widen * (1 - 0.3 * t) * Math.sqrt(sz);
                     double dist = Math.sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz));
-                    if (widen != 1.0 && isCaldera(vkey, j, false)) {
+                    int ck = widen != 1.0 && j == 0 ? calderaKind(seed, vkey, hx, hz) : -1;   // 0124 由地质定（站点即 j=0 火山中心）
+                    if (ck >= 0) {
                         // 0090 黄石型：高原 + 破火山口（不挖锥体火山口）
                         double rr = dist / (rb * CAL_W);
                         if (rr < 1) {
                             double a = amp * (1 - HS_SUBSIDE * t) * sz * CAL_H;
                             double shp = craterShape(vkey, j, Math.atan2(z - cz, x - cx));
                             double cr = rb * CAL_W;
-                            sum += a * calderaShape(rr, rr / (1 + 0.6 * (shp - 1)), calderaType(vkey), (x - cx) / cr, (z - cz) / cr, vkey);
+                            sum += a * calderaShape(rr, rr / (1 + 0.6 * (shp - 1)), ck, (x - cx) / cr, (z - cz) / cr, vkey);
                         }
                         continue;
                     }
@@ -2089,7 +2174,7 @@ public final class MacroTerrain {
     private static volatile long volcSeed = Long.MIN_VALUE;
 
     /**
-     * 0082 热点站点 (gx,gz) 的火山链：每座 {中心 x, z, 锥体底半径（格）, 峰高（自基面）, 链序号 j, 洋上(1)/陆上(0), 站点键}；无站点 → 空。
+     * 0082 热点站点 (gx,gz) 的火山链：每座 {中心 x, z, 锥体底半径（格）, 峰高（自基面）, 链序号 j, 洋上(1)/陆上(0), 站点键, 类型（0 锥 / 2 破火山口）, 0124 破火山口类型（−1 非）}；无站点 → 空。
      * 规范中心：c = 站点 + v(c)·链长·t（地形里每点用本点的混合速度，锥体附近与 v(c) 一致；三次不动点迭代，确定性）。
      * 洋/陆按中心地壳值（洋性 &gt; 0.5 为洋上火山：底半径 ×1、峰高 ×1；陆上 ×1.5、×0.75，同 eval 的两路热点）。
      */
@@ -2116,8 +2201,9 @@ public final class MacroTerrain {
                 boolean ocean = 1 - smoothstep(0.30, 0.50, c) > 0.5;
                 double widen = ocean ? 1.0 : HS_LAND_WIDEN, sz = volcSize(k, j);
                 double peak = hsr[2] * (1 - HS_SUBSIDE * t) * (ocean ? 1 : HS_LAND_AMP) * sz;
-                boolean cal = isCaldera(k, j, ocean);   // 0090 类型 2 = 黄石型破火山口：底半径 = 高原半径，峰高 = 高原高
-                v[j] = new double[] {cx, cz, HS_R * widen * (1 - 0.3 * t) * Math.sqrt(sz) * (cal ? CAL_W : 1), peak * (cal ? CAL_H : 1), j, ocean ? 1 : 0, k, cal ? 2 : 0};
+                int ck = !ocean && j == 0 ? calderaKind(seed, k, cx, cz) : -1;   // 0124 由地质定（同 hotspots）
+                boolean cal = ck >= 0;   // 0090 类型 2 = 黄石型破火山口：底半径 = 高原半径，峰高 = 高原高
+                v[j] = new double[] {cx, cz, HS_R * widen * (1 - 0.3 * t) * Math.sqrt(sz) * (cal ? CAL_W : 1), peak * (cal ? CAL_H : 1), j, ocean ? 1 : 0, k, cal ? 2 : 0, ck};
             }
         }
         if (VOLC_SITES.size() > 50_000) VOLC_SITES.clear();
@@ -2127,7 +2213,7 @@ public final class MacroTerrain {
 
     /**
      * 0082 覆盖 (x,z) 的火山（中心距 &lt; 1.35 倍底半径）里归一距离最小的一座：
-     * {中心 x, z, 底半径, 峰高, j（0 活 / 1–2 死 / ≥3 老）, 洋上, 键, 类型（0 热点 / 1 岛弧层状）, 归一距离}；无 null。
+     * {中心 x, z, 底半径, 峰高, j（0 活 / 1–2 死 / ≥3 老）, 洋上, 键, 类型（0 热点 / 1 岛弧层状 / 2 破火山口）, 破火山口类型, 归一距离（0124 第 9 位）}；无 null。
      */
     public static double[] volcanoAt(double x, double z) {
         double[] best = null;
@@ -2137,8 +2223,8 @@ public final class MacroTerrain {
             if (q < bq) { bq = q; best = vo; }
         }
         if (best == null) return null;
-        double[] r = java.util.Arrays.copyOf(best, 9);
-        r[8] = bq;
+        double[] r = java.util.Arrays.copyOf(best, 10);
+        r[9] = bq;   // 0124 第 8 位是破火山口类型，归一距离挪到第 9 位
         return r;
     }
 
@@ -2188,7 +2274,7 @@ public final class MacroTerrain {
     /**
      * 岛弧火山站点（1000 格一格，格内随机一点）：站点处主导边界是洋–陆俯冲（安第斯型）或洋–洋岛弧，位于上覆板块一侧（有向坐标 &gt;0）、
      * 离边界 200–1400 格（火山前缘带）→ 75% 的合格站点有火山；底半径 180–270、高 95–165（0100），半数活火山（j=0）半数死火山（j=1）；洋上（岛弧）冒出海面成火山岛。
-     * 记录同 volcanoChain：{x, z, 底半径, 峰高, j, 洋上, 键, 类型 1}；无 {NaN}。站点判定要整套求值——在求值里调用时用嵌套标记 + 独立缓存，嵌套求值里不再算岛弧火山。
+     * 记录同 volcanoChain：{x, z, 底半径, 峰高, j, 洋上, 键, 类型 1, −1}；无 {NaN}。站点判定要整套求值——在求值里调用时用嵌套标记 + 独立缓存，嵌套求值里不再算岛弧火山。
      */
     static double[] arcSite(long seed, long gx, long gz) {
         if (arcSeed != seed) { ARC_SITES.clear(); arcSeed = seed; }
@@ -2210,7 +2296,7 @@ public final class MacroTerrain {
         if (ok) {
             double r = 180 + 90 * u01(mix(k, 4)), h = 95 + 70 * u01(mix(k, 5));   // 0085 高 80–140 → 110–190；0100 半径 300–450 → 180–270、高 → 95–165（层状火山原放大 ×16，比黄石还大）
             int j = u01(mix(k, 6)) < 0.5 ? 0 : 1;
-            v = new double[] {cx, cz, r, h, j, d.crust < 0.5 ? 1 : 0, k, 1};
+            v = new double[] {cx, cz, r, h, j, d.crust < 0.5 ? 1 : 0, k, 1, -1};
         } else {
             v = new double[] {Double.NaN};
         }

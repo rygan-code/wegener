@@ -755,7 +755,7 @@ public final class MacroHydro {
         double bx = Math.max(0, Math.max(pl.minX - wx, wx - pl.maxX)), bzd = Math.max(0, Math.max(pl.minZ - wz, wz - pl.maxZ));
         double thr = kthNorm(best);
         double qMax = Math.max(0, Math.max(q0, Math.max(q1, q2)) + jnSum(jn));
-        double wMax = (WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(qMax)) * (1 + est) * WIDTH_VAR, dMax = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(qMax);
+        double wMax = Discharge.halfWidth(qMax) * (1 + est) * WIDTH_VAR, dMax = Discharge.depth(qMax);
         double h1q = h1(h1box, x, z);
         double vMax = Math.max(Math.min(VALLEY_MAX, 1 + BANK_W * 4 + (FP_W + 1) * wMax + Math.max(PLAIN_RUN, Math.max(0, h1q - SEA) / V_SLOPE)),
                                Math.max(3.2 * wMax + Math.max(dMax / 0.649, Math.max(0, h1q - SEA) / 0.6), FJORD_MIN_HALF));
@@ -823,16 +823,16 @@ public final class MacroHydro {
         } else {
             fw = 1 + est * t * t;
         }
-        double w0 = WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(q);
+        double w0 = Discharge.halfWidth(q);   // 0123 与小溪同一定律
         // 0108 宽度沿程变化：弯道越急越宽（曲率 × 半宽 0.04→0.24 渐起，最多 +35%）+ 沿河 λ120 固定波长 ±~15%——原同一段河从头到尾等宽，像管子
         double bendW = 1 + 0.35 * sstep01((Math.abs(kap) * w0 - 0.04) / 0.2);
         double varW = 1 + 0.3 * Math.max(-0.5, Math.min(0.5, com.wegener.terrain.Relief.fbmPublic(seed() ^ 0x81D7L, cpx, cpz, 120, 2, 0.5)));
         // 0112 河源收窄：流量 2→10 宽度 0.45→1 倍——原河一出现（q≈4）就 6 格多宽、上游无渐细，看着像断流（用户 (4192,11503)）
-        double headW = 0.45 + 0.55 * sstep01((q - 2) / 8);
-        ch.width = w0 * fw * bendW * varW * headW;
+        // 0123 去掉河源收窄（0112 headW）：统一定律下河源 q≈4 本就 ~8.5 格、与最大的小溪连续
+        ch.width = w0 * fw * bendW * varW;
         double b0 = (1 - tv) * (1 - tv), b1 = 2 * tv * (1 - tv), b2 = tv * tv;
         ch.vlevel = Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2) ? lv : b0 * l0 + b1 * l1 + b2 * l2;
-        ch.depth = DEPTH_BASE + DEPTH_PER_Q * Math.sqrt(q);
+        ch.depth = Discharge.depth(q);
         ch.level = lv;
         ch.fj = sstep01((-1 - com.wegener.climate.MacroClimate.temperature(x, z)) / 2) * sstep01((SEA + 40 - lv) / 10);   // 0062 峡湾；0080o 渐变（−1→−3 °C、水位 海平面+40→+30）
         ch.shoal = shoalFactor(side, kap, cpx, cpz, lv);
@@ -864,7 +864,7 @@ public final class MacroHydro {
         if (cached != null) return cached;
         double len = Math.hypot(p1x - p0x, p1z - p0z) + Math.hypot(p2x - p1x, p2z - p1z);
         // 点距随河宽：最细一层半波长 ~12 倍半宽，点距取其 1/4（夹在 POLY_STEP..12）——大河少点（W5 冷启动余量）
-        double wq = WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(Math.max(0, Math.max(q0, Math.max(q1, q2)) + jnSum(jn)));
+        double wq = Discharge.halfWidth(Math.max(q0, Math.max(q1, q2)) + jnSum(jn));
         double step = Math.max(POLY_STEP, Math.min(12, MEANDER_PER_W * wq / 4));
         int n = Math.max(8, Math.min(200, (int) (len / step)));
         double[] xs = new double[n + 1], zs = new double[n + 1], ts = new double[n + 1], kap = new double[n + 1];
@@ -879,7 +879,7 @@ public final class MacroHydro {
             double tgx = 2 * ax * t + bvx, tgz = 2 * az * t + bvz, tl = Math.hypot(tgx, tgz);
             if (tl < 1e-9) { tgx = p2x - p0x; tgz = p2z - p0z; tl = Math.max(1e-9, Math.hypot(tgx, tgz)); }
             double q = Math.max(0, qAt(t, q0, q1, q2, jn));
-            double w = (wash ? WASH_W0 + WASH_WQ * Math.sqrt(Math.max(0, cq)) : WIDTH_BASE + WIDTH_PER_Q * Math.sqrt(q)) * (1 + est * t * t);
+            double w = (wash ? WASH_W0 + WASH_WQ * Math.sqrt(Math.max(0, cq)) : Discharge.halfWidth(q)) * (1 + est * t * t);
             // taper 2（三角洲汊道）0080o 起两端都收：末端在海里，带着蜿蜒偏移会被横推到岸上 → 汊道在离海几十格处断头
             double tf = taper == 1 ? 1 - sstep01((t - 0.6) / 0.4) : taper == 2 ? sstep01(t / 0.4) * (1 - sstep01((t - 0.6) / 0.4)) : 1;
             double m = meanderOffset(bx, bz, w) * (a0 * lw0 + a1 * lw1 + a2 * lw2) * tf;

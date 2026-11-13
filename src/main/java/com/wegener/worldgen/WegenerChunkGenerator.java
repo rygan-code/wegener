@@ -239,7 +239,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
     }
 
-    static final int HS_G = 14;   // 0090 热泉撒点网格（格）
+    static final int HS_G = com.wegener.terrain.Geothermal.HS_G;   // 0090 热泉撒点网格（格）；0124 撒点逻辑移到 Geothermal
 
     /**
      * 0098 热水（热泉池、钙华阶地池）：含水的光源方块（光照 0，不发光）。原版只冻结"液体方块"形式的水（Biome.shouldFreeze 判 LiquidBlock）——
@@ -251,46 +251,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             .setValue(net.minecraft.world.level.block.LightBlock.WATERLOGGED, true);
     }
 
-    /** 0090 平滑值噪声 0..1（格点哈希 + smoothstep 双线性）——热泉盆地 / 酸性区划分用。 */
-    static double vnoise(long seed, double x, double z, double wl) {
-        double fx = x / wl, fz = z / wl;
-        long i = (long) Math.floor(fx), j = (long) Math.floor(fz);
-        double tx = fx - i, tz = fz - j;
-        tx = tx * tx * (3 - 2 * tx); tz = tz * tz * (3 - 2 * tz);
-        double a = h01(seed, i, j), b = h01(seed, i + 1, j), c = h01(seed, i, j + 1), d = h01(seed, i + 1, j + 1);
-        return (a + (b - a) * tx) * (1 - tz) + (c + (d - c) * tx) * tz;
-    }
-
-    static double sstep01(double t) { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); }
-
-    static double h01(long seed, long i, long j) {
-        long h = seed + i * 0x9E3779B97F4A7C15L + j * 0xC2B2AE3D27D4EB4FL;
-        h ^= h >>> 31; h *= 0xBF58476D1CE4E5B9L; h ^= h >>> 29;
-        return ((h >>> 11) & 0xFFFFF) / (double) 0x100000;
-    }
-
-    /** 0090 热泉候选（只按格点哈希 + 破火山口位置 + 成簇概率）：{x, z, r, 泥泉, -, 硅华裙宽, 优先哈希}；无 null。 */
+    /** 0090 热泉候选：{x, z, r, 泥泉, -, 硅华裙宽, 优先哈希, 间歇泉}；无 null。0124 改由地质推出（断裂带 × 地下水排泄低处），见 {@link com.wegener.terrain.Geothermal}。 */
     static double[] springRaw(long seed, int gi, int gj) {
-        long h = (seed ^ 0x40750F1L) + gi * 0x9E3779B97F4A7C15L + gj * 0xC2B2AE3D27D4EB4FL;
-        h ^= h >>> 31; h *= 0xBF58476D1CE4E5B9L; h ^= h >>> 29;
-        double u1 = ((h >>> 11) & 0xFFFF) / 65536.0, u2 = ((h >>> 27) & 0xFFFF) / 65536.0, u3 = ((h >>> 43) & 0xFFFF) / 65536.0;
-        double sx = Math.floor((gi + 0.2 + 0.6 * u1) * HS_G), sz = Math.floor((gj + 0.2 + 0.6 * u2) * HS_G);
-        double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(sx, sz);
-        if (ca == null) return null;
-        // 成簇：λ180 噪声划出"间歇泉盆地"（黄石上/中/下间歇泉盆地、诺里斯）——盆地里密、盆地外几乎没有；破火山口外的高原只零星
-        double basin = sstep01((vnoise(seed ^ 0xB451L, sx, sz, 140) - 0.70) / 0.12);   // 0090b 只取噪声最高 ~15%（盆地只占破火山口小部分）
-        // 0110 按破火山口类型：火山口湖型无（被湖淹）、草原穹隆型稀少、中央锥型少量
-        int ctype = (int) ca[5];
-        double tf = ctype == 0 ? 1.0 : ctype == 1 ? 0.0 : ctype == 2 ? 0.12 : 0.3;
-        double prob = tf * (ca[1] < 0.95 ? 1.0 : ca[0] < 0.85 ? 0.35 : 0) * (0.01 + 0.80 * basin);
-        if (u3 >= prob) return null;
-        double ur = (h & 0x7FF) / 2048.0;
-        double r = 1.0 + 4.5 * ur * ur;                                   // 偏态：大多小泉，少数大池（大棱镜泉型）
-        boolean mud = vnoise(seed ^ 0xAC1DL, sx, sz, 120) > 0.62;         // 酸性区（泥泉成片）
-        // 0098 间歇泉：盆地里的小泉（非泥泉）约四成——硅华锥 + 喷口方块（会周期性喷发）
-        boolean geyser = ctype == 0 && !mud && r < 2.2 && basin > 0.4 && ((h >>> 52) & 0xFF) < 102;   // 0110 只黄石型
-        if (geyser) r = 1.8;   // 锥半径
-        return new double[] {sx, sz, r, mud ? 1 : 0, 0, 2 + 4 * basin, (h >>> 3) & 0xFFFFF, geyser ? 1 : 0};
+        return com.wegener.terrain.Geothermal.spring(seed, gi, gj);
     }
 
     /**
@@ -427,15 +390,18 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         double[] cc = com.wegener.terrain.macro.MacroTerrain.calderaAt(x0 + 8, z0 + 8);
         if (cc == null || cc[1] < 1.0 || cc[1] > 2.05 || cc[5] != 0) return;   // 0110 钙华阶地只在黄石型
         long seed = com.wegener.climate.MacroClimate.seed();
-        if (vnoise(seed ^ 0x7EA7L, x0 + 8, z0 + 8, 160) < 0.66) return;   // 片区外（留 ~半个波长余量）
+        // 0124 片区由出流口推出（口外环断裂带最低处出流、沿外坡扇形往下），替原 λ160 噪声最高 ~12%：见 Geothermal.travertineZone
+        double zmax = com.wegener.terrain.Geothermal.travertineZone(seed, x0 + 8, z0 + 8, cc);
+        for (int k = 0; k < 4 && zmax < 0.35; k++) {   // 区块中心 + 四角任一接近扇区才逐列判（扇区边缘可能只擦过区块一角）
+            double qx = x0 + (k & 1) * 15, qz = z0 + (k >> 1) * 15;
+            zmax = Math.max(zmax, com.wegener.terrain.Geothermal.travertineZone(seed, qx, qz, com.wegener.terrain.macro.MacroTerrain.calderaAt(qx, qz)));
+        }
+        if (zmax < 0.35) return;
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx, z = z0 + lz;
-                double zone = vnoise(seed ^ 0x7EA7L, x, z, 160) + 0.06 * (vnoise(seed ^ 0x7EA8L, x, z, 22) - 0.5);
-                if (zone < 0.78) continue;
                 double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z);
-                double reLo = 1.15 + 0.16 * (vnoise(seed ^ 0x7EA9L, x, z, 45) - 0.5);
-                if (ca == null || ca[1] < reLo || ca[1] > 1.9) continue;
+                if (com.wegener.terrain.Geothermal.travertineZone(seed, x, z, ca) < 0.5) continue;
                 if (WaterFill.top(x, z) != WaterFill.NONE || com.wegener.hydro.MacroHydro.channelProfile(x, z) != null) continue;
                 double h = com.wegener.erosion.MacroErosion.finalHeight(x, z);
                 double hx = com.wegener.erosion.MacroErosion.finalHeight(x + 1, z), hxm = com.wegener.erosion.MacroErosion.finalHeight(x - 1, z);

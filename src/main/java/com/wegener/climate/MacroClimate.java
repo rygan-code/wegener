@@ -83,6 +83,13 @@ public final class MacroClimate {
 
     private static volatile double phase = 0;
 
+    /** 0124 按种子直接算的纬度（与 {@link #latitude01(double)} 绑定后同值）——地形层用，不依赖 bindSeed 的先后。 */
+    public static double latitude01(long seed, double z) {
+        double ph = hash01(seed, 0x0073L, 0x1A7L) * LAT_PERIOD;
+        double t = Math.floorMod((long) Math.floor(z + ph), (long) LAT_PERIOD);
+        return Math.abs(t - LAT_PERIOD * 0.5) / (LAT_PERIOD * 0.5);
+    }
+
     /** 纬度相位 φ（格）。 */
     public static double latPhase() {
         return phase;
@@ -118,7 +125,7 @@ public final class MacroClimate {
     }
 
     /** 纬度带基准降水（赤道/温带湿，副热带/亚极地干，极地荒漠锥化——cos 四峰在极点取峰值曾让极地最湿，D5 实证雪针叶环带）。 */
-    static double latitudePrecip(double lat01) {
+    public static double latitudePrecip(double lat01) {
         double p = 0.55 + 0.45 * Math.cos(lat01 * Math.PI * 4.0)   // 赤道/温带湿，副热带/亚极地干
             - 0.25 * Math.exp(-Math.pow((lat01 - 0.5) * 6.0, 2))   // 副极地小谷
             + 0.30 * Math.exp(-Math.pow((lat01 - 0.75) * 8.0, 2)); // 0058：副极地降水肩——真实 60-70° 低温低蒸发，泰加林覆盖（cos 干谷曾压到 0.19 使雪泰加不可达）
@@ -229,13 +236,14 @@ public final class MacroClimate {
         // 0084：逐座看候选火山（原只看归一距离最近的一座——活火山与相邻死火山之间按"谁近"一刀切成直线）：任一活火山覆盖 → 活火山岩，
         // 否则任一死火山顶覆盖 → 死火山，否则洋上活火山下半锥 → 火山岛
         ClimateZone vz = null;
+        double ventQ = Double.MAX_VALUE;   // 0124 所在活火山的归一距离（不含熔岩流舌伸展）——火山口地热区判定
         for (double[] vo : com.wegener.terrain.macro.MacroTerrain.volcanoCandidates(x, z)) {
             double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
             if (q >= 1.35) continue;
             if (vo.length > 7 && vo[7] == 2) {   // 0090 黄石型破火山口高原（不是锥体活火山）
                 if (q < 0.92) {
                     // 0110 按类型：黄石型热泉群系；草原穹隆型草甸（暖区稀树草原，恩戈罗恩戈罗）；火山口湖型/中央锥型按本地气候
-                    int ct = com.wegener.terrain.macro.MacroTerrain.calderaType((long) vo[6]);
+                    int ct = com.wegener.terrain.macro.MacroTerrain.calderaType(vo);
                     if (ct == com.wegener.terrain.macro.MacroTerrain.CAL_YELLOWSTONE) vz = ClimateZone.GEOTHERMAL_CALDERA;
                     else if (ct == com.wegener.terrain.macro.MacroTerrain.CAL_MEADOW && q < 0.5)
                         vz = temperature(x, z) > 18 ? ClimateZone.SAVANNA : ClimateZone.MEADOW;
@@ -246,11 +254,42 @@ public final class MacroClimate {
             if (kind == com.wegener.terrain.macro.MacroTerrain.VOLC_OLD) continue;
             boolean arc = vo[7] == 1, active = kind == com.wegener.terrain.macro.MacroTerrain.VOLC_ACTIVE;
             double qv = q / volcanicExtent(vo, x, z, q, active);
-            if (active && qv < (arc ? 0.45 : 0.55)) { vz = ClimateZone.ACTIVE_VOLCANO; break; }
+            if (active && qv < (arc ? 0.45 : 0.55)) { vz = ClimateZone.ACTIVE_VOLCANO; ventQ = q; break; }
             if (!active && qv < (arc ? 0.25 : 0.32)) vz = ClimateZone.EXTINCT_VOLCANO;
             else if (active && vo[5] > 0.5 && q < 1.0 && vz == null) vz = ClimateZone.VOLCANIC_ISLAND;
         }
-        if (vz != null && com.wegener.erosion.MacroErosion.finalHeight(x, z) >= 63) return vz;
+        if (vz != null) {
+            double hF = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+            if (hF >= 63) return volcanoSnow(vz, climateZone(x, z), hF, ventQ);
+        }
+        return climateZone(x, z);
+    }
+
+    /**
+     * 0124 火山群系按本地气候积雪（用户"有些我们新设置的火山地形不会降雪，也不会有雪的覆盖，空中飘着一些灰尘颗粒"）。
+     * 火山群系是数据包里的固定群系，原版积雪只看"群系温度 − 0.00125·(y − 80) &lt; 0.15"：活火山 1.2、火山岛 0.9 在任何可达高度都不下雪，
+     * 寒带/高山上的活火山整座光秃（周围雪坡、雪林）；死火山 0.2 在 y&gt;120、黄石型 0.25 在 y&gt;160 一律下雪，与纬度无关（热带高原上的死火山口也积雪）。
+     * 改为：火山群系与同一列的气候群系（不看火山时的分类，雪线/林线/季节积雪带都按本地气温）积雪与否不一致时，让位于气候——
+     * 活火山只留火山口地热区（归一距离 &lt;{@link #VENT_Q}：喷气孔、热地面融雪，埃里伯斯/维拉利卡口沿常年无雪）裸岩，锥体其余换成无树的高山积雪群系；
+     * 火山岛下坡、死火山口、破火山口高原直接用气候群系（热泉/钙华由区块生成器按破火山口位置放，不依赖群系）。
+     */
+    static final double VENT_Q = 0.12;   // 0124 火山口地热区（≈2–3 倍活火山口半径 0.035–0.06）
+
+    static ClimateZone volcanoSnow(ClimateZone vz, ClimateZone base, double hL, double ventQ) {
+        if (ClimateZone.snowsAt(vz, hL) == ClimateZone.snowsAt(base, hL)) return vz;
+        if (vz == ClimateZone.ACTIVE_VOLCANO) {
+            if (ventQ < VENT_Q) return vz;   // 火山口地热区：周围积雪，口内裸岩
+            // 冷的锥体：气候分出的若是无树的高山冰雪群系就用它，否则（针叶林、雪原等有树/草的群系）用雪坡——活火山锥上不长林
+            switch (base) {
+                case SNOWY_SLOPES: case JAGGED_PEAKS: case FROZEN_PEAKS: case ICE_SPIKES: return base;
+                default: return ClimateZone.SNOWY_SLOPES;
+            }
+        }
+        return base;
+    }
+
+    /** 0124 气候分类（不看火山覆盖）：原 classify 的火山之后部分。 */
+    static ClimateZone climateZone(double x, double z) {
         double[] sm = smoothedClassification(x, z);
         // 0080t 海岸按实际地面判：原只看 256 格平滑高程——①平滑场 63–66 一圈全判沙滩，大片均匀、光滑；
         // ②实际已高出海面、平滑场仍低于 63 的岸判成海洋群系（寒带 frozen ocean），陆上铺草方块（用户第 5、6 条）。
@@ -344,7 +383,7 @@ public final class MacroClimate {
         double poleSign = tz > LAT_PERIOD * 0.5 ? 1 : -1;              // z 增大方向是否朝极地
         double asp = Math.max(-1, Math.min(1, gz * poleSign / 0.35));  // 上坡朝极 = 坡面朝赤道 = 暖
         double wet = Math.max(Math.max(1 - Math.min(1, prox / 3), 0), 0);
-        double dc = com.wegener.erosion.MacroErosion.creekDistance(x, z);
+        double dc = com.wegener.erosion.Drainage.creekEdgeDistance(x, z);
         if (dc < 30) wet = Math.max(wet, 1 - dc / 30);
         double pr = com.wegener.erosion.MacroErosion.pondRho(x, z);
         if (pr < 2.5) wet = Math.max(wet, Math.min(1, (2.5 - pr) / 1.5));
