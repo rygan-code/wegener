@@ -11,10 +11,10 @@ import com.wegener.terrain.macro.MacroTerrain;
  * <table>
  *   <tr><th>水体</th><th>起伏层（withRelief）</th><th>A3 解剖</th></tr>
  *   <tr><td>大河</td><td>谷内归一距离 0.55–1 渐起，或离槽边 12–70 格渐起（取大者；峡湾谷底不用后者）</td><td>河槽列不刻 + 湿节点渐隐</td></tr>
- *   <tr><td>大湖</td><td>湖面上正起伏 0；负起伏按高出湖面 0.5–12 格渐起</td><td>—（链式求解太贵）</td></tr>
+ *   <tr><td>大湖</td><td>湖面上正起伏 0；负起伏按高出湖面 0.5–12 格渐起</td><td>高出湖面 0.5–64 格余量渐隐（湖内 ≤ 湖面+0.5 不刻）</td></tr>
  *   <tr><td>小溪</td><td>离水边 2–12 格渐起；负起伏不把岸压到溪面 +1 以下（槽边 25 格内全保护、25–40 渐弱）</td><td>—</td></tr>
  *   <tr><td>小湖</td><td>湖内 0；正起伏离湖边 0–14 格渐起；负起伏按高出湖面 0.5–12 格或离湖边 14–28 格渐起</td><td>—</td></tr>
- *   <tr><td>破火山口底</td><td>口径 0.9–1.2 倍内降到 30%</td><td>口径 1.1–1.4 倍内不刻</td></tr>
+ *   <tr><td>破火山口底</td><td>口径 1.0–1.3 倍内降到 30%（与 A3 共用 CAL_LO/CAL_HI）</td><td>口径 1.0–1.3 倍内不刻（共用 CAL_LO/CAL_HI）</td></tr>
  *   <tr><td>海</td><td>海岸低地 64–72 渐隐（大断崖 63.5–66）；原在海面上的地面不压到 64 以下</td><td>海面下不刻、离海余量渐隐</td></tr>
  * </table>
  * <p>不在此处的（逐列真实方块级，属装饰阶段）：WegenerChunkGenerator.raiseBanks 垫岸 / 跌水坎 / 瀑布口；Creeks 天然堤与 Oxbows 垫岸（各自水位的局部护堤）。</p>
@@ -38,12 +38,20 @@ public final class WaterMask {
         return prof != null && prof[4] < 0.5 && prof[0] <= prof[1] - 1.0;
     }
 
+    /** 0128 A3 大湖渐隐：同海平面 SEA_MODE=1 余量渐隐（湖内 h ≤ lake+0.5 为 0，高出 HEAD=64 格内渐起，不触发 LakeShore 链式求解）。 */
+    static double a3LakeFade(double x, double z, double h) {
+        double lake = MacroHydro.nearWetLakeLevel(x, z);
+        return Double.isNaN(lake) ? 1.0 : MacroErosion.sstep(lake + 0.5, lake + A3Dissection.HEAD, h);
+    }
+
     // ===== 破火山口底（湖相沉积平原）=====
 
-    /** 破火山口底的保留系数：口径 lo 倍内 keep、hi 倍外 1。不在破火山口 → 1。 */
-    static double calderaFloor(double x, double z, double keep, double lo, double hi) {
+    static final double CAL_LO = 1.0, CAL_HI = 1.3;   // 0128 起伏层（原 0.9–1.2）与 A3（原 1.1–1.4）合一
+
+    /** 破火山口底的保留系数：口径 CAL_LO 倍内 keep、CAL_HI 倍外 1。不在破火山口 → 1。 */
+    static double calderaFloor(double x, double z, double keep) {
         double[] ca = MacroTerrain.calderaAt(x, z);
-        return ca == null ? 1 : keep + (1 - keep) * MacroErosion.sstep(lo, hi, ca[1]);
+        return ca == null ? 1 : keep + (1 - keep) * MacroErosion.sstep(CAL_LO, CAL_HI, ca[1]);
     }
 
     // ===== 起伏层 =====
@@ -64,7 +72,7 @@ public final class WaterMask {
         if (vn < 1) r *= Math.max(MacroErosion.sstep(0.55, 1.0, vn),
             MacroErosion.sstep(12, 70, MacroHydro.riverEdgeDistance(x, z)) * (1 - MacroHydro.fjordness(x, z)));
         if (r != 0) r *= MacroErosion.sstep(2, 12, Creeks.edgeDistance(x, z, 12, false));
-        if (r != 0) r *= calderaFloor(x, z, 0.3, 0.9, 1.2);
+        if (r != 0) r *= calderaFloor(x, z, 0.3);
         if (r == 0) return 0;
         double[] pn = Ponds.near(x, z);
         if (pn != null) {

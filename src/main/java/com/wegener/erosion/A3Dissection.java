@@ -34,7 +34,7 @@ public final class A3Dissection {
     static final boolean ENABLED = true;
 
     // ===== 解剖参数（0074 §一.4；待登记 docs/PARAMETERS.md）=====
-    static final double K = 24.0;   // 0111 18→24（高地河谷下切加深）         // 解剖强度（激进备选 24/50）
+    static final double K = 18.0;   // 0127 24→18：0111 按 11 m/格 加大，0114 统一 22 m/格 后恢复 0074 登记值         // 解剖强度（激进备选 24/50）
     static final double CAP = 40.0;        // raw 封顶（不是场的上界：val 再加 0.35×max）
     static final double A0 = 64.0;         // 面积归一
     static final double S0 = 0.12;         // 坡度归一
@@ -121,9 +121,9 @@ public final class A3Dissection {
         if (w <= 0) return h;                           // 湿列：完全不刻
         double dd = d * w;
         if (seaMode == 1) dd *= MacroErosion.sstep(0.0, HEAD, h - SEA);   // 离海余量渐隐
-        // 0090 破火山口底不解剖（湖相沉积平原）：口径 1.1 倍内 0、1.4 倍外全幅——64 格节点刻深 + 湿节点整格屏蔽在平坦盆底露出方岛、直边沟，
-        // 破火山口湖一淹就成方形小岛与直边水汊（实测 2115 (5190,7640)：A3 刻低 11–15 格）
-        dd *= WaterMask.calderaFloor(x, z, 0, 1.1, 1.4);
+        // 0090 破火山口底不解剖（湖相沉积平原）；0128 纳入大湖岸渐隐（0.5–12 格）并与起伏层共用 CAL_LO..CAL_HI
+        dd *= WaterMask.a3LakeFade(x, z, h);
+        dd *= WaterMask.calderaFloor(x, z, 0);
         double out = h - dd;
         return out < SEA ? SEA : out;                   // 数值兜底（SEA_MODE=1 下不会触发）
     }
@@ -179,7 +179,7 @@ public final class A3Dissection {
         }
     }
 
-    /** 与 {@code MacroHydro.waterLevel} 的河道分支同口径（不含湖：湖要链式求解，太贵——见设计 §7 风险 R4）。 */
+    /** 与 {@code MacroHydro.waterLevel} 的河道分支同口径（大湖由 apply 中的 a3LakeFade 按高程余量屏蔽，不走 LakeShore 链式求解）。 */
     static boolean isWetColumn(double x, double z) {
         return WaterMask.riverWetColumn(x, z);   // 0115 同口径移到 WaterMask
     }

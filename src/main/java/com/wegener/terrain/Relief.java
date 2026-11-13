@@ -28,7 +28,7 @@ public final class Relief {
     // 0125 谷—岭抬升下切项 = 0.42·max(0, U − 10)·(0.5 + K)。U0 = 10 格（~220 m）：低于此的抬升（平原上的微弱山体包络、穹隆边缘）河流已近均衡、不深切
     //（原项的 "海拔 − 100" 门槛同义；不减 U0 时平原中位 2 → 7 格，低地起伏整体变多）。系数按 4 种子随机陆地点与原项均值匹配 0.38–0.45；
     // 取 0.42 时 64 格窗高差 ≥14 格（&gt;300 m）40.2% → 43.1%（山地已偏多，见 0122），降到 0.38
-    static final double DRAIN_UK = 0.38, DRAIN_U0 = 10, DRAIN_KB = 0.5;
+    static final double DRAIN_UK = 0.20, DRAIN_U0 = 22, DRAIN_KB = 0.5;   // 0127 按 22 m/格 与地球山地占比 ~25% 标定（U0=22 排除平缓地盾台面）
 
     /** 起伏增量（格，有正有负）。h1 = 本列原地形。 */
     public static double at(double x, double z, double h1) {
@@ -49,9 +49,9 @@ public final class Relief {
         double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[4], t = g[5], p = g[6];
         long s = MacroClimate.seed();
         // 幅度（半峰谷，格）
-        double aBase = 4.0 * (1 - 0.5 * sed);
-        double aKnob = 6.0 * crat;
-        double aHill = 18.0 * hill + 5.0 * br;   // 0111 12→18
+        double aBase = 2.5 * (1 - 0.5 * sed);      // 0127 4.0→2.5（22 m/格）
+        double aKnob = 3.5 * crat;                 // 0127 6.0→3.5（地盾岩丘 ~50–80 m）
+        double aHill = 7.0 * hill + 3.5 * br;      // 0127 18/5→7/3.5（0111 按 11 m/格 翻倍；丘陵省高差回归 110–300 m = 5–14 格）
         double aMtn = 0.06 * Math.max(0, mtn);   // 0086 0.15→0.06：λ70 各向同性岩脊在山高 150 处 ±22 格，盖过了定向的岭谷（"橘皮"）
         double arid = sstep(0.25, 0.10, p);                 // 干旱：中尺度减弱
         double glac = sstep(-2, -9, t);                     // 寒带：冰碛丘
@@ -70,7 +70,7 @@ public final class Relief {
         // 平原起伏只 ±1–2 格。λ64 + λ28 两层、幅 ~±3–5 格，只给非丘陵/非山地（它们已有起伏），沉积平原、干旱区减弱；水体附近照常渐隐（MacroErosion.withRelief）
         double lowland = (1 - Math.min(1, hill)) * (1 - sstep(20, 60, mtn)) * flat;
         double undul = lowland * (1 - 0.4 * sed) * (1 - 0.5 * arid)
-            * (3.2 * fbm(s ^ 0x5E21L, x, z, 64, 2, 0.5) + 1.3 * fbm(s ^ 0x5E22L, x, z, 28, 2, 0.5));
+            * (1.8 * fbm(s ^ 0x5E21L, x, z, 64, 2, 0.5) + 0.8 * fbm(s ^ 0x5E22L, x, z, 28, 2, 0.5));   // 0127 3.2/1.3→1.8/0.8（22 m/格 下平原缓丘 ~30–60 m）
         // 0092 断崖以被动陆缘大断崖为主（平行海岸），内陆克拉通边缘断崖为少数——用户"断崖改成平行海岸为主"；0119 有无由干旱 × 台面高差决定（见 escarpment）
         double cliffs = mesas(s, x, z, sed, t, p) + badlandsRelief(s, x, z, g, h1) + faultScarps(s, x, z, br, g[7])
             + escarpment(s, x, z, crat, p) + inselbergs(s, x, z);
@@ -82,7 +82,7 @@ public final class Relief {
         // 谷深 ∝ 被抬起的高度 U（可下切的势能）× (b + K)（下切效率：软岩、湿润、冻融快）——同样抬升的软岩褶皱带/湿润山地沟谷深、干旱结晶岩高原浅。
         // b = 0.5：硬岩也会被切（K 只到 0.1–0.2，纯 U·K 让干旱地盾与山地谷—岭几乎消失：对原项拟合 R² 0.63–0.72，b = 0.5 时 0.81–0.87、减 U0 后相关 0.92–0.96）。干旱由 K 承担，不再乘外层 (1 − 0.5·干旱)
         double inc = DRAIN_UK * Math.max(0, g[10] - DRAIN_U0) * (DRAIN_KB + g[11]);
-        double drain = flat * ((1.6 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - 0.5 * arid) + inc);
+        double drain = flat * ((1.0 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - 0.5 * arid) + inc);   // 0127 1.6→1.0
         return new double[] {fc * (meso + knob + crag + micro + undul), fc * cliffs + fcE * ge, fc * drain};
     }
 
@@ -99,7 +99,7 @@ public final class Relief {
 
     static final double LAYER = 10;   // 0088 恶地岩层厚（格）
 
-    static final double BAD_INC_LO = 12, BAD_INC_HI = 20;   // 0120 恶地下切门槛（A3 刻深，格）
+    static final double BAD_INC_LO = 9, BAD_INC_HI = 15;   // 0120 恶地下切门槛（A3 刻深，格）；0127 随 A3 K 24→18 等比缩放 12/20→9/15
 
     static double badlandsW(long s, double x, double z, double[] g) {
         double sub = Math.max(g[2], 0.8 * g[1]);
