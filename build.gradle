@@ -10,6 +10,7 @@ version = mod_version
 
 // 0065：mods.toml 版本注入（原硬编码 0.1.0——jar 名与元数据版本分家，发布阻断级）
 tasks.named('processResources', ProcessResources) {
+    inputs.property 'version', project.version
     filesMatching('META-INF/neoforge.mods.toml') {
         expand 'version': project.version
     }
