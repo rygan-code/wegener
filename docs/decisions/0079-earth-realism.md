@@ -1599,5 +1599,35 @@ W5 单测三次 34.8 / 33.6 / 33.8 ms/chunk（PASS，余量很小）。
   - `W4ErosionGate` 全 PASS（Q-深 34 对 94%、崩积坡 0/0 100%、峡湾 U 谷 92% vs 77%、泥沙预算比 0.068、冲积扇 75 100%、三角洲 287 94%、旱沟 157/3496 湿床违例=0、P6）。
   - `W5AcceptanceGate` 硬门禁全 PASS（12 种子陆地平均 41.3% bad=0、P6、重放 182 格 diff=0、区块序=栅格序 diff=0、极端序残余 0/0），性能 **`90.3 ms/chunk`**（回到 0126 基线水平，软预算 ≤35 FAIL）。
 
+## 七十、补丁 0129（2026-11-15）：`Geology` 完整接入生产；辫状河与牛轭湖改由地质与弯道驱动
+
+- **`Geology.fromGeology` 完整接入（`Relief` / `Geology`）**：
+  - `Relief.geo()` 数组由 12 项扩至 15 项，补入 `BASEMENT`（`g[12]`）、`SOFT`（`g[13]`）、`ARID`（`g[14]`）。
+  - 起伏层中尺度/缓丘减弱、`mesas`（`sstep(0.65, 0.97, arid)`）、`badlandsW`（`sstep(0.50, 0.88, g[14])`）与 `escarpment`（`0.5 + 0.5·arid`）统一改读共享 `Geology.ARID`；大断崖后退 `greatEscarpmentLine` 直接读取 `Geology.K`（`g[11]`），删除重复计算；`inselbergs` 直接读取共享结晶基底权重 `Geology.BASEMENT`（`g[12]`，排除沉积/褶皱带/火山岩）。`Geology.at()` 与下切势 `B` 继续保留供探针与出图。
+- **辫状河（`MacroHydro.braid`）**：原按局部起伏权重单因子触发，改为地质产沙供源 `sup = max(0, U − 15)·K` 驱动（读本地及上一段首坐标 `ch.upX, ch.upZ` × `0.8` 取大，`sstep01((sup − 6)/14)`），并保留非深切峡谷门控 `(1 − sstep01((ch.relief − 0.75)/0.1))`、槽半宽 `ww > 3.5` 与海平面上 `level > SEA + 8`。
+- **牛轭湖（`MacroHydro.oxbowBendAt` / `Oxbows`）**：弃用 192 格均匀网格哈希撒点 + 四向有限差分求槽梯度，改为由河流蜿蜒折线曲率×半宽（`|κ|·w`）局地极大弯道点直接给出位置与外岸法向 `(ox, oz)`；`Oxbows.carve`/`water` 增加 `valleyNorm > 1.35` 快速跳过。
+
+## 七十一、补丁 0130–0131（2026-11-15）：水系合并第 3 步统一刻槽 + 装饰后 1 格岸阶修补
+
+- **0130 水系合并第 3 步（`Drainage.carve` / `carveBed`）**：
+  - `Drainage` 新增统一抛物线槽底 `carveBed(dist, halfWidth, level, depth)`（`level − max(1.0, depth·(1 − t²))`）与统一刻槽入口 `Drainage.carve(x, z, h)`（先走 `MacroHydro.carveChannel` 透传钩子，再执行 `Creeks.carve`）。`MacroHydro.carveRiver`/`carveFjord` 与 `Creeks.carve` 共用同一槽型公式；`MacroErosion.finalNoCrater` 切换为调用 `Drainage.carve`。
+  - `Creeks.water` 对齐 `MacroHydro.waterLevel` 刻穿判据：床面低于溪面 − 溪深 − 3 格以上视作被更低河谷刻穿，返回 `NaN` 不灌水。
+- **0131 装饰后 1 格岸阶修补（`WegenerChunkGenerator.applyBiomeDecoration`）**：
+  - 原仅在装饰前执行一次 `raiseBanks`。`forest_rock` 等装饰地物会把浅水边干地抬成实心石块，使邻接浅水格暴露出 1 格悬空岸阶。改为装饰前后两次调用：`raiseBanks(level, chunk, 0)` 在装饰前完成托底、跌水坎与基础垫岸，`super.applyBiomeDecoration` 后再执行 `raiseBanks(level, chunk, 2)`，在 `W = 16 + 2·(8 + 2)` 窗口内重扫非树叶实心顶并跨区补齐四邻露出的 1 格岸阶。
+
+## 七十二、补丁 0132（2026-11-15）：冷启动性能优化（W5 `23.8–27.7 ms/chunk` 首过软预算）
+
+- **病因与核心突破**：`MacroTerrain.eval()` 字节码此前达 `7787 B`，紧邻 HotSpot C2 `DontCompileHugeMethods = 8000 B` 内联天花板，导致 `eval` 无法在 Tier 4 内联 `noise` / `softTerm` / `candCrust` / `perlinFbm`；同时 `MacroHydro` 在非河/干格仍追链至海口、`Ponds` 逐点反复查火山表与 `channelProfile`、`Creeks` 无欧氏可达预筛、`MacroClimate` 与 `A3Dissection` 缓存过小或反复全表求解。
+- **改**：
+  - `MacroTerrain`：将 `eval()` 按 `Work` 字段拆为 `eval`（`1907 B`）/ `evalPairs`（`4354 B`）/ `evalRelief`（`1905 B`），`-XX:+PrintCompilation` 验证三者分别在 `387 / 2811 / 596 ms` 完成 Tier-4 编译；`Work.Block` 改为 16 槽 4×4 直接映射网格；Loop 1 用 `dmin2` 去 25 次 `sqrt`；`activeK` 压缩 Loops 2–4、复用 `fd`/`sc`、`c0 >= 1.0` 跳过海岸细节；`evalPairs` 缓存 `pairE`、延后计算并门控 `tp`；`pangaea`/`hotspots` 早退；新增 `ARC_GUARD`、64 槽 `VMemo` 与 `geology` 记忆。
+  - `MacroHydro` & `LakeShore` & `WaterMask`：`solveNonRiverOrNull` 在非河/干床格当场断链入库；`buildWindow` 先判 `ch < SEA` 与 `d8 < SEA`；新增无分配/不追链快路径（`isSeaOrLakeCell`、`cellDir`、`cellQ`、`lakeLevelOf`、`channelDist`、`channelJoinLevel`、`channelGeom`、`isRiverWetColumn`、`hasChannel`、`channelLevel`、`isChannelWetCoarse`、`mayHaveChannelWaterNear`）、单格 `CELL_PIECES` 缓存、`D8`/`WET_NEAR`/`LAKE_LV` 缓存与惰性 `shoal()`。
+  - `MacroClimate`：`HMemo` 扩至 4096 槽 + 256 格 `Cell` 缓存，`smoothedHeight` 复用 3×3 `cellHeight`。
+  - `A3Dissection` / `MacroErosion` / `Creeks` / `Ponds`：`A3Dissection` 增 `VALLEY`/`H64` 与 256 槽 `NodeMemo` 并用粗湿槽预筛；`MacroErosion` 增 3×3 `DEP_CELLS`、64 槽 `TalusMemo` 并按 `rp[2] == 0` 跳过 `Creeks.edgeDistance`；`Creeks` 增 `cellSeeds`/`canCellReach`、`DIRS`、`CellMemo` 与惰性 `extCells`；`Ponds` 将 `calderaAt` 移至两轮堤环筛查之后并缓存 `MOK`。
+- **验证（当前已编译类实测，全部 `EXIT=0` PASS）**：
+  - **`W5AcceptanceGate`**：独立顺序 3 次 **`23.8 / 27.7 / 24.5 ms/chunk`**（`<= 35.0` PASS，`陆地均值=41.3%`、`P6 确定`、`全清重放差异=0`、`区块序=栅格序 差异格=0`、`倒序=0 随机=0`）；`-XX:+PrintCompilation` 实测 `25.0 ms/chunk [PASS]`；热态 Step-4 探针（15 轮均值）`243.84 ms`（`15.24 ms/chunk`）。
+  - **其余门禁**：`MacroTerrainGate`（陆地 `45.5%`、板块 `38`、前 7 份额 `54.6%`、傅里叶 `0.015`、高程 `-56..450`）、`W2ClimateGate`、`W3HydroGate`、`W4ErosionGate`、`TectonicProbe -Dprobe.gate=true` 全部 PASS。
+  - **玩家尺度山地占比（`WinProbe` 500 窗 × 4 种子 `2115 / 12345 / 20 / 42`）**：`<5 / 5–14 / 14–27 / 27–45 / ≥45` 均值 **`26.5% / 47.5% / 17.0% / 6.4% / 2.7%`**，其中 `≥14` 格（>300 m @ 22 m/格 山地）均值 **`26.1%`**（2115 `21.8%` / 12345 `25.0%` / 20 `24.8%` / 42 `32.6%`），贴近地球 ~25% 真实比例。
+
+
 
 

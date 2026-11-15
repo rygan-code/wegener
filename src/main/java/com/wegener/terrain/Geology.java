@@ -6,8 +6,9 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 0116 共享地质量（梳理计划第 2 步，见 docs/design/geology/COMPONENT_INVENTORY.md 第二节）：
- * 起伏层/装饰层的分量以后都从这里读"哪里该有"，替换各自的独立噪声省份图。本步只算出来、出图核对，生产路径不调用。
- * 0125：生产路径经 {@link #fromGeology} 用到 U、K（Relief 谷—岭幅度，在 Relief 自己的节点上算，不经本类缓存）；{@link #at} 与 B 仍只供探针/出图。
+ * 起伏层/装饰层的分量都从这里读"哪里该有"，替换各自的独立噪声省份图。
+ * 0125：生产路径经 {@link #fromGeology} 用到 U、K（Relief 谷—岭幅度，在 Relief 自己的节点上算，不经本类缓存）；
+ * 0129：{@link Relief} 完整接入 {@link #fromGeology}（U、K、BASEMENT、SOFT、ARID）供各陡崖/台地/岛山及 MacroHydro 辫状河共用；{@link #at} 与 B 供探针/出图。
  *
  * <p>五个量（64 格节点、双线性插值，同 Relief.geo 网格）：</p>
  * <ul>

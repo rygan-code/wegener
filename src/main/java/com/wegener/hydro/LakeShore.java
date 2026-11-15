@@ -49,12 +49,12 @@ final class LakeShore {
     /** 本像素的湖面水位（亚格连通分量内），非湖 NaN。h1=调用方已算的床高（finalHeight，
      *  等高线场=玩家所见的床；求解器仍在平滑 h₁ 场上算水位/流向，D6）。 */
     static double level(double x, double z, double h1) {
-        // 环带门：包含格 8 邻存在湿湖且湖面高于本像素（解算版——序无关）
+        // 环带门：包含格 8 邻存在湿湖且湖面高于本像素（0132 用纯湖判定 lakeLevelOf，免触发非湖邻格河链求解）
         int cx = MacroHydro.cellX(x), cz = MacroHydro.cellZ(z);
         double gate = Double.NaN;
         for (int u = 0; u < 8; u++) {
-            MacroHydro.HCell nb = MacroHydro.cell(cx + MacroHydro.NEIGHBORS[u][0], cz + MacroHydro.NEIGHBORS[u][1]);
-            if (nb.lake && !nb.dryLake && nb.level > h1 && (Double.isNaN(gate) || nb.level > gate)) gate = nb.level;
+            double nl = MacroHydro.lakeLevelOf(cx + MacroHydro.NEIGHBORS[u][0], cz + MacroHydro.NEIGHBORS[u][1]);
+            if (!Double.isNaN(nl) && nl > h1 && (Double.isNaN(gate) || nl > gate)) gate = nl;
         }
         if (Double.isNaN(gate)) return Double.NaN;
         double lvl = shoreOf((int) Math.floor(x / FINE), (int) Math.floor(z / FINE));
@@ -72,8 +72,8 @@ final class LakeShore {
         double h = MacroClimate.smoothedHeight(px, pz);
         double result = Double.NaN;
         for (int s = 0; s < MAX_STEPS; s++) {
-            MacroHydro.HCell c = MacroHydro.cell(MacroHydro.cellX(px), MacroHydro.cellZ(pz));
-            if (c.lake && !c.dryLake) { result = c.level; break; }   // 抵达湖格=分量确认
+            double ll = MacroHydro.lakeLevelOf(MacroHydro.cellX(px), MacroHydro.cellZ(pz));
+            if (!Double.isNaN(ll)) { result = ll; break; }             // 抵达湖格=分量确认
             if (h < MacroHydro.SEA) break;                            // 入海（连海非湖）
             int best = -1;
             double bestDrop = 1e-9, tbA = 0, nhBest = h;

@@ -443,8 +443,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     public void applyBiomeDecoration(net.minecraft.world.level.WorldGenLevel level,
                                      net.minecraft.world.level.chunk.ChunkAccess chunk,
                                      net.minecraft.world.level.StructureManager structureManager) {
-        raiseBanks(level, chunk);   // 跌水坎 + 垫岸
+        raiseBanks(level, chunk, 0);   // 跌水坎 + 垫岸
         super.applyBiomeDecoration(level, chunk, structureManager);
+        raiseBanks(level, chunk, 2);   // 0131 装饰后补垫：forest_rock 等地物把浅水列替成干石后，补齐四邻新露出的 1 格岸阶
     }
 
     /**
@@ -461,11 +462,11 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
      */
     private static final int SCAN = 64;   // 找悬空河水的向上搜索范围
 
-    private static void raiseBanks(net.minecraft.world.level.WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk) {
+    private static void raiseBanks(net.minecraft.world.level.WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk, int margin) {
         var pos = chunk.getPos();
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
         // 0080t：窗口外扩 R=8 格（原 1 格）——落差处高处的水流下后在下游溪面上铺开（原版流体最远 7 格），要按它预判垫岸
-        final int R = 8, W = 16 + 2 * R;
+        final int R = 8 + margin, W = 16 + 2 * R;
         int yMax = level.getMaxBuildHeight() - 2;
         net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
         int[][] wt = new int[W][W];   // 真实水面（最高含水方块的 y），无水 MIN
@@ -480,6 +481,14 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             for (int y = Math.min(yMax, f + SCAN); y >= f; y--) {
                 bp.set(x, y, z);
                 if (level.getFluidState(bp).is(net.minecraft.tags.FluidTags.WATER)) { t = y; break; }
+            }
+            if (margin > 0 && t == Integer.MIN_VALUE) {
+                while (f <= yMax) {
+                    bp.set(x, f, z);
+                    var bs = level.getBlockState(bp);
+                    if (bs.blocksMotion() && !bs.is(net.minecraft.tags.BlockTags.LEAVES)) f++;
+                    else break;
+                }
             }
             wt[j][i] = t;
             of[j][i] = f;
@@ -507,27 +516,29 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             }
         }
         // ① 托底：本区块水列里，水面以下被洞穴掏空的空气用河床材料填实（否则河水悬空、向洞里漏）
-        for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
-            int t = wt[lz + R][lx + R];
-            if (t == Integer.MIN_VALUE || t < WaterFill.SEA) continue;
-            int x = x0 + lx, z = z0 + lz;
-            net.minecraft.world.level.block.state.BlockState bed = null;
-            for (int y = of[lz + R][lx + R] - 1; y >= of[lz + R][lx + R] - 2 && bed == null; y--) {
-                bp.set(x, y, z);
-                var b = chunk.getBlockState(bp);
-                if (!b.isAir() && b.getFluidState().isEmpty()) bed = b;
-            }
-            if (bed == null) bed = net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState();
-            boolean waterAbove = false;
-            for (int y = t; y >= of[lz + R][lx + R]; y--) {
-                bp.set(x, y, z);
-                var b = chunk.getBlockState(bp);
-                if (!b.getFluidState().isEmpty()) { waterAbove = true; continue; }
-                if (waterAbove && b.isAir()) chunk.setBlockState(bp, bed, false);
+        if (margin == 0) {
+            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                int t = wt[lz + R][lx + R];
+                if (t == Integer.MIN_VALUE || t < WaterFill.SEA) continue;
+                int x = x0 + lx, z = z0 + lz;
+                net.minecraft.world.level.block.state.BlockState bed = null;
+                for (int y = of[lz + R][lx + R] - 1; y >= of[lz + R][lx + R] - 2 && bed == null; y--) {
+                    bp.set(x, y, z);
+                    var b = chunk.getBlockState(bp);
+                    if (!b.isAir() && b.getFluidState().isEmpty()) bed = b;
+                }
+                if (bed == null) bed = net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState();
+                boolean waterAbove = false;
+                for (int y = t; y >= of[lz + R][lx + R]; y--) {
+                    bp.set(x, y, z);
+                    var b = chunk.getBlockState(bp);
+                    if (!b.getFluidState().isEmpty()) { waterAbove = true; continue; }
+                    if (waterAbove && b.isAir()) chunk.setBlockState(bp, bed, false);
+                }
             }
         }
         // ② 跌水坎 + 垫岸
-        for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+        for (int lz = -margin; lz < 16 + margin; lz++) for (int lx = -margin; lx < 16 + margin; lx++) {
             int i = lx + R, j = lz + R;
             int need = Math.max(Math.max(eff[j][i - 1], eff[j][i + 1]), Math.max(eff[j - 1][i], eff[j + 1][i]));
             if (need < WaterFill.SEA) continue;   // 四邻没有海平面以上的水（海水 ≤62 不溢上陆地）
@@ -552,14 +563,18 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 }
                 continue;
             }
+            boolean inChunk = lx >= 0 && lx < 16 && lz >= 0 && lz < 16;
             bp.set(x, from - 1, z);
-            var fill = chunk.getBlockState(bp);
+            var fill = inChunk ? chunk.getBlockState(bp) : level.getBlockState(bp);
             if (fill.isAir() || !fill.getFluidState().isEmpty()) fill = net.minecraft.world.level.block.Blocks.DIRT.defaultBlockState();
             for (int y = from; y <= Math.min(need, yMax); y++) {
                 bp.set(x, y, z);
-                var st = chunk.getBlockState(bp);
+                var st = inChunk ? chunk.getBlockState(bp) : level.getBlockState(bp);
                 // 不阻挡运动的都换成填料：空气、流体、邻区块先装饰时种下的草/花（实测：岸上一朵虞美人让水漫了过去）
-                if (!st.blocksMotion()) chunk.setBlockState(bp, fill, false);
+                if (!st.blocksMotion()) {
+                    if (inChunk) chunk.setBlockState(bp, fill, false);
+                    else level.setBlock(bp, fill, 2);
+                }
             }
         }
     }

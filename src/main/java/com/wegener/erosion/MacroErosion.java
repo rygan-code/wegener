@@ -48,10 +48,12 @@ public final class MacroErosion {
         COLS.clear();
         BCOLS.clear();
         FANS.clear();   // 0080w
+        DEP_CELLS.clear();
         Creeks.bindSeed(seed);   // 0080j 小溪层
         Ponds.bindSeed(seed);    // 0080p 小湖层
         Oxbows.bindSeed(seed);   // 0106 牛轭湖
         TALUS_NODES.clear();
+        tmemoGen++;
         A3Dissection.bindSeed(seed);   // 0074：解剖层缓存随种子失效（P6）
     }
 
@@ -90,7 +92,7 @@ public final class MacroErosion {
         // 0083 谷—岭：离最近水道（河谷边缘 / 溪槽边）越远越高，1 − e^(−d/70) 饱和到谷—岭幅度——水道是谷底、分水岭是山脊；随机起伏降到六成作细节
         // 距离只用溪/干沟（按外扩包围盒算，封顶 DRAIN_MAX，距离场连续）。0084：原也用"到河谷边缘的距离"——河段只在谷内（归一距离 &lt;1）查得到，
         // 谷外即"无河段"，距离从 0 跳到封顶，谷—岭高度在谷边缘跳变（出生点南 (1670,1821) 一格 20 格的墙，叠了断层崖）。河谷本有刻出的谷坡
-        double dmin = Creeks.edgeDistance(x, z, DRAIN_MAX);
+        double dmin = rp[2] == 0 ? 0 : Creeks.edgeDistance(x, z, DRAIN_MAX);
         double r = 0.6 * rp[0] + rp[1] + rp[2] * (1 - Math.exp(-dmin / DRAIN_L));
         // 原高出海面的地面不被压到 64 以下：海平面下的空气由底盘灌海水，内陆会出一块块"海水洼地"（实测负起伏 −20 把 76 压到 56）
         if (h >= 64) r = Math.max(r, 64 - h);
@@ -101,9 +103,9 @@ public final class MacroErosion {
 
     /** 火山口约束之前的最终面（火山口液面按它的口沿算——原按侵蚀前原地形算，侵蚀后实际地面低 ~20 格，口沿保护把整圈垫成平台）。 */
     static double finalNoCrater(double x, double z) {
-        double result = Creeks.carve(x, z, baseFinal(x, z));   // 0080j：小溪层最后刻（沿最终地形走，A3 之后不会再被刻低）
-        result = Ponds.carve(x, z, result);                    // 0080p：小湖层在小溪之后（选址用刻溪后的面）
-        return withRelief(x, z, result);                       // 0081a：起伏层最后叠（水体全按无起伏面算）
+        double result = Drainage.carve(x, z, baseFinal(x, z));   // 0130：统一水道刻槽阶段
+        result = Ponds.carve(x, z, result);                      // 0080p：小湖层在小溪之后（选址用刻溪后的面）
+        return withRelief(x, z, result);                         // 0081a：起伏层最后叠（水体全按无起伏面算）
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<Long, Double> CRATER_LV = new java.util.concurrent.ConcurrentHashMap<>();
@@ -316,7 +318,7 @@ public final class MacroErosion {
         // 0090 只压"略高出海面"的残留岸（≤63.6）、且河面在海平面（≤63.1）处——原上限 66，扇外缘 u 1.2–1.3 上游河段（河面 64.9）的
         // 65 格岸地被压到 61.95，沿 u=1.3 与展宽半宽两条线夹出尖角水楔、边缘 3 格陡坎
         if (h <= 61.95 || h > 63.6) return Double.POSITIVE_INFINITY;
-        double[] prof = MacroHydro.channelProfile(x, z);
+        double[] prof = MacroHydro.channelGeom(x, z);
         if (prof == null || prof[4] > 0.5 || prof[2] > 63.1) return Double.POSITIVE_INFINITY;
         for (double[] mo : fansNear((int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0))) {
             double u = fanU(mo, x, z);
@@ -336,17 +338,44 @@ public final class MacroErosion {
         double u = x / TALUS_GRID, v = z / TALUS_GRID;
         long i = (long) Math.floor(u), j = (long) Math.floor(v);
         double tx = u - i, tz = v - j;
-        double a = talusNode(i, j), b = talusNode(i + 1, j), c = talusNode(i, j + 1), d = talusNode(i + 1, j + 1);
+        TalusMemo m = talusMemo();
+        double a = talusNode(m, i, j), b = talusNode(m, i + 1, j), c = talusNode(m, i, j + 1), d = talusNode(m, i + 1, j + 1);
         return (a + (b - a) * tx) * (1 - tz) + (c + (d - c) * tx) * tz;
     }
 
-    private static double talusNode(long i, long j) {
+    private static final class TalusMemo {
+        final long[] k = new long[64];
+        final double[] v = new double[64];
+        long gen = -1;
+    }
+    private static final ThreadLocal<TalusMemo> TMEMO = ThreadLocal.withInitial(TalusMemo::new);
+    private static volatile long tmemoGen = 0;
+
+    private static TalusMemo talusMemo() {
+        TalusMemo m = TMEMO.get();
+        if (m.gen != tmemoGen) {
+            java.util.Arrays.fill(m.k, Long.MIN_VALUE);
+            m.gen = tmemoGen;
+        }
+        return m;
+    }
+
+    private static double talusNode(TalusMemo m, long i, long j) {
+        long kk = (i << 32) ^ (j & 0xFFFFFFFFL);
+        int slot = (((int) i) * 31 + (int) j) & 63;
+        if (m.k[slot] == kk) return m.v[slot];
         long k = com.wegener.util.HashKeys.of(i, j);
         Double v = TALUS_NODES.get(k);
-        if (v != null) return v;
-        double h = MacroHydro.finalHeight(i * TALUS_GRID, j * TALUS_GRID);
-        if (TALUS_NODES.size() > 1 << 20) TALUS_NODES.clear();   // 纯函数缓存
-        TALUS_NODES.put(k, h);
+        double h;
+        if (v != null) {
+            h = v;
+        } else {
+            h = MacroHydro.finalHeight(i * TALUS_GRID, j * TALUS_GRID);
+            if (TALUS_NODES.size() > 1 << 20) TALUS_NODES.clear();   // 纯函数缓存
+            TALUS_NODES.put(k, h);
+        }
+        m.k[slot] = kk;
+        m.v[slot] = h;
         return h;
     }
 
@@ -364,10 +393,8 @@ public final class MacroErosion {
         for (int dz = -2; dz <= 2; dz++) {
             for (int dx = -2; dx <= 2; dx++) {
                 int ax = cx + dx, az = cz + dz;
-                double[] c = MacroHydro.cellInfo(ax * 512 + 256, az * 512 + 256);
-                if (c[3] < 0.5 || c[0] < 0 || c[1] < MFAN_Q) continue;
                 double[] mo = MacroHydro.mouthAt(ax, az);
-                if (mo == null) continue;
+                if (mo == null || mo[4] < MFAN_Q) continue;
                 double reach = 1.8 * 1.25 * 1.15 * (MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]));   // 前缘斜坡 u<1.8 × 椭圆长轴 × 起伏
                 double nx = Math.max(cx * 512.0, Math.min(cx * 512.0 + 512, mo[0])), nz = Math.max(cz * 512.0, Math.min(cz * 512.0 + 512, mo[1]));
                 if (Math.hypot(nx - mo[0], nz - mo[1]) < reach) v.add(mo);
@@ -397,9 +424,62 @@ public final class MacroErosion {
         return best;
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<Long, double[][]> DEP_CELLS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final double[][] NO_DEP_CELLS = new double[0][];
+
+    /** 0132 粗格 3×3 窗内有效三角洲/冲积扇描述符 {ax*512+256, az*512+256, rDelta, rFan, lvlC, deltaW, fanSlope}（按粗格缓存，免逐列 9 次 cellInfo）。 */
+    private static double[][] depCellsNear(int cx, int cz) {
+        long k = com.wegener.util.HashKeys.of(cx, cz);
+        double[][] v = DEP_CELLS.get(k);
+        if (v != null) return v;
+        java.util.List<double[]> list = null;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int ax = cx + dx, az = cz + dz;
+                double[] c = MacroHydro.cellInfo(ax * 512 + 256, az * 512 + 256);
+                if (c[3] < 0.5 || c[0] < 0) continue;
+                double lvlC = c[2];
+                if (Double.isNaN(lvlC)) continue;
+                double q = Math.max(0, c[1]), sq = Math.sqrt(q);
+                double rDelta = DELTA_R0 + DELTA_RQ * sq, rFan = FAN_R0 + FAN_RQ * sq;
+                int nx = ax + NB8[(int) c[0]][0], nz = az + NB8[(int) c[0]][1];
+                double[] dn = MacroHydro.cellInfo(nx * 512 + 256, nz * 512 + 256);
+                double deltaW = Double.NaN;
+                if (dn[4] > 0.5 && dn[5] < 0.5 && !Double.isNaN(dn[2])) deltaW = dn[2];
+                else if (dn[0] == -1) deltaW = 63.0;
+                double slope = Double.NaN;
+                if (Double.isNaN(deltaW)) {
+                    double lvlN = dn[3] > 0.5 && !Double.isNaN(dn[2]) ? dn[2] : Double.NaN;
+                    if (Double.isNaN(lvlN) || lvlC - lvlN < -1.0) continue;
+                    double dUp = Double.NaN;
+                    for (int u = 0; u < 8; u++) {
+                        double[] up = MacroHydro.cellInfo((ax + NB8[u][0]) * 512 + 256, (az + NB8[u][1]) * 512 + 256);
+                        if (up[3] > 0.5 && up[0] >= 0
+                            && (ax + NB8[u][0]) + NB8[(int) up[0]][0] == ax && (az + NB8[u][1]) + NB8[(int) up[0]][1] == az
+                            && !Double.isNaN(up[2])) {
+                            dUp = Math.max(Double.isNaN(dUp) ? -1e9 : dUp, up[2] - lvlC);
+                        }
+                    }
+                    if (Double.isNaN(dUp) || dUp < FAN_STEEP) continue;
+                    if (lvlC - lvlN > Math.max(2.0, dUp / 5.0)) continue;
+                    slope = Math.min(FAN_SLOPE_MAX, Math.max(FAN_SLOPE_MIN, dUp / 512.0 * FAN_SLOPE_FRAC));
+                }
+                if (list == null) list = new java.util.ArrayList<>(2);
+                list.add(new double[]{ax * 512 + 256, az * 512 + 256, rDelta, rFan, lvlC, deltaW, slope});
+            }
+        }
+        v = list == null ? NO_DEP_CELLS : list.toArray(new double[0][]);
+        if (DEP_CELLS.size() > 200_000) DEP_CELLS.clear();
+        DEP_CELLS.put(k, v);
+        return v;
+    }
+
     static double deposit(double x, double z, double h3) {
         int cx = (int) Math.floor(x / 512.0), cz = (int) Math.floor(z / 512.0);
-        double[] prof = MacroHydro.channelProfile(x, z);
+        double[][] deps = depCellsNear(cx, cz);
+        java.util.List<double[]> fans = h3 < 63.0 + MFAN_TOP ? fansNear(cx, cz) : java.util.Collections.emptyList();
+        if (deps.length == 0 && fans.isEmpty()) return h3;
+        double[] prof = MacroHydro.channelGeom(x, z);
         boolean inThread = prof != null && prof[4] < 0.5 && prof[0] <= prof[1] + 1;
         // 河槽线不填（先出快路径——远离沉积体的列零扫描）。0080u：海里的河槽线只在三角洲扇内不填（汊道穿扇），
         // 扇外照常被水下楔填平——原一律不填，入海段在垫高的海床上留一条深沟，像海里还有条河
@@ -408,106 +488,66 @@ public final class MacroErosion {
         // 用户"河流在河口对地形的作用似乎没有体现出来"：原三角洲陆地只给 q ≥ 30 的大河、只沿汊道 24 格内、水深 ≤3 格，水下楔又恒低于水面。
         // 0080w：扇按"影响本粗格的扇"清单算（fansNear，查 5×5 河格的真实入海点）——原在 3×3 河格循环里算，入海点所属河格离列一格以上时
         // 扇在 512 格粗格边界上被截成直边（用户"有的河口还是很锐利"；实测 z=4096/4608 两条横直边）
-        for (double[] mo : fansNear(cx, cz)) {
-            double fr = MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]);
-            // 0080v：沿流向拉长的椭圆（长 1.25R、宽 0.9R）+ 小幅花瓣起伏（原圆 + 0.22/0.12 谐波，外缘成尖瓣）
-            double u = fanU(mo, x, z);
-            if (u >= 1.8) continue;
-            // 扇面：扇心高出水面 MFAN_TOP，椭圆外缘没入水下 1 格；外缘之外是水下前缘斜坡（每格降 ~0.4）缓缓没入深水。
-            // 0080v：外形只由椭圆定（原"超过最大水深不堆"沿笔直等深线切出直边），只在极深处（35–45 格）停；
-            // 0080w：不再只向海一侧堆——扇只抬高比扇面低的地方（海、被河谷刻到海平面下的溺谷），不垫高陆地（原"只向海"让溺谷把扇和陆地隔开）
-            double land = u < 1 ? 63.0 - 1 + (MFAN_TOP + 1) * (1 - u * u) : 63.0 - 1 - (u - 1) * 0.4 * fr;
-            double fdep = 1 - sstep(35, 45, 63.0 - h3);
-            if (land > h3) {
-                double nh = h3 + (land - h3) * fdep;
-                if (prof != null && prof[4] < 0.5 && u < 1.3) {
-                    // 0080x 穿扇水道改成碟形横截面 + 天然堤 + 河口拦门沙。用户"河口处地形不够平滑，就像一块平滑的沙滩突然被扣了一块作为河流"：
-                    // 原河槽线内一律压到水面下 1.5 格——实测扇面 63.8 一格内直落 61.5，竖直的墙、平底，且在水下扇上一直延伸成沟。
-                    // 现实汊道：岸坡平缓、中间最深；两侧天然堤略高出三角洲平原；到扇的前缘变浅成拦门沙后消失
-                    // 0089 喇叭口：扇面内水道向前缘展宽（u 0.35→1.1 半宽 ×1 → ×2.5）——用户"河道冲积扇的前缘变浅，是不是应该要对应着河流的宽度也增加"：
-                    // 失去两岸约束、水深变浅 → 水流向两侧摊开（过水断面 ≈ 宽 × 深 大致守恒）；水深同比减小
-                    double hw0 = Math.max(1.5, prof[1]), d = prof[0];
-                    double flare = 1 + 1.5 * sstep(0.35, 1.1, u);
-                    double hw = hw0 * flare;
-                    double depth = (1.2 + 0.15 * Math.sqrt(mo[4])) * (1 - sstep(0.7, 1.25, u)) / Math.sqrt(flare);   // 中线水深：扇前缘渐浅
-                    double rb = 1.45 * hw + 1.5;                                                   // 岸坡外缘：水边线约在 hw
-                    double bed = 63.0 - depth + (depth + 1.2) * Math.min(1, (d / rb) * (d / rb));   // 碟形：中线最深，向两岸抛物线抬升
-                    // 0089 河口拦门沙岛：流量 ≥6 的河在扇前缘（u 0.75–1.2）水道中央堆一块高出水面 ~1 格的沙洲（流速骤降、泥沙在河口中间沉积），
-                    // 水从两侧绕过 → 两股汊道入海（中等河流的分汊三角洲雏形；q ≥30 的大河另有 MacroHydro 汊道）
-                    double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4]))   // q ≥30 的大河已有 MacroHydro 汊道，叠加成细条纹
-                        * sstep(0.72, 0.85, u) * (1 - sstep(1.08, 1.22, u));
-                    // 天然堤只在扇根部（u &lt;0.35，未展宽处）——0089 展宽后堤落到扇面低处，堤后低地被海水灌成一格宽的细长水带（成排平行细线）
-                    double levee = 0.6 * Math.exp(-Math.pow((d - 1.4 * hw - 1) / (0.7 * hw + 1.5), 2)) * (1 - sstep(0.15, 0.35, u));
-                    if (barW > 1.0 && d < barW) {
-                        double t = d / barW;
-                        nh = 62.0 + 1.3 * (1 - t * t) * sstep(1.0, 2.5, barW);   // 沙洲顶 ~63.3（露出水面一格），边缘没入水下
-                    } else {
-                        // 0088 水道内河床封顶 61.95（顶层实心 ≤ y61，y62 有一格海水）——拦门沙不得把水道垫出水面（原横跨河口的一排干方块）
-                        if (d <= hw) bed = Math.min(bed, 61.95);
-                        nh = Math.min(nh + levee * fdep, bed);
-                    }
-                }
-                h3 = nh;
-            }
-        }
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                int ax = cx + dx, az = cz + dz;
-                double[] c = MacroHydro.cellInfo(ax * 512 + 256, az * 512 + 256);
-                if (c[3] < 0.5 || c[0] < 0) continue;   // 河格
-                // 下游格
-                int nx = ax + NB8[(int) c[0]][0], nz = az + NB8[(int) c[0]][1];
-                double[] dn = MacroHydro.cellInfo(nx * 512 + 256, nz * 512 + 256);
-                double lvlC = c[2];
-                if (Double.isNaN(lvlC)) continue;
-
-                // 三角洲：下游=湿湖/海 → 水下楔（湖面按湖水位，海面按 SEA）
-                double deltaW = Double.NaN;
-                if (dn[4] > 0.5 && dn[5] < 0.5 && !Double.isNaN(dn[2])) deltaW = dn[2];
-                else if (dn[0] == -1) deltaW = 63.0;
-                if (!Double.isNaN(deltaW)) {
-                    double w = deltaW;
-                    double r = DELTA_R0 + DELTA_RQ * Math.sqrt(Math.max(0, c[1]));
-                    double d = Math.hypot(x - (ax * 512 + 256), z - (az * 512 + 256));
-                    // 0080m 的"沿汊道堆三角洲平原"撤掉（0080v）：汊道是直线段，沿它两侧 24 格堆出的陆条边缘笔直，与三角洲扇叠在一起成尖角
-                    //（用户"河口的形状有点奇怪，是不是太锐利了"）；三角洲陆地统一由上面的扇给
-                    // 0071：两处硬截断（半径 d<=r、水深 w-h3<=DELTA_MAX_DEPTH）改成渐隐因子。
-                    //   原写法在扇缘留下 7~15 格墙：实测 (1943,−4096) 从 57.54 直落 42.12（15.4 格）——
-                    //   那一格恰好越过 20 格水深门，扇面整块消失。渐隐后 lift 随 d 与水深连续趋于 0。
-                    if (d <= r && h3 < w - DELTA_SUB) {
-                        double surf = Math.min(w - 1 - DELTA_SLOPE * d, w - DELTA_SUB);
-                        if (surf > h3) {
-                            double t = (1.0 - sstep(0.72 * r, r, d))
-                                     * (1.0 - sstep(0.6 * DELTA_MAX_DEPTH, DELTA_MAX_DEPTH, w - h3));
-                            h3 += (surf - h3) * t;
+        for (double[] mo : fans) {
+                double fr = MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]);
+                // 0080v：沿流向拉长的椭圆（长 1.25R、宽 0.9R）+ 小幅花瓣起伏（原圆 + 0.22/0.12 谐波，外缘成尖瓣）
+                double u = fanU(mo, x, z);
+                if (u >= 1.8) continue;
+                // 扇面：扇心高出水面 MFAN_TOP，椭圆外缘没入水下 1 格；外缘之外是水下前缘斜坡（每格降 ~0.4）缓缓没入深水。
+                // 0080v：外形只由椭圆定（原"超过最大水深不堆"沿笔直等深线切出直边），只在极深处（35–45 格）停；
+                // 0080w：不再只向海一侧堆——扇只抬高比扇面低的地方（海、被河谷刻到海平面下的溺谷），不垫高陆地（原"只向海"让溺谷把扇和陆地隔开）
+                double land = u < 1 ? 63.0 - 1 + (MFAN_TOP + 1) * (1 - u * u) : 63.0 - 1 - (u - 1) * 0.4 * fr;
+                double fdep = 1 - sstep(35, 45, 63.0 - h3);
+                if (land > h3) {
+                    double nh = h3 + (land - h3) * fdep;
+                    if (prof != null && prof[4] < 0.5 && u < 1.3) {
+                        // 0080x 穿扇水道改成碟形横截面 + 天然堤 + 河口拦门沙。用户"河口处地形不够平滑，就像一块平滑的沙滩突然被扣了一块作为河流"：
+                        // 原河槽线内一律压到水面下 1.5 格——实测扇面 63.8 一格内直落 61.5，竖直的墙、平底，且在水下扇上一直延伸成沟。
+                        // 现实汊道：岸坡平缓、中间最深；两侧天然堤略高出三角洲平原；到扇的前缘变浅成拦门沙后消失
+                        // 0089 喇叭口：扇面内水道向前缘展宽（u 0.35→1.1 半宽 ×1 → ×2.5）——用户"河道冲积扇的前缘变浅，是不是应该要对应着河流的宽度也增加"：
+                        // 失去两岸约束、水深变浅 → 水流向两侧摊开（过水断面 ≈ 宽 × 深 大致守恒）；水深同比减小
+                        double hw0 = Math.max(1.5, prof[1]), d = prof[0];
+                        double flare = 1 + 1.5 * sstep(0.35, 1.1, u);
+                        double hw = hw0 * flare;
+                        double depth = (1.2 + 0.15 * Math.sqrt(mo[4])) * (1 - sstep(0.7, 1.25, u)) / Math.sqrt(flare);   // 中线水深：扇前缘渐浅
+                        double rb = 1.45 * hw + 1.5;                                                   // 岸坡外缘：水边线约在 hw
+                        double bed = 63.0 - depth + (depth + 1.2) * Math.min(1, (d / rb) * (d / rb));   // 碟形：中线最深，向两岸抛物线抬升
+                        // 0089 河口拦门沙岛：流量 ≥6 的河在扇前缘（u 0.75–1.2）水道中央堆一块高出水面 ~1 格的沙洲（流速骤降、泥沙在河口中间沉积），
+                        // 水从两侧绕过 → 两股汊道入海（中等河流的分汊三角洲雏形；q ≥30 的大河另有 MacroHydro 汊道）
+                        double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4]))   // q ≥30 的大河已有 MacroHydro 汊道，叠加成细条纹
+                            * sstep(0.72, 0.85, u) * (1 - sstep(1.08, 1.22, u));
+                        // 天然堤只在扇根部（u &lt;0.35，未展宽处）——0089 展宽后堤落到扇面低处，堤后低地被海水灌成一格宽的细长水带（成排平行细线）
+                        double levee = 0.6 * Math.exp(-Math.pow((d - 1.4 * hw - 1) / (0.7 * hw + 1.5), 2)) * (1 - sstep(0.15, 0.35, u));
+                        if (barW > 1.0 && d < barW) {
+                            double t = d / barW;
+                            nh = 62.0 + 1.3 * (1 - t * t) * sstep(1.0, 2.5, barW);   // 沙洲顶 ~63.3（露出水面一格），边缘没入水下
+                        } else {
+                            // 0088 水道内河床封顶 61.95（顶层实心 ≤ y61，y62 有一格海水）——拦门沙不得把水道垫出水面（原横跨河口的一排干方块）
+                            if (d <= hw) bed = Math.min(bed, 61.95);
+                            nh = Math.min(nh + levee * fdep, bed);
                         }
                     }
-                    continue;
+                    h3 = nh;
                 }
-                // 冲积扇：坡度骤减（上游陡、下游平）
-                double lvlN = dn[3] > 0.5 && !Double.isNaN(dn[2]) ? dn[2] : Double.NaN;
-                // 上游降差=所有入流邻格的最大降（首邻曾在不同求解序下给 0.1/29.5 两值——序脆弱 D5）
-                double dUp = Double.NaN;
-                for (int u = 0; u < 8; u++) {
-                    double[] up = MacroHydro.cellInfo((ax + NB8[u][0]) * 512 + 256, (az + NB8[u][1]) * 512 + 256);
-                    if (up[3] > 0.5 && up[0] >= 0
-                        && (ax + NB8[u][0]) + NB8[(int) up[0]][0] == ax && (az + NB8[u][1]) + NB8[(int) up[0]][1] == az
-                        && !Double.isNaN(up[2])) {
-                        dUp = Math.max(Double.isNaN(dUp) ? -1e9 : dUp, up[2] - lvlC);
+            }
+        for (double[] dc : deps) {
+            double d = Math.hypot(x - dc[0], z - dc[1]);
+            double rDelta = dc[2], rFan = dc[3], lvlC = dc[4], deltaW = dc[5], slope = dc[6];
+            if (!Double.isNaN(deltaW)) {
+                if (d <= rDelta && h3 < deltaW - DELTA_SUB) {
+                    double surf = Math.min(deltaW - 1 - DELTA_SLOPE * d, deltaW - DELTA_SUB);
+                    if (surf > h3) {
+                        double t = (1.0 - sstep(0.72 * rDelta, rDelta, d))
+                                 * (1.0 - sstep(0.6 * DELTA_MAX_DEPTH, DELTA_MAX_DEPTH, deltaW - h3));
+                        h3 += (surf - h3) * t;
                     }
                 }
-                if (Double.isNaN(lvlN) || Double.isNaN(dUp) || dUp < FAN_STEEP) continue;
-                double dDown = lvlC - lvlN;
-                if (dDown > Math.max(2.0, dUp / 5.0) || dDown < -1.0) continue;   // 下游仍陡=非出山口
-                double q = Math.max(0, c[1]);
-                double r = FAN_R0 + FAN_RQ * Math.sqrt(q);
-                double d = Math.hypot(x - (ax * 512 + 256), z - (az * 512 + 256));
-                if (d > r) continue;
-                if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z)) || h3 < 62.0) continue;   // 湖面/海内不填扇（水下归三角洲）
-                double slope = Math.min(FAN_SLOPE_MAX, Math.max(FAN_SLOPE_MIN, dUp / 512.0 * FAN_SLOPE_FRAC));
+                continue;
+            }
+            if (d <= rFan && h3 >= 62.0 && h3 < lvlC + FAN_LIP - FAN_SLOPE_MIN * d
+                && Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) {
                 double surf = lvlC + FAN_LIP - slope * d;
-                // 0071：扇缘同样渐隐（原 `d>r` 硬截断在扇缘留 ≤5.6 格台阶）
-                if (surf > h3) h3 += (Math.min(surf, lvlC + FAN_LIP) - h3) * (1.0 - sstep(0.7 * r, r, d));
+                if (surf > h3) h3 += (Math.min(surf, lvlC + FAN_LIP) - h3) * (1.0 - sstep(0.7 * rFan, rFan, d));
             }
         }
         return h3;

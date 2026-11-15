@@ -96,6 +96,7 @@ final class Ponds {
         EVAL.clear();
         ACC.clear();
         TGT.clear();
+        MOK.clear();
         RAW.clear();
     }
 
@@ -217,7 +218,7 @@ final class Ponds {
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     if (src != null && Math.abs(q[I_X] - src[0]) < 1 && Math.abs(q[I_Z] - src[1]) < 1) continue;
                     // 先判几何（廉价），真进了湖再做成湖判定——成湖判定要沿湖岸一圈求高程，溪每走一步都对路过的候选算一遍会让冷启动 ×3
-                    if (new Pond(q, 0, 0).rho(x, z) >= 0.9 || !macroOk(q)) continue;
+                    if (new Pond(q, 0, 0).rho(x, z) >= 0.9) continue;
                     double lv = accepted(ox, oz, i);
                     if (!Double.isNaN(lv)) return lv;
                 }
@@ -230,16 +231,21 @@ final class Ponds {
         return q[I_R] * LOBE * Math.max(q[I_EX], 1 / q[I_EX]);
     }
 
-    /** 候选 i 的评估结果（缓存）：让位 / 选址不过 → null。 */
-    static Pond eval(int gx, int gz, int i) {
+    private static Object[] evalArr(int gx, int gz, int len) {
         long k = com.wegener.util.HashKeys.of(gx, gz);
         Object[] ev = EVAL.get(k);
         if (ev == null) {
-            ev = new Object[raw(gx, gz).length];
+            ev = new Object[len];
             if (EVAL.size() > 100_000) EVAL.clear();
             Object[] prev = EVAL.putIfAbsent(k, ev);
             if (prev != null) ev = prev;
         }
+        return ev;
+    }
+
+    /** 候选 i 的评估结果（缓存）：让位 / 选址不过 → null。 */
+    static Pond eval(int gx, int gz, int i) {
+        Object[] ev = evalArr(gx, gz, raw(gx, gz).length);
         Object o = ev[i];
         if (o == null) {
             double[] q = raw(gx, gz)[i];
@@ -277,10 +283,29 @@ final class Ponds {
         double v = ac[i];
         if (v == UNSET) {
             double[] q = raw(gx, gz)[i];
-            v = overlapsBigger(gx, gz, i, q) ? Double.NaN : siteLevel(q);
+            v = (overlapsBigger(gx, gz, i, q) || !macroOk(gx, gz, i, q)) ? Double.NaN : siteLevel(q);
             ac[i] = v;
         }
         return v;
+    }
+
+    private static final ConcurrentHashMap<Long, byte[]> MOK = new ConcurrentHashMap<>();
+
+    static boolean macroOk(int gx, int gz, int i, double[] q) {
+        long k = com.wegener.util.HashKeys.of(gx, gz);
+        byte[] m = MOK.get(k);
+        if (m == null) {
+            m = new byte[raw(gx, gz).length];
+            if (MOK.size() > 100_000) MOK.clear();
+            byte[] prev = MOK.putIfAbsent(k, m);
+            if (prev != null) m = prev;
+        }
+        byte b = m[i];
+        if (b == 0) {
+            b = (byte) (macroOk(q) ? 2 : 1);
+            m[i] = b;
+        }
+        return b == 2;
     }
 
     /**
@@ -322,8 +347,8 @@ final class Ponds {
         }
         if (t[i] == 0) {
             double[] q = raw(gx, gz)[i];
-            boolean ok = q[I_R] >= CHAIN_R_MIN && !overlapsBigger(gx, gz, i, q) && macroOk(q)
-                && MacroHydro.channelProfile(q[I_X], q[I_Z]) == null && Double.isNaN(MacroHydro.lakeWaterLevel(q[I_X], q[I_Z]));
+            boolean ok = q[I_R] >= CHAIN_R_MIN && !overlapsBigger(gx, gz, i, q) && macroOk(gx, gz, i, q)
+                && !MacroHydro.hasChannel(q[I_X], q[I_Z]) && Double.isNaN(MacroHydro.lakeWaterLevel(q[I_X], q[I_Z]));
             t[i] = (byte) (ok ? 2 : 1);
         }
         return t[i] == 2;
@@ -406,19 +431,23 @@ final class Ponds {
 
     /** 宏观面预筛（与 site 同口径）：明显不会成湖的候选不撒出口溪（省追踪）。 */
     static boolean macroOk(double[] q) {
-        // 0090 破火山口内（1.3 倍口径内）不选址：盆底的湖由破火山口湖负责——两套湖叠加时，小湖把盆底挖成湖盆、水面又被优先的破火山口湖接管，
-        // 出现方形小岛、直边水汊、两水面一格台阶（实测 2115 (5190,7640) 一带盆底被小湖挖低 15–20 格）
+        Pond sh = new Pond(q, 0, 0);
+        double r = q[I_R], tol = 1.2 * rimTol(r) + 2;
+        double hc0 = MacroTerrain.height(q[I_X], q[I_Z]), cTolM = 1.2 * centerTol(r) + 2;
+        double mlo = Double.MAX_VALUE, mhi = -Double.MAX_VALUE;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int k = 0; k < RIM_N; k++) {
+                if ((pass == 0) != ((k & 3) == 0)) continue;
+                double[] p = sh.point(1.1, 2 * Math.PI * k / RIM_N);
+                double h = MacroTerrain.height(p[0], p[1]);
+                mlo = Math.min(mlo, h); mhi = Math.max(mhi, h);
+                if (mhi - mlo > tol || hc0 > mlo + cTolM) return false;
+            }
+        }
+        // 0090 破火山口内（1.3 倍口径内）不选址：放到廉价高度筛查之后，避免淘汰候选反复触发火山表查询
         double[] ca = MacroTerrain.calderaAt(q[I_X], q[I_Z]);
         if (ca != null && ca[1] < 1.3 + q[I_R] / Math.max(1, MacroTerrain.CAL_RC * ca[4])) return false;
-        Pond sh = new Pond(q, 0, 0);
-        double r = q[I_R], mlo = Double.MAX_VALUE, mhi = -Double.MAX_VALUE;
-        for (int k = 0; k < RIM_N; k++) {
-            double[] p = sh.point(1.1, 2 * Math.PI * k / RIM_N);
-            double h = MacroTerrain.height(p[0], p[1]);
-            mlo = Math.min(mlo, h); mhi = Math.max(mhi, h);
-        }
-        if (mhi - mlo > 1.2 * rimTol(r) + 2) return false;
-        return MacroTerrain.height(q[I_X], q[I_Z]) <= mlo + 1.2 * centerTol(r) + 2;
+        return true;
     }
 
     private static double[] shapeOf(int gx, int gz, long tag, double cx, double cz, double r, double ratio, double ang) {
@@ -467,7 +496,7 @@ final class Ponds {
     }
 
     /** 与更大的原始候选（半径大者优先，同半径按单元序、编号）外廓相交 → 让位。只看原始候选 → 无递归依赖。 */
-    private static boolean overlapsBigger(int gx, int gz, int i, double[] q) {
+    static boolean overlapsBigger(int gx, int gz, int i, double[] q) {
         double rq = reach(q);
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
@@ -492,29 +521,35 @@ final class Ponds {
         double cx = q[I_X], cz = q[I_Z], r = q[I_R];
         // 廉价预筛（只用解析宏观面，不碰水文）：最终面在宏观面上再刻沟谷、起伏只增不减，宏观面就已超限的不必再算。
         // 大湖岸点离区块远（~100–250 格），每个点求最终面都要连带求解新的水文粗格——W5 实测一个 r=101 的候选让冷启动 +45 ms/chunk
-        if (!macroOk(q)) return Double.NaN;
+        if (MacroHydro.hasChannel(cx, cz)) return Double.NaN;
+        if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return Double.NaN;
         Pond shape = new Pond(q, 0, 0);
-        double hc = surf(cx, cz);
-        if (hc < SEA + 3) return Double.NaN;
         double[] rx = new double[RIM_N], rz = new double[RIM_N];
-        double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE;
-        for (int k = 0; k < RIM_N; k++) {
+        for (int k = 0; k < RIM_N; k += 4) {
             double[] p = shape.point(1.1, 2 * Math.PI * k / RIM_N);
             rx[k] = p[0]; rz[k] = p[1];
-            double h = surf(rx[k], rz[k]);
-            lo = Math.min(lo, h); hi = Math.max(hi, h);
-            if (hi - lo > rimTol(r)) return Double.NaN;                    // 湖岸起伏大 = 坡上，不是洼地
-            if (hc > lo + centerTol(r)) return Double.NaN;                 // 湖心高出湖岸 = 小丘
+            if (MacroHydro.hasChannel(rx[k], rz[k])) return Double.NaN;
+            if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx[k], rz[k]))) return Double.NaN;
         }
-        double level = lo - 0.5;
-        if (level < SEA + 2) return Double.NaN;
-        // 河谷 / 粗格湖：湖心 + 每 4 个岸点
-        for (int k = -1; k < RIM_N; k += (k < 0 ? 1 : 4)) {
-            double x = k < 0 ? cx : rx[k], z = k < 0 ? cz : rz[k];
-            if (MacroHydro.channelProfile(x, z) != null) return Double.NaN;
-            if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return Double.NaN;
+        double hc = surf(cx, cz);
+        if (hc < SEA + 3) return Double.NaN;
+        double rTol = rimTol(r), cTol = centerTol(r);
+        double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int k = 0; k < RIM_N; k++) {
+                if ((pass == 0) != ((k & 3) == 0)) continue;
+                if (pass != 0) {
+                    double[] p = shape.point(1.1, 2 * Math.PI * k / RIM_N);
+                    rx[k] = p[0]; rz[k] = p[1];
+                }
+                double h = surf(rx[k], rz[k]);
+                if (h - 0.5 < SEA + 2) return Double.NaN;
+                lo = Math.min(lo, h); hi = Math.max(hi, h);
+                if (hi - lo > rTol) return Double.NaN;                    // 湖岸起伏大 = 坡上，不是洼地
+                if (hc > lo + cTol) return Double.NaN;                 // 湖心高出湖岸 = 小丘
+            }
         }
-        return level;
+        return lo - 0.5;
     }
 
     /** 湖岸（ρ=1.1，24 点）最低地面。 */

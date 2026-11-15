@@ -320,7 +320,7 @@ public final class MacroClimate {
         double steep = 0;
         for (int d = 0; d < 2; d++) {
             double dx = d == 0 ? CELL : 0, dz = d == 0 ? 0 : CELL;
-            steep = Math.max(steep, Math.abs(sm[0] - cellBilinear(x + dx, z + dz)[0]));
+            steep = Math.max(steep, Math.abs(sm[0] - heightBilinear(x + dx, z + dz)));
         }
         double p = precipitation(x, z);
         // 0063j 中尺度群系马赛克（用户"4096² 只见少数群系"游戏性批评）：同气候带内加温湿斑块
@@ -462,10 +462,17 @@ public final class MacroClimate {
     static int cellZ(double z) { return (int) Math.floor(z / CELL); }
 
     static Cell cell(int cx, int cz) {
+        HMemo m = hMemo();
+        long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        int slot = (cx * 31 + cz) & 255;
+        if (m.ck[slot] == kk && m.cv[slot] != null) return m.cv[slot];
         if (CELLS.size() > CACHE_MAX) {
             CELLS.clear();   // 确定性重算
         }
-        return CELLS.computeIfAbsent(key(cx, cz), k -> computeCell(cx, cz));
+        Cell c = CELLS.computeIfAbsent(key(cx, cz), k -> computeCell(cx, cz));
+        m.ck[slot] = kk;
+        m.cv[slot] = c;
+        return c;
     }
 
     /** 0059：分类专用高程——512 格帐篷滤波（4×bilinear 平均）。山地阈值带（130/220）在 256 尺度
@@ -477,10 +484,28 @@ public final class MacroClimate {
         // 0075：只取高程分量——不触发水汽行进（每格 192 次地形查询）。水文冷 tile 泛洪对 4096 个粗格
         // 求平滑高程，原路径会顺带算 ~1.6 万个气候格的水汽（实测单 tile 数秒、W5 冷区块 660 ms）。
         // 与 smoothedClassification(x,z)[0] 逐位相同（同一格心高程、同一插值算术顺序）。
+        HMemo m = hMemo();
+        double fx0 = x / CELL - 0.5, fx1 = (x + CELL) / CELL - 0.5;
+        double fz0 = z / CELL - 0.5, fz1 = (z + CELL) / CELL - 0.5;
+        int cx0 = (int) Math.floor(fx0), cx1 = (int) Math.floor(fx1);
+        int cz0 = (int) Math.floor(fz0), cz1 = (int) Math.floor(fz1);
+        if (cx1 == cx0 + 1 && cz1 == cz0 + 1) {
+            double tx0 = fx0 - cx0, tx1 = fx1 - cx1, tz0 = fz0 - cz0, tz1 = fz1 - cz1;
+            double c00 = cellHeight(m, cx0, cz0),     c10 = cellHeight(m, cx0 + 1, cz0),     c20 = cellHeight(m, cx0 + 2, cz0);
+            double c01 = cellHeight(m, cx0, cz0 + 1), c11 = cellHeight(m, cx0 + 1, cz0 + 1), c21 = cellHeight(m, cx0 + 2, cz0 + 1);
+            double c02 = cellHeight(m, cx0, cz0 + 2), c12 = cellHeight(m, cx0 + 1, cz0 + 2), c22 = cellHeight(m, cx0 + 2, cz0 + 2);
+            double h00 = c00 + (c10 - c00) * tx0, h01 = c01 + (c11 - c01) * tx0, h02 = c02 + (c12 - c02) * tx0;
+            double h10 = c10 + (c20 - c10) * tx1, h11 = c11 + (c21 - c11) * tx1, h12 = c12 + (c22 - c12) * tx1;
+            double hSum = h00 + (h01 - h00) * tz0;
+            hSum += h01 + (h02 - h01) * tz1;
+            hSum += h10 + (h11 - h10) * tz0;
+            hSum += h11 + (h12 - h11) * tz1;
+            return hSum * 0.25;
+        }
         double hSum = 0;
         for (int a = 0; a < 2; a++) {
             for (int b = 0; b < 2; b++) {
-                hSum += heightBilinear(x + a * CELL, z + b * CELL);
+                hSum += heightBilinear(m, x + a * CELL, z + b * CELL);
             }
         }
         return hSum * 0.25;
@@ -488,10 +513,14 @@ public final class MacroClimate {
 
     /** cellBilinear 的高程分量（只读格心高程缓存）。 */
     static double heightBilinear(double x, double z) {
+        return heightBilinear(hMemo(), x, z);
+    }
+
+    private static double heightBilinear(HMemo m, double x, double z) {
         double fx = x / CELL - 0.5, fz = z / CELL - 0.5;
         int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
         double tx = fx - cx, tz = fz - cz;
-        double c00 = cellHeight(cx, cz), c10 = cellHeight(cx + 1, cz), c01 = cellHeight(cx, cz + 1), c11 = cellHeight(cx + 1, cz + 1);
+        double c00 = cellHeight(m, cx, cz), c10 = cellHeight(m, cx + 1, cz), c01 = cellHeight(m, cx, cz + 1), c11 = cellHeight(m, cx + 1, cz + 1);
         double h0 = c00 + (c10 - c00) * tx, h1 = c01 + (c11 - c01) * tx;
         return h0 + (h1 - h0) * tz;
     }
@@ -501,19 +530,34 @@ public final class MacroClimate {
      * 每次 4 个平滑高程 × 4 次双线性 × 4 个格心 = 64 次查表，而这些格心落在很小的范围里。值是纯函数（逐位不变），换种子按代号作废。
      */
     private static final class HMemo {
-        final long[] k = new long[256];
-        final double[] v = new double[256];
+        final long[] k = new long[4096];
+        final double[] v = new double[4096];
+        final long[] ck = new long[256];
+        final Cell[] cv = new Cell[256];
         long gen = -1;
     }
     private static final ThreadLocal<HMemo> HMEMO = ThreadLocal.withInitial(HMemo::new);
     private static volatile long memoGen = 0;
 
+    private static HMemo hMemo() {
+        HMemo m = HMEMO.get();
+        if (m.gen != memoGen) {
+            java.util.Arrays.fill(m.k, Long.MIN_VALUE);
+            java.util.Arrays.fill(m.ck, Long.MIN_VALUE);
+            java.util.Arrays.fill(m.cv, null);
+            m.gen = memoGen;
+        }
+        return m;
+    }
+
     /** 格心地表高程（= computeCell 的 h；已有完整气候格时直接复用）。 */
     static double cellHeight(int cx, int cz) {
-        HMemo m = HMEMO.get();
-        if (m.gen != memoGen) { java.util.Arrays.fill(m.k, Long.MIN_VALUE); m.gen = memoGen; }
+        return cellHeight(hMemo(), cx, cz);
+    }
+
+    private static double cellHeight(HMemo m, int cx, int cz) {
         long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
-        int slot = (int) ((cx * 31 + cz) & 255);
+        int slot = ((cx & 63) << 6) | (cz & 63);
         if (m.k[slot] == kk) return m.v[slot];
         double h = cellHeightSlow(cx, cz);
         m.k[slot] = kk;
@@ -534,14 +578,7 @@ public final class MacroClimate {
     }
 
     static double[] smoothedClassification(double x, double z) {
-        double hSum = 0;
-        for (int a = 0; a < 2; a++) {
-            for (int b = 0; b < 2; b++) {
-                hSum += cellBilinear(x + a * CELL, z + b * CELL)[0];
-            }
-        }
-        double[] c = cellBilinear(x, z);
-        return new double[] {hSum * 0.25, c[1]};
+        return new double[] {smoothedHeight(x, z), 0.0};
     }
 
     /** 双线性插值粗格采样 → [h, m]（格心对齐；4 邻格查询，命中路径仍为哈希查找）。 */
@@ -590,16 +627,17 @@ public final class MacroClimate {
         // 0080z 性能：行进采样改在格心高程网格上双线性插值（heightBilinear，格心高程有缓存、相邻格行进路径大量重叠）。
         // 原每步精确求原地形——每格 3×64=192 次、点不在网格上无法复用，冷启动 44% 的时间在这里（湿润温带冷区块 40–90 ms）。
         // 行进步长本就是一个粗格（256），只估粗尺度雨影；格心插值与之同尺度
+        HMemo m = hMemo();
         double moistureSum = 0;
         for (int line = -1; line <= 1; line++) {
             double lx = hx - uz * line * CELL * 0.5, lz = hz + ux * line * CELL * 0.5;   // 垂直风向偏移
             // 0117 行进方向改为"远上风 → 本格"（气团的实际行进方向）。原从本格往上风走、取最远端的水分——结果与离海远近无关
             //（实测上风连续陆地 >4000 km 的深内陆水分 0.80–0.84，比海岸 0.72–0.80 还湿），大陆性只剩纬度带（解释降水方差 63–73%）
             double moisture = 0.0;
-            double prevH = heightBilinear(lx + ux * (WIND_CELLS + 1) * CELL, lz + uz * (WIND_CELLS + 1) * CELL);
+            double prevH = heightBilinear(m, lx + ux * (WIND_CELLS + 1) * CELL, lz + uz * (WIND_CELLS + 1) * CELL);
             for (int i = WIND_CELLS; i >= 1; i--) {
                 double sx = lx + ux * i * CELL, sz = lz + uz * i * CELL;   // 沿上风矢量行进
-                double sh = heightBilinear(sx, sz);
+                double sh = heightBilinear(m, sx, sz);
                 if (sh < 63) {
                     moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
                 } else {

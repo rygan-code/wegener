@@ -46,6 +46,7 @@ public final class Relief {
         double fcE = com.wegener.erosion.WaterMask.coastFadeEscarp(h1);  // 0092 大断崖只避开紧贴海面的一圈（它就立在离岸一两百格的海岸低地上，按 64–72 渐隐会被整个抹掉）
         if (fcE <= 0) return new double[3];
         double[] g = geo(x, z);
+        if (fc <= 0) return new double[] {0, fcE * greatEscarpment(MacroClimate.seed(), x, z, g), 0};
         double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[4], t = g[5], p = g[6];
         long s = MacroClimate.seed();
         // 幅度（半峰谷，格）
@@ -53,27 +54,29 @@ public final class Relief {
         double aKnob = 3.5 * crat;                 // 0127 6.0→3.5（地盾岩丘 ~50–80 m）
         double aHill = 7.0 * hill + 3.5 * br;      // 0127 18/5→7/3.5（0111 按 11 m/格 翻倍；丘陵省高差回归 110–300 m = 5–14 格）
         double aMtn = 0.06 * Math.max(0, mtn);   // 0086 0.15→0.06：λ70 各向同性岩脊在山高 150 处 ±22 格，盖过了定向的岭谷（"橘皮"）
-        double arid = sstep(0.25, 0.10, p);                 // 干旱：中尺度减弱
+        double arid = g[14];                                // 0129 共享干旱度 Geology.ARID
         double glac = sstep(-2, -9, t);                     // 寒带：冰碛丘
-        double mesaW = Math.max(sed * sstep(0.28, 0.15, p) * sstep(5, 12, t), badlandsW(s, x, z, g));   // 0088 恶地省同为水平岩层台地
+        double mesaW = Math.max(sed * sstep(0.65, 0.97, arid) * sstep(5, 12, t), badlandsW(s, x, z, g));   // 0088 恶地省同为水平岩层台地
         double mesaTop = mesaW > 0.02 ? mesaW * sstep(0.35, 0.39, fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5)) : 0;
         double flat = 1 - 0.8 * mesaTop;   // 平顶山台面平整（硬帽岩），丘陵起伏压低
         // 0093 两个固定波长按丘陵权重混合——原 fbm(…, 150 − 40·hill) 波长随空间变：采样坐标 = 世界坐标/波长，世界坐标 ~10⁴ 时波长每格变一点就让采样坐标急移，
         // 等效频率放大几十倍，丘陵省边缘成一排排 ~20 格周期的平行直纹（用户"过直的褶皱带"一问时实测：2115 (−5500,−6650) 一带南北直纹）
-        double mesoN = fbm(s ^ 0x5E11L, x, z, 150, 3, 0.5) + (fbm(s ^ 0x5E19L, x, z, 110, 3, 0.5) - fbm(s ^ 0x5E11L, x, z, 150, 3, 0.5)) * Math.min(1, hill);
+        double f150 = fbm(s ^ 0x5E11L, x, z, 150, 3, 0.5);
+        double mh = Math.min(1, hill);
+        double mesoN = mh > 0 ? f150 + (fbm(s ^ 0x5E19L, x, z, 110, 3, 0.5) - f150) * mh : f150;
         double meso = flat * (aBase + aHill) * (1 - 0.5 * arid) * mesoN;
         // 脊状噪声实测均值 0.555、标准差 0.202：居中并缩放到标准差 0.5（不整体抬高地面）
-        double knob = aKnob * (ridged(s ^ 0x5E12L, x, z, 90) - 0.555) * 2.5;
-        double crag = aMtn * (ridged(s ^ 0x5E13L, x, z, 70) - 0.555) * 2.5;
+        double knob = aKnob > 0 ? aKnob * (ridged(s ^ 0x5E12L, x, z, 90) - 0.555) * 2.5 : 0;
+        double crag = aMtn > 0 ? aMtn * (ridged(s ^ 0x5E13L, x, z, 70) - 0.555) * 2.5 : 0;
         double micro = flat * (0.3 * (aBase + aHill + aKnob) + 2.5 * glac) * fbm(s ^ 0x5E14L, x, z, 35, 2, 0.5);
         // 0112 低地缓丘（游戏尺度）：用户"森林平原几乎没有地形起伏，全是平地"——水平 1 格 ≈ 0.83 km，真实平原几十米高、一两公里宽的缓丘不到 2 格画不出，
         // 平原起伏只 ±1–2 格。λ64 + λ28 两层、幅 ~±3–5 格，只给非丘陵/非山地（它们已有起伏），沉积平原、干旱区减弱；水体附近照常渐隐（MacroErosion.withRelief）
-        double lowland = (1 - Math.min(1, hill)) * (1 - sstep(20, 60, mtn)) * flat;
-        double undul = lowland * (1 - 0.4 * sed) * (1 - 0.5 * arid)
-            * (1.8 * fbm(s ^ 0x5E21L, x, z, 64, 2, 0.5) + 0.8 * fbm(s ^ 0x5E22L, x, z, 28, 2, 0.5));   // 0127 3.2/1.3→1.8/0.8（22 m/格 下平原缓丘 ~30–60 m）
+        double lowland = (1 - mh) * (1 - sstep(20, 60, mtn)) * flat;
+        double undul = lowland > 0 ? lowland * (1 - 0.4 * sed) * (1 - 0.5 * arid)
+            * (1.8 * fbm(s ^ 0x5E21L, x, z, 64, 2, 0.5) + 0.8 * fbm(s ^ 0x5E22L, x, z, 28, 2, 0.5)) : 0;   // 0127 3.2/1.3→1.8/0.8（22 m/格 下平原缓丘 ~30–60 m）
         // 0092 断崖以被动陆缘大断崖为主（平行海岸），内陆克拉通边缘断崖为少数——用户"断崖改成平行海岸为主"；0119 有无由干旱 × 台面高差决定（见 escarpment）
-        double cliffs = mesas(s, x, z, sed, t, p) + badlandsRelief(s, x, z, g, h1) + faultScarps(s, x, z, br, g[7])
-            + escarpment(s, x, z, crat, p) + inselbergs(s, x, z);
+        double cliffs = mesas(s, x, z, sed, t, arid) + badlandsRelief(s, x, z, g, h1) + faultScarps(s, x, z, br, g[7])
+            + escarpment(s, x, z, crat, arid) + inselbergs(s, x, z);
         double ge = greatEscarpment(s, x, z, g);
         // 谷—岭幅度：同地质省份的起伏幅度（沉积平原 ~3、一般大陆 ~6、丘陵省 ~25、地盾 +6、山地 +0.5×岩脊），干旱区减半、平顶山台面压低
         // 0111 山地 + 0.2×山体包络、高地 + 0.15×(海拔 − 100)：用户"山脉、丘陵比较少，大多数是平原"——玩家尺度（64 格 ≈ 53 km 窗）高差 &gt;300 m
@@ -104,8 +107,8 @@ public final class Relief {
     static double badlandsW(long s, double x, double z, double[] g) {
         double sub = Math.max(g[2], 0.8 * g[1]);
         if (sub <= 0.05) return 0;
-        // 0091 降水 0.40→0.26 收紧到 0.32→0.20（真实恶地是明显的半干旱草原；用户种子 -2587622184788812479 (-4138,-4387) 降水 0.28、周围桦木林/平原也判了恶地）
-        double a = sstep(0.32, 0.20, g[6]) * sstep(4, 10, g[5]) * (1 - sstep(30, 80, g[0]));
+        // 0091 降水 0.40→0.26 收紧到 0.32→0.20（真实恶地是明显的半干旱草原；0129 改读共享 Geology.ARID g[14]）
+        double a = sstep(0.50, 0.88, g[14]) * sstep(4, 10, g[5]) * (1 - sstep(30, 80, g[0]));
         if (a <= 0) return 0;
         // 0091 要有可切割的高差：地面（宏观面）72 以下不成恶地、72→90 渐起——沿海/低平原紧贴侵蚀基准面，切不出冲沟与台阶（同上例：地面 66.6、离海很近）
         a *= sstep(72, 90, MacroTerrain.height(x, z));
@@ -144,8 +147,8 @@ public final class Relief {
     }
 
     /** 平顶山/孤峰：干旱沉积区（水平岩层，硬帽岩下软层被侵蚀后退）——台面 +22、第二层 +12，崖壁 ~5 格，崖脚碎石缓坡。 */
-    static double mesas(long s, double x, double z, double sed, double t, double p) {
-        double w = sed * sstep(0.28, 0.15, p) * sstep(5, 12, t);
+    static double mesas(long s, double x, double z, double sed, double t, double arid) {
+        double w = sed * sstep(0.65, 0.97, arid) * sstep(5, 12, t);
         if (w <= 0.02) return 0;
         double m = fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5);
         double h = 22 * sstep(0.35, 0.39, m) + 12 * sstep(0.78, 0.82, m)   // 台面（崖壁 Δm 0.04 ≈ 5 格）
@@ -177,7 +180,7 @@ public final class Relief {
     }
 
     /** 高原陡坎：克拉通高原边缘（大断崖型）——把克拉通值的平缓过渡收紧到中点附近（加噪声免直线），台面与低地之间一道 ~20 格陡坎。 */
-    static double escarpment(long s, double x, double z, double crat, double p) {
+    static double escarpment(long s, double x, double z, double crat, double arid) {
         if (crat <= 0.02 || crat >= 0.98) return 0;
         // 0081d：两级噪声让崖线弯曲、带凹口
         // 0122 + λ1200 ±0.15（崖线千公里尺度进退 ~190 格）：陆核瓣是简单椭圆，边缘是半径数千公里的平滑大弧（2000 km 段偏离比 ~0.07，近直）；
@@ -193,7 +196,7 @@ public final class Relief {
         // 只按干旱：有崖边缘 10–15% → 50–64%（内陆断崖成主流，违背"以大断崖为主"）
         // 0122 湿润区也有崖（单面山崖靠坚硬盖层，尼亚加拉断崖在湿润区），只是被磨得较圆缓：高度 ×0.5；原湿润区为 0 → 有崖边缘只 1–10%
         double rel = cratContrastAt(x, z);
-        double gate = (0.5 + 0.5 * sstep(0.45, 0.25, p)) * sstep(ESC_REL_LO, ESC_REL_HI, rel) * Math.min(1, rel / ESC_H);   // 0122 崖高不超过台面高差
+        double gate = (0.5 + 0.5 * arid) * sstep(ESC_REL_LO, ESC_REL_HI, rel) * Math.min(1, rel / ESC_H);   // 0122 崖高不超过台面高差；0129 改读共享 Geology.ARID
         if (gate <= 0.02) return 0;
         double face = sstep(-5, 5, u);
         double back = Math.exp(-Math.max(0, u) / 250) * (1 - sstep(320, 500, u));
@@ -273,12 +276,9 @@ public final class Relief {
         double cn = c + 0.040 * (fbm(s ^ 0x6E5DL, x, z, 600, 2, 0.5) - 0.5) * 2
                       + 0.015 * (fbm(s ^ 0x6E5FL, x, z, 150, 2, 0.5) - 0.5) * 2
                       + 0.008 * (ridged(s ^ 0x6E5EL, x, z, 50) - 0.555) * 2.5;
-        // 0118 崖线后退距离 ∝ 侵蚀速率（可蚀性 × 径流）：大断崖是古裂谷肩向内陆侵蚀后退的产物，地球上离海 50–200 km 不等。
-        // 可蚀性 k = 岩性（沉积软岩 1、基底 0.25）× 降水（0.6 以上饱和）；后退 −70…+220 格（相对等值线）。沿海岸随气候/岩性大尺度进退——
+        // 0118 崖线后退距离 ∝ 侵蚀速率（Geology.K 可蚀性，0129 改读共享 g[11]）；后退 −100…+220 格（相对等值线）。沿海岸随气候/岩性大尺度进退——
         // 原崖线贴平滑地壳等值线，覆盖一长就成几千格笔直长墙（离线实测弦 >800 km、偏离比 <0.08 的直段 1–7 条）
-        double soft = g[2] + 0.15 * (1 - g[2]);
-        double k = (0.25 + 0.75 * soft) * (0.4 + 0.6 * Math.min(1, g[6] / 0.6));
-        double retreat = GE_RETREAT * k - 100;
+        double retreat = GE_RETREAT * g[11] - 100;
         double u = (cn - GE_C) / GE_GRAD - retreat;               // 到崖线的有向距离（格，内陆为正）
         if (u < -30 || u > 490) return null;                      // 崖脚碎石坡 −22、背坡 480 外为 0——内陆高只在崖带内求（全陆地求让冷启动 ×3）
         w *= sstep(GE_HINT_LO, GE_HINT_HI, hinterlandAt(x, z));
@@ -338,8 +338,8 @@ public final class Relief {
                 double dx = x - cx, dz = z - cz;
                 if (dx * dx + dz * dz > 4 * r * r) continue;
                 double[] g = geo(cx, cz);
-                // 0120 + 非山地：岛山是夷平面上的剥蚀残丘（结晶基底、湿热/稀树深风化、低起伏）；位置按哈希——对应未模拟的花岗岩体，随机合理
-                double prob = (1 - g[2]) * (0.12 + 0.5 * g[1]) * sstep(8, 16, g[5]) * (1 - sstep(20, 60, g[0]));
+                // 0120 + 非山地 + 0129 改读共享结晶基底权重 g[12]（排除沉积/褶皱带/火山）：岛山是夷平面上的剥蚀残丘（结晶基底、湿热/稀树深风化、低起伏）
+                double prob = g[12] * (0.12 + 0.5 * g[1]) * sstep(8, 16, g[5]) * (1 - sstep(20, 60, g[0]));
                 if (u01(hash(h, 4, 0)) >= prob) continue;
                 if (!dryFootprint(gx, gz, cx, cz, r)) continue;   // 占地内有河谷/溪/小湖就不放（岛山是剥蚀残留的硬岩，水不会在山体里）
                 double hh = 25 + 40 * u01(hash(h, 5, 0));
@@ -431,14 +431,14 @@ public final class Relief {
         return geo(x, z);
     }
 
-    /** {山体包络, 克拉通, 沉积, 丘陵省, 盆岭, 年均气温, 降水, 裂谷深, 地壳值, 离板界距离（封顶 1e5）, 0125 抬升量 U, 可蚀性 K}，双线性插值。 */
+    /** {山体包络, 克拉通, 沉积, 丘陵省, 盆岭, 年均气温, 降水, 裂谷深, 地壳值, 离板界距离（封顶 1e5）, 0125 U, K, 0129 BASEMENT, SOFT, ARID}，双线性插值。 */
     static double[] geo(double x, double z) {
         double fx = x / GEO, fz = z / GEO;
         int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
         double tx = fx - i, tz = fz - j;
         double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
-        double[] r = new double[12];
-        for (int k = 0; k < 12; k++) {
+        double[] r = new double[15];
+        for (int k = 0; k < 15; k++) {
             double h0 = a[k] + (b[k] - a[k]) * tx, h1 = c[k] + (d[k] - c[k]) * tx;
             r[k] = h0 + (h1 - h0) * tz;
         }
@@ -470,8 +470,9 @@ public final class Relief {
             double[] g = MacroTerrain.geology(x, z);
             double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[5];
             double t = MacroClimate.temperature(x, z), p = MacroClimate.precipitation(x, z);
-            double[] q = Geology.fromGeology(g, p, t);   // 0125 抬升量 U、可蚀性 K（谷—岭幅度用）
-            v = new double[] {mtn, crat, sed, hill, br, t, p, g[14], g[6], Math.min(1e5, g[7]), q[Geology.U], q[Geology.K]};
+            double[] q = Geology.fromGeology(g, p, t);   // 0125 U、K + 0129 BASEMENT、SOFT、ARID
+            v = new double[] {mtn, crat, sed, hill, br, t, p, g[14], g[6], Math.min(1e5, g[7]),
+                q[Geology.U], q[Geology.K], q[Geology.BASEMENT], q[Geology.SOFT], q[Geology.ARID]};
             if (NODES.size() > 400_000) NODES.clear();
             NODES.put(key, v);
         }

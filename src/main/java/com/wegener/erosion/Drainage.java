@@ -28,4 +28,15 @@ public final class Drainage {
     public static double creekEdgeDistance(double x, double z) {
         return MacroErosion.creekDistance(x, z);
     }
+
+    /** 0130 水道抛物线槽底高度：河（含峡湾）与小溪共用同一套槽型公式，槽内水位下至少 1 格。 */
+    public static double carveBed(double dist, double halfWidth, double level, double depth) {
+        double t = dist / halfWidth;
+        return level - Math.max(1.0, depth * (1 - t * t));
+    }
+
+    /** 0130 统一刻槽入口：先叠河流刻槽透传（见 MacroHydro.carveChannel），再刻小溪槽与天然堤。 */
+    public static double carve(double x, double z, double h) {
+        return Creeks.carve(x, z, MacroHydro.carveChannel(x, z, h));
+    }
 }

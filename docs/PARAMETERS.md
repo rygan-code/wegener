@@ -980,3 +980,14 @@ SPLIT_BASE_P 终值 {0.50, 0.55, 0.33, 0.13, 0.06, 0.03, 0.02, 0.01}；BELT_GAIN
 | A3 HEAD | 软地板余量 | 64 格 | 0074；`apply`（> 有效最大刻深 54） |
 | A3 有效最大刻深 | `CAP·(1+F)`（实测 52.1），不是 CAP 本身 | ≈54 格 | 0074；本表登记口径 |
 | A3 状态缓存 | `RAW/DEPTH/WETN` 随种子清空；无有状态求解 | — | 0074；`A3Dissection.bindSeed` |
+
+**0129–0132 修订（地质驱动全接入、统一刻槽第 3 步与 W5 冷启动达标，详见 [决策0079 §七十–七十二](decisions/0079-earth-realism.md)）**：
+
+| 名称 | 含义 | 取值 | 来源/说明 |
+|---|---|---|---|
+| 共享 `ARID` / `K` / `BASEMENT` | `Relief` 统一改读 `Geology.fromGeology` 产出：`mesas` ARID `0.65→0.97`、`badlandsW` `0.50→0.88`、`escarpment` `0.5+0.5·ARID`；大断崖后退读 `K`；孤山读 `BASEMENT` | 同左 | 0129；消除各层重复气候/岩性逻辑 |
+| `MacroHydro.braid` 产沙门控 | `sup = max(0, U − 15)·K`（本列及段首 ×0.8），`sstep01((sup − 6)/14)` × 非深切峡谷 × `ww > 3.5` | 门槛 `U0=15`, `sup 6→20` | 0129；替代原单纯 `relief` 噪声带 |
+| `MacroHydro.oxbowBendAt` | 河流蜿蜒折线局部最大 `\|κ\|·w` 弯道与外法向驱动牛轭湖选址（`valleyNorm > 1.35` 快跳） | `R_MIN..R_MAX` / `gap 6–56` | 0129；替代原 192 格哈希撒点 |
+| `Drainage.carve` / `carveBed` | 河/溪共用抛物线槽底 `level − max(1.0, depth·(1 − t²))`；`Creeks.water` 对齐刻穿阈值 `> depth + 3` | — | 0130；水系合并第 3 步 |
+| 装饰后补垫 `raiseBanks(..., 2)` | 装饰后扩大 `margin = 2`（`R = 10`）重扫非树叶实心顶，补齐地物旁新露 1 格岸阶 | `margin=2`（`W=36`） | 0131；`WegenerChunkGenerator` |
+| W5 冷启动预算（0132 实测） | `MacroTerrain.eval` 拆分为 `1907 / 4354 / 1905 B`（C2 Tier 4 内联）+ 水文断链/预筛/多层记忆 | **`23.8–27.7 ms/chunk`** | 0132；首次通过 `≤35.0` 离线门禁 |

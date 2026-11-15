@@ -48,6 +48,7 @@ final class Oxbows {
 
     /** 叠加牛轭湖后的地面（h = 叠加前的最终面）。 */
     static double carve(double x, double z, double h) {
+        if (MacroHydro.valleyNorm(x, z) > 1.35) return h;
         double out = h;
         int gx = Math.floorDiv((int) Math.floor(x), GRID), gz = Math.floorDiv((int) Math.floor(z), GRID);
         for (int dz = -1; dz <= 1; dz++) {
@@ -71,6 +72,7 @@ final class Oxbows {
 
     /** 牛轭湖水面：湖内且地面低于水面 → 水位，否则 NaN。 */
     static double water(double x, double z, double ground) {
+        if (MacroHydro.valleyNorm(x, z) > 1.35) return Double.NaN;
         int gx = Math.floorDiv((int) Math.floor(x), GRID), gz = Math.floorDiv((int) Math.floor(z), GRID);
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
@@ -117,26 +119,18 @@ final class Oxbows {
     }
 
     private static Site build(int gx, int gz) {
-        double px = (gx + 0.15 + 0.7 * hash01(gx, gz, 1)) * GRID, pz = (gz + 0.15 + 0.7 * hash01(gx, gz, 2)) * GRID;
-        // 快速预筛：在大河谷底、离槽边 6–60 格
+        // 0129 改由河流蜿蜒折线曲率峰驱动（外岸弯道极大处才可能截弯取直成牛轭湖），只在尺寸/离槽距保留哈希变化
+        double[] bend = MacroHydro.oxbowBendAt(gx, gz, GRID);
+        if (bend == null) return NONE;
+        double bx = bend[0], bz = bend[1], ox = bend[2], oz = bend[3], chw = bend[4];
+        double r = Math.max(R_MIN, Math.min(R_MAX, 1.6 * chw + 6 + 10 * hash01(gx, gz, 3)));
+        double gap = Math.max(6 + 50 * hash01(gx, gz, 4), r - 0.5 * chw);   // 离槽边 6–56 格且圆心不越河中线
+        if (gap > 60) return NONE;
+        double px = bx + ox * (chw + gap), pz = bz + oz * (chw + gap);
         if (MacroHydro.valleyNorm(px, pz) >= 0.9) return NONE;
-        double[] pr = MacroHydro.channelProfile(px, pz);
-        if (pr == null || pr[4] > 0.5 || pr[1] < 3) return NONE;
-        double gap = pr[0] - pr[1];
-        if (gap < 6 || gap > 60 || pr[2] < 64 || pr[2] > 140) return NONE;
-        // 指向河道的方向：槽距离场负梯度
-        double[] a = MacroHydro.channelProfile(px + 2, pz), b = MacroHydro.channelProfile(px - 2, pz);
-        double[] c = MacroHydro.channelProfile(px, pz + 2), d = MacroHydro.channelProfile(px, pz - 2);
-        if (a == null || b == null || c == null || d == null) return NONE;
-        double ux = -(a[0] - b[0]), uz = -(c[0] - d[0]), ul = Math.hypot(ux, uz);
-        if (ul < 1e-6) return NONE;
-        ux /= ul; uz /= ul;
-        double r = Math.max(R_MIN, Math.min(R_MAX, 1.6 * pr[1] + 6 + 10 * hash01(gx, gz, 3)));
-        r = Math.min(r, gap + pr[1] * 0.5);   // 圆心不越过河道中线太多（弧端不碰河）
-        if (r < R_MIN) return NONE;
-        double hw = Math.max(1.5, Math.min(4, 0.6 * pr[1]));
-        double cx = px + ux * r, cz = pz + uz * r;
-        return new Site(cx, cz, r, hw, -ux, -uz, pr[1]);   // 背河方向 = 弧顶所在
+        double hw = Math.max(1.5, Math.min(4, 0.6 * chw));
+        double cx = px - ox * r, cz = pz - oz * r;
+        return new Site(cx, cz, r, hw, ox, oz, chw);   // 背河方向 = 弯道外法向
     }
 
     /** 沿弧验证（每 10°，内外两圈与中线）：先查廉价的水体条件，全过再求地形；返回水位或 −∞。 */

@@ -34,8 +34,7 @@ public final class WaterMask {
 
     /** 河槽列（与 MacroHydro.waterLevel 的河道分支同口径；A3 不刻）。 */
     static boolean riverWetColumn(double x, double z) {
-        double[] prof = MacroHydro.channelProfile(x, z);
-        return prof != null && prof[4] < 0.5 && prof[0] <= prof[1] - 1.0;
+        return MacroHydro.isRiverWetColumn(x, z);
     }
 
     /** 0128 A3 大湖渐隐：同海平面 SEA_MODE=1 余量渐隐（湖内 h ≤ lake+0.5 为 0，高出 HEAD=64 格内渐起，不触发 LakeShore 链式求解）。 */
