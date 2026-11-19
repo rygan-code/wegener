@@ -51,7 +51,7 @@ public final class WegenerMacroDensity implements DensityFunction {
 
     @Override
     public DensityFunction mapAll(Visitor visitor) {
-        return this;
+        return visitor.apply(this);
     }
 
     @Override

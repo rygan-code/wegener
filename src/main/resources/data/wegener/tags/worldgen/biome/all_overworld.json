@@ -1,0 +1,12 @@
+{
+  "values": [
+    "#minecraft:is_overworld",
+    "wegener:active_volcano",
+    "wegener:extinct_volcano",
+    "wegener:geothermal_caldera",
+    "wegener:volcanic_island",
+    "wegener:forest_tundra",
+    "wegener:tundra",
+    "wegener:periglacial_barrens"
+  ]
+}

@@ -25,6 +25,22 @@ public final class Relief {
     private Relief() {}
 
     static final int GEO = 64;   // 地质网格（格）
+    // P-1 亚格起伏常量（各省份幅度、波长与平缓系数）
+    static final double BASE_AMP = 2.5, BASE_SED_DAMP = 0.5, KNOB_AMP = 3.5, KNOB_WL = 135;
+    static final double HILL_PROV_AMP = 7.0, BR_RELIEF_AMP = 3.5, MTN_CRAG_SHARE = 0.06, MTN_CRAG_WL = 140, ARID_RELIEF_DAMP = 0.5;
+    static final double MESO_WL = 150, MESO_HILL_WL = 160, MESO_PERSIST = 0.5;
+    static final int MESO_OCT = 3;
+    static final double MICRO_SHARE = 0.3, MICRO_GLAC_AMP = 2.5, MICRO_WL = 35, MICRO_PERSIST = 0.5;
+    static final int MICRO_OCT = 2;
+    // P-2 低地缓丘常量
+    static final double UNDUL_L_AMP = 1.8, UNDUL_L_WL = 64, UNDUL_S_AMP = 0.8, UNDUL_S_WL = 28, UNDUL_PERSIST = 0.5;
+    static final int UNDUL_OCT = 2;
+    // 阶段 1 喀斯特微地貌常量（峰林/溶蚀洼地游戏尺度代理，③）
+    static final double KARST_CARB_LO = 0.25, KARST_CARB_HI = 0.58, KARST_P_LO = 0.34, KARST_P_HI = 0.62;
+    static final double KARST_T_LO = 6.0, KARST_T_HI = 16.0, KARST_H_LO = 74.0, KARST_H_HI = 92.0;
+    static final double KARST_MTN_LO = 35.0, KARST_MTN_HI = 95.0, KARST_FLOOR_MIN = 66.0;
+    static final double KARST_PATCH_WL = 720, KARST_TOWER_WL = 72, KARST_TOWER_H = 22.0;
+    static final double KARST_DOLINE_WL = 76, KARST_DOLINE_D = 12.0;
     // 0125 谷—岭抬升下切项 = 0.42·max(0, U − 10)·(0.5 + K)。U0 = 10 格（~220 m）：低于此的抬升（平原上的微弱山体包络、穹隆边缘）河流已近均衡、不深切
     //（原项的 "海拔 − 100" 门槛同义；不减 U0 时平原中位 2 → 7 格，低地起伏整体变多）。系数按 4 种子随机陆地点与原项均值匹配 0.38–0.45；
     // 取 0.42 时 64 格窗高差 ≥14 格（&gt;300 m）40.2% → 43.1%（山地已偏多，见 0122），降到 0.38
@@ -37,47 +53,131 @@ public final class Relief {
     }
 
     /**
-     * 0083 分项：{随机起伏（中尺度+岩丘+岩脊+微起伏）, 陡崖与孤山, 谷—岭幅度}，都已乘海岸渐隐。
+     * 0083 分项：{随机起伏（中尺度+岩丘+岩脊+微起伏）, 陡崖与孤山（含喀斯特）, 谷—岭幅度}，都已乘海岸渐隐。
      * 谷—岭幅度给 MacroErosion：地面随离最近水道（河谷边缘/溪）的距离升高到这个幅度——水道处谷底、分水岭处山脊（树枝状谷—岭），
      * 随机起伏降为细节。用户"水系的形成还是不够真实"：原地形起伏是与水流无关的噪声，河谷是事后挖进去的。
      */
     public static double[] parts(double x, double z, double h1) {
+        return parts(x, z, h1, true);
+    }
+
+    /** 与 {@link #parts} 同口径但不触发 {@code inselbergs} 水体探针，供 {@code Ponds} 选址预估 {@code withRelief} 拔高而不成环。 */
+    public static double[] staticParts(double x, double z, double h1) {
+        return parts(x, z, h1, false);
+    }
+
+    /** {@code Ponds.siteLevel} 专用零开销拒止筛查：先计算谷—岭幅度 drain 并在超 {@code drainMax} 时跳过随机/孤山噪点，否则校验预估拔高不超 {@code liftMax}（位一致）。 */
+    public static double pondMountainDrainOrReject(double x, double z, double h1, double drainMax, double liftMax) {
+        double fc = com.wegener.erosion.WaterMask.coastFade(h1);
+        if (fc <= 0.0) return 0.0;
+        double[] g = MEMO.get().gPond;
+        geoInto(x, z, g);
+        double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[4], t = g[5], p = g[6];
+        long s = MacroClimate.seed();
+        double aBase = BASE_AMP * (1 - BASE_SED_DAMP * sed);
+        double aKnob = KNOB_AMP * crat;
+        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * br;
+        double aMtn = MTN_CRAG_SHARE * Math.max(0, mtn);
+        double arid = g[14];
+        double[] tb = null;
+        if (g[16] > 1e-4) {
+            double tableW = g[16] * tablelandDissection(x, z);
+            if (tableW > 1e-4) tb = tablelandEval(s, x, z, tableW);
+        }
+        double badW = badlandsW(s, x, z, g);
+        double badTop = badW > 0.02 ? badW * sstep(0.35, 0.39, fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5)) : 0;
+        double flat = 1.0 - 0.85 * Math.max(tb != null ? tb[1] : 0.0, badTop);
+        double inc = DRAIN_UK * Math.max(0, g[10] - DRAIN_U0) * (DRAIN_KB + g[11]);
+        double fcDrain = fc * flat * ((1.0 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - ARID_RELIEF_DAMP * arid) + inc);
+        if (fcDrain > drainMax) return -1.0;
+
+        double glac = sstep(-2, -9, t) * sstep(0.12, 0.30, p);
+        double f150 = fbm(s ^ 0x5E11L, x, z, MESO_WL, MESO_OCT, MESO_PERSIST);
+        double mh = Math.min(1, hill);
+        double mesoN = mh > 0 ? f150 + (fbm(s ^ 0x5E19L, x, z, MESO_HILL_WL, MESO_OCT, MESO_PERSIST) - f150) * mh : f150;
+        double meso = flat * (aBase + aHill) * (1 - ARID_RELIEF_DAMP * arid) * mesoN;
+        double knob = aKnob > 0 ? aKnob * (ridged(s ^ 0x5E12L, x, z, KNOB_WL) - 0.555) * 2.5 : 0;
+        double crag = aMtn > 0 ? aMtn * (ridged(s ^ 0x5E13L, x, z, MTN_CRAG_WL) - 0.555) * 2.5 : 0;
+        double micro = flat * (MICRO_SHARE * (aBase + aHill + aKnob) + MICRO_GLAC_AMP * glac) * fbm(s ^ 0x5E14L, x, z, MICRO_WL, MICRO_OCT, MICRO_PERSIST);
+        double lowland = (1 - mh) * (1 - sstep(20, 60, mtn)) * flat;
+        double undul = lowland > 0 ? lowland * (1 - 0.4 * sed) * (1 - ARID_RELIEF_DAMP * arid)
+            * (UNDUL_L_AMP * fbm(s ^ 0x5E21L, x, z, UNDUL_L_WL, UNDUL_OCT, UNDUL_PERSIST)
+             + UNDUL_S_AMP * fbm(s ^ 0x5E22L, x, z, UNDUL_S_WL, UNDUL_OCT, UNDUL_PERSIST)) : 0;
+        double badR = badW <= 0.02 ? 0 : badlandsReliefWithW(s, x, z, badW, h1);
+        double cliffs = (tb != null ? tb[0] : 0.0) + badR + karstRelief(s, x, z, g, h1);
+        double p0 = fc * (meso + knob + crag + micro + undul);
+        double p1 = fc * cliffs;
+        return Math.max(0.0, 0.6 * p0 + p1) + fcDrain > liftMax ? -1.0 : fcDrain;
+    }
+
+    /** 仅计算含海岸渐隐的谷—岭幅度 {@code rp[2]}，供 {@code Ponds.buildPond} 复用，免去整套随机/孤山噪点求值（位一致）。 */
+    public static double staticDrain(double x, double z, double h1) {
+        double fc = com.wegener.erosion.WaterMask.coastFade(h1);
+        if (fc <= 0.0) return 0.0;
+        double[] g = MEMO.get().gPond;
+        geoInto(x, z, g);
+        double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[4];
+        long s = MacroClimate.seed();
+        double aBase = BASE_AMP * (1 - BASE_SED_DAMP * sed);
+        double aKnob = KNOB_AMP * crat;
+        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * br;
+        double aMtn = MTN_CRAG_SHARE * Math.max(0, mtn);
+        double arid = g[14];
+        double[] tb = null;
+        if (g[16] > 1e-4) {
+            double tableW = g[16] * tablelandDissection(x, z);
+            if (tableW > 1e-4) tb = tablelandEval(s, x, z, tableW);
+        }
+        double badW = badlandsW(s, x, z, g);
+        double badTop = badW > 0.02 ? badW * sstep(0.35, 0.39, fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5)) : 0;
+        double flat = 1.0 - 0.85 * Math.max(tb != null ? tb[1] : 0.0, badTop);
+        double inc = DRAIN_UK * Math.max(0, g[10] - DRAIN_U0) * (DRAIN_KB + g[11]);
+        return fc * flat * ((1.0 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - ARID_RELIEF_DAMP * arid) + inc);
+    }
+
+    private static double[] parts(double x, double z, double h1, boolean probeInselbergs) {
         double fc = com.wegener.erosion.WaterMask.coastFade(h1);   // 海岸低地渐隐（0115 近水掩膜）
-        double fcE = com.wegener.erosion.WaterMask.coastFadeEscarp(h1);  // 0092 大断崖只避开紧贴海面的一圈（它就立在离岸一两百格的海岸低地上，按 64–72 渐隐会被整个抹掉）
-        if (fcE <= 0) return new double[3];
-        double[] g = geo(x, z);
-        if (fc <= 0) return new double[] {0, fcE * greatEscarpment(MacroClimate.seed(), x, z, g), 0};
+        if (fc <= 0) return new double[3];
+        Memo rm = MEMO.get();
+        double[] g = probeInselbergs ? rm.gParts : rm.gStaticParts;
+        geoInto(x, z, g);
         double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[4], t = g[5], p = g[6];
         long s = MacroClimate.seed();
         // 幅度（半峰谷，格）
-        double aBase = 2.5 * (1 - 0.5 * sed);      // 0127 4.0→2.5（22 m/格）
-        double aKnob = 3.5 * crat;                 // 0127 6.0→3.5（地盾岩丘 ~50–80 m）
-        double aHill = 7.0 * hill + 3.5 * br;      // 0127 18/5→7/3.5（0111 按 11 m/格 翻倍；丘陵省高差回归 110–300 m = 5–14 格）
-        double aMtn = 0.06 * Math.max(0, mtn);   // 0086 0.15→0.06：λ70 各向同性岩脊在山高 150 处 ±22 格，盖过了定向的岭谷（"橘皮"）
-        double arid = g[14];                                // 0129 共享干旱度 Geology.ARID
-        double glac = sstep(-2, -9, t);                     // 寒带：冰碛丘
-        double mesaW = Math.max(sed * sstep(0.65, 0.97, arid) * sstep(5, 12, t), badlandsW(s, x, z, g));   // 0088 恶地省同为水平岩层台地
-        double mesaTop = mesaW > 0.02 ? mesaW * sstep(0.35, 0.39, fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5)) : 0;
-        double flat = 1 - 0.8 * mesaTop;   // 平顶山台面平整（硬帽岩），丘陵起伏压低
+        double aBase = BASE_AMP * (1 - BASE_SED_DAMP * sed);      // 0127 4.0→2.5（22 m/格）
+        double aKnob = KNOB_AMP * crat;                           // 0127 6.0→3.5（地盾岩丘 ~50–80 m）
+        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * br; // 0127 18/5→7/3.5（0111 按 11 m/格 翻倍；丘陵省高差回归 110–300 m = 5–14 格）
+        double aMtn = MTN_CRAG_SHARE * Math.max(0, mtn);          // 0086 0.15→0.06：λ70 各向同性岩脊在山高 150 处 ±22 格，盖过了定向的岭谷（"橘皮"）
+        double arid = g[14];                                      // 0129 共享干旱度 Geology.ARID
+        double glac = sstep(-2, -9, t) * sstep(0.12, 0.30, p);   // 寒带湿润冰碛丘（排除高纬极干冷荒漠）
+        double[] tb = null;
+        if (g[16] > 1e-4) {
+            double tableW = g[16] * tablelandDissection(x, z);
+            if (tableW > 1e-4) tb = tablelandEval(s, x, z, tableW);
+        }
+        double badW = badlandsW(s, x, z, g);
+        double badTop = badW > 0.02 ? badW * sstep(0.35, 0.39, fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5)) : 0;
+        double flat = 1.0 - 0.85 * Math.max(tb != null ? tb[1] : 0.0, badTop);   // 平顶桌山/恶地台面平整（硬帽岩），丘陵起伏压低
         // 0093 两个固定波长按丘陵权重混合——原 fbm(…, 150 − 40·hill) 波长随空间变：采样坐标 = 世界坐标/波长，世界坐标 ~10⁴ 时波长每格变一点就让采样坐标急移，
         // 等效频率放大几十倍，丘陵省边缘成一排排 ~20 格周期的平行直纹（用户"过直的褶皱带"一问时实测：2115 (−5500,−6650) 一带南北直纹）
-        double f150 = fbm(s ^ 0x5E11L, x, z, 150, 3, 0.5);
+        double f150 = fbm(s ^ 0x5E11L, x, z, MESO_WL, MESO_OCT, MESO_PERSIST);
         double mh = Math.min(1, hill);
-        double mesoN = mh > 0 ? f150 + (fbm(s ^ 0x5E19L, x, z, 110, 3, 0.5) - f150) * mh : f150;
-        double meso = flat * (aBase + aHill) * (1 - 0.5 * arid) * mesoN;
+        double mesoN = mh > 0 ? f150 + (fbm(s ^ 0x5E19L, x, z, MESO_HILL_WL, MESO_OCT, MESO_PERSIST) - f150) * mh : f150;
+        double meso = flat * (aBase + aHill) * (1 - ARID_RELIEF_DAMP * arid) * mesoN;
         // 脊状噪声实测均值 0.555、标准差 0.202：居中并缩放到标准差 0.5（不整体抬高地面）
-        double knob = aKnob > 0 ? aKnob * (ridged(s ^ 0x5E12L, x, z, 90) - 0.555) * 2.5 : 0;
-        double crag = aMtn > 0 ? aMtn * (ridged(s ^ 0x5E13L, x, z, 70) - 0.555) * 2.5 : 0;
-        double micro = flat * (0.3 * (aBase + aHill + aKnob) + 2.5 * glac) * fbm(s ^ 0x5E14L, x, z, 35, 2, 0.5);
+        double knob = aKnob > 0 ? aKnob * (ridged(s ^ 0x5E12L, x, z, KNOB_WL) - 0.555) * 2.5 : 0;
+        double crag = aMtn > 0 ? aMtn * (ridged(s ^ 0x5E13L, x, z, MTN_CRAG_WL) - 0.555) * 2.5 : 0;
+        double micro = flat * (MICRO_SHARE * (aBase + aHill + aKnob) + MICRO_GLAC_AMP * glac) * fbm(s ^ 0x5E14L, x, z, MICRO_WL, MICRO_OCT, MICRO_PERSIST);
         // 0112 低地缓丘（游戏尺度）：用户"森林平原几乎没有地形起伏，全是平地"——水平 1 格 ≈ 0.83 km，真实平原几十米高、一两公里宽的缓丘不到 2 格画不出，
         // 平原起伏只 ±1–2 格。λ64 + λ28 两层、幅 ~±3–5 格，只给非丘陵/非山地（它们已有起伏），沉积平原、干旱区减弱；水体附近照常渐隐（MacroErosion.withRelief）
         double lowland = (1 - mh) * (1 - sstep(20, 60, mtn)) * flat;
-        double undul = lowland > 0 ? lowland * (1 - 0.4 * sed) * (1 - 0.5 * arid)
-            * (1.8 * fbm(s ^ 0x5E21L, x, z, 64, 2, 0.5) + 0.8 * fbm(s ^ 0x5E22L, x, z, 28, 2, 0.5)) : 0;   // 0127 3.2/1.3→1.8/0.8（22 m/格 下平原缓丘 ~30–60 m）
-        // 0092 断崖以被动陆缘大断崖为主（平行海岸），内陆克拉通边缘断崖为少数——用户"断崖改成平行海岸为主"；0119 有无由干旱 × 台面高差决定（见 escarpment）
-        double cliffs = mesas(s, x, z, sed, t, arid) + badlandsRelief(s, x, z, g, h1) + faultScarps(s, x, z, br, g[7])
-            + escarpment(s, x, z, crat, arid) + inselbergs(s, x, z);
-        double ge = greatEscarpment(s, x, z, g);
+        double undul = lowland > 0 ? lowland * (1 - 0.4 * sed) * (1 - ARID_RELIEF_DAMP * arid)
+            * (UNDUL_L_AMP * fbm(s ^ 0x5E21L, x, z, UNDUL_L_WL, UNDUL_OCT, UNDUL_PERSIST)
+             + UNDUL_S_AMP * fbm(s ^ 0x5E22L, x, z, UNDUL_S_WL, UNDUL_OCT, UNDUL_PERSIST)) : 0;   // 0127 3.2/1.3→1.8/0.8（22 m/格 下平原缓丘 ~30–60 m）
+        // 0131 断层崖 / 克拉通陡崖 / 大断崖已拆分至 Relief.tectonic()，后置于水文与沉积层之后、A3 与 talus 之前
+        double badR = badW <= 0.02 ? 0 : badlandsReliefWithW(s, x, z, badW, h1);
+        double cliffs = (tb != null ? tb[0] : 0.0) + badR
+            + (probeInselbergs ? inselbergs(s, x, z) + (t < 1.0 ? pingoRelief(s, x, z, h1) : 0.0) : 0) + karstRelief(s, x, z, g, h1);
         // 谷—岭幅度：同地质省份的起伏幅度（沉积平原 ~3、一般大陆 ~6、丘陵省 ~25、地盾 +6、山地 +0.5×岩脊），干旱区减半、平顶山台面压低
         // 0111 山地 + 0.2×山体包络、高地 + 0.15×(海拔 − 100)：用户"山脉、丘陵比较少，大多数是平原"——玩家尺度（64 格 ≈ 53 km 窗）高差 &gt;300 m
         // 只占陆地 ~10%（地球 ~1/4）：山体是宽缓的大鼓包，缺深切的谷—岭。四种子平均 ~10% → ~21%
@@ -85,8 +185,81 @@ public final class Relief {
         // 谷深 ∝ 被抬起的高度 U（可下切的势能）× (b + K)（下切效率：软岩、湿润、冻融快）——同样抬升的软岩褶皱带/湿润山地沟谷深、干旱结晶岩高原浅。
         // b = 0.5：硬岩也会被切（K 只到 0.1–0.2，纯 U·K 让干旱地盾与山地谷—岭几乎消失：对原项拟合 R² 0.63–0.72，b = 0.5 时 0.81–0.87、减 U0 后相关 0.92–0.96）。干旱由 K 承担，不再乘外层 (1 − 0.5·干旱)
         double inc = DRAIN_UK * Math.max(0, g[10] - DRAIN_U0) * (DRAIN_KB + g[11]);
-        double drain = flat * ((1.0 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - 0.5 * arid) + inc);   // 0127 1.6→1.0
-        return new double[] {fc * (meso + knob + crag + micro + undul), fc * cliffs + fcE * ge, fc * drain};
+        double drain = flat * ((1.0 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - ARID_RELIEF_DAMP * arid) + inc);   // 0127 1.6→1.0
+        return new double[] {fc * (meso + knob + crag + micro + undul), fc * cliffs, fc * drain};
+    }
+
+    /**
+     * 阶段 1 喀斯特微地貌：温暖湿润的碳酸盐台地/高地（有足够侵蚀水头 h1 > 74）叠加灰岩峰林与溶蚀洼地；
+     * 下切受 KARST_FLOOR_MIN (= 66) 与外围 WaterMask 防悬空约束，绝不刺穿海平面或湖底。
+     */
+    private static double karstBaseWeight(double[] g, double h1) {
+        if (h1 <= 45.0 || g[15] <= KARST_CARB_LO || g[6] <= KARST_P_LO || g[5] <= KARST_T_LO || g[0] >= KARST_MTN_HI) return 0.0;
+        return sstep(KARST_CARB_LO, KARST_CARB_HI, g[15])
+             * sstep(KARST_P_LO, KARST_P_HI, g[6])
+             * sstep(KARST_T_LO, KARST_T_HI, g[5])
+             * sstep(45.0, 56.0, h1)
+             * (1 - sstep(KARST_MTN_LO, KARST_MTN_HI, g[0]));
+    }
+
+    private static double karstTowerAt(long s, double x, double z, double[] g, double h1) {
+        double w = karstBaseWeight(g, h1);
+        if (w <= 0.02) return 0.0;
+        double mature = 0.35 + 0.65 * sstep(-0.3, 0.5, fbm(s ^ 0xCA450L, x, z, KARST_PATCH_WL, 2, 0.5));
+        double tower = KARST_TOWER_H * sstep(0.42, 0.90, ridged(s ^ 0xCA451L, x, z, KARST_TOWER_WL));
+        return w * mature * tower;
+    }
+
+    /** 浅海淹没喀斯特（桂林/下龙湾式沉溺灰岩峰林）：沿 P3 统一高度场在 h ∈ (45, 72) 与 {@link #karstRelief} 无缝衔接。 */
+    public static double drownedKarstAt(double x, double z, double h1) {
+        if (h1 <= 45.0 || h1 >= 72.0) return 0.0;
+        double subW = 1.0 - com.wegener.erosion.WaterMask.coastFade(h1);
+        if (subW <= 0.0) return 0.0;
+        return subW * karstTowerAt(MacroClimate.seed(), x, z, geo(x, z), h1);
+    }
+
+    static double karstRelief(long s, double x, double z, double[] g, double h1) {
+        double w = karstBaseWeight(g, h1);
+        if (w <= 0.02) return 0;
+        double mature = 0.35 + 0.65 * sstep(-0.3, 0.5, fbm(s ^ 0xCA450L, x, z, KARST_PATCH_WL, 2, 0.5));
+        double tower = KARST_TOWER_H * sstep(0.42, 0.90, ridged(s ^ 0xCA451L, x, z, KARST_TOWER_WL));
+        double pos = w * mature * tower;
+        double doline = 0.0;
+        if (h1 > KARST_H_LO) {
+            double wh = w * sstep(KARST_H_LO, KARST_H_HI, h1);
+            doline = wh * mature * KARST_DOLINE_D * sstep(-0.35, -1.10, fbm(s ^ 0xCA452L, x, z, KARST_DOLINE_WL, 2, 0.5))
+                   * (1 - 0.7 * Math.min(1, tower / KARST_TOWER_H));
+        }
+        double delta = pos - doline;
+        if (delta < 0 && h1 + delta < KARST_FLOOR_MIN) delta = Math.max(delta, KARST_FLOOR_MIN - h1);
+        return delta;
+    }
+
+    /** 0131 活/年轻火山锥（vo[4] <= 1.5）避让系数：锥核 <=0.65 全让位、0.65..1.15 平滑恢复；老废火山（>=2）可保留断层切割。 */
+    static double youngVolcanoFade(double x, double z) {
+        double[] vo = MacroTerrain.volcanoAt(x, z);
+        if (vo == null || vo[4] > 1.5) return 1.0;
+        return sstep(0.65, 1.15, vo[9]);
+    }
+
+    /**
+     * 0131 构造陡坎层（断层崖、克拉通边缘陡崖、被动陆缘大断崖）：后置于 MacroHydro / deposit 之后、A3 与 talus 之前，
+     * 使河流能先确立水口、河湖内平滑渐隐免成坝、活火山锥内不截断，且 A3 切沟与崩积裙真实改造断崖。
+     */
+    public static double tectonic(double x, double z, double h1) {
+        double fcE = com.wegener.erosion.WaterMask.coastFadeEscarp(h1);
+        if (fcE <= 0) return 0;
+        double fc = com.wegener.erosion.WaterMask.coastFade(h1);
+        double[] g = MEMO.get().gTec;
+        geoInto(x, z, g);
+        long s = MacroClimate.seed();
+        double cliffs = fc > 0 ? fc * (faultScarps(s, x, z, g[4], g[7]) + escarpment(s, x, z, g[1], g[14])) : 0;
+        double ge = fcE * greatEscarpment(s, x, z, g);
+        double raw = cliffs + ge;
+        if (raw == 0) return 0;
+        double vf = youngVolcanoFade(x, z);
+        if (vf <= 0) return 0;
+        return raw * vf * com.wegener.erosion.WaterMask.tectonicFade(x, z, h1);
     }
 
     // ===== 0081b 陡崖与孤山（地质逻辑见各函数；都在覆盖层，水体附近由 MacroErosion.withRelief 渐隐）=====
@@ -102,7 +275,7 @@ public final class Relief {
 
     static final double LAYER = 10;   // 0088 恶地岩层厚（格）
 
-    static final double BAD_INC_LO = 9, BAD_INC_HI = 15;   // 0120 恶地下切门槛（A3 刻深，格）；0127 随 A3 K 24→18 等比缩放 12/20→9/15
+    static final double BAD_INC_LO = 8, BAD_INC_HI = 13;   // 0120 恶地下切门槛（A3 刻深，格）；随 A3 K 18→15 等比缩放 9/15→8/13
 
     static double badlandsW(long s, double x, double z, double[] g) {
         double sub = Math.max(g[2], 0.8 * g[1]);
@@ -125,6 +298,10 @@ public final class Relief {
     static double badlandsRelief(long s, double x, double z, double[] g, double h1) {
         double w = badlandsW(s, x, z, g);
         if (w <= 0.02) return 0;
+        return badlandsReliefWithW(s, x, z, w, h1);
+    }
+
+    private static double badlandsReliefWithW(long s, double x, double z, double w, double h1) {
         // 水平岩层阶梯：按绝对高度每 LAYER 格一层，层顶 85% 平缓（软层剥蚀面）、15% 陡崖（硬层）——任何坡上都成层状阶梯，
         // 与原版 bandlands 按绝对高度分色的陶土带对齐。增量 = 阶梯化高度 − 原高度（只改坡面形状，平均不变）
         // 岩层轻微起伏（±4 格，λ260）：真实岩层不绝对水平、各处后退快慢不同——崖线曲折、台面宽窄不一（否则崖线是一圈圈等高线）
@@ -146,14 +323,115 @@ public final class Relief {
         return w * (stairs + talus + butte + rills + (terr - h1));
     }
 
-    /** 平顶山/孤峰：干旱沉积区（水平岩层，硬帽岩下软层被侵蚀后退）——台面 +22、第二层 +12，崖壁 ~5 格，崖脚碎石缓坡。 */
+    static final double MESA_WL = 520, MESA_CLIFF_H = 17.0, MESA_TALUS_H = 7.0, MESA_BENCH2_H = 9.0;
+    static final double MESA_RIM_T = 0.34, MESA_FGRAD = 1.0 / MESA_WL;
+    static final int BUTTE_CELL = 112;
+    static final double FAULT_H = 24, FAULT_WARP1_AMP = 160, FAULT_WARP1_WL = 420, FAULT_WARP2_AMP = 45, FAULT_WARP2_WL = 95;
+    static final double FAULT_WL1 = 760, FAULT_W2_AMP = 0.14, FAULT_WL2 = 140, FAULT_W3_AMP = 0.05, FAULT_WL3 = 52;
+    static final double ESC_WARP_AMP = 130, ESC_WARP_WL = 480;
+    static final double ESC_W1_AMP = 0.15, ESC_W1_WL = 1200, ESC_W2_AMP = 0.08, ESC_W2_WL = 150, ESC_W3_AMP = 0.025, ESC_W3_WL = 35;
+
+    private static double tablelandDissection(double x, double z) {
+        return sstep(1.62, 2.85, com.wegener.erosion.A3Dissection.depth(x, z));
+    }
+
+    /** 64 格节点缓存的桌山/方山地质与地形门控（含 A3 下切门控，防低洼无水盆地乱起突兀台地）。 */
+    public static double tablelandGate(double x, double z) {
+        double preW = geoAt(x, z, 29);
+        if (preW <= 1e-4) return 0.0;
+        return preW * tablelandDissection(x, z);
+    }
+
+    /** 兼容探测/旧接口：返回坐标处平顶桌山/方山形态抬升量。 */
     static double mesas(long s, double x, double z, double sed, double t, double arid) {
-        double w = sed * sstep(0.65, 0.97, arid) * sstep(5, 12, t);
-        if (w <= 0.02) return 0;
-        double m = fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5);
-        double h = 22 * sstep(0.35, 0.39, m) + 12 * sstep(0.78, 0.82, m)   // 台面（崖壁 Δm 0.04 ≈ 5 格）
-                 + 6 * sstep(0.20, 0.35, m);                                 // 崖脚碎石坡
-        return w * h;
+        double w = tablelandGate(x, z);
+        if (w <= 0.02) return 0.0;
+        double[] tb = tablelandEval(s, x, z, w);
+        return tb == null ? 0.0 : tb[0];
+    }
+
+    /** 区块地表涂装查询：{w, d, hw, arid, crat, temp, precip}，不在桌山崖麓范围返回 {@code null}。 */
+    public static double[] tablelandInfo(double x, double z) {
+        double preW = geoAt(x, z, 29);
+        if (preW <= 0.04) return null;
+        double w = preW * tablelandDissection(x, z);
+        if (w <= 0.08) return null;
+        double[] tb = tablelandEval(MacroClimate.seed(), x, z, w);
+        if (tb == null || tb[2] < -34.0) return null;
+        double[] g = geo(x, z);
+        return new double[] {w, tb[2], tb[3], g[14], g[1], g[5], g[6]};
+    }
+
+    private static double tableContour(long s, double x, double z) {
+        double jx = x + 28.0 * perlin(s ^ 0x3E61L, x / 170.0, z / 170.0)
+                      + 14.0 * perlin(s ^ 0x3E62L, x / 64.0, z / 64.0);
+        double jz = z + 28.0 * perlin(s ^ 0x3E63L, x / 170.0, z / 170.0)
+                      + 14.0 * perlin(s ^ 0x3E64L, x / 64.0, z / 64.0);
+        return fbm(s ^ 0x3E5AL, jx, jz, MESA_WL, 2, 0.45) - MESA_RIM_T;
+    }
+
+    private static double butteSignedDist(long s, double x, double z) {
+        long gx0 = (long) Math.floor(x / BUTTE_CELL), gz0 = (long) Math.floor(z / BUTTE_CELL);
+        double best = -1e9;
+        for (long gz = gz0 - 1; gz <= gz0 + 1; gz++) {
+            for (long gx = gx0 - 1; gx <= gx0 + 1; gx++) {
+                long h = hash(s ^ 0xB07E5L, gx, gz);
+                if (u01(h) >= 0.48) continue;
+                double cx = (gx + 0.18 + 0.64 * u01(hash(h, 1, 0))) * BUTTE_CELL;
+                double cz = (gz + 0.18 + 0.64 * u01(hash(h, 2, 0))) * BUTTE_CELL;
+                double dx = x - cx, dz = z - cz;
+                if (dx * dx + dz * dz > 90.0 * 90.0) continue;
+                double parentRaw = tableContour(s, cx, cz) / MESA_FGRAD;
+                if (parentRaw < -92.0 || parentRaw > -24.0) continue;
+                double rB = 11.0 + 9.0 * u01(hash(h, 3, 0));
+                double ex = 0.78 + 0.47 * u01(hash(h, 4, 0));
+                double ang = Math.PI * u01(hash(h, 5, 0));
+                double p1 = 6.283 * u01(hash(h, 6, 0));
+                double p2 = 6.283 * u01(hash(h, 7, 0));
+                double ca = Math.cos(ang), sa = Math.sin(ang);
+                double u = (dx * ca + dz * sa) / ex, v = (-dx * sa + dz * ca) * ex;
+                double ellipDist = Math.hypot(u, v);
+                double th = Math.atan2(v, u);
+                double shape = 1.0 + 0.12 * Math.cos(2.0 * th + p1) + 0.08 * Math.cos(4.0 * th + p2);
+                double dB = rB * shape - ellipDist;
+                if (dB > best) best = dB;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * 双体制地球硬帽岩桌山与孤峰评价：干旱/半干旱沉积方山孤峰 + 湿热/温湿克拉通厚硬岩桌山（特普伊/岱崮）。
+     * 返回 {heightDelta, flatMask, d, hw}，远外侧返回 {@code null}。
+     */
+    private static double[] tablelandEval(long s, double x, double z, double w) {
+        double f0 = tableContour(s, x, z);
+        double dRaw = f0 / MESA_FGRAD;
+        if (dRaw < -600.0) return null;
+        final double eps = 3.0;
+        double gx = (tableContour(s, x + eps, z) - tableContour(s, x - eps, z)) / (2.0 * eps);
+        double gz = (tableContour(s, x, z + eps) - tableContour(s, x, z - eps)) / (2.0 * eps);
+        double dMain = f0 / Math.max(0.50 * MESA_FGRAD, Math.hypot(gx, gz));
+        double d = dMain;
+        if (dMain < 26.0 && dRaw > -550.0) {
+            double db = butteSignedDist(s, x, z);
+            if (db > d) d = db;
+        }
+        if (d < -42.0) return null;
+
+        double wMod = 0.5 + 1.4 * perlin(s ^ 0x3E65L, x / 95.0, z / 95.0);
+        double hw = 7.5 + 2.5 * (wMod < 0 ? 0 : wMod > 1 ? 1 : wMod);
+        double face = sstep(-hw, hw, d);
+        double dToe = d + hw;
+        double apron = d >= -hw ? 1.0 : Math.exp(dToe / 14.0) * sstep(-42.0, -hw - 4.0, d);
+        double ledgeWin = sstep(0.02, 0.12, face) * (1.0 - sstep(0.88, 0.98, face));
+        double bedLedge = ledgeWin > 0.0 ? ledgeWin * 4.0 * face * (1.0 - face) * 1.1 * Math.sin(d * 0.55) : 0.0;
+        double bench2 = dMain > 24.0 ? MESA_BENCH2_H * sstep(28.0, 50.0, dMain) : 0.0;
+        double capWin = sstep(0.75, 0.92, face);
+        double capEtch = capWin > 0.0 ? capWin * 0.9 * perlin(s ^ 0x3E66L, x / 22.0, z / 22.0) : 0.0;
+        double h = w * (MESA_TALUS_H * apron + MESA_CLIFF_H * face + bench2 + bedLedge + capEtch);
+        double flatMask = w * sstep(-2.0, 3.0, d);
+        return new double[] {h, flatMask, d, hw};
     }
 
     /**
@@ -163,45 +441,103 @@ public final class Relief {
      */
     static double faultScarps(long s, double x, double z, double br, double rift) {
         double w = Math.max(sstep(0.03, 0.15, br), sstep(2, 15, rift));
-        if (w <= 0.02) return 0;
-        // 0084：按到断层线的实际距离（噪声值 / 梯度）做——原按噪声值阈值，断层面宽随噪声坡度变，坡度大处只 2–3 格宽、成绝壁（出生点南 13–20 格墙）。
-        // 现断层面统一 ~10 格宽（最陡 ~3.5 格/格）、崖脚 ~15 格碎石坡、抬升盘背面 ~100 格缓倾
+        if (w <= 1e-4) return 0;
+        // 0084：按到断层线的实际距离（噪声值 / 梯度）做；
+        // 0131 多尺度域扭曲打破直线断面 + 沿走向断距变化 + 变化坡宽 + 崖面岩阶微起伏
         double n = faultNoise(s, x, z);
-        double gx = (faultNoise(s, x + 2, z) - faultNoise(s, x - 2, z)) / 4, gz = (faultNoise(s, x, z + 2) - faultNoise(s, x, z - 2)) / 4;
-        double d = n / Math.max(1e-5, Math.hypot(gx, gz));   // 到断层线的有向距离（格）
-        double face = sstep(-5, 5, d);
-        double back = Math.exp(-Math.max(0, d) / 100);
-        double talus = 0.18 * (1 - face) * sstep(-20, -4, d);
-        return w * 24 * (face * (0.4 + 0.6 * back) + talus - 0.3);
+        final double fGrad = 1.0 / FAULT_WL1;
+        double dBack = n / fGrad;
+        double gx = (faultNoise(s, x + 2, z) - n) * 0.5;
+        double gz = (faultNoise(s, x, z + 2) - n) * 0.5;
+        double d = n / Math.max(0.45 * fGrad, Math.hypot(gx, gz));   // 断崖面局部归一化距离（|∇n|→0 奇点不影响背坡）
+        if (d <= -40.0 && dBack <= -280.0) return 0;
+        double st = 0.5 + 1.5 * perlin(s ^ 0xFA31L, x / 220, z / 220);
+        double strike = 0.35 + 0.90 * (st < 0 ? 0 : st > 1 ? 1 : st);
+        double wf = 0.5 + 1.6 * perlin(s ^ 0xFA32L, x / 90, z / 90);
+        double hw = 4.5 + 6.5 * (wf < 0 ? 0 : wf > 1 ? 1 : wf);
+        double face = sstep(-hw, hw, d);
+        double back = Math.exp(-Math.max(0, dBack) / 100);
+        double talus = 0.18 * (1 - face) * sstep(-hw - 16, -hw + 1, d);
+        double foot = -0.3 * Math.exp(-Math.max(0, -dBack) / 90) * (1 - sstep(180, 280, -dBack));
+        double ledge = face > 0 && face < 1 ? 4 * face * (1 - face) * 2.4 * perlin(s ^ 0xFA33L, x / 26, z / 26) : 0;
+        return w * (FAULT_H * strike * (face * (0.4 + 0.6 * back) + talus + foot) + ledge);
     }
 
+    static final double FAULT_GABOR_CELL = 480.0, FAULT_GABOR_R = 590.0;
+
     static double faultNoise(long s, double x, double z) {
-        return perlin(s ^ 0xFA17L, x / 900, z / 900) + 0.12 * perlin(s ^ 0xFA18L, x / 160, z / 160);
+        double wx = x + FAULT_WARP1_AMP * perlin(s ^ 0xFA21L, x / FAULT_WARP1_WL, z / FAULT_WARP1_WL)
+                      + FAULT_WARP2_AMP * perlin(s ^ 0xFA23L, x / FAULT_WARP2_WL, z / FAULT_WARP2_WL);
+        double wz = z + FAULT_WARP1_AMP * perlin(s ^ 0xFA22L, x / FAULT_WARP1_WL, z / FAULT_WARP1_WL)
+                      + FAULT_WARP2_AMP * perlin(s ^ 0xFA24L, x / FAULT_WARP2_WL, z / FAULT_WARP2_WL);
+        return gaborFaultPrimary(s, wx, wz)
+             + FAULT_W2_AMP * perlin(s ^ 0xFA18L, wx / FAULT_WL2, wz / FAULT_WL2)
+             + FAULT_W3_AMP * perlin(s ^ 0xFA19L, x / FAULT_WL3, z / FAULT_WL3);
+    }
+
+    /** C2 紧支集局部 Gabor 正断层主场：在固定核中心处读取板界距离梯度 ∇node[9] 对齐主断层走向，避开全球旋转带来的坐标放大锯齿。 */
+    private static double gaborFaultPrimary(long s, double wx, double wz) {
+        long ix0 = (long) Math.floor(wx / FAULT_GABOR_CELL), iz0 = (long) Math.floor(wz / FAULT_GABOR_CELL);
+        double r2Max = FAULT_GABOR_R * FAULT_GABOR_R;
+        double sum = 0.0;
+        for (long dzC = -1; dzC <= 1; dzC++) {
+            for (long dxC = -1; dxC <= 1; dxC++) {
+                long ix = ix0 + dxC, iz = iz0 + dzC;
+                long h = hash(s ^ 0xFA17L, ix, iz);
+                double cx = (ix + 0.25 + 0.50 * u01(hash(h, 1, 0))) * FAULT_GABOR_CELL;
+                double cz = (iz + 0.25 + 0.50 * u01(hash(h, 2, 0))) * FAULT_GABOR_CELL;
+                double dx = wx - cx, dz = wz - cz;
+                double r2 = dx * dx + dz * dz;
+                if (r2 >= r2Max) continue;
+                int ci = (int) Math.floor(cx / GEO), cj = (int) Math.floor(cz / GEO);
+                double gx = node(ci + 2, cj)[9] - node(ci - 2, cj)[9];
+                double gz = node(ci, cj + 2)[9] - node(ci, cj - 2)[9];
+                double ang = Math.hypot(gx, gz) > 8.0
+                    ? Math.atan2(gz, gx)
+                    : Math.PI * 2.0 * u01(hash(h, 3, 0));
+                ang += (u01(hash(h, 4, 0)) - 0.5) * 0.52;
+                double nx = Math.cos(ang), nz = Math.sin(ang);
+                double w = 1.0 - r2 / r2Max;
+                double env = w * w * w;
+                double phi = Math.PI * 2.0 * u01(hash(h, 5, 0));
+                sum += env * Math.sin(2.0 * Math.PI * (dx * nx + dz * nz) / FAULT_WL1 + phi);
+            }
+        }
+        return 0.42 * sum;
     }
 
     /** 高原陡坎：克拉通高原边缘（大断崖型）——把克拉通值的平缓过渡收紧到中点附近（加噪声免直线），台面与低地之间一道 ~20 格陡坎。 */
     static double escarpment(long s, double x, double z, double crat, double arid) {
-        if (crat <= 0.02 || crat >= 0.98) return 0;
-        // 0081d：两级噪声让崖线弯曲、带凹口
-        // 0122 + λ1200 ±0.15（崖线千公里尺度进退 ~190 格）：陆核瓣是简单椭圆，边缘是半径数千公里的平滑大弧（2000 km 段偏离比 ~0.07，近直）；
-        // 真实克拉通边缘很不规则（形态细节，同海岸分形，登记为尺度代理）
-        double c = crat + 0.15 * perlin(s ^ 0xE5C9L, x / 1200, z / 1200) + 0.08 * perlin(s ^ 0xE5CAL, x / 150, z / 150) + 0.02 * perlin(s ^ 0xE5CBL, x / 30, z / 30);
-        // 0109 改成局部陡崖（同大断崖）：崖线附近崖顶一侧抬起 ESC_H、向高原内部 ~250 格回落，崖下一侧不动。
-        // 原 32·(阶跃 − 克拉通值) 把克拉通值的平缓过渡收成一道崖——崖下整片压低 ~15、崖上整片抬高，再乘"只取 1/4"的区域场后，区域场边界成了
-        // 凹陷盆地的直边（用户种子 4974871473676422092 (1600,5400) 一带方形凹地）
-        double u = (c - 0.5) / ESC_GRAD;   // 到崖线的有向距离（格，高原侧为正）
-        if (u < -40 || u > 520) return 0;
-        // 0119 有无（原 λ2500 区域场取约 1/4）：高原边缘在干旱区保持成陡崖（风化慢、坡面以崩落为主——科罗拉多高原 Mogollon Rim、马里 Bandiagara、
-        // 撒哈拉塔西利），湿润区被土壤蠕移与流水磨成圆缓坡；且台面须明显高出周边（高差 35→50 格 ≈ 770→1100 m 渐起；边缘高差中位 ~20 格）。
-        // 只按干旱：有崖边缘 10–15% → 50–64%（内陆断崖成主流，违背"以大断崖为主"）
-        // 0122 湿润区也有崖（单面山崖靠坚硬盖层，尼亚加拉断崖在湿润区），只是被磨得较圆缓：高度 ×0.5；原湿润区为 0 → 有崖边缘只 1–10%
+        double cratEdge = sstep(0.02, 0.08, crat) * (1.0 - sstep(0.92, 0.98, crat));
+        if (cratEdge <= 0.0) return 0;
         double rel = cratContrastAt(x, z);
-        double gate = (0.5 + 0.5 * arid) * sstep(ESC_REL_LO, ESC_REL_HI, rel) * Math.min(1, rel / ESC_H);   // 0122 崖高不超过台面高差；0129 改读共享 Geology.ARID
-        if (gate <= 0.02) return 0;
-        double face = sstep(-5, 5, u);
-        double back = Math.exp(-Math.max(0, u) / 250) * (1 - sstep(320, 500, u));
-        double talus = 0.15 * (1 - face) * sstep(-20, -5, u);
-        return gate * ESC_H * (face * back + talus);
+        double gate = cratEdge * (0.5 + 0.5 * arid) * sstep(ESC_REL_LO, ESC_REL_HI, rel) * Math.min(1, rel / ESC_H);   // 0122 崖高不超过台面高差；0129 改读共享 Geology.ARID
+        if (gate <= 1e-4) return 0;
+        final double eps = 3.0;
+        double f = escField(s, x, z, crat);
+        double gx = (escField(s, x + eps, z, geoAt(x + eps, z, 1)) - escField(s, x - eps, z, geoAt(x - eps, z, 1))) / (2.0 * eps);
+        double gz = (escField(s, x, z + eps, geoAt(x, z + eps, 1)) - escField(s, x, z - eps, geoAt(x, z - eps, 1))) / (2.0 * eps);
+        double u = f / Math.max(0.45 * ESC_GRAD, Math.hypot(gx, gz));   // 崖面局部归一化有向距离
+        double uBack = f / ESC_GRAD;
+        if ((u < -50 && uBack < -50) || (u > 520 && uBack > 520)) return 0;
+        double st = 0.5 + 1.4 * perlin(s ^ 0xE5D1L, x / 240, z / 240);
+        double strike = 0.55 + 0.65 * (st < 0 ? 0 : st > 1 ? 1 : st);
+        double wf = 0.5 + 1.5 * perlin(s ^ 0xE5D2L, x / 100, z / 100);
+        double hw = 7.0 + 8.0 * (wf < 0 ? 0 : wf > 1 ? 1 : wf);
+        double face = sstep(-hw, hw, u);
+        double back = Math.exp(-Math.max(0, uBack) / 250) * (1 - sstep(320, 500, uBack));
+        double talus = 0.15 * (1 - face) * sstep(-hw - 20, -hw, u);
+        double ledge = 4 * face * (1 - face) * 2.5 * perlin(s ^ 0xE5D3L, x / 28, z / 28);
+        return gate * (ESC_H * strike * (face * back + talus) + ledge);
+    }
+
+    private static double escField(long s, double x, double z, double crat) {
+        double wx = x + ESC_WARP_AMP * perlin(s ^ 0xE5CCL, x / ESC_WARP_WL, z / ESC_WARP_WL);
+        double wz = z + ESC_WARP_AMP * perlin(s ^ 0xE5CDL, x / ESC_WARP_WL, z / ESC_WARP_WL);
+        double c = crat + ESC_W1_AMP * perlin(s ^ 0xE5C9L, wx / ESC_W1_WL, wz / ESC_W1_WL)
+                        + ESC_W2_AMP * perlin(s ^ 0xE5CAL, wx / ESC_W2_WL, wz / ESC_W2_WL)
+                        + ESC_W3_AMP * perlin(s ^ 0xE5CBL, x / ESC_W3_WL, z / ESC_W3_WL);
+        return c - 0.5;
     }
 
     static final double ESC_REL_LO = 12, ESC_REL_HI = 25;   // 0119 内陆断崖台面高差门槛（格）；0122 35/50 → 12/25（地盾比地台只高 ~28 格，边缘高差中位 9–22；地球单面山崖落差 100–600 m）
@@ -216,29 +552,26 @@ public final class Relief {
         return h0 + (h1 - h0) * tz;
     }
 
-    private static final ConcurrentHashMap<Long, Double> CONTR = new ConcurrentHashMap<>();
-    private static volatile long contrSeed = Long.MIN_VALUE;
-
-    /** 节点处：沿克拉通值上升方向 ±400 格的宏观高程差（台面 − 周边低地）；只在高原边缘带求（其余 0）。 */
     static double cratContrast(int i, int j) {
-        long s = MacroClimate.seed();
-        if (contrSeed != s) { CONTR.clear(); contrSeed = s; }
+        State st = state();
         long key = ((long) i << 32) ^ (j & 0xFFFFFFFFL);
-        Double v = CONTR.get(key);
+        Double v = st.contr.get(key);
         if (v != null) return v;
         double[] n0 = node(i, j);
         double r = 0;
         // 只取克拉通自身轮廓形成的边缘：克拉通范围另乘"离板界 1200→2600 格"与"非造山带"渐变，这两段边缘平行于板界/造山带（近直线），
         // 地质上是朝活动带缓倾、不成崖（实测直段：弦 2192 km、偏离 0.06）
-        if (n0[1] > 0.02 && n0[1] < 0.98 && n0[8] > 0.87 && n0[0] < 15 && n0[9] > 600) {
+        double gate = sstep(0.01, 0.05, n0[1]) * (1.0 - sstep(0.95, 0.99, n0[1]))
+                    * sstep(0.82, 0.90, n0[8]) * (1.0 - sstep(12.0, 22.0, n0[0])) * sstep(500.0, 750.0, n0[9]);
+        if (gate > 0.0) {
             double gx = node(i + 1, j)[1] - node(i - 1, j)[1], gz = node(i, j + 1)[1] - node(i, j - 1)[1], gl = Math.hypot(gx, gz);
             if (gl > 1e-6) {
                 double x = (double) i * GEO, z = (double) j * GEO;
-                r = MacroTerrain.height(x + gx / gl * 400, z + gz / gl * 400) - MacroTerrain.height(x - gx / gl * 400, z - gz / gl * 400);
+                r = gate * (MacroTerrain.height(x + gx / gl * 400, z + gz / gl * 400) - MacroTerrain.height(x - gx / gl * 400, z - gz / gl * 400));
             }
         }
-        if (CONTR.size() > 400_000) CONTR.clear();
-        CONTR.put(key, r);
+        if (st.contr.size() > 400_000) st.contr.clear();
+        st.contr.put(key, r);
         return r;
     }
 
@@ -255,39 +588,65 @@ public final class Relief {
     static double greatEscarpment(long s, double x, double z, double[] g) {
         double[] wu = greatEscarpmentLine(s, x, z, g);
         if (wu == null) return 0;
-        double w = wu[0], u = wu[1];
-        double face = sstep(-5, 5, u);
-        double back = Math.exp(-Math.max(0, u) / 300) * (1 - sstep(300, 480, u));   // 背坡 480 格内平滑归零（下面按地壳值提前退出处 u≈500，原剩 19% 成 7–8 格台阶）
-        double talus = 0.15 * (1 - face) * sstep(-22, -5, u);
-        return w * GE_H * (face * back + talus);
+        double w = wu[0], u = wu[1], uBack = wu.length > 2 ? wu[2] : u;
+        double st = 0.5 + 1.4 * perlin(s ^ 0x6E61L, x / 280, z / 280);
+        double strike = 0.55 + 0.65 * (st < 0 ? 0 : st > 1 ? 1 : st);
+        double wf = 0.5 + 1.5 * perlin(s ^ 0x6E62L, x / 110, z / 110);
+        double hw = 8.0 + 10.0 * (wf < 0 ? 0 : wf > 1 ? 1 : wf);   // 总崖坡宽 ~16..36 格，保持可辨斜坡而非竖直砖墙
+        double face = sstep(-hw, hw, u);
+        double back = Math.exp(-Math.max(0, uBack) / 300) * (1 - sstep(300, 480, uBack));   // 背坡用全局稳态距离，避免背坡噪声极值 |∇f|→0 导致 u 尖峰成墙
+        double talus = 0.15 * (1 - face) * sstep(-hw - 22, -hw, u);
+        double ledge = 4 * face * (1 - face) * 3.0 * perlin(s ^ 0x6E63L, x / 32, z / 32);
+        return w * (GE_H * strike * (face * back + talus) + ledge);
     }
 
     /** 大断崖门控权重与到崖线的有向距离 {w, u}（格，内陆为正）；不在大断崖带 → null。探针测崖线长度/弯曲度也用它。 */
     static double[] greatEscarpmentLine(long s, double x, double z, double[] g) {
         double c = g[8], e1 = g[9];
-        if (c < GE_C - 0.15 || c > GE_C + 0.38) return null;   // 弯曲（±0.063）+ 后退距离（−0.03…+0.11）后放宽提前退出
+        if (c < GE_C - 0.18) return null;
         // 门控：离板界 800→1800（被动陆缘，只排除紧贴活动陆缘的海岸）、非造山带、只排除很强的沉积盆地（崖前本就是沿海沉积平原）
         double w = sstep(800, 1800, e1) * (1 - sstep(30, 80, g[0])) * (1 - sstep(0.5, 0.9, g[2]));
-        if (w <= 0.02) return null;
-        // 0118 有无由"内陆是否被抬高"决定（原 λ4000 区域场取 ~60% 海岸）：大断崖都在海岸后紧挨高原的抬升被动陆缘
-        //（南部非洲高地 ~1500 m、德干、巴西高原、澳大利亚东部高地）；内陆低平的被动陆缘没有（美国东岸、阿根廷、西伯利亚）。
-        // 内陆高 = 朝内陆 300/600/900 格处宏观高程的最大值 − 63（格；1 格 = 22 m）：20 → 40 格（~440 → ~880 m）渐起（0122）。高原成片不连续 → 崖段自然分段
-        // 崖线弯曲 + 山嘴/沟谷：λ600 ±80 格、λ150 ±30 格、λ50 脊状 ±16 格（真实大断崖被溪流切得破碎）。原 λ180 ±24 / λ35 ±8，实测成一条笔直长崖带平行直纹
-        double cn = c + 0.040 * (fbm(s ^ 0x6E5DL, x, z, 600, 2, 0.5) - 0.5) * 2
-                      + 0.015 * (fbm(s ^ 0x6E5FL, x, z, 150, 2, 0.5) - 0.5) * 2
-                      + 0.008 * (ridged(s ^ 0x6E5EL, x, z, 50) - 0.555) * 2.5;
-        // 0118 崖线后退距离 ∝ 侵蚀速率（Geology.K 可蚀性，0129 改读共享 g[11]）；后退 −100…+220 格（相对等值线）。沿海岸随气候/岩性大尺度进退——
-        // 原崖线贴平滑地壳等值线，覆盖一长就成几千格笔直长墙（离线实测弦 >800 km、偏离比 <0.08 的直段 1–7 条）
-        double retreat = GE_RETREAT * g[11] - 100;
-        double u = (cn - GE_C) / GE_GRAD - retreat;               // 到崖线的有向距离（格，内陆为正）
-        if (u < -30 || u > 490) return null;                      // 崖脚碎石坡 −22、背坡 480 外为 0——内陆高只在崖带内求（全陆地求让冷启动 ×3）
+        if (w <= 1e-4) return null;
         w *= sstep(GE_HINT_LO, GE_HINT_HI, hinterlandAt(x, z));
-        if (w <= 0.02) return null;
-        return new double[] {w, u};
+        if (w <= 1e-4) return null;
+        // 阶段 1 修复 fbm 偏置，同时用 C1 平滑的 fbm 取代含尖拐点的 ridged 并按中心差分 |∇f| 归一化有向距离 u（防止 |∇u|>>1 把斜坡压缩成单格直墙）
+        final double eps = 3.0;
+        double f = geField(s, x, z, g[8], g[11]);
+        double uBack = f / GE_GRAD;
+        double[] ckpx = new double[2], ckmx = new double[2], ckpz = new double[2], ckmz = new double[2];
+        geoCrustAndK(x + eps, z, ckpx);
+        geoCrustAndK(x - eps, z, ckmx);
+        geoCrustAndK(x, z + eps, ckpz);
+        geoCrustAndK(x, z - eps, ckmz);
+        final double kScale = GE_RETREAT * GE_GRAD;
+        double gcx = ((ckpx[0] - kScale * ckpx[1]) - (ckmx[0] - kScale * ckmx[1])) / (2.0 * eps);
+        double gcz = ((ckpz[0] - kScale * ckpz[1]) - (ckmz[0] - kScale * ckmz[1])) / (2.0 * eps);
+        double maxGrad = Math.hypot(gcx, gcz) + 0.008;
+        if ((uBack >= 485.0 && f >= 20.0 * maxGrad) || f <= -42.0 * Math.max(0.45 * GE_GRAD, maxGrad)) {
+            return null;
+        }
+        double fpx = geField(s, x + eps, z, ckpx[0], ckpx[1]);
+        double fmx = geField(s, x - eps, z, ckmx[0], ckmx[1]);
+        double fpz = geField(s, x, z + eps, ckpz[0], ckpz[1]);
+        double fmz = geField(s, x, z - eps, ckmz[0], ckmz[1]);
+        double gx = (fpx - fmx) / (2.0 * eps);
+        double gz = (fpz - fmz) / (2.0 * eps);
+        double u = f / Math.max(0.45 * GE_GRAD, Math.hypot(gx, gz));
+        if (u <= -42.0 || (u >= 20.0 && uBack >= 485.0)) return null;
+        return new double[] {w, u, uBack};
+    }
+
+    private static double geField(long s, double x, double z, double c, double k) {
+        double cn = c + GE_W1_AMP * fbm(s ^ 0x6E5DL, x, z, GE_W1_WL, 2, 0.5)
+                      + GE_W2_AMP * fbm(s ^ 0x6E5FL, x, z, GE_W2_WL, 2, 0.5)
+                      + GE_W3_AMP * fbm(s ^ 0x6E5EL, x, z, GE_W3_WL, 2, 0.5);
+        double retreat = GE_RETREAT * k + GE_RETREAT_OFFSET;
+        return cn - GE_C - retreat * GE_GRAD;
     }
 
     static final double GE_HINT_LO = 20, GE_HINT_HI = 40;   // 0118 大断崖内陆高（格，高出海面）；0122 30/55 → 20/40（0121 宏观重做后覆盖降到 2.9–3.6%，地球粗估 5–10%；德干高原 600–900 m）
-    static final double GE_RETREAT = 320;                    // 0118 崖线后退距离 = 320·可蚀性 − 100（格）
+    static final double GE_RETREAT = 320, GE_RETREAT_OFFSET = 10;   // 崖线后退距离 = 320·可蚀性 + 10（格；纠偏 (fbm-0.5) 后等效维持原崖线离岸距）
+    static final double GE_W1_AMP = 0.040, GE_W1_WL = 600, GE_W2_AMP = 0.015, GE_W2_WL = 150, GE_W3_AMP = 0.008, GE_W3_WL = 50;
 
     /** 0118 内陆高（格）：64 格节点双线性插值。 */
     static double hinterlandAt(double x, double z) {
@@ -299,28 +658,24 @@ public final class Relief {
         return h0 + (h1 - h0) * tz;
     }
 
-    private static final ConcurrentHashMap<Long, Double> HINT = new ConcurrentHashMap<>();
-    private static volatile long hintSeed = Long.MIN_VALUE;
-
-    /** 节点处：沿地壳值上升方向（朝内陆，取相邻节点地壳值差）300/600/900 格的宏观高程最大值 − 63；只在大断崖带附近求（其余 0，不费时）。 */
     static double hinterland(int i, int j) {
-        long s = MacroClimate.seed();
-        if (hintSeed != s) { HINT.clear(); hintSeed = s; }
+        State st = state();
         long key = ((long) i << 32) ^ (j & 0xFFFFFFFFL);
-        Double v = HINT.get(key);
+        Double v = st.hint.get(key);
         if (v != null) return v;
         double[] n0 = node(i, j);
         double r = 0;
-        if (n0[8] > GE_C - 0.2 && n0[8] < GE_C + 0.4 && n0[9] > 600 && n0[0] < 90) {
+        double gate = sstep(GE_C - 0.25, GE_C - 0.16, n0[8]) * sstep(500.0, 750.0, n0[9]) * (1.0 - sstep(80.0, 105.0, n0[0]));
+        if (gate > 0.0) {
             double gx = node(i + 1, j)[8] - node(i - 1, j)[8], gz = node(i, j + 1)[8] - node(i, j - 1)[8], gl = Math.hypot(gx, gz);
             if (gl > 1e-6) {
                 double x = (double) i * GEO, z = (double) j * GEO, m = -1e9;
                 for (double d : new double[] {300, 600, 900}) m = Math.max(m, MacroTerrain.height(x + gx / gl * d, z + gz / gl * d));
-                r = Math.max(0, m - 63);
+                r = gate * Math.max(0, m - 63);
             }
         }
-        if (HINT.size() > 400_000) HINT.clear();
-        HINT.put(key, r);
+        if (st.hint.size() > 400_000) st.hint.clear();
+        st.hint.put(key, r);
         return r;
     }
 
@@ -336,7 +691,7 @@ public final class Relief {
                 double cx = (gx + 0.2 + 0.6 * u01(hash(h, 1, 0))) * INS_GRID, cz = (gz + 0.2 + 0.6 * u01(hash(h, 2, 0))) * INS_GRID;
                 double r = 50 + 80 * u01(hash(h, 3, 0));
                 double dx = x - cx, dz = z - cz;
-                if (dx * dx + dz * dz > 4 * r * r) continue;
+                if (dx * dx + dz * dz > 6.25 * r * r) continue;
                 double[] g = geo(cx, cz);
                 // 0120 + 非山地 + 0129 改读共享结晶基底权重 g[12]（排除沉积/褶皱带/火山）：岛山是夷平面上的剥蚀残丘（结晶基底、湿热/稀树深风化、低起伏）
                 double prob = g[12] * (0.12 + 0.5 * g[1]) * sstep(8, 16, g[5]) * (1 - sstep(20, 60, g[0]));
@@ -368,7 +723,7 @@ public final class Relief {
      */
     static double bornhardt(long h, double x, double z, double cx, double cz, double r, double hh, double ang, double ex) {
         double dx = x - cx, dz = z - cz;
-        if (dx * dx + dz * dz > 2.2 * r * r * Math.max(ex, 1 / ex) * Math.max(ex, 1 / ex)) return 0;
+        if (dx * dx + dz * dz > 3.1 * r * r * Math.max(ex, 1 / ex) * Math.max(ex, 1 / ex)) return 0;
         double ca = Math.cos(ang), sa = Math.sin(ang);
         double u = (dx * ca + dz * sa) / (r * ex), v = (-dx * sa + dz * ca) * ex / r;
         double th = Math.atan2(v, u);
@@ -376,14 +731,19 @@ public final class Relief {
         double q = Math.sqrt(u * u + v * v) / rr;
         if (q >= 1.3) return 0;
         if (q >= 1) return hh * 0.06 * (1.3 - q) / 0.3;   // 碎石裙
-        double base = hh * Math.pow(1 - Math.pow(q, 2.4), 0.45);
+        double effR = Math.max(1.0, r * Math.min(ex, 1.0 / ex));
+        double wRamp = Math.min(0.45, Math.max(0.18, 12.0 / effR));
+        double rimFade = sstep(1.0, 1.0 - wRamp, q);
+        double skirt = hh * 0.06;
+        double base = skirt + hh * 0.94 * Math.pow(1 - Math.pow(q, 2.4), 0.45) * rimFade;
         // 节理沟槽：旋转坐标里沿一个方向的脊状噪声（1−|n|）⁴ 取细沟，越靠顶越深
         double ja = 3.14 * u01(hash(h, 21, 0)), jc = Math.cos(ja), js = Math.sin(ja);
         double gx = (dx * jc + dz * js) / 28, gz = (-dx * js + dz * jc) / 90;
         double groove = 1 - Math.min(1, Math.abs(perlin(h ^ 0x6A0L, gx, gz) * 1.6));
         groove = groove * groove * groove * groove;
         double rough = fbm(h ^ 0x6A1L, x, z, 14, 2, 0.5);
-        return Math.max(0, base - hh * 0.10 * groove * (1 - q * 0.5) + hh * 0.03 * rough + hh * 0.06 * Math.max(0, (q - 0.9) / 0.1));
+        double texFade = sstep(1.0, 0.92, q);
+        return Math.max(skirt, base + texFade * (hh * 0.03 * rough - hh * 0.10 * groove * (1 - q * 0.5)));
     }
 
     /** 水体探针（由 MacroErosion 注入：地形层不反向依赖水系层）：(x,z) 半径 r 内有无河谷/溪/小湖。 */
@@ -392,24 +752,90 @@ public final class Relief {
     }
 
     private static volatile WaterProbe probe = (x, z, r) -> false;
+    private static final java.util.concurrent.atomic.AtomicLong PROBE_GEN = new java.util.concurrent.atomic.AtomicLong(1L);
 
     public static void setWaterProbe(WaterProbe p) {
         probe = p;
+        PROBE_GEN.incrementAndGet();
     }
 
-    private static final ConcurrentHashMap<Long, Boolean> DRY = new ConcurrentHashMap<>();
-    private static volatile long drySeed = Long.MIN_VALUE;
+    static final double PINGO_CELL = 160.0;
+
+    private static boolean dryPingoFootprint(long gx, long gz, double cx, double cz, double r) {
+        State st = state();
+        long k = com.wegener.util.HashKeys.of(gx, gz);
+        Boolean v = st.pingoDry.get(k);
+        if (v == null) {
+            v = !probe.wet(cx, cz, r * 1.35 + 6.0);
+            if (st.pingoDry.size() > 200_000) st.pingoDry.clear();
+            st.pingoDry.put(k, v);
+        }
+        return v;
+    }
+
+    /** 静水冻胀丘采样：{q, delta, collapsed(0/1), radius}；不在永久冻土泥砂低地范围返回 {@code null}。 */
+    private static double[] pingoSiteAt(long s, double x, double z, boolean checkWater) {
+        long gx0 = (long) Math.floor(x / PINGO_CELL), gz0 = (long) Math.floor(z / PINGO_CELL);
+        for (long gz = gz0 - 1; gz <= gz0 + 1; gz++) {
+            for (long gx = gx0 - 1; gx <= gx0 + 1; gx++) {
+                long h = hash(s ^ 0x91A60L, gx, gz);
+                double cx = (gx + 0.20 + 0.60 * u01(hash(h, 1, 0))) * PINGO_CELL;
+                double cz = (gz + 0.20 + 0.60 * u01(hash(h, 2, 0))) * PINGO_CELL;
+                double r = 11.0 + 9.0 * u01(hash(h, 3, 0));
+                double dx = x - cx, dz = z - cz;
+                if (dx * dx + dz * dz > 2.2 * r * r) continue;
+                double[] g = geo(cx, cz);
+                double hc = geoAt(cx, cz, 28);
+                if (hc < 64.5 || hc > 122.0 || g[5] >= -3.5 || g[0] >= 22.0 || g[3] >= 0.42) continue;
+                double env = sstep(-3.5, -7.5, g[5])
+                           * (0.25 + 0.75 * Math.max(g[2], sstep(0.25, 0.55, g[13])))
+                           * (1.0 - sstep(10.0, 22.0, g[0]))
+                           * (1.0 - sstep(0.18, 0.42, g[3]))
+                           * sstep(64.5, 68.0, hc)
+                           * (1.0 - sstep(105.0, 122.0, hc));
+                if (u01(hash(h, 4, 0)) >= 0.14 * env) continue;
+                if (checkWater && !dryPingoFootprint(gx, gz, cx, cz, r)) continue;
+                double ex = 0.82 + 0.36 * u01(hash(h, 6, 0));
+                double ang = Math.PI * u01(hash(h, 7, 0));
+                double p1 = 6.283 * u01(hash(h, 9, 0));
+                double ca = Math.cos(ang), sa = Math.sin(ang);
+                double u = (dx * ca + dz * sa) / (r * ex), v = (-dx * sa + dz * ca) * ex / r;
+                double th = Math.atan2(v, u);
+                double shape = 1.0 + 0.08 * Math.cos(2.0 * th + p1);
+                double q = Math.hypot(u, v) / shape;
+                if (q >= 1.0) continue;
+                double hp = (5.5 + 7.5 * u01(hash(h, 5, 0))) * Math.min(1.0, 0.55 + 0.55 * env);
+                double dome = (1.0 - q * q) * (1.0 - q * q);
+                boolean collapsed = hp >= 8.5 && u01(hash(h, 8, 0)) < 0.30;
+                double collapse = collapsed ? 0.38 * hp * Math.exp(-(q * q) / 0.09) : 0.0;
+                double delta = Math.max(0.0, hp * dome - collapse);
+                return new double[]{q, delta, collapsed ? 1.0 : 0.0, r};
+            }
+        }
+        return null;
+    }
+
+    static double pingoRelief(long s, double x, double z, double h1) {
+        if (h1 <= 64.2 || h1 >= 125.0) return 0.0;
+        double[] info = pingoSiteAt(s, x, z, true);
+        if (info == null) return 0.0;
+        return info[1] * sstep(64.2, 66.5, h1) * (1.0 - sstep(110.0, 125.0, h1));
+    }
+
+    /** 区块冻土冰核贴图查询：{q, delta, collapsed(0/1), radius}，不在冻胀丘内返回 {@code null}。 */
+    public static double[] pingoCoreInfo(double x, double z) {
+        return pingoSiteAt(MacroClimate.seed(), x, z, true);
+    }
 
     /** 岛山站点占地是否无水（按站点缓存）。 */
     static boolean dryFootprint(long gx, long gz, double cx, double cz, double r) {
-        long s = MacroClimate.seed();
-        if (drySeed != s) { DRY.clear(); drySeed = s; }
-        long k = (gx << 32) ^ (gz & 0xFFFFFFFFL);
-        Boolean v = DRY.get(k);
+        State st = state();
+        long k = com.wegener.util.HashKeys.of(gx, gz);
+        Boolean v = st.dry.get(k);
         if (v == null) {
             v = !probe.wet(cx, cz, r * 1.3);
-            if (DRY.size() > 200_000) DRY.clear();
-            DRY.put(k, v);
+            if (st.dry.size() > 200_000) st.dry.clear();
+            st.dry.put(k, v);
         }
         return v;
     }
@@ -431,50 +857,150 @@ public final class Relief {
         return geo(x, z);
     }
 
-    /** {山体包络, 克拉通, 沉积, 丘陵省, 盆岭, 年均气温, 降水, 裂谷深, 地壳值, 离板界距离（封顶 1e5）, 0125 U, K, 0129 BASEMENT, SOFT, ARID}，双线性插值。 */
+    /** {山体包络, 克拉通, 沉积, 丘陵省, 盆岭, 年均气温, 降水, 裂谷深, 地壳值, 离板界距离（封顶 1e5）, 0125 U, K, 0129 BASEMENT, SOFT, ARID, 阶段1 碳酸盐 CARBONATE}，双线性插值。 */
     static double[] geo(double x, double z) {
+        double[] r = new double[17];
+        geoInto(x, z, r);
+        return r;
+    }
+
+    private static void geoInto(double x, double z, double[] r) {
         double fx = x / GEO, fz = z / GEO;
         int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
         double tx = fx - i, tz = fz - j;
         double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
-        double[] r = new double[15];
-        for (int k = 0; k < 15; k++) {
+        for (int k = 0; k < 16; k++) {
             double h0 = a[k] + (b[k] - a[k]) * tx, h1 = c[k] + (d[k] - c[k]) * tx;
             r[k] = h0 + (h1 - h0) * tz;
         }
-        return r;
+        double tb0 = a[29] + (b[29] - a[29]) * tx, tb1 = c[29] + (d[29] - c[29]) * tx;
+        r[16] = tb0 + (tb1 - tb0) * tz;
     }
 
-    private static final ConcurrentHashMap<Long, double[]> NODES = new ConcurrentHashMap<>();
-    private static volatile long nodeSeed = Long.MIN_VALUE;
+    private static final java.util.concurrent.atomic.AtomicLong STATE_GEN = new java.util.concurrent.atomic.AtomicLong(1L);
+
+    private static final class State {
+        final long worldEpoch, probeGen, cacheGen;
+        final ConcurrentHashMap<Long, double[]> nodes = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> contr = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> hint = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Boolean> dry = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Boolean> pingoDry = new ConcurrentHashMap<>();
+        State(long worldEpoch, long probeGen, long cacheGen) {
+            this.worldEpoch = worldEpoch;
+            this.probeGen = probeGen;
+            this.cacheGen = cacheGen;
+        }
+    }
+    private static volatile State STATE;
+
+    private static State state() {
+        long we = com.wegener.util.SeedEpoch.world();
+        long pg = PROBE_GEN.get();
+        State s = STATE;
+        if (s == null || s.worldEpoch != we || s.probeGen != pg) {
+            synchronized (Relief.class) {
+                we = com.wegener.util.SeedEpoch.world();
+                pg = PROBE_GEN.get();
+                s = STATE;
+                if (s == null || s.worldEpoch != we || s.probeGen != pg) {
+                    s = new State(we, pg, STATE_GEN.incrementAndGet());
+                    STATE = s;
+                }
+            }
+        }
+        return s;
+    }
 
     /** 线程内直接映射小缓存（同一区块反复查同几个节点）。 */
     private static final class Memo {
-        final long[] k = new long[64];
-        final double[][] v = new double[64][];
-        long seed = Long.MIN_VALUE;
+        static final int GRAD_MASK = 1023;
+        final long[] k = new long[512];
+        final double[][] v = new double[512][];
+        final double[] gTec = new double[17];
+        final double[] gPond = new double[17];
+        final double[] gParts = new double[17];
+        final double[] gStaticParts = new double[17];
+        final double[] tp = new double[2];
+        final long[] gh = new long[1024];
+        final double[] gc = new double[1024];
+        final double[] gs = new double[1024];
+        final boolean[] gv = new boolean[1024];
+        long epoch = 0L;
     }
     private static final ThreadLocal<Memo> MEMO = ThreadLocal.withInitial(Memo::new);
 
+    /** 宏观高程近似（双线性插值 64 格节点底层数据）。 */
+    public static double macroHeightApprox(double x, double z) {
+        return geoAt(x, z, 28);
+    }
+
+    /** 同包 {@link Geology} 复用 64 格节点底层数据（含 fromGeology 与 hNode），免重复求值 MacroTerrain.geology。 */
+    static double[] geologyNodeBase(int i, int j) {
+        return node(i, j);
+    }
+
+    private static double geoAt(double x, double z, int idx) {
+        double fx = x / GEO, fz = z / GEO;
+        int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
+        double tx = fx - i, tz = fz - j;
+        double a = node(i, j)[idx], b = node(i + 1, j)[idx], c = node(i, j + 1)[idx], d = node(i + 1, j + 1)[idx];
+        double h0 = a + (b - a) * tx, h1 = c + (d - c) * tx;
+        return h0 + (h1 - h0) * tz;
+    }
+
+    private static void geoCrustAndK(double x, double z, double[] out2) {
+        double fx = x / GEO, fz = z / GEO;
+        int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
+        double tx = fx - i, tz = fz - j;
+        double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
+        double c0 = a[8] + (b[8] - a[8]) * tx, c1 = c[8] + (d[8] - c[8]) * tx;
+        out2[0] = c0 + (c1 - c0) * tz;
+        double k0 = a[11] + (b[11] - a[11]) * tx, k1 = c[11] + (d[11] - c[11]) * tx;
+        out2[1] = k0 + (k1 - k0) * tz;
+    }
+
     static double[] node(int i, int j) {
+        State st = state();
         long s = MacroClimate.seed();
         Memo m = MEMO.get();
-        if (m.seed != s) { java.util.Arrays.fill(m.k, Long.MIN_VALUE); java.util.Arrays.fill(m.v, null); m.seed = s; }
+        if (m.epoch != st.cacheGen) { java.util.Arrays.fill(m.v, null); m.epoch = st.cacheGen; }
         long key = ((long) i << 32) ^ (j & 0xFFFFFFFFL);
-        int slot = (int) ((i * 31 + j) & 63);
-        if (m.k[slot] == key && m.v[slot] != null) return m.v[slot];
-        if (nodeSeed != s) { NODES.clear(); nodeSeed = s; }
-        double[] v = NODES.get(key);
+        int slot = (int) ((i * 31 + j) & 511);
+        if (m.v[slot] != null && m.k[slot] == key) return m.v[slot];
+        double[] v = st.nodes.get(key);
         if (v == null) {
             double x = (double) i * GEO, z = (double) j * GEO;
             double[] g = MacroTerrain.geology(x, z);
+            double hNode = MacroTerrain.height(x, z);
             double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[5];
-            double t = MacroClimate.temperature(x, z), p = MacroClimate.precipitation(x, z);
+            MacroClimate.tempAndPrecip(x, z, hNode, m.tp);
+            double t = m.tp[0], p = m.tp[1];
             double[] q = Geology.fromGeology(g, p, t);   // 0125 U、K + 0129 BASEMENT、SOFT、ARID
+            double tablePreW = 0.0;
+            if (hNode > 75.0 && q[Geology.U] > 6.0 && mtn < 65.0 && t > 4.0) {
+                double wArid = q[Geology.SED] * sstep(0.75, 0.95, q[Geology.ARID])
+                    * sstep(6.0, 13.0, t) * sstep(75.0, 94.0, hNode) * sstep(6.0, 18.0, q[Geology.U]);
+                if (wArid > 0.01) {
+                    wArid *= sstep(-0.28, 0.12, fbm(s ^ 0x3E50L, x, z, 2200, 2, 0.5));
+                }
+                double capLith = Math.max(q[Geology.SED], Math.max(q[Geology.CARBONATE],
+                    0.55 * crat * (1.0 - 0.60 * q[Geology.BASEMENT])));
+                double wHumid = sstep(0.35, 0.72, crat) * sstep(0.25, 0.65, capLith)
+                    * (1.0 - sstep(0.58, 0.82, q[Geology.ARID])) * sstep(5.0, 13.0, t)
+                    * sstep(100.0, 128.0, hNode) * sstep(16.0, 38.0, q[Geology.U]);
+                if (wHumid > 0.01) {
+                    wHumid *= sstep(-0.10, 0.28, fbm(s ^ 0x3E51L, x, z, 2400, 2, 0.5));
+                }
+                tablePreW = Math.max(wArid, wHumid)
+                          * (1.0 - sstep(25.0, 65.0, mtn))
+                          * (1.0 - sstep(0.18, 0.55, q[Geology.FOLDBELT]));
+            }
             v = new double[] {mtn, crat, sed, hill, br, t, p, g[14], g[6], Math.min(1e5, g[7]),
-                q[Geology.U], q[Geology.K], q[Geology.BASEMENT], q[Geology.SOFT], q[Geology.ARID]};
-            if (NODES.size() > 400_000) NODES.clear();
-            NODES.put(key, v);
+                q[Geology.U], q[Geology.K], q[Geology.BASEMENT], q[Geology.SOFT], q[Geology.ARID], q[Geology.CARBONATE],
+                q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], hNode, tablePreW};
+            if (st.nodes.size() > 400_000) st.nodes.clear();
+            st.nodes.put(key, v);
         }
         m.k[slot] = key;
         m.v[slot] = v;
@@ -496,9 +1022,10 @@ public final class Relief {
 
     /** 分形梯度噪声 ∈ 约 [−1,1]。 */
     static double fbm(long seed, double x, double z, double wl, int oct, double persist) {
+        Memo m = MEMO.get();
         double sum = 0, amp = 1, norm = 0;
         for (int o = 0; o < oct; o++) {
-            sum += amp * perlin(seed + o * 0x9E37L, x / wl, z / wl);
+            sum += amp * perlin(m, seed + o * 0x9E37L, x / wl, z / wl);
             norm += amp;
             amp *= persist;
             wl *= 0.5;
@@ -508,27 +1035,41 @@ public final class Relief {
 
     /** 脊状噪声 ∈ [0,1]：1 − |n|，两倍频。 */
     static double ridged(long seed, double x, double z, double wl) {
-        double a = 1 - Math.abs(perlin(seed, x / wl, z / wl) * 1.6);
-        double b = 1 - Math.abs(perlin(seed + 0x51L, x / (wl * 0.5), z / (wl * 0.5)) * 1.6);
+        Memo m = MEMO.get();
+        double a = 1 - Math.abs(perlin(m, seed, x / wl, z / wl) * 1.6);
+        double b = 1 - Math.abs(perlin(m, seed + 0x51L, x / (wl * 0.5), z / (wl * 0.5)) * 1.6);
         a = Math.max(0, a);
         b = Math.max(0, b);
         return (a * a * 0.7 + b * b * 0.3);
     }
 
     static double perlin(long seed, double x, double z) {
+        return perlin(MEMO.get(), seed, x, z);
+    }
+
+    private static double perlin(Memo m, long seed, double x, double z) {
         long ix = (long) Math.floor(x), iz = (long) Math.floor(z);
         double fx = x - ix, fz = z - iz;
         double u = fx * fx * fx * (fx * (fx * 6 - 15) + 10), v = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
-        double n00 = grad(seed, ix, iz, fx, fz), n10 = grad(seed, ix + 1, iz, fx - 1, fz);
-        double n01 = grad(seed, ix, iz + 1, fx, fz - 1), n11 = grad(seed, ix + 1, iz + 1, fx - 1, fz - 1);
+        double n00 = grad(m, seed, ix, iz, fx, fz), n10 = grad(m, seed, ix + 1, iz, fx - 1, fz);
+        double n01 = grad(m, seed, ix, iz + 1, fx, fz - 1), n11 = grad(m, seed, ix + 1, iz + 1, fx - 1, fz - 1);
         double a = n00 + (n10 - n00) * u, b = n01 + (n11 - n01) * u;
         return a + (b - a) * v;
     }
 
-    private static double grad(long seed, long ix, long iz, double dx, double dz) {
+    private static double grad(Memo m, long seed, long ix, long iz, double dx, double dz) {
         long h = seed * 0x9E3779B97F4A7C15L + ix * 0xBF58476D1CE4E5B9L + iz * 0x94D049BB133111EBL;
         h ^= h >>> 31; h *= 0xD6E8FEB86659FD93L; h ^= h >>> 32;
+        int slot = (int) h & Memo.GRAD_MASK;
+        if (m.gv[slot] && m.gh[slot] == h) {
+            return m.gc[slot] * dx + m.gs[slot] * dz;
+        }
         double ang = (h >>> 11) * (1.0 / (1L << 53)) * Math.PI * 2;
-        return Math.cos(ang) * dx + Math.sin(ang) * dz;
+        double c = Math.cos(ang), s = Math.sin(ang);
+        m.gh[slot] = h;
+        m.gc[slot] = c;
+        m.gs[slot] = s;
+        m.gv[slot] = true;
+        return c * dx + s * dz;
     }
 }

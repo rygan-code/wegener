@@ -1,16 +1,25 @@
 package com.wegener.worldgen;
 
+import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
+import com.wegener.terrain.macro.MacroTerrain;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
+import net.minecraft.core.QuartPos;
 import net.minecraft.core.RegistryCodecs;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
@@ -30,19 +39,30 @@ public final class WegenerBiomeSource extends BiomeSource {
 
     private final HolderSet<Biome> biomes;
     private final Map<ClimateZone, Holder<Biome>> byZone = new EnumMap<>(ClimateZone.class);
+    private final Holder<Biome> lushCaves;
+    private final Holder<Biome> dripstoneCaves;
+    private final Holder<Biome> deepDark;
     private final Holder<Biome> fallback;
 
     public WegenerBiomeSource(HolderSet<Biome> biomes) {
         this.biomes = biomes;
+        Holder<Biome> lush = null, drip = null, deep = null;
         for (Holder<Biome> holder : biomes) {
-            holder.unwrapKey().ifPresent(key -> {
-                for (ClimateZone zone : ClimateZone.values()) {
-                    if (key.location().toString().equals(zone.biomeKey) && !byZone.containsKey(zone)) {
-                        byZone.put(zone, holder);
-                    }
+            var opt = holder.unwrapKey();
+            if (opt.isEmpty()) continue;
+            String id = opt.get().location().toString();
+            if ("minecraft:lush_caves".equals(id)) lush = holder;
+            else if ("minecraft:dripstone_caves".equals(id)) drip = holder;
+            else if ("minecraft:deep_dark".equals(id)) deep = holder;
+            for (ClimateZone zone : ClimateZone.values()) {
+                if (id.equals(zone.biomeKey) && !byZone.containsKey(zone)) {
+                    byZone.put(zone, holder);
                 }
-            });
+            }
         }
+        this.lushCaves = lush;
+        this.dripstoneCaves = drip;
+        this.deepDark = deep;
         this.fallback = byZone.getOrDefault(ClimateZone.PLAINS, biomes.iterator().next());
     }
 
@@ -51,27 +71,234 @@ public final class WegenerBiomeSource extends BiomeSource {
         return CODEC;
     }
 
-    // 0065 列记忆：classify 与 y 无关（列内统一），每区块 1536 次四分格查询同列同值
-    //——列记忆后 64 次/区块（D5 计时 25.8µs/次 × 1536 = 40ms/区块 → ~1.7ms）
-    private static final java.util.concurrent.ConcurrentHashMap<Long, ClimateZone> COLS = new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.concurrent.atomic.AtomicLong BOUND = new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
+    private record ColumnBiomes(ClimateZone surface, byte caveKind, int caveMaxQ, int deepMaxQ) {}
+
+    // 0065 列记忆（+ 地下洞穴深度分层）：每列一次计算并按 (x, z) 缓存；查询 y 只做两次整数比较，保住 W5 性能
+    private record ColCache(long epoch, java.util.concurrent.ConcurrentHashMap<Long, ColumnBiomes> cols) {}
+    private static volatile ColCache COL_CACHE;
+
+    private static java.util.concurrent.ConcurrentHashMap<Long, ColumnBiomes> colCache() {
+        long epoch = MacroClimate.epoch();
+        ColCache c = COL_CACHE;
+        if (c == null || c.epoch != epoch) {
+            synchronized (WegenerBiomeSource.class) {
+                c = COL_CACHE;
+                if (c == null || c.epoch != epoch) {
+                    c = new ColCache(epoch, new java.util.concurrent.ConcurrentHashMap<>());
+                    COL_CACHE = c;
+                }
+            }
+        }
+        return c.cols;
+    }
+
+    private ColumnBiomes columnAt(int qx, int qz) {
+        var cols = colCache();
+        long k = com.wegener.util.HashKeys.of(qx, qz);
+        ColumnBiomes col = cols.get(k);
+        if (col == null) {
+            double wx = qx * 4.0, wz = qz * 4.0;
+            Object[] spec = MacroClimate.columnSpec(wx, wz);
+            ClimateZone zone = (ClimateZone) spec[0];
+            int[] cs = (int[]) spec[1];
+            col = new ColumnBiomes(zone, (byte) cs[0], cs[1], cs[2]);
+            if (cols.size() > 400_000) cols.clear();
+            cols.put(k, col);
+        }
+        return col;
+    }
 
     @Override
     public Holder<Biome> getNoiseBiome(int x, int y, int z, Climate.Sampler sampler) {
-        // quart 坐标 → 世界格；气候按地表算（列内统一，与 W1 地形同源；sampler 不参与——我们不用香草气候）
-        long seed = MacroClimate.seed();
-        if (BOUND.get() != seed) {   // 种子切换→整表失效（与宏观层同生命周期）
-            COLS.clear();
-            BOUND.set(seed);
+        ColumnBiomes col = columnAt(x, z);
+        if (y <= col.deepMaxQ() && deepDark != null) return deepDark;
+        if (y <= col.caveMaxQ()) {
+            if (col.caveKind() == 1 && y >= -4 && lushCaves != null) return lushCaves;
+            if (col.caveKind() == 2 && dripstoneCaves != null) return dripstoneCaves;
         }
-        long k = com.wegener.util.HashKeys.of(x, z);
-        ClimateZone zone = COLS.get(k);
-        if (zone == null) {
-            zone = MacroClimate.classify(x * 4.0, z * 4.0);
-            if (COLS.size() > 400_000) COLS.clear();
-            COLS.put(k, zone);
+        return byZone.getOrDefault(col.surface(), fallback);
+    }
+
+    @Override
+    public Pair<BlockPos, Holder<Biome>> findClosestBiome3d(BlockPos origin, int radius, int horizontalStep, int verticalStep,
+                                                            Predicate<Holder<Biome>> predicate, Climate.Sampler sampler,
+                                                            LevelReader level) {
+        int effRadius = radius >= 3200 ? Math.max(radius, 20000) : radius;
+        int nearStep = Math.max(32, Math.min(64, horizontalStep));
+        return searchBiomeRing(origin.getX(), origin.getY(), origin.getZ(), effRadius, nearStep, true,
+            predicate, null, level.getMinBuildHeight(), level.getMaxBuildHeight() - 1);
+    }
+
+    @Override
+    public Pair<BlockPos, Holder<Biome>> findBiomeHorizontal(int x, int y, int z, int radius, int increment,
+                                                             Predicate<Holder<Biome>> predicate, RandomSource random,
+                                                             boolean findClosest, Climate.Sampler sampler) {
+        int effRadius = radius >= 3200 ? Math.max(radius, 20000) : radius;
+        int nearStep = Math.max(16, Math.min(64, increment * 4));
+        return searchBiomeRing(x, y, z, effRadius, nearStep, findClosest, predicate, random, -64, 511);
+    }
+
+    private Pair<BlockPos, Holder<Biome>> searchBiomeRing(int ox, int oy, int oz, int effRadius, int nearStep,
+                                                          boolean findClosest, Predicate<Holder<Biome>> predicate,
+                                                          RandomSource random, int minYBlock, int maxYBlock) {
+        Set<Holder<Biome>> targets = new HashSet<>();
+        for (Holder<Biome> holder : possibleBiomes()) {
+            if (predicate.test(holder)) targets.add(holder);
         }
-        return byZone.getOrDefault(zone, fallback);
+        if (targets.isEmpty()) return null;
+
+        boolean hasLush = lushCaves != null && targets.contains(lushCaves);
+        boolean hasDrip = dripstoneCaves != null && targets.contains(dripstoneCaves);
+        boolean hasDeep = deepDark != null && targets.contains(deepDark);
+        boolean hasCave = hasLush || hasDrip || hasDeep;
+        boolean hasSurface = false;
+        boolean allOcean = true;
+        boolean allLand = true;
+        boolean allVolcano = true;
+
+        for (Holder<Biome> h : targets) {
+            if ((lushCaves != null && h.equals(lushCaves))
+                    || (dripstoneCaves != null && h.equals(dripstoneCaves))
+                    || (deepDark != null && h.equals(deepDark))) {
+                continue;
+            }
+            hasSurface = true;
+            String id = h.unwrapKey().map(k -> k.location().toString()).orElse("");
+            boolean isOcean = id.contains("ocean");
+            if (!isOcean) allOcean = false;
+            if (isOcean || id.contains("river")) allLand = false;
+            boolean isVolc = "wegener:active_volcano".equals(id)
+                || "wegener:extinct_volcano".equals(id)
+                || "wegener:geothermal_caldera".equals(id)
+                || "wegener:volcanic_island".equals(id);
+            if (!isVolc) allVolcano = false;
+        }
+
+        boolean oceanOnly = !hasCave && hasSurface && allOcean;
+        boolean landOnly = !hasCave && hasSurface && allLand;
+        boolean volcanoOnly = !hasCave && hasSurface && allVolcano;
+
+        double bestDistSq = Double.POSITIVE_INFINITY;
+        BlockPos bestPos = null;
+        Holder<Biome> bestHolder = null;
+
+        int nearMax = Math.min(effRadius, 768);
+        int farStart = ((nearMax / 128) + 1) * 128;
+        int[] evalBudget = {25_000};
+        int scanRemaining = 250_000;
+
+        for (int pass = 0; pass < 2; pass++) {
+            int dStart = pass == 0 ? 0 : farStart;
+            int dEnd = pass == 0 ? nearMax : effRadius;
+            int step = pass == 0 ? nearStep : 128;
+            for (int d = dStart; d <= dEnd; ) {
+                int curStep = (pass == 1 && d > 6400) ? 256 : step;
+                if (bestHolder != null && d > Math.ceil(Math.sqrt(bestDistSq))) break;
+                if (d == 0) {
+                    if (evalBudget[0] <= 0 || scanRemaining-- <= 0) {
+                        return bestHolder == null ? null : Pair.of(bestPos, bestHolder);
+                    }
+                    var hit = checkColumn(ox, oy, oz, targets, hasSurface, hasCave, hasLush, hasDrip, hasDeep,
+                        volcanoOnly, landOnly, oceanOnly, minYBlock, maxYBlock, evalBudget);
+                    if (hit != null) {
+                        if (!findClosest) return hit;
+                        bestDistSq = 0.0;
+                        bestPos = hit.getFirst();
+                        bestHolder = hit.getSecond();
+                        break;
+                    }
+                    d += curStep;
+                    continue;
+                }
+                int sx = !findClosest && random != null && random.nextBoolean() ? -1 : 1;
+                int sz = !findClosest && random != null && random.nextBoolean() ? -1 : 1;
+                boolean swapAxes = !findClosest && random != null && random.nextBoolean();
+                for (int axisPass = 0; axisPass < 2; axisPass++) {
+                    boolean horizEdge = swapAxes ? (axisPass == 1) : (axisPass == 0);
+                    int sStart = horizEdge ? -d : -d + curStep;
+                    int sEnd = horizEdge ? d : d - curStep;
+                    int dir = horizEdge ? sx : sz;
+                    for (int sOff = sStart; sOff <= sEnd; sOff += curStep) {
+                        int sSigned = sOff * dir;
+                        for (int e = 0; e < 2; e++) {
+                            int dSigned = (e == 0 ? -d : d) * (horizEdge ? sz : sx);
+                            int dx = horizEdge ? sSigned : dSigned;
+                            int dz = horizEdge ? dSigned : sSigned;
+                            double dSq = (double) dx * dx + (double) dz * dz;
+                            if (dSq >= bestDistSq) continue;
+                            if (evalBudget[0] <= 0 || scanRemaining-- <= 0) {
+                                return bestHolder == null ? null : Pair.of(bestPos, bestHolder);
+                            }
+                            var hit = checkColumn(ox + dx, oy, oz + dz, targets, hasSurface, hasCave,
+                                hasLush, hasDrip, hasDeep, volcanoOnly, landOnly, oceanOnly, minYBlock, maxYBlock, evalBudget);
+                            if (hit != null) {
+                                if (!findClosest) return hit;
+                                bestDistSq = dSq;
+                                bestPos = hit.getFirst();
+                                bestHolder = hit.getSecond();
+                            }
+                        }
+                    }
+                }
+                d += curStep;
+            }
+            if (bestHolder != null && pass == 0 && Math.ceil(Math.sqrt(bestDistSq)) < farStart) break;
+        }
+        return bestHolder == null ? null : Pair.of(bestPos, bestHolder);
+    }
+
+    private Pair<BlockPos, Holder<Biome>> checkColumn(int wx, int oy, int wz, Set<Holder<Biome>> targets,
+                                                      boolean hasSurface, boolean hasCave,
+                                                      boolean hasLush, boolean hasDrip, boolean hasDeep,
+                                                      boolean volcanoOnly, boolean landOnly, boolean oceanOnly,
+                                                      int minYBlock, int maxYBlock, int[] evalBudget) {
+        if (volcanoOnly && !hasNearbyVolcano(wx, wz)) return null;
+        if (landOnly && MacroTerrain.heightMacro(wx, wz) < 34.0 && !hasNearbyVolcano(wx, wz)) return null;
+        if (oceanOnly && MacroTerrain.heightMacro(wx, wz) > 105.0) return null;
+        if (!hasSurface && hasCave && MacroTerrain.heightMacro(wx, wz) < 28.0 && !hasNearbyVolcano(wx, wz)) return null;
+
+        evalBudget[0]--;
+        ColumnBiomes col = columnAt(QuartPos.fromBlock(wx), QuartPos.fromBlock(wz));
+        if (hasSurface) {
+            Holder<Biome> sh = byZone.getOrDefault(col.surface(), fallback);
+            if (targets.contains(sh)) {
+                int rawSurfY = col.caveMaxQ() == Integer.MIN_VALUE ? 64 : Math.max(64, (col.caveMaxQ() + 5) * 4);
+                int ySurf = Math.max(minYBlock, Math.min(maxYBlock, rawSurfY));
+                return Pair.of(new BlockPos(wx, ySurf, wz), sh);
+            }
+        }
+        if (hasCave) {
+            if (hasDeep && col.deepMaxQ() != Integer.MIN_VALUE && deepDark != null && targets.contains(deepDark)) {
+                int hi = Math.min(maxYBlock, col.deepMaxQ() * 4);
+                if (minYBlock <= hi) {
+                    int y = Math.max(minYBlock, Math.min(hi, oy));
+                    return Pair.of(new BlockPos(wx, y, wz), deepDark);
+                }
+            }
+            if (hasLush && col.caveKind() == 1 && col.caveMaxQ() >= -4 && lushCaves != null && targets.contains(lushCaves)) {
+                int lo = Math.max(minYBlock, -16), hi = Math.min(maxYBlock, col.caveMaxQ() * 4);
+                if (lo <= hi) {
+                    int y = Math.max(lo, Math.min(hi, oy));
+                    return Pair.of(new BlockPos(wx, y, wz), lushCaves);
+                }
+            }
+            if (hasDrip && col.caveKind() == 2 && col.caveMaxQ() != Integer.MIN_VALUE
+                    && dripstoneCaves != null && targets.contains(dripstoneCaves)) {
+                int hi = Math.min(maxYBlock, col.caveMaxQ() * 4);
+                if (minYBlock <= hi) {
+                    int y = Math.max(minYBlock, Math.min(hi, oy));
+                    return Pair.of(new BlockPos(wx, y, wz), dripstoneCaves);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasNearbyVolcano(double wx, double wz) {
+        for (double[] vo : MacroTerrain.volcanoCandidates(wx, wz)) {
+            if (Math.hypot(wx - vo[0], wz - vo[1]) < 1.35 * vo[2]) return true;
+        }
+        return false;
     }
 
     @Override

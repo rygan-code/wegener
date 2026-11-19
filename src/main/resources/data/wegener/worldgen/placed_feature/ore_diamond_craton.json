@@ -1,0 +1,32 @@
+{
+  "feature": "minecraft:ore_diamond_buried",
+  "placement": [
+    {
+      "type": "minecraft:count",
+      "count": 7
+    },
+    {
+      "type": "minecraft:in_square"
+    },
+    {
+      "type": "minecraft:height_range",
+      "height": {
+        "type": "minecraft:trapezoid",
+        "min_inclusive": {
+          "absolute": -60
+        },
+        "max_inclusive": {
+          "absolute": -8
+        }
+      }
+    },
+    {
+      "type": "wegener:geology_filter",
+      "province": "craton",
+      "min_score": 0.42
+    },
+    {
+      "type": "minecraft:biome"
+    }
+  ]
+}

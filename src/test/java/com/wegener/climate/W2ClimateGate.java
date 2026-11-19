@@ -19,7 +19,7 @@ import java.util.Locale;
  * </ul></p>
  */
 public final class W2ClimateGate {
-    static final double SNOW_LINE_T = -7.5;   // 0114 同 ClimateZone.SNOW_T
+    static final double SNOW_LINE_T = -7.5;   // 0114 温带雪线校验基准 −7.5 °C；ClimateZone.SNOW_T 积雪线为 −8.5 °C
 
     static final long[] SEEDS = {2115L, 7L, 42L, -1L, 12345L, 999L, -777L, 31L};
     static final double STEP = 400.0, ORG = -25000.0;
@@ -42,8 +42,9 @@ public final class W2ClimateGate {
                     double x = ORG + i * STEP, z = ORG + j * STEP;
                     double h = MacroClimate.surfaceHeight(x, z);
                     double lat = MacroClimate.latitude01(z);
-                    // 雪线：温带带（lat01 0.40-0.55）海平面与 h=190-200 处（0114）（先于低地过滤——曾放 continue 后采不到）
-                    if (lat >= 0.40 && lat < 0.55) {
+                    double geoLat = MacroClimate.geoLatitudeDeg(z);
+                    // 雪线：温带带（等效地理纬度 40–55°）海平面与 h=190-200 处（0114）（先于低地过滤——曾放 continue 后采不到）
+                    if (geoLat >= 40.0 && geoLat < 55.0) {
                         if (h >= 63 && h < 70) { temperateSeaT += MacroClimate.temperature(x, z); tn++; }
                         if (h >= 190 && h < 200) { temperateSnowline += MacroClimate.temperature(x, z); sn++; }
                     }
@@ -123,27 +124,35 @@ public final class W2ClimateGate {
             shadowRate >= 60 ? "[PASS]" : "[FAIL]");
         if (shadowRate < 60) failures.add(String.format("雨影通过率 %.0f%%", shadowRate));
 
-        // 4) 群系-气候一致性
+        // 4) 群系-气候一致性（同步累积 8 种子全区系调色板统计，避免重复采样浪费时间）
         int tropicalBad = 0, snowyBad = 0, total = 0;
+        var seen = new java.util.HashSet<ClimateZone>();
+        int caveLush = 0, caveDrip = 0, caveDeep = 0;
         for (long seed : SEEDS) {
             MacroTerrain.bindSeed(seed);
             MacroClimate.bindSeed(seed); com.wegener.hydro.MacroHydro.bindSeed(seed); com.wegener.erosion.MacroErosion.bindSeed(seed);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
             for (int j = 0; j < N; j += 2) {
                 for (int i = 0; i < N; i += 2) {
                     double x = ORG + i * STEP, z = ORG + j * STEP;
+                    ClimateZone zone = MacroClimate.classify(x, z);
+                    seen.add(zone);
+                    int[] cs = MacroClimate.caveSpec(x, z);
+                    if (cs[0] == 1) caveLush++;
+                    else if (cs[0] == 2) caveDrip++;
+                    if (cs[2] > Integer.MIN_VALUE) caveDeep++;
                     double h = MacroClimate.surfaceHeight(x, z);
                     if (h < 63 || h >= 220) continue;   // 低地
-                    ClimateZone zone = MacroClimate.classify(x, z);
-                    double lat = MacroClimate.latitude01(z);
+                    double geoLat = MacroClimate.geoLatitudeDeg(z);
                     total++;
                     if ((zone == ClimateZone.JUNGLE || zone == ClimateZone.SAVANNA || zone == ClimateZone.DESERT
                         || zone == ClimateZone.BAMBOO_JUNGLE || zone == ClimateZone.SPARSE_JUNGLE
                         || zone == ClimateZone.SAVANNA_PLATEAU || zone == ClimateZone.WINDSWEPT_SAVANNA
                         || zone == ClimateZone.BADLANDS || zone == ClimateZone.ERODED_BADLANDS
                         || zone == ClimateZone.WOODED_BADLANDS || zone == ClimateZone.MANGROVE_SWAMP)
-                        && lat > 0.45) tropicalBad++;
-                    if ((zone == ClimateZone.SNOWY_PLAINS || zone == ClimateZone.SNOWY_TAIGA || zone == ClimateZone.ICE_SPIKES)
-                        && lat < 0.35 && h < 120) snowyBad++;
+                        && geoLat > 40.5) tropicalBad++;
+                    if ((zone == ClimateZone.SNOWY_PLAINS || zone == ClimateZone.SNOWY_TAIGA || zone == ClimateZone.ICE_SPIKES
+                        || zone == ClimateZone.TUNDRA || zone == ClimateZone.FOREST_TUNDRA || zone == ClimateZone.PERIGLACIAL_BARRENS)
+                        && geoLat < 31.5 && h < 120) snowyBad++;
                 }
             }
         }
@@ -162,6 +171,7 @@ public final class W2ClimateGate {
         for (int j = 2; j < N - 2; j += 2) {
             double z = ORG + j * STEP;
             double lat = MacroClimate.latitude01(z);
+            double geoLat = MacroClimate.geoLatitudeDeg(z);
             // 0081a（决策0073 §三.1）：同上——生产同款风场，经向风为主的行不测
             double[] wv = MacroClimate.windUpwind(lat);
             if (Math.abs(wv[0]) < 0.7) continue;
@@ -183,8 +193,8 @@ public final class W2ClimateGate {
                         pLee  += MacroClimate.precipitation(ORG + (i - run + (upwind < 0 ? run - k : k - 1)) * STEP, z);
                     }
                     pWind /= 3; pLee /= 3;
-                    if (lat >= 0.35 && lat <= 0.60) { tempWind += pWind; tempLee += pLee; tn2++; if (pWind > pLee) ln2++; }
-                    if (lat < 0.35) { tropWind += pWind; tropLee += pLee; tn3++; if (pWind > pLee) ln3++; }
+                    if (geoLat >= 31.5 && geoLat <= 54.0) { tempWind += pWind; tempLee += pLee; tn2++; if (pWind > pLee) ln2++; }
+                    if (geoLat < 31.5) { tropWind += pWind; tropLee += pLee; tn3++; if (pWind > pLee) ln3++; }
                 }
                 run = 0;
             }
@@ -202,25 +212,56 @@ public final class W2ClimateGate {
             (tn3 >= 10 && 100.0 * ln3 / Math.max(1, tn3) >= 60) ? "[PASS]" : "[FAIL]");
         if (!(tn3 >= 10 && 100.0 * ln3 / Math.max(1, tn3) >= 60)) failures.add(String.format("信风岸(宽陆) 正向率 n=%d", tn3));
 
-        // 4d) 调色板多样性（0056）：全图去重气候区 ≥ 30（变体维度生效证据）
-        var seen = new java.util.HashSet<ClimateZone>();
+        // 4d) 调色板多样性与地下洞穴检出（8 种子合并 + 2115 加密补采极稀群系；验证地表全群系 + 3 地下洞穴全可达）
         MacroTerrain.bindSeed(2115L);
-        MacroClimate.bindSeed(2115L); com.wegener.hydro.MacroHydro.bindSeed(2115L); com.wegener.erosion.MacroErosion.bindSeed(2115L);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
-        for (int j = 0; j < N; j += 2) {
-            for (int i = 0; i < N; i += 2) {
-                seen.add(MacroClimate.classify(ORG + i * STEP, ORG + j * STEP));
+        MacroClimate.bindSeed(2115L); com.wegener.hydro.MacroHydro.bindSeed(2115L); com.wegener.erosion.MacroErosion.bindSeed(2115L);
+        for (int j = 0; j < N; j++) {
+            for (int i = 0; i < N; i++) {
+                double x = ORG + i * STEP, z = ORG + j * STEP;
+                if ((i & 1) == 0 && (j & 1) == 0) continue;   // 偶数格已在步骤 4 测过
+                seen.add(MacroClimate.classify(x, z));
             }
         }
-        System.out.printf("调色板    去重群系 %d/47 %s%n", seen.size(), seen.size() >= 30 ? "[PASS]" : "[FAIL]");
-        if (seen.size() < 30) failures.add("群系多样性不足: " + seen.size());
+        int totalSurfaceZones = ClimateZone.values().length;
+        // 若常规规则格点略过了亚千米级稀有热点/破火山口群系，补充探测 8 种子近邻热点链中心及半坡环
+        if (seen.size() < totalSurfaceZones) {
+            for (long seedSample : SEEDS) {
+                MacroTerrain.bindSeed(seedSample);
+                MacroClimate.bindSeed(seedSample); com.wegener.hydro.MacroHydro.bindSeed(seedSample); com.wegener.erosion.MacroErosion.bindSeed(seedSample);
+                for (long gx = -4; gx <= 4 && seen.size() < totalSurfaceZones; gx++) {
+                    for (long gz = -4; gz <= 4 && seen.size() < totalSurfaceZones; gz++) {
+                        for (double[] vo : MacroTerrain.volcanoChain(gx, gz)) {
+                            double r = vo[2] * 0.35;
+                            seen.add(MacroClimate.classify(vo[0], vo[1]));
+                            seen.add(MacroClimate.classify(vo[0] + r, vo[1]));
+                            seen.add(MacroClimate.classify(vo[0] - r, vo[1]));
+                            seen.add(MacroClimate.classify(vo[0], vo[1] + r));
+                            seen.add(MacroClimate.classify(vo[0], vo[1] - r));
+                            if (seen.size() == totalSurfaceZones) break;
+                        }
+                    }
+                }
+                if (seen.size() == totalSurfaceZones) break;
+            }
+        }
+        System.out.printf("调色板    去重地表群系 %d/%d（含地下洞穴 lush=%d drip=%d deep=%d）%s%n",
+            seen.size(), totalSurfaceZones, caveLush, caveDrip, caveDeep,
+            (seen.size() == totalSurfaceZones && caveLush > 0 && caveDrip > 0 && caveDeep > 0) ? "[PASS]" : "[FAIL]");
+        if (seen.size() < totalSurfaceZones) {
+            var missing = new ArrayList<String>();
+            for (ClimateZone z : ClimateZone.values()) if (!seen.contains(z)) missing.add(z.name());
+            failures.add("地表群系未覆盖: " + seen.size() + "/" + totalSurfaceZones + " " + missing);
+        }
+        if (caveLush == 0 || caveDrip == 0 || caveDeep == 0) failures.add("地下洞穴群系存在未检出项");
 
         // 5) P6 确定性
         MacroTerrain.bindSeed(2115L);
         MacroClimate.bindSeed(2115L); com.wegener.hydro.MacroHydro.bindSeed(2115L); com.wegener.erosion.MacroErosion.bindSeed(2115L);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
         double a = MacroClimate.classify(1234.5, -987.5).ordinal() + MacroClimate.temperature(1234.5, -987.5);
         double b = MacroClimate.classify(1234.5, -987.5).ordinal() + MacroClimate.temperature(1234.5, -987.5);
+        MacroTerrain.bindSeed(2L);
         MacroClimate.bindSeed(2L); com.wegener.hydro.MacroHydro.bindSeed(2L); com.wegener.erosion.MacroErosion.bindSeed(2L);   // 0080t：群系分类在海岸用实际地形（侵蚀层）
-        double c = MacroClimate.temperature(1234.5, -987.5);
+        double c = MacroClimate.classify(1234.5, -987.5).ordinal() + MacroClimate.temperature(1234.5, -987.5);
         if (a != b || Double.isNaN(a)) failures.add("P6 确定性失败");
         if (c == a) failures.add("P6 失败：不同种子相同气候");
         System.out.println("P6 确定性 " + (failures.isEmpty() || !failures.get(failures.size() - 1).startsWith("P6") ? "[PASS]" : "[FAIL]"));

@@ -113,9 +113,54 @@ tasks.register('tectonicCheck', JavaExec) {
     systemProperty 'stdout.encoding', 'UTF-8'
 }
 
+tasks.named('test', Test) {
+    // Windows 下 java.exe 读取 Gradle UTF-8 @argfile 时按系统代码页解码中文路径“魏格纳”导致 ClassNotFoundException；单测统一经 JavaExec 执行
+    enabled = false
+}
+
+tasks.register('determinismCheck', JavaExec) {
+    description = '种子隔离（Long.MIN_VALUE）与 0.25 格网/湖口序无关确定性回归单测'
+    group = 'verification'
+    mainClass = 'com.wegener.SeedAndHydroDeterminismTest'
+    classpath = sourceSets.test.runtimeClasspath
+    dependsOn 'compileTestJava'
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.register('featureOrderCheck', JavaExec) {
+    description = '特征排序与数据包静态门禁：校验 PlacedFeature 无环/无重复/无缺失/无孤儿文件'
+    group = 'verification'
+    mainClass = 'com.wegener.worldgen.FeatureOrderGate'
+    classpath = sourceSets.test.runtimeClasspath + fileTree('build/moddev/artifacts') { include '*client-extra*.jar' }
+    dependsOn 'compileTestJava', 'processResources', 'createMinecraftArtifacts'
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.named('check') {
+    dependsOn 'determinismCheck', 'featureOrderCheck'
+}
+
 tasks.register('offlineCheck') {
-    description = '全部离线检查（构建 + W1~W5 五层门禁）'
+    description = '全部离线检查（构建 + 单测 + FeatureOrder + W1~W5 五层门禁）'
     group = 'verification'
     // 0066：原只挂 build+w1Check——w2~w5 不在任何默认任务里，发布 jar 实际无门禁保障。
-    dependsOn 'build', 'w1Check', 'tectonicCheck', 'w2Check', 'w3Check', 'w4Check', 'w5Check'
+    dependsOn 'build', 'determinismCheck', 'featureOrderCheck', 'w1Check', 'tectonicCheck', 'w2Check', 'w3Check', 'w4Check', 'w5Check'
+}
+
+tasks.register('contourPreview', JavaExec) {
+    description = '导出指定种子的大陆地形等高线预览图（用法: ./gradlew contourPreview -Pseed=263728757772868551）'
+    group = 'verification'
+    mainClass = 'com.wegener.debug.ContourPreview'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+    args(
+        (project.findProperty('seed') ?: '2115').toString(),
+        (project.findProperty('radius') ?: '20000').toString(),
+        (project.findProperty('step') ?: '40').toString(),
+        (project.findProperty('interval') ?: '32').toString(),
+        (project.findProperty('cx') ?: '0').toString(),
+        (project.findProperty('cz') ?: '0').toString(),
+        'build/contour-preview'
+    )
+    systemProperty 'stdout.encoding', 'UTF-8'
 }

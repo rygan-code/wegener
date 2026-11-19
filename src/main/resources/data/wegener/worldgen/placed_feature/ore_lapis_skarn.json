@@ -1,0 +1,32 @@
+{
+  "feature": "minecraft:ore_lapis",
+  "placement": [
+    {
+      "type": "minecraft:count",
+      "count": 6
+    },
+    {
+      "type": "minecraft:in_square"
+    },
+    {
+      "type": "minecraft:height_range",
+      "height": {
+        "type": "minecraft:trapezoid",
+        "min_inclusive": {
+          "absolute": -48
+        },
+        "max_inclusive": {
+          "absolute": 64
+        }
+      }
+    },
+    {
+      "type": "wegener:geology_filter",
+      "province": "carbonate_contact",
+      "min_score": 0.16
+    },
+    {
+      "type": "minecraft:biome"
+    }
+  ]
+}

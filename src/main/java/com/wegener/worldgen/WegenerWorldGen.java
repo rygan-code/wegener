@@ -8,9 +8,10 @@ import com.wegener.terrain.macro.WegenerMacroDensity;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.placement.PlacementModifierType;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
-/** 世界生成注册入口（W0 底盘 + W2 气候群系源）。 */
+/** 世界生成注册入口（W0 底盘 + W2 气候群系源 + 地质放置过滤器）。 */
 public final class WegenerWorldGen {
 
     public static final DeferredRegister<MapCodec<? extends ChunkGenerator>> CHUNK_GENERATORS =
@@ -30,6 +31,12 @@ public final class WegenerWorldGen {
 
     public static final Supplier<MapCodec<WegenerBiomeSource>> CLIMATE =
         BIOME_SOURCES.register("climate", () -> WegenerBiomeSource.CODEC);
+
+    public static final DeferredRegister<PlacementModifierType<?>> PLACEMENT_MODIFIER_TYPES =
+        DeferredRegister.create(Registries.PLACEMENT_MODIFIER_TYPE, Wegener.MODID);
+
+    public static final Supplier<PlacementModifierType<GeologyPlacementFilter>> GEOLOGY_FILTER =
+        PLACEMENT_MODIFIER_TYPES.register("geology_filter", () -> GeologyPlacementFilter.TYPE);
 
     private WegenerWorldGen() {}
 }

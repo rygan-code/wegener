@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.wegener.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "SurfaceSystemMixin",
+    "ChunkGeneratorMixin",
+    "StructurePiecesBuilderAccessor",
+    "StructurePlacementAccessor",
+    "RandomSpreadStructurePlacementMixin",
+    "StructureMixin",
+    "BiomeMixin",
+    "PlacedFeatureMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

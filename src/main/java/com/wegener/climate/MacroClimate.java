@@ -1,9 +1,7 @@
 package com.wegener.climate;
 
 import com.wegener.terrain.macro.MacroTerrain;
-import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * W2 气候层（决策0055）：在宏观地形上计算的纯函数气候场（SPEC §3.4/§5.3——屏障已存在，迎风/背风成立）。
@@ -20,12 +18,12 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MacroClimate {
 
     // ===== 纬度与温度（SPEC §3.4）=====
-    // 纬度周期：极地 z+φ≡0，赤道 z+φ≡周期/2（φ 随种子，见 latitude01）。0081a：24000→16000（赤道到极地 12000→8000）——
-    // 用户"一个气候带平均多宽，好像有点太宽了"：实测各带 2000–3700 格（热带合计 4800），雪原/雪林连片等效直径 3700–3900 格（原版群系几百格）；
-    // 用户选缩到 2/3：各带约 1300–2500 格，一块大陆跨 2–3 种气候
+    // 纬度周期 16000（赤道到极地 8000）。平面坐标中 lat01 ∈ [0,1] 本身等价地球从赤道到极点的面积占比 u = sin(θ)；
+    // 球面等面积映射 + 极区适度留余（75% 球面角 + 25% 线性角）：热带 0–23.5° 占 ~36–38%、温带 ~45–47%、寒带/极地 ~16–18%。
     static final double LAT_PERIOD = 16000;
-    static final double T_EQUATOR = 28, T_POLE = -25;
-    static final double TEMP_LAT_POWER = 1.5;   // 0057：温度-纬度幂曲线（线性曾使寒带占 47%）
+    static final double LAT_SPHERE_WEIGHT = 0.75;
+    static final double T_EQUATOR = 28.5, T_POLE = -24.0;
+    static final double TEMP_LAT_POWER = 1.58;   // 沿等效地理纬度角 θ/90° 的海平面年均温剖面
     // 0114 垂直比例尺统一为 1 格 = 22 m（用户选 A：地形上限 450 ≈ 8.5 km ≈ 珠峰、陆地均高 ≈ 770 m ≈ 地球 840 m）→ 递减率 6.5 °C/km × 0.022 = 0.143 °C/格。
     // 原 0.06 °C/格（隐含 1 格 ≈ 9–11 m）与构造探针的 30 m/格两套口径并存
     static final double LAPSE_PER_BLOCK = 0.143;
@@ -35,16 +33,31 @@ public final class MacroClimate {
     static final double PRECIP_NOISE_AMP = 0.05, PRECIP_NOISE_WL = 2560;   // 0056b：λ1536→2560——群系边界指状交错（碎片化批评）
     static final int WIND_CELLS = 64;                // 0055b：24→64（16384 格=大陆宽度级；短行进够不到远海）
     static final double MOIST_RECHARGE = 0.15;       // 海上每格补水
-    static final double LAND_RAINOUT = 0.022;        // 0055b：陆上基础降水损耗/格——大陆性的载体（湿气团随距海衰减；平坦陆地原永不缺水）
-    static final double ORO_DEPLETE_PER_BLOCK = 0.0022;  // 陆上抬升耗水（每格高差）
-    static final double ORO_LOCAL_LIFT_PER_BLOCK = 0.004;  // 本格迎风坡增量
+    static final double LAND_RAINOUT = 0.030;        // 阶段 2 大陆性增强（0.022→0.030）：使 ~8000 格宽大陆内陆可显著耗水，且不过度挤压温带平原
+    static final double ORO_DEPLETE_PER_BLOCK = 0.0032;    // 阶段 2 强化迎风地形雨影消耗（0.0022→0.0032）
+    static final double ORO_LOCAL_LIFT_PER_BLOCK = 0.0045; // 本格迎风坡增量
+    static final double PRECIP_FLOOR = 0.08;               // 阶段 2 下调平地最低残留（0.25→0.08）：打破高纬内陆被强行兜底成湿润的问题
+    static final int REALM_CELL = 512;                     // 生物地理区系粗格间距（与水文同尺度，缓存 plateKey）
 
     // ===== 粗格缓存 =====
     static final int CELL = 256;
     static final int CACHE_MAX = 400_000;            // 超限清空（确定性重算，P6 不受影响）
-    private static final ConcurrentHashMap<Long, Cell> CELLS = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Long, Double> HCELLS = new ConcurrentHashMap<>();   // 0075：格心高程（无水汽）
-    private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
+
+    private static final class State {
+        final long seed, epoch;
+        final double phase;
+        final ConcurrentHashMap<Long, Cell> cells = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> hcells = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> realm = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, double[]> coast = new ConcurrentHashMap<>();
+        State(long seed, long epoch, double phase) {
+            this.seed = seed;
+            this.epoch = epoch;
+            this.phase = phase;
+        }
+    }
+
+    private static volatile State STATE;
 
     /** 粗格气候：h=地表高程，t=地表温度°C，p=降水 0..1。 */
     static final class Cell {
@@ -55,20 +68,24 @@ public final class MacroClimate {
     private MacroClimate() {}
 
     public static void bindSeed(long seed) {
-        COAST.clear();   // 0080v
-        memoGen++;   // 0080s：线程内格心高程小缓存作废
-        BOUND_SEED.set(seed);
-        phase = hash01(seed, 0x0073L, 0x1A7L) * LAT_PERIOD;   // 0080z 纬度相位（决策0073）
-        HCELLS.clear();
-        CELLS.clear();   // 0055b：缓存必须随种子失效——多种子进程（门禁/探针）曾读到跨种子陈旧水分（D5 实证 ΔP 塌缩）
+        double ph = hash01(seed, 0x0073L, 0x1A7L) * LAT_PERIOD;   // 0080z 纬度相位（决策0073）
+        STATE = new State(seed, com.wegener.util.SeedEpoch.nextClimate(), ph);
     }
 
-    public static long seed() {   // 0065：公开（BiomeSource 列记忆的种子失效判据）
-        long s = BOUND_SEED.get();
-        if (s == Long.MIN_VALUE) {
+    private static State requireState() {
+        State s = STATE;
+        if (s == null) {
             throw new IllegalStateException("MacroClimate 种子未绑定"); // P5
         }
         return s;
+    }
+
+    public static long seed() {   // 0065：公开（BiomeSource 列记忆的种子失效判据）
+        return requireState().seed;
+    }
+
+    public static long epoch() {
+        return requireState().epoch;
     }
 
     /**
@@ -77,11 +94,10 @@ public final class MacroClimate {
      * 原 φ ≡ 0：所有种子 z≡0 都是极地，原点附近永远寒带（用户"出生点似乎还是固定在寒带，随种子改变的相位没有发挥作用"——0073 一直停在草案）。
      */
     public static double latitude01(double z) {
-        double t = Math.floorMod((long) Math.floor(z + phase), (long) LAT_PERIOD);
+        double ph = latPhase();
+        double t = Math.floorMod((long) Math.floor(z + ph), (long) LAT_PERIOD);
         return Math.abs(t - LAT_PERIOD * 0.5) / (LAT_PERIOD * 0.5);
     }
-
-    private static volatile double phase = 0;
 
     /** 0124 按种子直接算的纬度（与 {@link #latitude01(double)} 绑定后同值）——地形层用，不依赖 bindSeed 的先后。 */
     public static double latitude01(long seed, double z) {
@@ -92,12 +108,14 @@ public final class MacroClimate {
 
     /** 纬度相位 φ（格）。 */
     public static double latPhase() {
-        return phase;
+        State s = STATE;
+        return s != null ? s.phase : 0.0;
     }
 
     /** 离 z=0 最近的赤道 z（门禁/探针按纬度反推窗口用，D5）。 */
     public static double equatorZ() {
-        double z = Math.floorMod((long) Math.floor(LAT_PERIOD * 0.5 - phase), (long) LAT_PERIOD);
+        double ph = latPhase();
+        double z = Math.floorMod((long) Math.floor(LAT_PERIOD * 0.5 - ph), (long) LAT_PERIOD);
         return z > LAT_PERIOD * 0.5 ? z - LAT_PERIOD : z;
     }
 
@@ -107,42 +125,64 @@ public final class MacroClimate {
         return upwindX(lat01);
     }
 
+    /** 将平面等面积纬度 lat01∈[0,1] 映射为等效地理纬度 0..1（对应 0°..90°；75% 球面 arcsin + 25% 线性留余）。 */
+    public static double geoLat01(double lat01) {
+        double l = lat01 < 0 ? 0 : Math.min(1.0, lat01);
+        double asin01 = Math.asin(l) / (Math.PI * 0.5);
+        return LAT_SPHERE_WEIGHT * asin01 + (1.0 - LAT_SPHERE_WEIGHT) * l;
+    }
+
+    /** 给定世界 z 处的等效地理纬度（0°..90°，供门禁按物理纬度检验）。 */
+    public static double geoLatitudeDeg(double z) {
+        return 90.0 * geoLat01(latitude01(z));
+    }
+
     static double upwindX(double lat01) {
-        boolean tropical = lat01 < 0.375, polar = lat01 > 0.625;
+        double g = geoLat01(lat01);
+        boolean tropical = g < 0.35, polar = g > 0.67;
         return (tropical || polar) ? 1.0 : -1.0;   // 带外（兼容旧探针）
     }
 
-    /** 006c：连续风向矢量（信风 θ0 → 西风 θπ → 极风 θ2π，经副热带高压/极锋带平滑旋转）——
-     *  硬切换曾在 lat01=0.375/0.625 产生全图降水跳线（|ΔP|≈0.33，用户"奇怪的线"）。 */
+    /** 006c：连续风向矢量（信风 θ0 → 西风 θπ → 极风 θ2π，按等效地理纬度 g 过 ~31° 副热带与 ~60° 极锋带平滑旋转）。 */
     static double[] windUpwind(double lat01) {
-        double theta;
-        if (lat01 <= 0.325) theta = 0;
-        else if (lat01 < 0.425) theta = Math.PI * (lat01 - 0.325) / 0.10;
-        else if (lat01 <= 0.575) theta = Math.PI;
-        else if (lat01 < 0.675) theta = Math.PI + Math.PI * (lat01 - 0.575) / 0.10;
-        else theta = 2 * Math.PI;
+        return windUpwindG(geoLat01(lat01));
+    }
+
+    private static double[] windUpwindG(double g) {
+        if (g <= 0.30 || g >= 0.72) return new double[] {1.0, 0.0};
+        if (g >= 0.40 && g <= 0.62) return new double[] {-1.0, 0.0};
+        double theta = g < 0.40 ? Math.PI * (g - 0.30) / 0.10 : Math.PI + Math.PI * (g - 0.62) / 0.10;
         return new double[] {Math.cos(theta), Math.sin(theta)};
     }
 
-    /** 纬度带基准降水（赤道/温带湿，副热带/亚极地干，极地荒漠锥化——cos 四峰在极点取峰值曾让极地最湿，D5 实证雪针叶环带）。 */
+    /** 纬度带基准降水（按等效地理纬度 g：赤道 ITCZ 湿、~23° 副热带干谷、~50–60° 温带/副极地湿肩、>70° 极地冷干锥化）。 */
     public static double latitudePrecip(double lat01) {
-        double p = 0.55 + 0.45 * Math.cos(lat01 * Math.PI * 4.0)   // 赤道/温带湿，副热带/亚极地干
-            - 0.25 * Math.exp(-Math.pow((lat01 - 0.5) * 6.0, 2))   // 副极地小谷
-            + 0.30 * Math.exp(-Math.pow((lat01 - 0.75) * 8.0, 2)); // 0058：副极地降水肩——真实 60-70° 低温低蒸发，泰加林覆盖（cos 干谷曾压到 0.19 使雪泰加不可达）
-        double t = Math.min(1, Math.max(0, (lat01 - 0.80) / 0.20));
-        return p * (1 - 0.85 * t * t * (3 - 2 * t));               // 极地锥化到 15%（极地荒漠）
+        return latitudePrecipG(geoLat01(lat01));
     }
 
-    /** 地表温度（°C，含递减与小噪声）。 */
+    private static double latitudePrecipG(double g) {
+        double p = 0.64 + 0.36 * Math.cos(g * Math.PI * 4.0)   // 副热带低槽与低纬湿带随球面纬度角对齐
+            - 0.22 * Math.exp(-Math.pow((g - 0.50) * 6.0, 2))
+            + 0.25 * Math.exp(-Math.pow((g - 0.68) * 8.0, 2)); // 55–64° 副极地泰加湿润肩
+        double t = Math.min(1, Math.max(0, (g - 0.74) / 0.22));
+        return Math.min(1.0, p) * (1 - 0.85 * t * t * (3 - 2 * t)); // 极地锥化（极地荒漠）
+    }
+
+    /** 地表温度（°C，含递减与小噪声；按等效地理纬度计算）。 */
     public static double temperature(double x, double z) {
-        long seed = seed();
-        double lat = latitude01(z);
-        double base = T_EQUATOR + (T_POLE - T_EQUATOR) * Math.pow(lat, TEMP_LAT_POWER);
-        // 0057：线性→幂 1.5（用户"寒带减少一点"）——线性 T<0 占 47%，幂曲线 34%（≈真实地球年均零下纬度占比；
-        // 辐射-纬度关系本身凸形：赤道端平、极地端陡）
-        double h = MacroTerrain.height(x, z);
+        return temperatureAtHeight(x, z, MacroTerrain.height(x, z));
+    }
+
+    /** 以已知地表高程计算温度（与 {@link #temperature(double, double)} 逐位一致，免重复求 MacroTerrain.height 与 coast[] 分配）。 */
+    public static double temperatureAtHeight(double x, double z, double h) {
+        State st = requireState();
+        long seed = st.seed;
+        double g = geoLat01(latitude01(z));
+        double base = T_EQUATOR + (T_POLE - T_EQUATOR) * Math.pow(g, TEMP_LAT_POWER);
         double noise = TEMP_NOISE_AMP * valueNoise(seed ^ 0xC11A7L, x, z, TEMP_NOISE_WL);
-        return base - LAPSE_PER_BLOCK * Math.max(0, h - 63) + noise + coast(x, z)[0];
+        HMemo m = hMemo(st.epoch);
+        coastInto(x, z, m.co);
+        return base - LAPSE_PER_BLOCK * Math.max(0, h - 63) + noise + m.co[0];
     }
 
     /**
@@ -154,53 +194,120 @@ public final class MacroClimate {
      * 副热带权重 = 以纬度 0.29（离赤道 3500 格）为心的钟形，中纬度 = 以 0.58（7000 格）为心。
      */
     public static double[] coast(double x, double z) {
+        double[] r = new double[3];
+        coastInto(x, z, r);
+        return r;
+    }
+
+    private static void coastInto(double x, double z, double[] r) {
         double fx = x / CELL - 0.5, fz = z / CELL - 0.5;
         int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
         double tx = fx - cx, tz = fz - cz;
-        double[] a = coastCell(cx, cz), b = coastCell(cx + 1, cz), c = coastCell(cx, cz + 1), d = coastCell(cx + 1, cz + 1);
-        double[] r = new double[3];
+        double[] a = coastCell(cx, cz);
+        if (tx == 0.0 && tz == 0.0) {
+            r[0] = a[0]; r[1] = a[1]; r[2] = a[2];
+            return;
+        }
+        if (tz == 0.0) {
+            double[] b = coastCell(cx + 1, cz);
+            for (int k = 0; k < 3; k++) r[k] = a[k] + (b[k] - a[k]) * tx;
+            return;
+        }
+        if (tx == 0.0) {
+            double[] c = coastCell(cx, cz + 1);
+            for (int k = 0; k < 3; k++) r[k] = a[k] + (c[k] - a[k]) * tz;
+            return;
+        }
+        double[] b = coastCell(cx + 1, cz), c = coastCell(cx, cz + 1), d = coastCell(cx + 1, cz + 1);
         for (int k = 0; k < 3; k++) {
             double h0 = a[k] + (b[k] - a[k]) * tx, h1 = c[k] + (d[k] - c[k]) * tx;
             r[k] = h0 + (h1 - h0) * tz;
         }
-        return r;
     }
 
-    private static final ConcurrentHashMap<Long, double[]> COAST = new ConcurrentHashMap<>();
-
     private static double[] coastCell(int cx, int cz) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        int slot = (cx * 31 + cz) & 255;
+        if (m.cov[slot] != null && m.cok[slot] == kk) return m.cov[slot];
         long k = key(cx, cz);
-        double[] v = COAST.get(k);
-        if (v != null) return v;
-        double dW = Double.MAX_VALUE, dE = Double.MAX_VALUE;
-        for (int s = 1; s <= 10; s++) {
-            if (dW == Double.MAX_VALUE && cellHeight(cx - s, cz) < 63) dW = s * CELL - CELL * 0.5;
-            if (dE == Double.MAX_VALUE && cellHeight(cx + s, cz) < 63) dE = s * CELL - CELL * 0.5;
+        double[] v = st.coast.get(k);
+        if (v == null) {
+            double dW = Double.MAX_VALUE, dE = Double.MAX_VALUE, dMon = Double.MAX_VALUE;
+            for (int s = 1; s <= 12; s++) {
+                if (dW == Double.MAX_VALUE && cellHeight(st, m, cx - s, cz) < 63) dW = s * CELL - CELL * 0.5;
+                if (dE == Double.MAX_VALUE || dMon == Double.MAX_VALUE) {
+                    if (cellHeight(st, m, cx + s, cz) < 63) {
+                        double d = s * CELL - CELL * 0.5;
+                        if (dE == Double.MAX_VALUE) dE = d;
+                        if (dMon == Double.MAX_VALUE) dMon = d;
+                    } else if (dMon == Double.MAX_VALUE) {
+                        int dz = s >> 1;
+                        if (dz > 0 && (cellHeight(st, m, cx + s, cz + dz) < 63 || cellHeight(st, m, cx + s, cz - dz) < 63)) {
+                            dMon = Math.hypot(s, dz) * CELL - CELL * 0.5;
+                        }
+                    }
+                }
+                if (dW != Double.MAX_VALUE && dE != Double.MAX_VALUE && dMon != Double.MAX_VALUE) break;
+            }
+            double oW = dW == Double.MAX_VALUE ? 0 : Math.exp(-dW / 1200);
+            double oE = dE == Double.MAX_VALUE ? 0 : Math.exp(-dE / 1200);
+            double oMon = (dMon == Double.MAX_VALUE ? 0 : Math.exp(-dMon / 1500)) * Math.max(0.0, 1.0 - 1.4 * oW);
+            double gLat = geoLat01(latitude01(cz * CELL + CELL * 0.5));
+            double wSub = Math.exp(-Math.pow((gLat - 0.29) / 0.13, 2)), wMid = Math.exp(-Math.pow((gLat - 0.58) / 0.14, 2));
+            double dT = wSub * (-3.0 * oW + 1.5 * oE) + wMid * (4.0 * oW - 3.0 * oE);
+            double pMul = 1 - 0.72 * wSub * oW;
+            double pAdd = 0.44 * wSub * oMon + 0.18 * wMid * oW - 0.06 * wMid * oE;
+            v = new double[]{dT, pMul, pAdd};
+            if (st.coast.size() > CACHE_MAX) st.coast.clear();
+            st.coast.put(k, v);
         }
-        double oW = dW == Double.MAX_VALUE ? 0 : Math.exp(-dW / 1200), oE = dE == Double.MAX_VALUE ? 0 : Math.exp(-dE / 1200);
-        double lat = latitude01(cz * CELL + CELL * 0.5);
-        double wSub = Math.exp(-Math.pow((lat - 0.29) / 0.11, 2)), wMid = Math.exp(-Math.pow((lat - 0.58) / 0.14, 2));
-        double dT = wSub * (-3.0 * oW + 1.5 * oE) + wMid * (4.0 * oW - 3.0 * oE);
-        double pMul = 1 - 0.6 * wSub * oW;
-        double pAdd = 0.20 * wSub * oE + 0.18 * wMid * oW - 0.05 * wMid * oE;
-        v = new double[]{dT, pMul, pAdd};
-        if (COAST.size() > CACHE_MAX) COAST.clear();
-        COAST.put(k, v);
+        m.cok[slot] = kk;
+        m.cov[slot] = v;
         return v;
     }
 
-    /** 降水（0..1，纬度带 × 迎风水分 + 本格迎风坡增量）。
+    /** 降水（0..1，纬度带 × 迎风水分 + 本格迎风坡增量 + 东西岸季风对比）。
      *  0055c：粗格场双线性插值——分段常数曾在群系边界产生 256 格锯齿台阶（用户批评；D5 剖面实证 P 每 256 格一跳）。 */
     public static double precipitation(double x, double z) {
         long seed = seed();
-        double lat = latitude01(z);
-        double[] wind = windUpwind(lat);
+        double g = geoLat01(latitude01(z));
+        double[] wind = windUpwindG(g);
         double[] here = cellBilinear(x, z);
-        double[] prev = cellBilinear(x + wind[0] * CELL, z + wind[1] * CELL);   // 上风格（沿风向矢量）
-        double lift = Math.max(0, here[0] - prev[0]);
+        double prevH = heightBilinear(x + wind[0] * CELL, z + wind[1] * CELL);   // 仅取上风格高程（与 cellBilinear[0] 逐位一致，免冗余水分行进）
+        double lift = Math.max(0, here[0] - prevH);
         double noise = PRECIP_NOISE_AMP * valueNoise(seed ^ 0xC11B3L, x, z, PRECIP_NOISE_WL);
-        double[] co = coast(x, z);   // 0080v 东西岸
-        return clamp01((latitudePrecip(lat) * (0.25 + 0.75 * here[1]) + ORO_LOCAL_LIFT_PER_BLOCK * lift) * co[1] + co[2] + noise);
+        double[] co = coast(x, z);   // 0080v / 阶段 2 东西岸季风与冷流
+        return clamp01((latitudePrecipG(g) * (PRECIP_FLOOR + (1 - PRECIP_FLOOR) * here[1]) + ORO_LOCAL_LIFT_PER_BLOCK * lift) * co[1] + co[2] + noise);
+    }
+
+    /** 以已知高程 {@code hKnown} 零分配同步计算气温与降水 {@code {T, P}}（与分调完全位一致）。 */
+    public static void tempAndPrecip(double x, double z, double hKnown, double[] out2) {
+        State st = requireState();
+        long seed = st.seed;
+        HMemo m = hMemo(st.epoch);
+        double g = geoLat01(latitude01(z));
+        double[] co = m.co;
+        coastInto(x, z, co);
+        double base = T_EQUATOR + (T_POLE - T_EQUATOR) * Math.pow(g, TEMP_LAT_POWER);
+        double tNoise = TEMP_NOISE_AMP * valueNoise(seed ^ 0xC11A7L, x, z, TEMP_NOISE_WL);
+        out2[0] = base - LAPSE_PER_BLOCK * Math.max(0, hKnown - 63) + tNoise + co[0];
+        double wx, wz;
+        if (g <= 0.30 || g >= 0.72) {
+            wx = 1.0; wz = 0.0;
+        } else if (g >= 0.40 && g <= 0.62) {
+            wx = -1.0; wz = 0.0;
+        } else {
+            double theta = g < 0.40 ? Math.PI * (g - 0.30) / 0.10 : Math.PI + Math.PI * (g - 0.62) / 0.10;
+            wx = Math.cos(theta); wz = Math.sin(theta);
+        }
+        double[] here = m.here;
+        cellBilinearInto(x, z, here);
+        double prevH = heightBilinear(st, m, x + wx * CELL, z + wz * CELL);
+        double lift = Math.max(0, here[0] - prevH);
+        double pNoise = PRECIP_NOISE_AMP * valueNoise(seed ^ 0xC11B3L, x, z, PRECIP_NOISE_WL);
+        out2[1] = clamp01((latitudePrecipG(g) * (PRECIP_FLOOR + (1 - PRECIP_FLOOR) * here[1]) + ORO_LOCAL_LIFT_PER_BLOCK * lift) * co[1] + co[2] + pNoise);
     }
 
     /** 地表高程（地形层透传）。 */
@@ -223,6 +330,10 @@ public final class MacroClimate {
      *  0056c：高程/陡度输入用平滑场（cellBilinear）——精确高程在地形噪声下于深度阈值（−30）和
      *  山地带阈值附近抖动，曾产深洋变体孤点 745 个/石岸 646 个（用户"散点"批评）。地形渲染层不受影响。 */
     public static ClimateZone classify(double x, double z) {
+        return classify(x, z, Double.NaN);
+    }
+
+    private static ClimateZone classify(double x, double z, double hKnown) {
         // 0061：水系覆盖——水柱→河/冻河；河廊加成→干旱区绿洲带（P→水网→群系单向，无环）
         double wl = com.wegener.hydro.MacroHydro.waterLevel(x, z);
         // 0080t：原地形在海里的不判河流群系——入海段河道在海面上也有水位，群系判成河流，水色与周围海水不同，
@@ -230,11 +341,14 @@ public final class MacroClimate {
         if (!Double.isNaN(wl) && MacroTerrain.height(x, z) >= 63) {
             return temperature(x, z) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
         }
-        // 0082 火山：活火山上半锥（归一距离 <0.55）裸岩火山灰；年轻火山岛的下半锥（洋上活火山 <1.0）熔岩低地；
-        // 死火山破火山口及口沿（<0.32）。都只在海面以上（水下部分照常是海洋群系）
-        // 岛弧层状火山（凹形锥，山体窄）：活火山上部 <0.45、死火山顶 <0.25
-        // 0084：逐座看候选火山（原只看归一距离最近的一座——活火山与相邻死火山之间按"谁近"一刀切成直线）：任一活火山覆盖 → 活火山岩，
-        // 否则任一死火山顶覆盖 → 死火山，否则洋上活火山下半锥 → 火山岛
+        double mhOx = MacroTerrain.height(x, z);
+        int oxHint = mhOx >= 63 && mhOx <= 150 ? com.wegener.erosion.MacroErosion.oxbowBiomeHint(x, z) : 0;
+        if (oxHint == 1) {
+            return temperature(x, z) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+        }
+        // 0082 火山：陆上锥仍用宽覆盖；大洋火山岛仅在中心火山锥上坡及火口铺活/死火山岩，
+        // 中坡火山灰过渡带给 volcanic_island（避开海滨岸带），外围广阔低地交回 climateZone 按纬度生成丛林/森林/草原与沙滩。
+        // 0084：逐座看候选火山（任一活火山锥覆盖 → 活火山岩，否则死火山顶 → 死火山，否则中坡过渡 → 火山岛）。
         ClimateZone vz = null;
         double ventQ = Double.MAX_VALUE;   // 0124 所在活火山的归一距离（不含熔岩流舌伸展）——火山口地热区判定
         for (double[] vo : com.wegener.terrain.macro.MacroTerrain.volcanoCandidates(x, z)) {
@@ -253,16 +367,28 @@ public final class MacroClimate {
             int kind = com.wegener.terrain.macro.MacroTerrain.volcanoKind((int) vo[4]);
             if (kind == com.wegener.terrain.macro.MacroTerrain.VOLC_OLD) continue;
             boolean arc = vo[7] == 1, active = kind == com.wegener.terrain.macro.MacroTerrain.VOLC_ACTIVE;
-            double qv = q / volcanicExtent(vo, x, z, q, active);
-            if (active && qv < (arc ? 0.45 : 0.55)) { vz = ClimateZone.ACTIVE_VOLCANO; ventQ = q; break; }
-            if (!active && qv < (arc ? 0.25 : 0.32)) vz = ClimateZone.EXTINCT_VOLCANO;
-            else if (active && vo[5] > 0.5 && q < 1.0 && vz == null) vz = ClimateZone.VOLCANIC_ISLAND;
+            double ext = volcanicExtent(vo, x, z, q, active);
+            if (vo[5] > 0.5) {
+                double extIsl = Math.max(0.65, Math.min(1.55, 1.0 + 0.45 * (ext - 1.0)));
+                double qvIsl = q / extIsl;
+                if (active && qvIsl < (arc ? 0.28 : 0.22)) { vz = ClimateZone.ACTIVE_VOLCANO; ventQ = q; break; }
+                if (!active && qvIsl < (arc ? 0.18 : 0.15)) vz = ClimateZone.EXTINCT_VOLCANO;
+                else if (active && qvIsl < (arc ? 0.44 : 0.36) && vz == null) vz = ClimateZone.VOLCANIC_ISLAND;
+            } else {
+                double qv = q / ext;
+                if (active && qv < (arc ? 0.45 : 0.55)) { vz = ClimateZone.ACTIVE_VOLCANO; ventQ = q; break; }
+                if (!active && qv < (arc ? 0.25 : 0.32)) vz = ClimateZone.EXTINCT_VOLCANO;
+            }
         }
         if (vz != null) {
-            double hF = com.wegener.erosion.MacroErosion.finalHeight(x, z);
-            if (hF >= 63) return volcanoSnow(vz, climateZone(x, z), hF, ventQ);
+            double hF = Double.isNaN(hKnown) ? com.wegener.erosion.MacroErosion.finalHeight(x, z) : hKnown;
+            if (hF >= 63) {
+                if (vz == ClimateZone.VOLCANIC_ISLAND && hF < SHORE_TOP) return climateZone(x, z, oxHint, hF);
+                return volcanoSnow(vz, climateZone(x, z, oxHint, hF), hF, ventQ);
+            }
+            return climateZone(x, z, oxHint, hF);
         }
-        return climateZone(x, z);
+        return climateZone(x, z, oxHint, hKnown);
     }
 
     /**
@@ -290,45 +416,68 @@ public final class MacroClimate {
 
     /** 0124 气候分类（不看火山覆盖）：原 classify 的火山之后部分。 */
     static ClimateZone climateZone(double x, double z) {
+        double mh = MacroTerrain.height(x, z);
+        int oxHint = mh >= 63 && mh <= 150 ? com.wegener.erosion.MacroErosion.oxbowBiomeHint(x, z) : 0;
+        return climateZone(x, z, oxHint, Double.NaN);
+    }
+
+    static ClimateZone climateZone(double x, double z, int oxHint) {
+        return climateZone(x, z, oxHint, Double.NaN);
+    }
+
+    static ClimateZone climateZone(double x, double z, int oxHint, double hKnown) {
         double[] sm = smoothedClassification(x, z);
-        // 0080t 海岸按实际地面判：原只看 256 格平滑高程——①平滑场 63–66 一圈全判沙滩，大片均匀、光滑；
-        // ②实际已高出海面、平滑场仍低于 63 的岸判成海洋群系（寒带 frozen ocean），陆上铺草方块（用户第 5、6 条）。
-        if (sm[0] < 72) {
-            double ha = com.wegener.erosion.MacroErosion.finalHeight(x, z);
-            // 0080y 三角洲湿地：扇面上（含水深 ≤3 的潮间浅水）热带判红树林沼泽、温带判沼泽，寒带照常（北极三角洲是苔原）。
-            // 原三角洲平原高出海面 <3 格，全判沙滩/石岸——现实大河三角洲是湿地（恒河孙德尔本斯红树林、密西西比/多瑙河沼泽）
-            if (ha >= 60 && ha < 67 && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.0) {
-                double td = temperature(x, z);
+        double hL = Double.isNaN(hKnown) ? com.wegener.erosion.MacroErosion.finalHeight(x, z) : hKnown;
+        // 0080y 三角洲湿地：优先判红树/沼泽及 4 格无根缓冲航道（不因平滑场偏高而在陡岸三角洲跳过）
+        if (hL >= 60.0 && hL < 67.0 && sm[0] < 95.0 && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.0) {
+            double td = temperature(x, z);
+            if (inMangroveClearChannel(x, z, 4.0)) {
+                if (hL <= 62.0) {
+                    if (MacroTerrain.height(x, z) < 61.2 && com.wegener.erosion.MacroErosion.deltaU(x, z) > 0.90) {
+                        return ClimateZone.ocean(td, Math.min(sm[0], hL));
+                    }
+                    return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+                }
+                if (td >= 20) return ClimateZone.SWAMP;
+            } else {
                 if (td >= 20) return ClimateZone.MANGROVE_SWAMP;
                 if (td >= 3) return ClimateZone.SWAMP;
             }
-            // 0091 顶块 y = ⌈ha⌉−1：62 < ha < 63 的列顶块在 y62、与海面齐平且露天（不在水下），原判海洋群系 → 海洋群系地表规则在露天陆地铺草，
-            // 沙滩外缘一圈草方块把沙滩与海隔开（用户"beach 的外侧有一层草方块隔绝了海洋和沙滩"；出生点一带 1200² 这样的列 11841，89% 判暖水海洋）
-            if (ha <= 62) {
-                // 0101 封闭的内陆低洼水体（不连外洋）是湖，不是海：同大湖判河流/冻河群系（原成暖水海洋珊瑚礁、冰冻海洋冰山）
-                if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return temperature(x, z) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
-                return ClimateZone.ocean(temperature(x, z), Math.min(sm[0], ha));
+        }
+        // 0080t/陡崖海脚修复：真海水（hL <= 62）不再受 sm[0] < 72 限制，消除断崖/峡湾脚下真海域误判成陆地群系
+        if (hL <= 62.0) {
+            double td = temperature(x, z);
+            if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return ClimateZone.ocean(td, Math.max(-25.0, hL));
+            ClimateZone oz = ClimateZone.ocean(td, Math.min(sm[0], hL));
+            if (oz == ClimateZone.WARM_OCEAN && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15) {
+                return ClimateZone.LUKEWARM_OCEAN;
             }
-            if (ha < SHORE_TOP) return shore(x, z, ha, sm);
+            return oz;
+        }
+        if (hL < (sm[0] < 72.0 ? 64.2 : SHORE_TOP) && (sm[0] < 72.0 || approxSeaDistance(x, z) <= SHORE_REACH)) {
+            ClimateZone sh = shore(x, z, hL, sm);
+            if (sh != null) return sh;
+        }
+        if (sm[0] < 72.0 && hL >= 64.2 && isIsolatedOceanIsland(x, z)) return ClimateZone.MUSHROOM_FIELDS;
+        if (sm[0] < 72.0) {
             sm = new double[]{Math.max(sm[0], 66), sm.length > 1 ? sm[1] : 0};
         }
-        // 0085 气温按本地实际高度（最终地形）递减——原换算到 512 格平滑高程，山峰与山谷同温，垂直分带出不来
-        double hL = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+        // 0085 气温按本地实际高度（最终地形）递减，直接复用已求的 hL（省去一次重复 finalHeight 调用）；
+        // 高原群体增温效应（Massenerhebung）：宽广高台热边界层抬高雪线与林线，避免高原大片常年积雪
+        double plateauWarm = sm[0] > 125.0 ? 3.8 * Math.min(1.0, (sm[0] - 125.0) / 135.0) : 0.0;
         double t = temperature(x, z) + LAPSE_PER_BLOCK * Math.max(0, surfaceHeight(x, z) - 63)
-                 - LAPSE_PER_BLOCK * Math.max(0, hL - 63);
+                 - LAPSE_PER_BLOCK * Math.max(0, hL - 63) + plateauWarm;
 
         double steep = 0;
-        for (int d = 0; d < 2; d++) {
-            double dx = d == 0 ? CELL : 0, dz = d == 0 ? 0 : CELL;
+        for (int d = 0; d < 4; d++) {
+            double dx = d == 0 ? CELL : d == 1 ? -CELL : 0;
+            double dz = d == 2 ? CELL : d == 3 ? -CELL : 0;
             steep = Math.max(steep, Math.abs(sm[0] - heightBilinear(x + dx, z + dz)));
         }
         double p = precipitation(x, z);
-        // 0063j 中尺度群系马赛克（用户"4096² 只见少数群系"游戏性批评）：同气候带内加温湿斑块
-        // 噪声（λ600/λ760——真实 MC 的群系拼片尺度 100-300 格）。幅度守门：不出带（T±1.6°C /
-        // P±0.07 只在分类树邻近枝间切换——森林↔花木↔桦木、平原↔灌丛，D7 散点教训不跨色系族）；
-        // 不进水文（precip() 供 Q/绿洲的原场不动，D6 单真值）
-        t += 3.2 * valueNoise(seed() ^ 0xC13F1L, x, z, 600);
-        p += 0.12 * valueNoise(seed() ^ 0xC13F2L, x, z, 760);
+        // 亚格土壤/局地微扰代理（③）：控制在 ≤ ±0.6 °C / ±0.025 P，防止绝对平坦内陆出现直尺般切线，不再大跨度压倒物理水文
+        t += 0.6 * valueNoise(seed() ^ 0xC13F1L, x, z, 600);
+        p += 0.025 * valueNoise(seed() ^ 0xC13F2L, x, z, 760);
         // 绿洲带：河廊归一距离 <1.4 时湿润加成（尼罗河型绿廊）
         double prox = com.wegener.hydro.MacroHydro.riverProximity(x, z);
         if (prox < 1.4 && p < 0.45) {
@@ -338,7 +487,7 @@ public final class MacroClimate {
         double[] mc = microclimate(x, z, prox);
         double slopeL = mc[4];   // 本地坡度用小气候里已算的梯度（起伏层 + 宏观面）——原另取 4 点最终面，冷启动群系 3→17 ms/chunk
         t += mc[0];
-        p += mc[1];
+        p = Math.max(0.02, Math.min(1.0, p + mc[1]));
         double vMicro = clamp01(regionVariant(x, z) + mc[2]);
         // 0080y 河漫滩湿地：湿润温暖、低平（256 格内高差 <5）的低地河边（河宽 2 倍以内）判沼泽，按 λ300 噪声成片而非整条河岸。
         // 原湿地只有"降水 ≥0.8 的低地"一条，沼泽只占陆地 0.39%（地球湿地约 6%）
@@ -346,15 +495,104 @@ public final class MacroClimate {
                 && valueNoise(seed() ^ 0xC13F9L, x, z, 300) > 0.0) {
             return ClimateZone.SWAMP;
         }
-        // 0085 竹林斑块：湿热/亚热带湿润（≥16 °C、P ≥0.72）、山区以下，按 λ280 噪声成片——用户"发现竹林没有生成"：原只在区系变体 >0.85
-        //（λ7000 大区域）的湿热区出，竹林占陆地 0.61%、出生点（赤道雨林）最近一片在 5762 格外。现实竹林多是镶嵌在湿润森林里的斑块（东南亚/华南）
-        if (t >= 16 && p >= 0.72 && hL < 140 && valueNoise(seed() ^ 0xBA4B0L, x, z, 280) > 0.45) return ClimateZone.BAMBOO_JUNGLE;
-        // 0088 恶地省（层状台地峡谷型，见 Relief.badlands）：成片；较湿润（P ≥0.24）时一半台面成疏林恶地
+        // 老年牛轭沼泽半淤浅滩及两端淤塞古河道凹槽：湿润区自然演替为沼泽/湿林
+        if (t >= 4 && p >= 0.36 && oxHint == 2) {
+            return t >= 23 && p >= 0.50 && vMicro > 0.45 ? ClimateZone.MANGROVE_SWAMP : ClimateZone.SWAMP;
+        }
+        // 0085 / 阶段 2 竹林斑块：向东岸季风湿热低山（co[2]>0.12）或对应区系（vMicro>0.58）收敛；局部斑块仍记②
+        if (t >= 16 && t <= 28 && p >= 0.64 && hL >= 68 && hL < 165
+                && (vMicro > 0.58 || coast(x, z)[2] > 0.12)
+                && valueNoise(seed() ^ 0xBA4B0L, x, z, 280) > 0.42) return ClimateZone.BAMBOO_JUNGLE;
+        // 0088 恶地省（层状台地峡谷型，见 Relief.badlands）：台面=badlands，湿润台地=wooded_badlands，陡壁深谷=eroded_badlands（原版丑柱由 Mixin 屏蔽）
         if (hL < 220) {
             double bw = com.wegener.terrain.Relief.badlands(x, z);
-            if (bw > 0.5) return p >= 0.24 && valueNoise(seed() ^ 0xBAD2L, x, z, 300) > 0.5 ? ClimateZone.WOODED_BADLANDS : ClimateZone.BADLANDS;
+            if (bw > 0.5) {
+                if (p >= 0.20 && valueNoise(seed() ^ 0xBAD2L, x, z, 300) > 0.45) return ClimateZone.WOODED_BADLANDS;
+                double incDepth = com.wegener.erosion.A3Dissection.depth(x, z);
+                if (slopeL > 0.35 || (mc[3] < -0.25 && incDepth >= 16.0) || incDepth >= 19.0) return ClimateZone.ERODED_BADLANDS;
+                return ClimateZone.BADLANDS;
+            }
         }
         return ClimateZone.classify(t, p, sm[0], Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL);
+    }
+
+    /**
+     * 识别远离大陆与活跃火山的孤立远洋微岛（极罕见），用于极低比例放置原版蘑菇岛，补齐主世界全群系清单。
+     */
+    static boolean isIsolatedOceanIsland(double x, double z) {
+        int cx = cellX(x), cz = cellZ(z);
+        int mcx = cx, mcz = cz;
+        double maxH = -Double.MAX_VALUE;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                double ch = cellHeight(cx + dx, cz + dz);
+                if (ch > maxH) {
+                    maxH = ch;
+                    mcx = cx + dx;
+                    mcz = cz + dz;
+                }
+            }
+        }
+        if (maxH < 63.0) return false;
+        int innerLand = 0;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                double ch = cellHeight(mcx + dx, mcz + dz);
+                if (ch >= 62.5) {
+                    if (Math.abs(dx) == 2 || Math.abs(dz) == 2) return false;
+                    innerLand++;
+                    if (innerLand > 3) return false;
+                }
+            }
+        }
+        if (hash01(seed() ^ 0x4D555348L, mcx, mcz) >= 0.20) return false;
+        if (temperature(x, z) < 4.0) return false;
+        if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return false;
+        return !MacroTerrain.activeVolcanoWithin(x, z, 500.0);
+    }
+
+    /**
+     * 一次查询同时返回列地表群系与地下洞穴元数据，避免 WegenerBiomeSource 重复求值 MacroErosion.finalHeight。
+     */
+    public static Object[] columnSpec(double x, double z) {
+        double hSurf = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+        return new Object[] {classify(x, z, hSurf), caveSpecForHeight(x, z, hSurf)};
+    }
+
+    /**
+     * 计算 (x, z) 列的地下洞穴群系分层元数据（与地表地质/气候同源，离线可测）：
+     * 返回 {caveKind(0=无,1=繁茂,2=溶洞), caveMaxQuartY, deepDarkMaxQuartY}。
+     */
+    public static int[] caveSpec(double x, double z) {
+        return caveSpecForHeight(x, z, com.wegener.erosion.MacroErosion.finalHeight(x, z));
+    }
+
+    public static int[] caveSpecForHeight(double x, double z, double hSurf) {
+        long s = seed();
+        if (hSurf < 58.0 || MacroTerrain.activeVolcanoWithin(x, z, 220.0)) {
+            return new int[] {0, Integer.MIN_VALUE, Integer.MIN_VALUE};
+        }
+        int caveMaxQ = Math.floorDiv((int) Math.floor(hSurf) - 20, 4);
+        double[] g = com.wegener.terrain.Relief.geology(x, z);
+        double mtn = g[0], temp = g[5], precip = g[6], basement = g[12], carb = g[15];
+
+        int deepMaxQ = Integer.MIN_VALUE;
+        if (hSurf >= 96.0 && (basement >= 0.35 || mtn >= 25.0)
+                && com.wegener.terrain.Relief.fbmPublic(s ^ 0xDEE9D4L, x, z, 1400, 2, 0.5) > 0.25) {
+            deepMaxQ = -1;   // y <= -1（深板岩厚陆壳/山根下方，距地表 >=97 格）
+        }
+
+        int caveKind = 0;
+        double nDrip = com.wegener.terrain.Relief.fbmPublic(s ^ 0xCA7E2L, x, z, 900, 2, 0.5);
+        if (carb >= 0.38 && nDrip > -0.08) {
+            caveKind = 2;    // 溶洞：优先成熟碳酸盐喀斯特区（岩溶洞穴与石柱石钟乳同源）
+        } else if (hSurf >= 63.0 && precip >= 0.46 && temp >= 3.0
+                && com.wegener.terrain.Relief.fbmPublic(s ^ 0xCA7E1L, x, z, 900, 2, 0.5) > 0.10) {
+            caveKind = 1;    // 繁茂洞穴：湿润带中浅层地下（WegenerBiomeSource 再限定 qy >= -4 即 y >= -16）
+        } else if (carb >= 0.26 && nDrip > 0.12) {
+            caveKind = 2;    // 溶洞：半干旱/次级碳酸盐灰岩区
+        }
+        return new int[] {caveKind, caveMaxQ, deepMaxQ};
     }
 
     /**
@@ -379,7 +617,7 @@ public final class MacroClimate {
                   + (MacroTerrain.heightMacro(x + 32, z) - MacroTerrain.heightMacro(x - 32, z)) / 64;
         double gz = (com.wegener.terrain.Relief.at(x, z + 6, h) - com.wegener.terrain.Relief.at(x, z - 6, h)) / 12
                   + (MacroTerrain.heightMacro(x, z + 32) - MacroTerrain.heightMacro(x, z - 32)) / 64;
-        double tz = Math.floorMod((long) Math.floor(z + phase), (long) LAT_PERIOD);
+        double tz = Math.floorMod((long) Math.floor(z + latPhase()), (long) LAT_PERIOD);
         double poleSign = tz > LAT_PERIOD * 0.5 ? 1 : -1;              // z 增大方向是否朝极地
         double asp = Math.max(-1, Math.min(1, gz * poleSign / 0.35));  // 上坡朝极 = 坡面朝赤道 = 暖
         double wet = Math.max(Math.max(1 - Math.min(1, prox / 3), 0), 0);
@@ -401,7 +639,7 @@ public final class MacroClimate {
      * 活火山全幅、死火山减半（老熔岩流已被风化、植被覆盖）。
      */
     static double volcanicExtent(double[] vo, double x, double z, double q, boolean active) {
-        long key = (long) vo[6];
+        long key = com.wegener.terrain.macro.MacroTerrain.volcanoKey(vo);
         double th = Math.atan2(z - vo[1], x - vo[0]);
         double e = 0.18 * Math.sin(2 * th + 6.283 * hash01(key, 11, 0)) + 0.10 * Math.sin(3 * th + 6.283 * hash01(key, 12, 0));
         int nf = 3 + (int) (4 * hash01(key, 13, 0));
@@ -422,38 +660,135 @@ public final class MacroClimate {
      * 0080t 岸带（实际高出海面 0–3 格、10 格内有海）：陡岸（±3 格内高差 > 2）石岸；否则按噪声（λ160）分沙滩 / 石岸 / 植被直到岸边，
      * 寒带沙滩换雪滩。真实海岸沙滩、砾石滩、岩岸、草木到岸交替出现，不是一圈均匀的沙。
      */
-    // 0104 沙滩加宽（用户"沙滩宽度确实可以增大"）：岸带上限 高出海面 3 → 5 格（66 → 68）、离海 10 → 18 格。
-    // 实测原沙滩占海岸线 26–29%（地球沙质海岸 ~31%），射线量宽平均 13–16 格；缓坡海岸上岸带随之约宽一倍，陡岸（坡 &gt;2 → 石岸）不变
-    static final double SHORE_TOP = 68, SHORE_REACH = 18;
+    /** 红树林无根航道缓冲判定：覆盖三角洲主/潮沟水道、大河河口与入海溪流及两侧 buf 格岸缘。 */
+    private static boolean inMangroveClearChannel(double x, double z, double buf) {
+        if (com.wegener.erosion.MacroErosion.inDeltaWaterwayBuffer(x, z, buf)) return true;
+        double[] pr = com.wegener.hydro.MacroHydro.channelGeom(x, z);
+        if (pr != null && pr[4] < 0.5 && pr[0] <= pr[1] + buf) return true;
+        return com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= buf;
+    }
 
-    private static ClimateZone shore(double x, double z, double ha, double[] sm) {
-        double t = temperature(x, z);
-        // 只在海边成岸带：10 格内（8 个方向）有海（宏观面低于海平面）。原只看高度——三角洲平原、海边低平原整片高出海面 <3 格，
-        // 全判成沙滩（寒带三角洲窗 200 多格见方一片沙）
-        boolean nearSea = false;
-        for (int k = 0; k < 16 && !nearSea; k++) {   // 0104 两圈（9 / 18 格）
-            double a = (k & 7) * Math.PI / 4, rr = k < 8 ? SHORE_REACH / 2 : SHORE_REACH;
-            nearSea = MacroTerrain.height(x + rr * Math.cos(a), z + rr * Math.sin(a)) < 63;
+    static final double SHORE_TOP = 68.5, SHORE_REACH = 24.0;
+
+    /** 计算列到宏观海面 (<63) 的渐近距离（>24 返回 25.0）：先用 12/24 两圈早退（与原 shore 等开销），命中海后细化插值。 */
+    private static double approxSeaDistance(double x, double z) {
+        if (MacroTerrain.height(x, z) < 63.0) return 0.5;
+        boolean h24 = false, h12 = false;
+        for (int k = 0; k < 8; k++) {
+            double a = k * (Math.PI * 0.25), c = Math.cos(a), s = Math.sin(a);
+            if (!h12 && MacroTerrain.height(x + 12.0 * c, z + 12.0 * s) < 63.0) { h12 = true; break; }
+            if (MacroTerrain.height(x + 24.0 * c, z + 24.0 * s) < 63.0) h24 = true;
         }
-        if (!nearSea) return ClimateZone.classify(t, precipitation(x, z), Math.max(sm[0], SHORE_TOP), 0, regionVariant(x, z));
+        if (!h12 && !h24) return 25.0;
+        if (h12) {
+            for (int k = 0; k < 8; k++) {
+                double a = k * (Math.PI * 0.25);
+                if (MacroTerrain.height(x + 5.0 * Math.cos(a), z + 5.0 * Math.sin(a)) < 63.0) return 3.0;
+            }
+            for (int k = 0; k < 8; k++) {
+                double a = k * (Math.PI * 0.25);
+                if (MacroTerrain.height(x + 8.5 * Math.cos(a), z + 8.5 * Math.sin(a)) < 63.0) return 6.75;
+            }
+            return 10.25;
+        }
+        for (int k = 0; k < 8; k++) {
+            double a = k * (Math.PI * 0.25);
+            if (MacroTerrain.height(x + 17.5 * Math.cos(a), z + 17.5 * Math.sin(a)) < 63.0) return 14.75;
+        }
+        return 20.75;
+    }
+
+    /** 公开海岸沙滩特征 {沙滩强度 0..1, 岸线噪声 n, 离海渐近距离 dSea}，供海岸礁石与岬角立柱选址。 */
+    public static double[] coastalBeachInfo(double x, double z) {
+        double dSea = approxSeaDistance(x, z);
+        if (dSea > SHORE_REACH) return new double[]{0.0, 1.0, dSea};
+        long s = seed();
+        double n = valueNoise(s ^ 0xBEAC4L, x, z, 180) + 0.32 * valueNoise(s ^ 0xBEAC5L, x, z, 52);
+        if (n >= 0.08) return new double[]{0.0, n, dSea};
+        double ha = com.wegener.erosion.MacroErosion.finalHeight(x, z);
         double slope = 0;
         for (int k = 0; k < 4; k++) {
             double dx = k == 0 ? 3 : k == 1 ? -3 : 0, dz = k == 2 ? 3 : k == 3 ? -3 : 0;
             slope = Math.max(slope, Math.abs(com.wegener.erosion.MacroErosion.finalHeight(x + dx, z + dz) - ha));
         }
-        double n = valueNoise(seed() ^ 0xBEAC4L, x, z, 160) + 0.35 * valueNoise(seed() ^ 0xBEAC5L, x, z, 48);
-        if (slope > 2.0 || n > 0.55) return ClimateZone.STONY_SHORE;
-        // 0080y 热带低平湿润海岸一部分成红树林（现实红树林占热带海岸线约 1/4–1/3；原红树林沼泽全世界 0 格）
-        if (t >= 22 && slope < 1.0 && n > -0.45 && n < 0.35 && precipitation(x, z) >= 0.3) return ClimateZone.MANGROVE_SWAMP;
-        if (n < 0.0) return t < -2 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
-        // 植被直到岸边：按本地气候分类（高程抬到岸带之上，不再落回沙滩带）
-        double p = precipitation(x, z);
-        return ClimateZone.classify(t, p, Math.max(sm[0], 66), 0, regionVariant(x, z));
+        double bInt = sstep(0.08, -0.45, n) * (1.0 - 0.50 * sstep(0.9, 2.0, slope));
+        return new double[]{bInt, n, dSea};
     }
 
-    /** 006 生物地理区域噪声 [0,1)（λ7000——同气候带内的区系变体选择：植物区系界代理；变体只在同色系内切换，D7 散点教训）。 */
+    private static ClimateZone shore(double x, double z, double ha, double[] sm) {
+        double t = temperature(x, z);
+        double dSea = approxSeaDistance(x, z);
+        if (dSea > SHORE_REACH) {
+            return null;
+        }
+        double slope = 0;
+        for (int k = 0; k < 4; k++) {
+            double dx = k == 0 ? 3 : k == 1 ? -3 : 0, dz = k == 2 ? 3 : k == 3 ? -3 : 0;
+            slope = Math.max(slope, Math.abs(com.wegener.erosion.MacroErosion.finalHeight(x + dx, z + dz) - ha));
+        }
+        long s = seed();
+        double n = valueNoise(s ^ 0xBEAC4L, x, z, 180) + 0.32 * valueNoise(s ^ 0xBEAC5L, x, z, 52);
+        if (slope > 2.0) return ClimateZone.STONY_SHORE;
+        double stonyInt = sstep(0.46, 0.78, n);
+        if (stonyInt > 0.02 && dSea <= 4.0 + 18.0 * stonyInt && ha < 63.0 + 5.2 * stonyInt) {
+            return ClimateZone.STONY_SHORE;
+        }
+        double p = precipitation(x, z);
+        // 热带湿润平岸红树林：宽度随强度平滑收尖，且避开河口/溪口 4 格无根缓冲
+        if (t >= 22 && slope < 1.0 && p >= 0.3) {
+            double mInt = Math.min(sstep(-0.42, -0.10, n), sstep(0.35, 0.05, n));
+            if (mInt > 0.02 && dSea <= 3.0 + 19.0 * mInt && ha < 63.2 + 3.8 * mInt) {
+                if (inMangroveClearChannel(x, z, 4.0)) {
+                    int wf = com.wegener.worldgen.WaterFill.top((int) Math.floor(x), (int) Math.floor(z));
+                    if (wf != com.wegener.worldgen.WaterFill.NONE) return ClimateZone.RIVER;
+                    return ClimateZone.SWAMP;
+                }
+                return ClimateZone.MANGROVE_SWAMP;
+            }
+        }
+        // 月牙渐变沙滩：宽度与上爬高程按噪声强度连续收尖归零，消除垂直海岸的硬切边
+        double bInt = sstep(0.08, -0.45, n) * (1.0 - 0.50 * sstep(0.9, 2.0, slope));
+        if (bInt > 0.02 && dSea <= SHORE_REACH * bInt && ha < 62.5 + 5.8 * bInt) {
+            return t < -2 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
+        }
+        return null;
+    }
+
+    private static double sstep(double a, double b, double v) {
+        return smooth01((v - a) / (b - a));
+    }
+
+    /** 阶段 2 生物地理区系 [0,1]：512 格粗格缓存的板块隔离亲缘（plateKey）+ 陆内平滑过渡噪波（替代纯全局 λ7000 噪声，植物传播/隔离史②）。 */
     public static double regionVariant(double x, double z) {
-        return clamp01(0.5 + 0.5 * valueNoise(seed() ^ 0xC11C5L, x, z, 7000));
+        State st = requireState();
+        long s = st.seed;
+        double fx = x / REALM_CELL - 0.5, fz = z / REALM_CELL - 0.5;
+        int rx = (int) Math.floor(fx), rz = (int) Math.floor(fz);
+        double tx = fx - rx, tz = fz - rz;
+        HMemo m = hMemo(st.epoch);
+        double r00 = realmCell(st, m, rx, rz), r10 = realmCell(st, m, rx + 1, rz);
+        double r01 = realmCell(st, m, rx, rz + 1), r11 = realmCell(st, m, rx + 1, rz + 1);
+        double a = r00 + (r10 - r00) * tx, b = r01 + (r11 - r01) * tx;
+        double plateBias = a + (b - a) * tz;
+        return clamp01(0.5 + plateBias + 0.24 * valueNoise(s ^ 0xC11C5L, x, z, 4800) + 0.06 * valueNoise(s ^ 0xC11C6L, x, z, 1800));
+    }
+
+    private static double realmCell(State st, HMemo m, int rx, int rz) {
+        long kk = ((long) rx << 32) ^ (rz & 0xFFFFFFFFL);
+        int slot = ((rx & 15) << 4) | (rz & 15);
+        if (m.rkv[slot] && m.rk[slot] == kk) return m.rv[slot];
+        long k = key(rx, rz);
+        Double v = st.realm.get(k);
+        if (v == null) {
+            long pk = MacroTerrain.plateKey(rx * REALM_CELL + REALM_CELL * 0.5, rz * REALM_CELL + REALM_CELL * 0.5);
+            v = (hash01(st.seed, pk, 0xB106E0L) - 0.5) * 0.46;
+            if (st.realm.size() > CACHE_MAX) st.realm.clear();
+            st.realm.put(k, v);
+        }
+        m.rk[slot] = kk;
+        m.rv[slot] = v;
+        m.rkv[slot] = true;
+        return v;
     }
 
     // ===== 粗格缓存与水分行进 =====
@@ -462,14 +797,15 @@ public final class MacroClimate {
     static int cellZ(double z) { return (int) Math.floor(z / CELL); }
 
     static Cell cell(int cx, int cz) {
-        HMemo m = hMemo();
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
         long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
         int slot = (cx * 31 + cz) & 255;
-        if (m.ck[slot] == kk && m.cv[slot] != null) return m.cv[slot];
-        if (CELLS.size() > CACHE_MAX) {
-            CELLS.clear();   // 确定性重算
+        if (m.cv[slot] != null && m.ck[slot] == kk) return m.cv[slot];
+        if (st.cells.size() > CACHE_MAX) {
+            st.cells.clear();   // 确定性重算
         }
-        Cell c = CELLS.computeIfAbsent(key(cx, cz), k -> computeCell(cx, cz));
+        Cell c = st.cells.computeIfAbsent(key(cx, cz), k -> computeCell(st, m, cx, cz));
         m.ck[slot] = kk;
         m.cv[slot] = c;
         return c;
@@ -484,16 +820,34 @@ public final class MacroClimate {
         // 0075：只取高程分量——不触发水汽行进（每格 192 次地形查询）。水文冷 tile 泛洪对 4096 个粗格
         // 求平滑高程，原路径会顺带算 ~1.6 万个气候格的水汽（实测单 tile 数秒、W5 冷区块 660 ms）。
         // 与 smoothedClassification(x,z)[0] 逐位相同（同一格心高程、同一插值算术顺序）。
-        HMemo m = hMemo();
-        double fx0 = x / CELL - 0.5, fx1 = (x + CELL) / CELL - 0.5;
-        double fz0 = z / CELL - 0.5, fz1 = (z + CELL) / CELL - 0.5;
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        double fx0 = x / CELL - 1.0, fx1 = x / CELL;
+        double fz0 = z / CELL - 1.0, fz1 = z / CELL;
         int cx0 = (int) Math.floor(fx0), cx1 = (int) Math.floor(fx1);
         int cz0 = (int) Math.floor(fz0), cz1 = (int) Math.floor(fz1);
         if (cx1 == cx0 + 1 && cz1 == cz0 + 1) {
             double tx0 = fx0 - cx0, tx1 = fx1 - cx1, tz0 = fz0 - cz0, tz1 = fz1 - cz1;
-            double c00 = cellHeight(m, cx0, cz0),     c10 = cellHeight(m, cx0 + 1, cz0),     c20 = cellHeight(m, cx0 + 2, cz0);
-            double c01 = cellHeight(m, cx0, cz0 + 1), c11 = cellHeight(m, cx0 + 1, cz0 + 1), c21 = cellHeight(m, cx0 + 2, cz0 + 1);
-            double c02 = cellHeight(m, cx0, cz0 + 2), c12 = cellHeight(m, cx0 + 1, cz0 + 2), c22 = cellHeight(m, cx0 + 2, cz0 + 2);
+            if (tx0 == 0.0 && tx1 == 0.0 && tz0 == 0.0 && tz1 == 0.0) {
+                double c00 = cellHeight(st, m, cx0, cz0);
+                double c10 = cellHeight(st, m, cx0 + 1, cz0);
+                double c01 = cellHeight(st, m, cx0, cz0 + 1);
+                double c11 = cellHeight(st, m, cx0 + 1, cz0 + 1);
+                return (((c00 + c01) + c10) + c11) * 0.25;
+            }
+            long smKey = ((long) cx0 << 32) ^ (cz0 & 0xFFFFFFFFL);
+            int smSlot = ((cx0 & 3) << 2) | (cz0 & 3);
+            double[] p = m.smv[smSlot];
+            if (!m.smkv[smSlot] || m.smk[smSlot] != smKey) {
+                p[0] = cellHeight(st, m, cx0, cz0);     p[1] = cellHeight(st, m, cx0 + 1, cz0);     p[2] = cellHeight(st, m, cx0 + 2, cz0);
+                p[3] = cellHeight(st, m, cx0, cz0 + 1); p[4] = cellHeight(st, m, cx0 + 1, cz0 + 1); p[5] = cellHeight(st, m, cx0 + 2, cz0 + 1);
+                p[6] = cellHeight(st, m, cx0, cz0 + 2); p[7] = cellHeight(st, m, cx0 + 1, cz0 + 2); p[8] = cellHeight(st, m, cx0 + 2, cz0 + 2);
+                m.smk[smSlot] = smKey;
+                m.smkv[smSlot] = true;
+            }
+            double c00 = p[0], c10 = p[1], c20 = p[2];
+            double c01 = p[3], c11 = p[4], c21 = p[5];
+            double c02 = p[6], c12 = p[7], c22 = p[8];
             double h00 = c00 + (c10 - c00) * tx0, h01 = c01 + (c11 - c01) * tx0, h02 = c02 + (c12 - c02) * tx0;
             double h10 = c10 + (c20 - c10) * tx1, h11 = c11 + (c21 - c11) * tx1, h12 = c12 + (c22 - c12) * tx1;
             double hSum = h00 + (h01 - h00) * tz0;
@@ -505,7 +859,7 @@ public final class MacroClimate {
         double hSum = 0;
         for (int a = 0; a < 2; a++) {
             for (int b = 0; b < 2; b++) {
-                hSum += heightBilinear(m, x + a * CELL, z + b * CELL);
+                hSum += heightBilinear(st, m, x + (a - 0.5) * CELL, z + (b - 0.5) * CELL);
             }
         }
         return hSum * 0.25;
@@ -513,15 +867,24 @@ public final class MacroClimate {
 
     /** cellBilinear 的高程分量（只读格心高程缓存）。 */
     static double heightBilinear(double x, double z) {
-        return heightBilinear(hMemo(), x, z);
+        State st = requireState();
+        return heightBilinear(st, hMemo(st.epoch), x, z);
     }
 
-    private static double heightBilinear(HMemo m, double x, double z) {
+    private static double heightBilinear(State st, HMemo m, double x, double z) {
         double fx = x / CELL - 0.5, fz = z / CELL - 0.5;
         int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
         double tx = fx - cx, tz = fz - cz;
-        double c00 = cellHeight(m, cx, cz), c10 = cellHeight(m, cx + 1, cz), c01 = cellHeight(m, cx, cz + 1), c11 = cellHeight(m, cx + 1, cz + 1);
-        double h0 = c00 + (c10 - c00) * tx, h1 = c01 + (c11 - c01) * tx;
+        double c00 = cellHeight(st, m, cx, cz);
+        if (tx == 0.0) {
+            if (tz == 0.0) return c00;
+            return c00 + (cellHeight(st, m, cx, cz + 1) - c00) * tz;
+        }
+        double c10 = cellHeight(st, m, cx + 1, cz);
+        double h0 = c00 + (c10 - c00) * tx;
+        if (tz == 0.0) return h0;
+        double c01 = cellHeight(st, m, cx, cz + 1), c11 = cellHeight(st, m, cx + 1, cz + 1);
+        double h1 = c01 + (c11 - c01) * tx;
         return h0 + (h1 - h0) * tz;
     }
 
@@ -530,50 +893,75 @@ public final class MacroClimate {
      * 每次 4 个平滑高程 × 4 次双线性 × 4 个格心 = 64 次查表，而这些格心落在很小的范围里。值是纯函数（逐位不变），换种子按代号作废。
      */
     private static final class HMemo {
-        final long[] k = new long[4096];
-        final double[] v = new double[4096];
+        final long[] k = new long[8192];
+        final double[] v = new double[8192];
+        final boolean[] kv = new boolean[8192];
         final long[] ck = new long[256];
         final Cell[] cv = new Cell[256];
-        long gen = -1;
+        final long[] rk = new long[256];
+        final double[] rv = new double[256];
+        final boolean[] rkv = new boolean[256];
+        final long[] cok = new long[256];
+        final double[][] cov = new double[256][];
+        final double[] co = new double[3];
+        final double[] here = new double[2];
+        final long[] smk = new long[16];
+        final double[][] smv = new double[16][9];
+        final boolean[] smkv = new boolean[16];
+        final double[] shBuf = new double[WIND_CELLS + 2];
+        final double[] rainBuf = new double[WIND_CELLS + 2];
+        long epoch = 0L;
     }
     private static final ThreadLocal<HMemo> HMEMO = ThreadLocal.withInitial(HMemo::new);
-    private static volatile long memoGen = 0;
 
-    private static HMemo hMemo() {
+    private static HMemo hMemo(long epoch) {
         HMemo m = HMEMO.get();
-        if (m.gen != memoGen) {
-            java.util.Arrays.fill(m.k, Long.MIN_VALUE);
-            java.util.Arrays.fill(m.ck, Long.MIN_VALUE);
+        if (m.epoch != epoch) {
+            java.util.Arrays.fill(m.kv, false);
             java.util.Arrays.fill(m.cv, null);
-            m.gen = memoGen;
+            java.util.Arrays.fill(m.rkv, false);
+            java.util.Arrays.fill(m.cov, null);
+            java.util.Arrays.fill(m.smkv, false);
+            m.epoch = epoch;
         }
         return m;
     }
 
     /** 格心地表高程（= computeCell 的 h；已有完整气候格时直接复用）。 */
     static double cellHeight(int cx, int cz) {
-        return cellHeight(hMemo(), cx, cz);
+        State st = requireState();
+        return cellHeight(st, hMemo(st.epoch), cx, cz);
     }
 
-    private static double cellHeight(HMemo m, int cx, int cz) {
+    /** 供 MacroHydro.rawHeight 零开销读取所在 512 粗格内部 2×2 个 256 气候格心的最大高程（均已由 smoothedHeight 写入 HMemo）。 */
+    public static double maxCellHeight2x2(int cx2, int cz2) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        double a = Math.max(cellHeight(st, m, cx2, cz2), cellHeight(st, m, cx2 + 1, cz2));
+        double b = Math.max(cellHeight(st, m, cx2, cz2 + 1), cellHeight(st, m, cx2 + 1, cz2 + 1));
+        return Math.max(a, b);
+    }
+
+    private static double cellHeight(State st, HMemo m, int cx, int cz) {
         long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
-        int slot = ((cx & 63) << 6) | (cz & 63);
-        if (m.k[slot] == kk) return m.v[slot];
-        double h = cellHeightSlow(cx, cz);
+        int slot = ((cx & 127) << 6) | (cz & 63);
+        if (m.kv[slot] && m.k[slot] == kk) return m.v[slot];
+        double h = cellHeightSlow(st, cx, cz);
         m.k[slot] = kk;
         m.v[slot] = h;
+        m.kv[slot] = true;
         return h;
     }
 
-    private static double cellHeightSlow(int cx, int cz) {
+    private static double cellHeightSlow(State st, int cx, int cz) {
         long k = key(cx, cz);
-        Cell c = CELLS.get(k);
+        Cell c = st.cells.get(k);
         if (c != null) return c.h;
-        Double v = HCELLS.get(k);
+        Double v = st.hcells.get(k);
         if (v != null) return v;
-        if (HCELLS.size() > CACHE_MAX) HCELLS.clear();   // 纯函数缓存
+        if (st.hcells.size() > CACHE_MAX) st.hcells.clear();   // 纯函数缓存
         double h = MacroTerrain.heightMacro(cx * CELL + CELL * 0.5, cz * CELL + CELL * 0.5);
-        HCELLS.put(k, h);
+        st.hcells.put(k, h);
         return h;
     }
 
@@ -583,13 +971,37 @@ public final class MacroClimate {
 
     /** 双线性插值粗格采样 → [h, m]（格心对齐；4 邻格查询，命中路径仍为哈希查找）。 */
     static double[] cellBilinear(double x, double z) {
+        double[] out2 = new double[2];
+        cellBilinearInto(x, z, out2);
+        return out2;
+    }
+
+    private static void cellBilinearInto(double x, double z, double[] out2) {
         double fx = x / CELL - 0.5, fz = z / CELL - 0.5;   // 格心坐标系
         int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
         double tx = fx - cx, tz = fz - cz;
-        Cell c00 = cell(cx, cz), c10 = cell(cx + 1, cz), c01 = cell(cx, cz + 1), c11 = cell(cx + 1, cz + 1);
+        Cell c00 = cell(cx, cz);
+        if (tx == 0.0 && tz == 0.0) {
+            out2[0] = c00.h; out2[1] = c00.p;
+            return;
+        }
+        if (tz == 0.0) {
+            Cell c10 = cell(cx + 1, cz);
+            out2[0] = c00.h + (c10.h - c00.h) * tx;
+            out2[1] = c00.p + (c10.p - c00.p) * tx;
+            return;
+        }
+        if (tx == 0.0) {
+            Cell c01 = cell(cx, cz + 1);
+            out2[0] = c00.h + (c01.h - c00.h) * tz;
+            out2[1] = c00.p + (c01.p - c00.p) * tz;
+            return;
+        }
+        Cell c10 = cell(cx + 1, cz), c01 = cell(cx, cz + 1), c11 = cell(cx + 1, cz + 1);
         double m0 = c00.p + (c10.p - c00.p) * tx, m1 = c01.p + (c11.p - c01.p) * tx;
         double h0 = c00.h + (c10.h - c00.h) * tx, h1 = c01.h + (c11.h - c01.h) * tx;
-        return new double[] {h0 + (h1 - h0) * tz, m0 + (m1 - m0) * tz};
+        out2[0] = h0 + (h1 - h0) * tz;
+        out2[1] = m0 + (m1 - m0) * tz;
     }
 
     static long key(int cx, int cz) {
@@ -603,8 +1015,13 @@ public final class MacroClimate {
      * （地球亚马孙降水再循环率 ~25–35%）；副热带干带与中高纬弱（欧亚、北美内陆照常变干）。只按纬度（行进途经点），不读降水——无环。
      */
     static double recycling(double lat01) {
-        double warm = 1 - smooth01((lat01 - 0.10) / 0.12);                          // 南北纬 ~9° 内全额、~20° 外为 0
-        double wet = smooth01((latitudePrecip(lat01) - 0.60) / 0.35);
+        return recyclingG(geoLat01(lat01));
+    }
+
+    private static double recyclingG(double g) {
+        double warm = 1 - smooth01((g - 0.10) / 0.12);                          // 物理纬度 9°..20°（覆盖真实赤道雨林蒸腾带）
+        if (warm == 0.0) return 0.0;
+        double wet = smooth01((latitudePrecipG(g) - 0.60) / 0.35);
         return RECYCLE_MAX * warm * wet;
     }
 
@@ -616,9 +1033,9 @@ public final class MacroClimate {
     /** 粗格：h=地表高程（格心），moisture=上风行进后的剩余水分 0..1。
      *  0055b：初值 1.0→0——湿气必须从海上挣来（原设计让板内永远满载，大陆性与信风东湿西干均被吞）；
      *  陆上基础损耗 LAND_RAINOUT/格（大陆性梯度）+ 抬升耗水（雨影）；海上补水。 */
-    private static Cell computeCell(int cx, int cz) {
+    private static Cell computeCell(State st, HMemo m, int cx, int cz) {
         double hx = cx * CELL + CELL * 0.5, hz = cz * CELL + CELL * 0.5;
-        double h = MacroTerrain.heightMacro(hx, hz);
+        double h = cellHeight(st, m, cx, cz);
         double lat = latitude01(hz);
         double[] wind = windUpwind(lat);
         double ux = wind[0], uz = wind[1];
@@ -627,26 +1044,134 @@ public final class MacroClimate {
         // 0080z 性能：行进采样改在格心高程网格上双线性插值（heightBilinear，格心高程有缓存、相邻格行进路径大量重叠）。
         // 原每步精确求原地形——每格 3×64=192 次、点不在网格上无法复用，冷启动 44% 的时间在这里（湿润温带冷区块 40–90 ms）。
         // 行进步长本就是一个粗格（256），只估粗尺度雨影；格心插值与之同尺度
-        HMemo m = hMemo();
         double moistureSum = 0;
-        for (int line = -1; line <= 1; line++) {
-            double lx = hx - uz * line * CELL * 0.5, lz = hz + ux * line * CELL * 0.5;   // 垂直风向偏移
-            // 0117 行进方向改为"远上风 → 本格"（气团的实际行进方向）。原从本格往上风走、取最远端的水分——结果与离海远近无关
-            //（实测上风连续陆地 >4000 km 的深内陆水分 0.80–0.84，比海岸 0.72–0.80 还湿），大陆性只剩纬度带（解释降水方差 63–73%）
-            double moisture = 0.0;
-            double prevH = heightBilinear(m, lx + ux * (WIND_CELLS + 1) * CELL, lz + uz * (WIND_CELLS + 1) * CELL);
-            for (int i = WIND_CELLS; i >= 1; i--) {
-                double sx = lx + ux * i * CELL, sz = lz + uz * i * CELL;   // 沿上风矢量行进
-                double sh = heightBilinear(m, sx, sz);
-                if (sh < 63) {
-                    moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
-                } else {
-                    moisture -= LAND_RAINOUT * (1 - recycling(latitude01(sz))) + ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
-                    moisture = Math.max(0, moisture);
+        double[] shBuf = m.shBuf;
+        if (uz == 0.0) {
+            int stepX = ux > 0 ? 1 : -1;
+            for (int line = -1; line <= 1; line++) {
+                int offZ = stepX * line;
+                double lz = hz + offZ * CELL * 0.5;
+                double latS = latitude01(lz);
+                double gs = geoLat01(latS);
+                double coldRetain = 0.40 * smooth01((gs - 0.56) / 0.18);
+                double rainout = LAND_RAINOUT * (1 - Math.max(recyclingG(gs), coldRetain));
+                int cza = cz + (offZ < 0 ? -1 : 0);
+                boolean anySea = false, satSea = false, dryZero = false;
+                int seaRun = 0, stopAt = WIND_CELLS;
+                double cumLoss = 0.0;
+                for (int i = 1; i <= WIND_CELLS; i++) {
+                    int ix = cx + stepX * i;
+                    double sh;
+                    if (offZ == 0) {
+                        sh = cellHeight(st, m, ix, cz);
+                    } else {
+                        double ha = cellHeight(st, m, ix, cza);
+                        sh = ha + (cellHeight(st, m, ix, cza + 1) - ha) * 0.5;
+                    }
+                    shBuf[i] = sh;
+                    if (i >= 2 && !anySea) {
+                        cumLoss += rainout + ORO_DEPLETE_PER_BLOCK * Math.max(0, shBuf[i - 1] - Math.max(63, sh));
+                        if (cumLoss >= 1.0 + 1e-9) { dryZero = true; break; }
+                    }
+                    if (sh < 63) {
+                        anySea = true;
+                        if (++seaRun == 7) { satSea = true; stopAt = i; break; }
+                    } else {
+                        seaRun = 0;
+                    }
                 }
-                prevH = sh;
+                double moisture;
+                if (dryZero) {
+                    moisture = 0.0;
+                } else {
+                    double prevH;
+                    int startI;
+                    if (satSea) {
+                        moisture = 1.0;
+                        prevH = 63.0;
+                        startI = stopAt - 7;
+                    } else {
+                        int ix0 = cx + stepX * (WIND_CELLS + 1);
+                        if (offZ == 0) {
+                            prevH = cellHeight(st, m, ix0, cz);
+                        } else {
+                            double ha = cellHeight(st, m, ix0, cza);
+                            prevH = ha + (cellHeight(st, m, ix0, cza + 1) - ha) * 0.5;
+                        }
+                        moisture = 0.0;
+                        startI = WIND_CELLS;
+                    }
+                    for (int i = startI; i >= 1; i--) {
+                        double sh = shBuf[i];
+                        if (sh < 63) {
+                            moisture = Math.min(1.0, moisture + MOIST_RECHARGE);
+                        } else {
+                            moisture -= rainout + ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
+                            moisture = Math.max(0, moisture);
+                        }
+                        prevH = sh;
+                    }
+                }
+                moistureSum += moisture;
             }
-            moistureSum += moisture;
+        } else {
+            double[] rainBuf = m.rainBuf;
+            for (int line = -1; line <= 1; line++) {
+                double lx = hx - uz * line * CELL * 0.5, lz = hz + ux * line * CELL * 0.5;   // 垂直风向偏移
+                // 0117 行进方向改为"远上风 → 本格"（气团的实际行进方向）：由近及远扫上风，连续 7 格海面即达饱和 1.0，或累计干损 ≥1.0 即必归零，均无需再往远上风查网格。
+                boolean anySea = false, satSea = false, dryZero = false;
+                int seaRun = 0, stopAt = WIND_CELLS;
+                double cumLoss = 0.0;
+                for (int i = 1; i <= WIND_CELLS; i++) {
+                    double sx = lx + ux * i * CELL, sz = lz + uz * i * CELL;   // 沿上风矢量行进
+                    double sh = heightBilinear(st, m, sx, sz);
+                    shBuf[i] = sh;
+                    if (sh >= 63) {
+                        double latS = latitude01(sz);
+                        double gs = geoLat01(latS);
+                        double coldRetain = 0.40 * smooth01((gs - 0.56) / 0.18);   // 低温低蒸发：等效 50°–67° 副极地保留水分供泰加林
+                        double retain = Math.max(recyclingG(gs), coldRetain);
+                        rainBuf[i] = LAND_RAINOUT * (1 - retain);
+                    }
+                    if (i >= 2 && !anySea) {
+                        cumLoss += rainBuf[i - 1] + ORO_DEPLETE_PER_BLOCK * Math.max(0, shBuf[i - 1] - Math.max(63, sh));
+                        if (cumLoss >= 1.0 + 1e-9) { dryZero = true; break; }
+                    }
+                    if (sh < 63) {
+                        anySea = true;
+                        if (++seaRun == 7) { satSea = true; stopAt = i; break; }
+                    } else {
+                        seaRun = 0;
+                    }
+                }
+                double moisture;
+                if (dryZero) {
+                    moisture = 0.0;
+                } else {
+                    double prevH;
+                    int startI;
+                    if (satSea) {
+                        moisture = 1.0;
+                        prevH = 63.0;
+                        startI = stopAt - 7;
+                    } else {
+                        prevH = heightBilinear(st, m, lx + ux * (WIND_CELLS + 1) * CELL, lz + uz * (WIND_CELLS + 1) * CELL);
+                        moisture = 0.0;
+                        startI = WIND_CELLS;
+                    }
+                    for (int i = startI; i >= 1; i--) {
+                        double sh = shBuf[i];
+                        if (sh < 63) {
+                            moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
+                        } else {
+                            moisture -= rainBuf[i] + ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
+                            moisture = Math.max(0, moisture);
+                        }
+                        prevH = sh;
+                    }
+                }
+                moistureSum += moisture;
+            }
         }
         return new Cell(h, 0, clamp01(moistureSum / 3));   // t 存 0：温度按查询点实时算（含 x,z 噪声）
     }

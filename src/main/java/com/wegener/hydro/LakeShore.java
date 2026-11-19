@@ -1,98 +1,229 @@
 package com.wegener.hydro;
 
 import com.wegener.climate.MacroClimate;
-import com.wegener.terrain.macro.MacroTerrain;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 0063l 等高线连通域：湖面 = 包含湖坑的 {h1&lt;水位} 亚格连通分量。
- *
- * <p>治两症状（用户 4k 图实证，决策0063 §八）：①湖岸直角——512 整格泛洪把岸线裁成格边界
- * 直角；②湖-出流口不接触——链终点法下受水格（排离本湖）的低地永不为湖面，出流渠道与湖
- * 之间恒留旱带（四修仍 0%，判结构性）。</p>
- *
- * <p>判定：64 格细粒下降链（最陡下降，哈希平局）——链从细格心单调下降，只可能终于
- * 湖坑（=本湖分量）或自成洼地/入海/步数封顶（≠本湖分量）。<b>下降链不过分水岭</b>：
- * 溢流点下游像素的链背离湖坑直奔入海，0063k 的「越溢流点沿下游河谷无限蔓延」在
- * 像素下降语义下结构性不成立（该轮格粒度链传播已证伪入档）。</p>
- *
- * <p>链走<b>平滑场</b>（smoothedHeight——求解器 D8 场的连续版，无亚格噪声坑；
- * 首版走原始 h1 实测链死在 λ640-1800 噪声局部坑里，环带水 198k→36k 像素），深度
- * 测试用逐像素原始 h1——岸线跟等高线走；噪声洼坑在平滑流域内照常充水=岸线平滑。</p>
- *
- * <p>快路径（远离水的像素零额外求解）：仅当包含格 8 邻存在「湿湖且湖面高于本像素」时
- * 进环带慢路径；邻格用解算版 cell()（P6 序无关——0063j 的 CELLS.get 环带受求解顺序
- * 打得时有时无的教训）。深度测试用逐像素精确 h1——岸线跟等高线走。</p>
- *
- * <p>登记近似（D9）：连通性按细格心单链判定——同细格内分属两湖的像素按格心归属；
- * 环带宽 1 格（距湖格 ≥2 格的浅臂不延伸，由链终点法兜底）；下降链入湖格矩形即确认
- * （肩部高角进入时细格标记略宽于真分量）。</p>
+ * 连续湖泊岸线场（64 格角点最陡下降 + 双线性隶属度 + 3×3 距离包络）：
+ * <ul>
+ * <li>消除了原 64 格心与 512 粗格的二元硬截断（治好 64 格/512 格直线湖崖）；</li>
+ * <li>仅在 s ∈ [0, 0.60] 的低洼鞍部边界（无湿河槽处）做平缓堤缘闭合，确保静水只在自然岸线床面 h≥L 处收口；</li>
+ * <li>下降步长 STEP = FINE = 64，沿链整数格点路径记忆化，显著降低活跃湖区冷启动成本。</li>
+ * </ul>
  */
 final class LakeShore {
 
-    static final int FINE = 64;          // 亚格粒度（512 粗格的 1/8——岸线精度与步数成本折中）
-    static final int STEP = 32;          // 下降链步长（半细格：链路径跳格但终点判定不受影响）
-    static final int MAX_STEPS = 128;    // 128×32=4096 格=8 粗格，环带内足够抵达湖格
+    static final int FINE = 64;
+    static final int STEP = 64;
+    static final int MAX_STEPS = 24;
+    static final double ENV_FULL = 320.0;
+    static final double RIM_END = 0.60;
+    static final double RIM_PEAK = 0.25;
+    static final double RIM_MARGIN = 0.8;
     static final int CACHE_MAX = 300_000;
 
-    private static final ConcurrentHashMap<Long, Double> SHORE = new ConcurrentHashMap<>();
-    private static final AtomicLong WALKS = new AtomicLong();
+    private static final class State {
+        final long gen;
+        final ConcurrentHashMap<Long, double[]> shore = new ConcurrentHashMap<>();
+        final AtomicLong walks = new AtomicLong();
+        State(long gen) { this.gen = gen; }
+    }
+    private static final AtomicLong GEN = new AtomicLong(1L);
+    private static volatile State STATE = new State(GEN.get());
+
+    private static final class QuadMemo {
+        long gen = -1;
+        int vx = Integer.MIN_VALUE, vz = Integer.MIN_VALUE;
+        double l00, l10, l01, l11;
+        final long[] path = new long[MAX_STEPS];
+        final double[] sl = new double[2];
+    }
+
+    private static final ThreadLocal<QuadMemo> QM = ThreadLocal.withInitial(QuadMemo::new);
 
     private LakeShore() {}
 
     static void clear() {
-        SHORE.clear();
-        WALKS.set(0);
+        STATE = new State(GEN.incrementAndGet());
     }
 
-    /** 本像素的湖面水位（亚格连通分量内），非湖 NaN。h1=调用方已算的床高（finalHeight，
-     *  等高线场=玩家所见的床；求解器仍在平滑 h₁ 场上算水位/流向，D6）。 */
-    static double level(double x, double z, double h1) {
-        // 环带门：包含格 8 邻存在湿湖且湖面高于本像素（0132 用纯湖判定 lakeLevelOf，免触发非湖邻格河链求解）
-        int cx = MacroHydro.cellX(x), cz = MacroHydro.cellZ(z);
-        double gate = Double.NaN;
-        for (int u = 0; u < 8; u++) {
-            double nl = MacroHydro.lakeLevelOf(cx + MacroHydro.NEIGHBORS[u][0], cz + MacroHydro.NEIGHBORS[u][1]);
-            if (!Double.isNaN(nl) && nl > h1 && (Double.isNaN(gate) || nl > gate)) gate = nl;
+    /** 连续湖床雕刻与低鞍部闭合（供 finalHeightUncached 使用）。 */
+    static double applyBed(double x, double z, double h, MacroHydro.Channel ch) {
+        State st = STATE;
+        double[] sl = QM.get().sl;
+        if (!sampleLake(st, x, z, sl)) return h;
+        double s = sl[0], L = sl[1];
+        double hLake = h;
+        if (h < L) {
+            double cut = Math.min(MacroHydro.LAKE_DEPTH, MacroHydro.LAKE_SHORE_K * (L - h));
+            hLake = Math.min(h, L - s * cut);
         }
-        if (Double.isNaN(gate)) return Double.NaN;
-        double lvl = shoreOf((int) Math.floor(x / FINE), (int) Math.floor(z / FINE));
-        return !Double.isNaN(lvl) && h1 < lvl ? lvl : Double.NaN;
+        double rimT = MacroHydro.sstep01(s / RIM_PEAK)
+                    * MacroHydro.sstep01((RIM_END - s) / (RIM_END - RIM_PEAK));
+        if (rimT > 0.0 && hLake < L + RIM_MARGIN) {
+            hLake += (L + RIM_MARGIN - hLake) * rimT * channelRimClear(ch);
+        }
+        return hLake;
     }
 
-    /** 细格下降链（记忆化）：终点湿湖水位 / NaN。 */
-    static double shoreOf(int fx, int fz) {
-        long k = com.wegener.util.HashKeys.of(fx, fz);
-        Double cached = SHORE.get(k);
-        if (cached != null) return cached;
-        if (SHORE.size() > CACHE_MAX) SHORE.clear();   // 确定性重算（纯函数）
-        WALKS.incrementAndGet();
-        double px = fx * FINE + FINE * 0.5, pz = fz * FINE + FINE * 0.5;
-        double h = MacroClimate.smoothedHeight(px, pz);
+    /** 连续湖面水位判定（非湖返回 NaN），与 applyBed 共用完全相同的 (s, L) 场。 */
+    static double level(double x, double z, double bed) {
+        State st = STATE;
+        double[] sl = QM.get().sl;
+        if (!sampleLake(st, x, z, sl)) return Double.NaN;
+        return sl[0] >= RIM_PEAK && bed < sl[1] ? sl[1] : Double.NaN;
+    }
+
+    private static double channelRimClear(MacroHydro.Channel ch) {
+        double clear = 1.0;
+        for (MacroHydro.Channel c = ch; c != null; c = c.second) {
+            if (!c.wash) {
+                double ww = Math.max(1.0, c.width);
+                clear = Math.min(clear, MacroHydro.sstep01((c.dist - (ww + 2.0)) / 6.0));
+            }
+        }
+        return clear;
+    }
+
+    private static boolean sampleLake(State st, double x, double z, double[] out) {
+        MacroHydro.WetLake[] wl = MacroHydro.wetBoxesAt(MacroHydro.cellX(x), MacroHydro.cellZ(z));
+        if (wl.length == 0) return false;
+        boolean inRange = false;
+        for (MacroHydro.WetLake b : wl) {
+            if (b.distToBox(x, z) < MacroHydro.LAKE_SHORE_RANGE) {
+                inRange = true;
+                break;
+            }
+        }
+        if (!inRange) return false;
+
+        double fx = x / FINE, fz = z / FINE;
+        int vx = (int) Math.floor(fx), vz = (int) Math.floor(fz);
+        double tx = fx - vx, tz = fz - vz;
+
+        QuadMemo m = QM.get();
+        if (m.gen != st.gen || m.vx != vx || m.vz != vz) {
+            m.l00 = cornerLakeLevel(st, vx, vz);
+            m.l10 = cornerLakeLevel(st, vx + 1, vz);
+            m.l01 = cornerLakeLevel(st, vx, vz + 1);
+            m.l11 = cornerLakeLevel(st, vx + 1, vz + 1);
+            m.vx = vx; m.vz = vz; m.gen = st.gen;
+        }
+        double l00 = m.l00, l10 = m.l10, l01 = m.l01, l11 = m.l11;
+        if (Double.isNaN(l00) && Double.isNaN(l10) && Double.isNaN(l01) && Double.isNaN(l11)) return false;
+
+        double bestS = 0.0, bestL = Double.NaN;
+        double[] cands = {l00, l10, l01, l11};
+        for (int i = 0; i < 4; i++) {
+            double L = cands[i];
+            if (Double.isNaN(L)) continue;
+            boolean dup = false;
+            for (int j = 0; j < i; j++) {
+                if (!Double.isNaN(cands[j]) && Math.abs(cands[j] - L) < 0.01) { dup = true; break; }
+            }
+            if (dup) continue;
+            double m00 = sameLevel(l00, L) ? 1.0 : 0.0;
+            double m10 = sameLevel(l10, L) ? 1.0 : 0.0;
+            double m01 = sameLevel(l01, L) ? 1.0 : 0.0;
+            double m11 = sameLevel(l11, L) ? 1.0 : 0.0;
+            double wQuad = ((m00 + (m10 - m00) * tx) * (1.0 - tz))
+                         + ((m01 + (m11 - m01) * tx) * tz);
+            if (wQuad <= 0.0) continue;
+            double dMin = Double.MAX_VALUE;
+            for (MacroHydro.WetLake b : wl) {
+                if (sameLevel(b.level, L)) dMin = Math.min(dMin, b.distToBox(x, z));
+            }
+            if (dMin >= MacroHydro.LAKE_SHORE_RANGE) continue;
+            double wEnv = 1.0 - MacroHydro.sstep01((dMin - ENV_FULL) / (MacroHydro.LAKE_SHORE_RANGE - ENV_FULL));
+            double s = wQuad * wEnv;
+            if (s > bestS || (Math.abs(s - bestS) < 1e-9 && (Double.isNaN(bestL) || L > bestL))) {
+                bestS = s;
+                bestL = L;
+            }
+        }
+        if (bestS <= 0.0) return false;
+        out[0] = bestS;
+        out[1] = bestL;
+        return true;
+    }
+
+    private static boolean sameLevel(double a, double b) {
+        return !Double.isNaN(a) && Math.abs(a - b) < 0.01;
+    }
+
+    /** 64 格角点最陡下降链（沿途所有非截断整数角点连同剩余步数一并记忆化；步数耗尽截断只记起点）。 */
+    static double cornerLakeLevel(int vx, int vz) {
+        return cornerLakeLevel(STATE, vx, vz);
+    }
+
+    private static double cornerLakeLevel(State st, int vx, int vz) {
+        long startKey = com.wegener.util.HashKeys.of(vx, vz);
+        double[] cached = st.shore.get(startKey);
+        if (cached != null) return cached[0];
+
+        st.walks.incrementAndGet();
+        long[] path = QM.get().path;
+        int pLen = 0;
+        int cvx = vx, cvz = vz;
+        double h = MacroClimate.smoothedHeight(cvx * (double) FINE, cvz * (double) FINE);
         double result = Double.NaN;
+        int tailRem = -1;
+        boolean hitCache = false;
+        boolean truncated = true;
+
         for (int s = 0; s < MAX_STEPS; s++) {
+            long ck = com.wegener.util.HashKeys.of(cvx, cvz);
+            double[] hit = s > 0 ? st.shore.get(ck) : null;
+            if (hit != null) {
+                if (s + (int) hit[1] < MAX_STEPS) {
+                    result = hit[0];
+                    tailRem = (int) hit[1];
+                    hitCache = true;
+                    truncated = false;
+                } else {
+                    result = Double.NaN;
+                    truncated = true;
+                }
+                break;
+            }
+            path[pLen++] = ck;
+
+            double px = cvx * (double) FINE, pz = cvz * (double) FINE;
             double ll = MacroHydro.lakeLevelOf(MacroHydro.cellX(px), MacroHydro.cellZ(pz));
-            if (!Double.isNaN(ll)) { result = ll; break; }             // 抵达湖格=分量确认
-            if (h < MacroHydro.SEA) break;                            // 入海（连海非湖）
+            if (!Double.isNaN(ll)) { result = ll; tailRem = 0; truncated = false; break; }
+            if (h < MacroHydro.SEA) { result = Double.NaN; tailRem = 0; truncated = false; break; }
+
             int best = -1;
-            double bestDrop = 1e-9, tbA = 0, nhBest = h;
+            double bestDrop = 1e-9, tbA = 0.0, nhBest = h;
             for (int d = 0; d < 8; d++) {
-                double nx = px + MacroHydro.NEIGHBORS[d][0] * STEP, nz = pz + MacroHydro.NEIGHBORS[d][1] * STEP;
+                double nx = (cvx + MacroHydro.NEIGHBORS[d][0]) * (double) STEP;
+                double nz = (cvz + MacroHydro.NEIGHBORS[d][1]) * (double) STEP;
                 double nh = MacroClimate.smoothedHeight(nx, nz);
-                double drop = (h - nh) / (d % 2 == 0 ? 1 : Math.sqrt(2));
-                if (drop > bestDrop) { bestDrop = drop; best = d; tbA = tieBreak(nx, nz); nhBest = nh; }
-                else if (best >= 0 && drop > 0 && Math.abs(drop - bestDrop) < 1e-9) {
+                double drop = (h - nh) / (d % 2 == 0 ? 1.0 : Math.sqrt(2.0));
+                if (drop > bestDrop) {
+                    bestDrop = drop; best = d; tbA = tieBreak(nx, nz); nhBest = nh;
+                } else if (best >= 0 && drop > 0.0 && Math.abs(drop - bestDrop) < 1e-9) {
                     double tb = tieBreak(nx, nz);
                     if (tb > tbA) { best = d; bestDrop = drop; tbA = tb; nhBest = nh; }
                 }
             }
-            if (best < 0) break;   // 亚格局部坑：自成洼地，不连本湖
-            px += MacroHydro.NEIGHBORS[best][0] * STEP;
-            pz += MacroHydro.NEIGHBORS[best][1] * STEP;
+            if (best < 0) { result = Double.NaN; tailRem = 0; truncated = false; break; }
+            cvx += MacroHydro.NEIGHBORS[best][0];
+            cvz += MacroHydro.NEIGHBORS[best][1];
             h = nhBest;
         }
-        SHORE.put(k, result);
+
+        if (st.shore.size() > CACHE_MAX) st.shore.clear();
+        if (truncated) {
+            st.shore.putIfAbsent(startKey, new double[]{Double.NaN, MAX_STEPS});
+        } else {
+            int baseDist = hitCache ? pLen : pLen - 1;
+            for (int i = 0; i < pLen; i++) {
+                int rem = (baseDist - i) + tailRem;
+                st.shore.putIfAbsent(path[i], new double[]{result, rem});
+            }
+        }
         return result;
     }
 
@@ -102,6 +233,7 @@ final class LakeShore {
 
     /** 探针（D5 证据）：[SHORE 缓存条数, 下降链执行次数]。 */
     static double[] info() {
-        return new double[] {SHORE.size(), WALKS.get()};
+        State st = STATE;
+        return new double[] {st.shore.size(), st.walks.get()};
     }
 }

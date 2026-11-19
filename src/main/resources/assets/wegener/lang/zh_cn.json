@@ -1,3 +1,12 @@
 {
-  "generator.wegener.wegener": "魏格纳（板块构造世界）"
+  "generator.wegener.wegener": "魏格纳（板块构造世界）",
+  "block.wegener.arctic_lichen": "极地壳状地衣",
+  "block.wegener.reindeer_lichen": "驯鹿石蕊地衣",
+  "biome.wegener.active_volcano": "活火山",
+  "biome.wegener.extinct_volcano": "休眠火山",
+  "biome.wegener.geothermal_caldera": "地热破火山口",
+  "biome.wegener.volcanic_island": "火山海岛",
+  "biome.wegener.forest_tundra": "疏林冻原",
+  "biome.wegener.tundra": "泥炭苔原",
+  "biome.wegener.periglacial_barrens": "冰缘寒漠"
 }

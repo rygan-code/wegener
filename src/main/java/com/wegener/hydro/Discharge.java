@@ -5,7 +5,7 @@ package com.wegener.hydro;
  *
  * <p>原两套：河流半宽 1.2 + 1.05·√q（河源 q 2→10 再 ×0.45→1 收窄），小溪半宽按上游长度 2.25→4.5——最大的小溪（~9 格）比刚出现的河（q≈4，~3.4 格）还宽，
  * 溪汇入、河出现处宽度跳变。现统一为 q 的幂律：半宽 2.0 + 1.3·q^0.4、深 1.2 + 0.6·q^0.3（游戏尺度代理：真实 400 km 的河宽几十米，不到 1 格；
- * 指数压低让小溪 ~4–5 格、q=4 的河 ~8.5 格、q=160 的大河 ~24 格，宽度随流量连续）。</p>
+ * 指数压低让小溪 ~8–10 格、q=4 的河 ~12.5 格、q=160 的大河 ~28 格，宽度随流量连续）。</p>
  *
  * <p>流量单位同 MacroHydro：q = Σ 上游面积 × 降水 / 256²（格²）。小溪的上游面积按 Hack 定律由上游河长反推：L(km) = 1.4·A(km²)^0.6，1 格 ≈ 0.83 km。
  * 最长的小溪（480 格 ≈ 400 km）A ≈ 1.2 万 km²、q ≈ 0.27·降水；粗格河网从 q ≈ 4（~2000 km 级）起——中间缺一档，由合并第 2 步（统一拓扑）补。</p>
@@ -13,7 +13,7 @@ package com.wegener.hydro;
 public final class Discharge {
     private Discharge() {}
 
-    public static final double HW0 = 2.0, HWK = 1.3, HWE = 0.4;   // 半宽 = HW0 + HWK·q^HWE
+    public static final double HW0 = 4.0, HWK = 1.3, HWE = 0.4;   // 半宽 = HW0 + HWK·q^HWE（最窄全宽 8 格）
     public static final double D0 = 1.2, DK = 0.6, DE = 0.3;      // 深 = D0 + DK·q^DE
     static final double KM_PER_BLOCK = 0.83, HACK_C = 1.4, HACK_E = 0.6, Q_AREA = 256.0 * 256.0;
 

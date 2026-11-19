@@ -3,7 +3,6 @@ package com.wegener.erosion;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.macro.MacroTerrain;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 决策0074：A3 山体解剖层（两尺度局部）。**待集成**——本文件在 build/_probe/lem/pending/ 下，
@@ -34,10 +33,10 @@ public final class A3Dissection {
     static final boolean ENABLED = true;
 
     // ===== 解剖参数（0074 §一.4；待登记 docs/PARAMETERS.md）=====
-    static final double K = 18.0;   // 0127 24→18：0111 按 11 m/格 加大，0114 统一 22 m/格 后恢复 0074 登记值         // 解剖强度（激进备选 24/50）
+    static final double K = 15.0;   // 0127/山系平滑调整：18→15，减轻山脉中尺度局地陡坎
     static final double CAP = 40.0;        // raw 封顶（不是场的上界：val 再加 0.35×max）
     static final double A0 = 64.0;         // 面积归一
-    static final double S0 = 0.12;         // 坡度归一
+    static final double S0 = 0.15;         // 坡度归一（0.12→0.15，缓山坡少切、陡崖/深谷保留）
     static final double S_MAX = 2.0;       // 坡度增益上限
     static final double F = 0.35;          // 谷宽扩散系数
     static final double SEA = 63.0;
@@ -78,31 +77,30 @@ public final class A3Dissection {
     static final int NODE_CACHE_MAX = 300_000;
     static final int WET_CACHE_MAX = 200_000;
 
-    private static final ConcurrentHashMap<Long, Double> RAW = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Long, Double> VALLEY = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Long, Double> H64 = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Long, Double> DEPTH = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Long, Double> WETN = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Long, Boolean> HASW = new ConcurrentHashMap<>();   // 0080j
-    private static final AtomicLong BOUND_SEED = new AtomicLong(Long.MIN_VALUE);
+    private static final class State {
+        final long seed, epoch;
+        final ConcurrentHashMap<Long, Double> raw = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> valley = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> h64 = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> depth = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> wetn = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Boolean> hasw = new ConcurrentHashMap<>();   // 0080j
+        State(long seed, long epoch) { this.seed = seed; this.epoch = epoch; }
+    }
+
+    private static volatile State STATE;
 
     private A3Dissection() {}
 
     /** P6：与 MacroTerrain/MacroHydro/MacroErosion 同种子生命周期（由 MacroErosion.bindSeed 转调）。 */
     static void bindSeed(long seed) {
-        BOUND_SEED.set(seed);
-        warpSeed = seed;
-        memoGen++;
-        RAW.clear();
-        VALLEY.clear();
-        H64.clear();
-        DEPTH.clear();
-        WETN.clear();
-        HASW.clear();
+        STATE = new State(seed, com.wegener.util.SeedEpoch.nextErosion());
     }
 
-    private static void requireBound() {
-        if (BOUND_SEED.get() == Long.MIN_VALUE) throw new IllegalStateException("A3Dissection 种子未绑定"); // P5
+    private static State requireState() {
+        State s = STATE;
+        if (s == null) throw new IllegalStateException("A3Dissection 种子未绑定"); // P5
+        return s;
     }
 
     // ===== 对外（同包 + 门禁）=====
@@ -120,17 +118,20 @@ public final class A3Dissection {
      */
     static double apply(double x, double z, double h, int wetMode, int seaMode) {
         if (!ENABLED || h < SEA) return h;              // 海面下不刻（与原型同口径）
+        State st = requireState();
         double d, w;
         if (wetMode == 3) {
-            double wxCoord = x + warpX(x, z), wzCoord = z + warpZ(x, z);
+            double wxCoord = x + warpX(st.seed, x, z), wzCoord = z + warpZ(st.seed, x, z);
             double u = (wxCoord - HALF) / STEP, v = (wzCoord - HALF) / STEP;
             long i = (long) Math.floor(u), j = (long) Math.floor(v);
-            double[] wx = bspline(u - i), wz = bspline(v - j);
-            NodeMemo m = nMemo();
+            NodeMemo m = nMemo(st.epoch);
+            double[] wx = m.bwx, wz = m.bwz;
+            bspline(u - i, wx);
+            bspline(v - j, wz);
             d = 0;
             for (int b = 0; b < 4; b++) {
                 double row = 0;
-                for (int a = 0; a < 4; a++) row += wx[a] * node(m, i - 1 + a, j - 1 + b);
+                for (int a = 0; a < 4; a++) row += wx[a] * node(st, m, i - 1 + a, j - 1 + b);
                 d += wz[b] * row;
             }
             if (d <= 0) return h;
@@ -138,7 +139,7 @@ public final class A3Dissection {
             w = 0;
             for (int b = 0; b < 4; b++) {
                 double row = 0;
-                for (int a = 0; a < 4; a++) row += wx[a] * wetNode(m, i - 1 + a, j - 1 + b);
+                for (int a = 0; a < 4; a++) row += wx[a] * wetNode(st, m, i - 1 + a, j - 1 + b);
                 w += wz[b] * row;
             }
             if (w <= 0) return h;
@@ -161,15 +162,18 @@ public final class A3Dissection {
      *  0080e：原为双线性——高度连续但坡度在 64 格格线上折（刻深 ~54 格 → 光照下成棋盘方块纹）。
      *  B 样条 C2、权重非负（不过冲、刻深不出负值），代价是 4×4 节点（节点有缓存）。 */
     public static double depth(double x0, double z0) {
-        double x = x0 + warpX(x0, z0), z = z0 + warpZ(x0, z0);
+        State st = requireState();
+        double x = x0 + warpX(st.seed, x0, z0), z = z0 + warpZ(st.seed, x0, z0);
         double u = (x - HALF) / STEP, v = (z - HALF) / STEP;
         long i = (long) Math.floor(u), j = (long) Math.floor(v);
-        double[] wx = bspline(u - i), wz = bspline(v - j);
-        NodeMemo m = nMemo();
+        NodeMemo m = nMemo(st.epoch);
+        double[] wx = m.bwx, wz = m.bwz;
+        bspline(u - i, wx);
+        bspline(v - j, wz);
         double sum = 0;
         for (int b = 0; b < 4; b++) {
             double row = 0;
-            for (int a = 0; a < 4; a++) row += wx[a] * node(m, i - 1 + a, j - 1 + b);
+            for (int a = 0; a < 4; a++) row += wx[a] * node(st, m, i - 1 + a, j - 1 + b);
             sum += wz[b] * row;
         }
         return sum;
@@ -180,20 +184,28 @@ public final class A3Dissection {
      * 刻深等值线 = 水岸线，露出方岛、直边水汊；扭曲 ±~6 格（峰 ~18）把轴向打散。
      */
     static final double WARP_A = 12, WARP_WL = 220;
-    private static volatile long warpSeed;
 
-    static double warpX(double x, double z) {
+    static double warpX(long warpSeed, double x, double z) {
         return WARP_A * com.wegener.terrain.Relief.fbmPublic(warpSeed ^ 0xA3E1L, x, z, WARP_WL, 2, 0.5);
     }
 
-    static double warpZ(double x, double z) {
+    static double warpZ(long warpSeed, double x, double z) {
         return WARP_A * com.wegener.terrain.Relief.fbmPublic(warpSeed ^ 0xA3E2L, x, z, WARP_WL, 2, 0.5);
     }
 
     /** 均匀三次 B 样条权重（节点 i−1..i+2，t∈[0,1)），和为 1、恒非负。 */
     static double[] bspline(double t) {
+        double[] out = new double[4];
+        bspline(t, out);
+        return out;
+    }
+
+    static void bspline(double t, double[] out) {
         double t2 = t * t, t3 = t2 * t, m = 1 - t;
-        return new double[] {m * m * m / 6, (3 * t3 - 6 * t2 + 4) / 6, (-3 * t3 + 3 * t2 + 3 * t + 1) / 6, t3 / 6};
+        out[0] = m * m * m / 6;
+        out[1] = (3 * t3 - 6 * t2 + 4) / 6;
+        out[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6;
+        out[3] = t3 / 6;
     }
 
     /** 湿列权重：1=可刻，0=不刻。 */
@@ -228,153 +240,171 @@ public final class A3Dissection {
     private static final class NodeMemo {
         final long[] dk = new long[256];
         final double[] dv = new double[256];
+        final boolean[] dOk = new boolean[256];
         final long[] wk = new long[256];
         final double[] wv = new double[256];
+        final boolean[] wOk = new boolean[256];
         final long[] vk = new long[256];
         final double[] vv = new double[256];
+        final boolean[] vOk = new boolean[256];
         final long[] rk = new long[256];
         final double[] rv = new double[256];
+        final boolean[] rOk = new boolean[256];
         final long[] hk = new long[256];
         final double[] hv = new double[256];
+        final boolean[] hOk = new boolean[256];
         final long[] qk = new long[256];
         final double[] qv = new double[256];
-        long gen = -1;
+        final boolean[] qOk = new boolean[256];
+        final double[] bwx = new double[4];
+        final double[] bwz = new double[4];
+        final double[] kb = new double[2];
+        long epoch = 0L;
     }
     private static final ThreadLocal<NodeMemo> NMEMO = ThreadLocal.withInitial(NodeMemo::new);
-    private static volatile long memoGen = 0;
 
-    private static NodeMemo nMemo() {
+    private static NodeMemo nMemo(long epoch) {
         NodeMemo m = NMEMO.get();
-        if (m.gen != memoGen) {
-            java.util.Arrays.fill(m.dk, Long.MIN_VALUE);
-            java.util.Arrays.fill(m.wk, Long.MIN_VALUE);
-            java.util.Arrays.fill(m.vk, Long.MIN_VALUE);
-            java.util.Arrays.fill(m.rk, Long.MIN_VALUE);
-            java.util.Arrays.fill(m.hk, Long.MIN_VALUE);
-            java.util.Arrays.fill(m.qk, Long.MIN_VALUE);
-            m.gen = memoGen;
+        if (m.epoch != epoch) {
+            java.util.Arrays.fill(m.dOk, false);
+            java.util.Arrays.fill(m.wOk, false);
+            java.util.Arrays.fill(m.vOk, false);
+            java.util.Arrays.fill(m.rOk, false);
+            java.util.Arrays.fill(m.hOk, false);
+            java.util.Arrays.fill(m.qOk, false);
+            m.epoch = epoch;
         }
         return m;
     }
 
-    private static double node(NodeMemo m, long i, long j) {
+    private static double node(State st, NodeMemo m, long i, long j) {
         long kk = (i << 32) ^ (j & 0xFFFFFFFFL);
         int slot = (((int) i) * 31 + (int) j) & 255;
-        if (m.dk[slot] == kk) return m.dv[slot];
+        if (m.dOk[slot] && m.dk[slot] == kk) return m.dv[slot];
         long k = key(i, j);
-        Double c = DEPTH.get(k);
+        Double c = st.depth.get(k);
         double v;
         if (c != null) {
             v = c;
         } else {
-            v = nodeUncached(m, i, j);
-            if (DEPTH.size() > NODE_CACHE_MAX) DEPTH.clear();
-            DEPTH.put(k, v);
+            v = nodeUncached(st, m, i, j);
+            if (st.depth.size() > NODE_CACHE_MAX) st.depth.clear();
+            st.depth.put(k, v);
         }
         m.dk[slot] = kk;
         m.dv[slot] = v;
+        m.dOk[slot] = true;
         return v;
     }
 
-    private static double wetNode(NodeMemo m, long i, long j) {
+    private static double wetNode(State st, NodeMemo m, long i, long j) {
         long kk = (i << 32) ^ (j & 0xFFFFFFFFL);
         int slot = (((int) i) * 31 + (int) j) & 255;
-        if (m.wk[slot] == kk) return m.wv[slot];
-        double v = wetNode(i, j);
+        if (m.wOk[slot] && m.wk[slot] == kk) return m.wv[slot];
+        double v = wetNode(st, i, j);
         m.wk[slot] = kk;
         m.wv[slot] = v;
+        m.wOk[slot] = true;
         return v;
     }
 
     /** {@code 0.5·val(自) + 0.5·mean(3×3 val)}；val 只需 3×3、raw 只需 5×5 → 局部函数。 */
-    private static double nodeUncached(NodeMemo m, long i, long j) {
-        double self = valley(m, i, j);
+    private static double nodeUncached(State st, NodeMemo m, long i, long j) {
+        double self = valley(st, m, i, j);
         double sum = self;
         for (int dj = -1; dj <= 1; dj++) {
             for (int di = -1; di <= 1; di++) {
                 if (di == 0 && dj == 0) continue;
-                sum += valley(m, i + di, j + dj);
+                sum += valley(st, m, i + di, j + dj);
             }
         }
         return 0.5 * self + 0.5 * sum / 9.0;
     }
 
-    private static double valley(NodeMemo m, long i, long j) {
+    private static double valley(State st, NodeMemo m, long i, long j) {
         long kk = (i << 32) ^ (j & 0xFFFFFFFFL);
         int slot = (((int) i) * 31 + (int) j) & 255;
-        if (m.vk[slot] == kk) return m.vv[slot];
+        if (m.vOk[slot] && m.vk[slot] == kk) return m.vv[slot];
         long k = key(i, j);
-        Double c = VALLEY.get(k);
+        Double c = st.valley.get(k);
         double v;
         if (c != null) {
             v = c;
         } else {
-            double r = raw(m, i, j);
+            double r = raw(st, m, i, j);
             double mx = 0;
             for (int dj = -1; dj <= 1; dj++) {
                 for (int di = -1; di <= 1; di++) {
                     if (di == 0 && dj == 0) continue;
-                    mx = Math.max(mx, raw(m, i + di, j + dj));
+                    mx = Math.max(mx, raw(st, m, i + di, j + dj));
                 }
             }
             v = r + F * mx;
-            if (VALLEY.size() > NODE_CACHE_MAX) VALLEY.clear();
-            VALLEY.put(k, v);
+            if (st.valley.size() > NODE_CACHE_MAX) st.valley.clear();
+            st.valley.put(k, v);
         }
         m.vk[slot] = kk;
         m.vv[slot] = v;
+        m.vOk[slot] = true;
         return v;
     }
 
-    private static double raw(NodeMemo m, long i, long j) {
+    private static double raw(State st, NodeMemo m, long i, long j) {
         long kk = (i << 32) ^ (j & 0xFFFFFFFFL);
         int slot = (((int) i) * 31 + (int) j) & 255;
-        if (m.rk[slot] == kk) return m.rv[slot];
+        if (m.rOk[slot] && m.rk[slot] == kk) return m.rv[slot];
         long k = key(i, j);
-        Double c = RAW.get(k);
+        Double c = st.raw.get(k);
         double v;
         if (c != null) {
             v = c;
         } else {
-            v = rawUncached(m, i, j);
-            if (RAW.size() > NODE_CACHE_MAX) RAW.clear();
-            RAW.put(k, v);
+            v = rawUncached(st, m, i, j);
+            if (st.raw.size() > NODE_CACHE_MAX) st.raw.clear();
+            st.raw.put(k, v);
         }
         m.rk[slot] = kk;
         m.rv[slot] = v;
+        m.rOk[slot] = true;
         return v;
     }
 
-    private static double nodeH(NodeMemo m, long i, long j) {
+    private static double nodeH(State st, NodeMemo m, long i, long j) {
         long kk = (i << 32) ^ (j & 0xFFFFFFFFL);
         int slot = (((int) i) * 31 + (int) j) & 255;
-        if (m.hk[slot] == kk) return m.hv[slot];
+        if (m.hOk[slot] && m.hk[slot] == kk) return m.hv[slot];
         long k = key(i, j);
-        Double c = H64.get(k);
+        Double c = st.h64.get(k);
         double h;
         if (c != null) {
             h = c;
         } else {
-            h = MacroTerrain.height(i * (double) STEP + HALF, j * (double) STEP + HALF);
-            if (H64.size() > NODE_CACHE_MAX) H64.clear();
-            H64.put(k, h);
+            double px = i * (double) STEP + HALF, pz = j * (double) STEP + HALF;
+            double h1 = MacroTerrain.height(px, pz);
+            h = h1 + com.wegener.terrain.Relief.tectonic(px, pz, h1);
+            if (st.h64.size() > NODE_CACHE_MAX) st.h64.clear();
+            st.h64.put(k, h);
         }
         m.hk[slot] = kk;
         m.hv[slot] = h;
+        m.hOk[slot] = true;
         return h;
     }
 
     /** 节点原始刻深：q512 双线性 × 64 格局部坡度。 */
-    private static double rawUncached(NodeMemo m, long i, long j) {
-        requireBound();
-        double hc = nodeH(m, i, j);
+    private static double rawUncached(State st, NodeMemo m, long i, long j) {
+        double hc = nodeH(st, m, i, j);
         if (hc < SEA) return 0.0;                                  // 水下节点不刻
         double x = i * (double) STEP + HALF, z = j * (double) STEP + HALF;
-        double gx = (nodeH(m, i + 1, j) - nodeH(m, i - 1, j)) / (2.0 * STEP);
-        double gz = (nodeH(m, i, j + 1) - nodeH(m, i, j - 1)) / (2.0 * STEP);
+        double gx = (nodeH(st, m, i + 1, j) - nodeH(st, m, i - 1, j)) / (2.0 * STEP);
+        double gz = (nodeH(st, m, i, j + 1) - nodeH(st, m, i, j - 1)) / (2.0 * STEP);
         double s = Math.hypot(gx, gz);
+        if (s <= 0.0) return 0.0;
         double a = Math.max(A_MIN, qBilinear(m, x, z) * Q_AREA);
-        double d = K * Math.sqrt(a / A0) * Math.min(S_MAX, s / S0);
+        com.wegener.terrain.Geology.atKB(x, z, m.kb);
+        double geoMod = (0.58 + 0.85 * m.kb[0])
+                      * (0.72 + 1.6 * Math.min(0.45, m.kb[1]));
+        double d = K * geoMod * Math.sqrt(a / A0) * Math.min(S_MAX, s / S0);
         return d < CAP ? d : CAP;
     }
 
@@ -394,10 +424,11 @@ public final class A3Dissection {
     private static double q512(NodeMemo m, long ci, long cj) {
         long kk = (ci << 32) ^ (cj & 0xFFFFFFFFL);
         int slot = (((int) ci) * 31 + (int) cj) & 255;
-        if (m.qk[slot] == kk) return m.qv[slot];
+        if (m.qOk[slot] && m.qk[slot] == kk) return m.qv[slot];
         double q = MacroHydro.cellQ((int) ci, (int) cj);
         m.qk[slot] = kk;
         m.qv[slot] = q;
+        m.qOk[slot] = true;
         return q;
     }
 
@@ -405,51 +436,54 @@ public final class A3Dissection {
 
     /** 节点掩码双线性：1=可刻，0=膨胀邻域内有水。 */
     static double wetField(double x0, double z0) {
-        double x = x0 + warpX(x0, z0), z = z0 + warpZ(x0, z0);
+        State st = requireState();
+        double x = x0 + warpX(st.seed, x0, z0), z = z0 + warpZ(st.seed, x0, z0);
         double u = (x - HALF) / STEP, v = (z - HALF) / STEP;
         long i = (long) Math.floor(u), j = (long) Math.floor(v);
-        double[] wx = bspline(u - i), wz = bspline(v - j);   // 0080e：同 depth，双线性 → B 样条（去格线折痕）
-        NodeMemo m = nMemo();
+        NodeMemo m = nMemo(st.epoch);
+        double[] wx = m.bwx, wz = m.bwz;
+        bspline(u - i, wx);
+        bspline(v - j, wz);   // 0080e：同 depth，双线性 → B 样条（去格线折痕）
         double sum = 0;
         for (int b = 0; b < 4; b++) {
             double row = 0;
-            for (int a = 0; a < 4; a++) row += wx[a] * wetNode(m, i - 1 + a, j - 1 + b);
+            for (int a = 0; a < 4; a++) row += wx[a] * wetNode(st, m, i - 1 + a, j - 1 + b);
             sum += wz[b] * row;
         }
         return sum;
     }
 
-    private static double wetNode(long i, long j) {
+    private static double wetNode(State st, long i, long j) {
         long k = key(i, j);
-        Double c = WETN.get(k);
+        Double c = st.wetn.get(k);
         if (c != null) return c;
         double val = 1.0;
         outer:
         for (int dj = -WET_DILATE; dj <= WET_DILATE; dj++) {
             for (int di = -WET_DILATE; di <= WET_DILATE; di++) {
-                if (nodeHasWater(i + di, j + dj)) { val = 0.0; break outer; }
+                if (nodeHasWater(st, i + di, j + dj)) { val = 0.0; break outer; }
             }
         }
-        if (WETN.size() > WET_CACHE_MAX) WETN.clear();
-        WETN.put(k, val);
+        if (st.wetn.size() > WET_CACHE_MAX) st.wetn.clear();
+        st.wetn.put(k, val);
         return val;
     }
 
     /** 节点 ±24 内 5×5 采样判"有水"（保守：容差 WET_PAD，宁可多抹也不漏）。 */
-    private static boolean nodeHasWater(long i, long j) {
+    private static boolean nodeHasWater(State st, long i, long j) {
         // 0080j 按节点缓存：wetNode 的 3×3 膨胀让相邻湿节点互相重算对方的 25 点采样（每节点最多算 9 遍）
         long k = key(i, j);
-        Boolean c = HASW.get(k);
+        Boolean c = st.hasw.get(k);
         if (c != null) return c;
         boolean r = nodeHasWaterUncached(i, j);
-        if (HASW.size() > WET_CACHE_MAX) HASW.clear();
-        HASW.put(k, r);
+        if (st.hasw.size() > WET_CACHE_MAX) st.hasw.clear();
+        st.hasw.put(k, r);
         return r;
     }
 
     private static boolean nodeHasWaterUncached(long i, long j) {
         double x0 = i * (double) STEP + HALF, z0 = j * (double) STEP + HALF;
-        if (!MacroHydro.mayHaveChannelWaterNear(x0, z0, WET_PAD + 64.0)) return false;
+        if (!MacroHydro.mayHaveChannelWaterNear(x0, z0, WET_PAD + 96.0)) return false;
         if (MacroHydro.isChannelWetCoarse(x0, z0, WET_PAD)) return true;
         for (int a = -WET_SAMPLES; a <= WET_SAMPLES; a++) {
             for (int b = -WET_SAMPLES; b <= WET_SAMPLES; b++) {

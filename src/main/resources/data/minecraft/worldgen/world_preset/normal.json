@@ -1,0 +1,97 @@
+{
+  "dimensions": {
+    "minecraft:overworld": {
+      "type": "wegener:overworld_tall",
+      "generator": {
+        "type": "wegener:wegener_noise",
+        "biome_source": {
+          "type": "wegener:climate",
+          "biomes": [
+            "minecraft:warm_ocean",
+            "minecraft:lukewarm_ocean",
+            "minecraft:ocean",
+            "minecraft:cold_ocean",
+            "minecraft:frozen_ocean",
+            "minecraft:deep_lukewarm_ocean",
+            "minecraft:deep_ocean",
+            "minecraft:deep_cold_ocean",
+            "minecraft:deep_frozen_ocean",
+            "minecraft:jungle",
+            "minecraft:bamboo_jungle",
+            "minecraft:sparse_jungle",
+            "minecraft:savanna",
+            "minecraft:savanna_plateau",
+            "minecraft:windswept_savanna",
+            "minecraft:desert",
+            "minecraft:badlands",
+            "minecraft:eroded_badlands",
+            "minecraft:wooded_badlands",
+            "minecraft:swamp",
+            "minecraft:mangrove_swamp",
+            "minecraft:plains",
+            "minecraft:sunflower_plains",
+            "minecraft:birch_forest",
+            "minecraft:old_growth_birch_forest",
+            "minecraft:forest",
+            "minecraft:flower_forest",
+            "minecraft:dark_forest",
+            "minecraft:taiga",
+            "minecraft:old_growth_pine_taiga",
+            "minecraft:old_growth_spruce_taiga",
+            "minecraft:snowy_taiga",
+            "minecraft:snowy_plains",
+            "minecraft:ice_spikes",
+            "minecraft:meadow",
+            "minecraft:cherry_grove",
+            "minecraft:grove",
+            "minecraft:beach",
+            "minecraft:snowy_beach",
+            "minecraft:stony_shore",
+            "minecraft:windswept_hills",
+            "minecraft:windswept_forest",
+            "minecraft:windswept_gravelly_hills",
+            "minecraft:stony_peaks",
+            "minecraft:snowy_slopes",
+            "minecraft:jagged_peaks",
+            "minecraft:frozen_peaks",
+            "minecraft:river",
+            "minecraft:frozen_river",
+            "minecraft:mushroom_fields",
+            "minecraft:lush_caves",
+            "minecraft:dripstone_caves",
+            "minecraft:deep_dark",
+            "wegener:active_volcano",
+            "wegener:extinct_volcano",
+            "wegener:geothermal_caldera",
+            "wegener:volcanic_island",
+            "wegener:forest_tundra",
+            "wegener:tundra",
+            "wegener:periglacial_barrens"
+          ]
+        },
+        "settings": "wegener:overworld"
+      }
+    },
+    "minecraft:the_nether": {
+      "type": "minecraft:the_nether",
+      "generator": {
+        "type": "minecraft:noise",
+        "biome_source": {
+          "type": "minecraft:multi_noise",
+          "preset": "minecraft:nether"
+        },
+        "settings": "minecraft:nether"
+      }
+    },
+    "minecraft:the_end": {
+      "type": "minecraft:the_end",
+      "generator": {
+        "type": "minecraft:noise",
+        "biome_source": {
+          "type": "minecraft:the_end"
+        },
+        "settings": "minecraft:end"
+      }
+    }
+  }
+}

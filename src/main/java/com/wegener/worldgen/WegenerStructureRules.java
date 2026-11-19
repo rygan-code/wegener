@@ -1,0 +1,417 @@
+package com.wegener.worldgen;
+
+import com.mojang.datafixers.util.Either;
+import com.wegener.climate.ClimateZone;
+import com.wegener.climate.MacroClimate;
+import com.wegener.erosion.Drainage;
+import com.wegener.erosion.MacroErosion;
+import com.wegener.hydro.MacroHydro;
+import com.wegener.mixin.StructurePiecesBuilderAccessor;
+import com.wegener.mixin.StructurePlacementAccessor;
+import com.wegener.terrain.Geology;
+import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.util.HashKeys;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
+import net.minecraft.world.level.levelgen.GenerationStep;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructurePiece;
+import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilder;
+import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
+import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
+import net.minecraft.world.level.levelgen.structure.structures.BuriedTreasureStructure;
+import net.minecraft.world.level.levelgen.structure.structures.IglooStructure;
+import net.minecraft.world.level.levelgen.structure.structures.JigsawStructure;
+import net.minecraft.world.level.levelgen.structure.structures.MineshaftStructure;
+import net.minecraft.world.level.levelgen.structure.structures.NetherFossilStructure;
+import net.minecraft.world.level.levelgen.structure.structures.OceanMonumentStructure;
+import net.minecraft.world.level.levelgen.structure.structures.OceanRuinStructure;
+import net.minecraft.world.level.levelgen.structure.structures.RuinedPortalStructure;
+import net.minecraft.world.level.levelgen.structure.structures.ShipwreckStructure;
+import net.minecraft.world.level.levelgen.structure.structures.StrongholdStructure;
+import net.minecraft.world.level.levelgen.structure.structures.SwampHutStructure;
+
+/**
+ * 模块 5：村庄临水强吸附 + 干燥内陆 75% 抑制 + 地表结构合理性与 Jigsaw 外围件剪枝。
+ */
+public final class WegenerStructureRules {
+    private WegenerStructureRules() {}
+
+    public static final int VILLAGE_SPACING = 34;
+    public static final int VILLAGE_SEPARATION = 8;
+    public static final int VILLAGE_SALT = 10387312;
+
+    private static final int CACHE_MAX = 50_000;
+    private static final ChunkPos SUPPRESSED = new ChunkPos(Integer.MIN_VALUE, Integer.MIN_VALUE);
+    private static final Set<ChunkGeneratorStructureState> WEGENER_STATES =
+        Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final ThreadLocal<Integer> LOCATE_DEPTH = ThreadLocal.withInitial(() -> 0);
+
+    private static final class VillageState {
+        final long seed;
+        final long epoch;
+        final ConcurrentHashMap<Long, ChunkPos> cache = new ConcurrentHashMap<>();
+        VillageState(long seed, long epoch) {
+            this.seed = seed;
+            this.epoch = epoch;
+        }
+    }
+    private static volatile VillageState state;
+
+    public static void bindSeed(long seed) {
+        state = new VillageState(seed, com.wegener.util.SeedEpoch.world());
+    }
+
+    public static void registerState(ChunkGeneratorStructureState structureState) {
+        if (structureState != null) {
+            WEGENER_STATES.add(structureState);
+        }
+    }
+
+    public static boolean isWegenerState(ChunkGeneratorStructureState structureState) {
+        return structureState != null && WEGENER_STATES.contains(structureState);
+    }
+
+    public static void enterLocate() {
+        LOCATE_DEPTH.set(LOCATE_DEPTH.get() + 1);
+    }
+
+    public static void exitLocate() {
+        int d = LOCATE_DEPTH.get();
+        if (d <= 1) {
+            LOCATE_DEPTH.remove();
+        } else {
+            LOCATE_DEPTH.set(d - 1);
+        }
+    }
+
+    public static boolean inLocate() {
+        return LOCATE_DEPTH.get() > 0;
+    }
+
+    public static boolean isSuppressedVillageSentinel(StructurePlacement placement, ChunkPos pos) {
+        if (!(placement instanceof RandomSpreadStructurePlacement rsp)) return false;
+        if (rsp.spacing() != VILLAGE_SPACING || rsp.separation() != VILLAGE_SEPARATION) return false;
+        if (((StructurePlacementAccessor) placement).wegener$getSalt() != VILLAGE_SALT) return false;
+        int validSpan = VILLAGE_SPACING - VILLAGE_SEPARATION;
+        return Math.floorMod(pos.x, VILLAGE_SPACING) >= validSpan
+            || Math.floorMod(pos.z, VILLAGE_SPACING) >= validSpan;
+    }
+
+    public static void onServerStopped() {
+        WEGENER_STATES.clear();
+        state = null;
+        LOCATE_DEPTH.remove();
+        com.wegener.util.SeedEpoch.advanceWorld();
+    }
+
+    /**
+     * 调整村庄区域候选区块：被抑制区域返回 {@code null}，供 {@code isPlacementChunk} 直接判定 {@code false}。
+     */
+    public static ChunkPos adjustVillageChunkOrNull(long seed, int rx, int rz, ChunkPos vanillaPos) {
+        long epoch = com.wegener.util.SeedEpoch.world();
+        VillageState st = state;
+        if (st == null || st.seed != seed || st.epoch != epoch) {
+            synchronized (WegenerStructureRules.class) {
+                st = state;
+                epoch = com.wegener.util.SeedEpoch.world();
+                if (st == null || st.seed != seed || st.epoch != epoch) {
+                    st = new VillageState(seed, epoch);
+                    state = st;
+                }
+            }
+        }
+        ConcurrentHashMap<Long, ChunkPos> cacheMap = st.cache;
+        long key = HashKeys.of(rx, rz);
+        ChunkPos cached = cacheMap.get(key);
+        if (cached != null) return cached == SUPPRESSED ? null : cached;
+
+        int minCx = Math.max(rx * VILLAGE_SPACING, vanillaPos.x - 16);
+        int maxCx = Math.min(rx * VILLAGE_SPACING + (VILLAGE_SPACING - VILLAGE_SEPARATION - 1), vanillaPos.x + 16);
+        int minCz = Math.max(rz * VILLAGE_SPACING, vanillaPos.z - 16);
+        int maxCz = Math.min(rz * VILLAGE_SPACING + (VILLAGE_SPACING - VILLAGE_SEPARATION - 1), vanillaPos.z + 16);
+
+        ChunkPos best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+
+        if (isValidWatersideVillageChunk(vanillaPos.x, vanillaPos.z)) {
+            best = vanillaPos;
+            bestScore = 0.0;
+        } else {
+            for (int cz = minCz; cz <= maxCz; cz += 2) {
+                for (int cx = minCx; cx <= maxCx; cx += 2) {
+                    if (cx == vanillaPos.x && cz == vanillaPos.z) continue;
+                    int wx = (cx << 4) + 8;
+                    int wz = (cz << 4) + 8;
+                    if (!isValidWatersideVillageChunk(cx, cz)) continue;
+                    double h = MacroErosion.finalHeight(wx, wz);
+                    double distSq = (double) (cx - vanillaPos.x) * (cx - vanillaPos.x)
+                                  + (double) (cz - vanillaPos.z) * (cz - vanillaPos.z);
+                    double score = distSq + 0.08 * Math.max(0.0, h - 95.0);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = new ChunkPos(cx, cz);
+                    }
+                }
+            }
+        }
+
+        if (best == null) {
+            int wx0 = (vanillaPos.x << 4) + 8;
+            int wz0 = (vanillaPos.z << 4) + 8;
+            double h0 = MacroErosion.finalHeight(wx0, wz0);
+            double p0 = MacroClimate.precipitation(wx0, wz0);
+            double t0 = MacroClimate.temperature(wx0, wz0);
+            boolean humidPlain = p0 >= 0.32 && t0 >= 1.0 && h0 >= 64.0 && h0 <= 210.0
+                && !MacroTerrain.activeVolcanoWithin(wx0, wz0, 400.0)
+                && isVillageBiome(MacroClimate.classify(wx0, wz0))
+                && MacroHydro.channelProfile(wx0, wz0) == null
+                && isFlatDryNeighborhood(wx0, wz0, h0);
+            if (!humidPlain) {
+                best = SUPPRESSED;
+            } else {
+                double keepProb = 0.62 + 0.15 * Geology.at(wx0, wz0)[Geology.SED];
+                best = suppHash01(seed, rx, rz) < keepProb ? vanillaPos : SUPPRESSED;
+            }
+        }
+
+        if (cacheMap.size() > CACHE_MAX) cacheMap.clear();
+        ChunkPos prev = cacheMap.putIfAbsent(key, best);
+        ChunkPos res = prev != null ? prev : best;
+        return res == SUPPRESSED ? null : res;
+    }
+
+    /**
+     * 调整村庄区域候选区块（{@code /locate} 使用，抑制区返回区外哨兵并由 {@code ChunkGeneratorMixin} 零负载跳过）。
+     */
+    public static ChunkPos adjustVillageChunk(long seed, int rx, int rz, ChunkPos vanillaPos) {
+        ChunkPos adj = adjustVillageChunkOrNull(seed, rx, rz, vanillaPos);
+        return adj != null ? adj : new ChunkPos(rx * VILLAGE_SPACING - 1, rz * VILLAGE_SPACING - 1);
+    }
+
+    /** 校验结构锚点与 Jigsaw 外围件；非地表结构原样放行（海底/活火山矿井与非寒带冰屋额外过滤）。 */
+    public static Optional<Structure.GenerationStub> filterAndPrune(Structure structure,
+                                                                    Structure.GenerationContext context,
+                                                                    Structure.GenerationStub stub) {
+        BlockPos pos = stub.position();
+        int sx = pos.getX();
+        int sz = pos.getZ();
+        if (structure instanceof MineshaftStructure) {
+            if (MacroErosion.finalHeight(sx, sz) < 58.0 || MacroTerrain.activeVolcanoWithin(sx, sz, 220.0)) {
+                return Optional.empty();
+            }
+            return Optional.of(stub);
+        }
+        if (structure instanceof IglooStructure && MacroClimate.temperature(sx, sz) > -3.5) {
+            return Optional.empty();
+        }
+        if (!isSurfaceOnlyStructure(structure, stub)) {
+            return Optional.of(stub);
+        }
+        double hSurf = MacroErosion.finalHeight(sx, sz);
+
+        if (!(structure instanceof SwampHutStructure)) {
+            if (hSurf < 62.5 || !Double.isNaN(Drainage.surfaceWaterForBed(sx, sz, hSurf))
+                    || MacroHydro.channelProfile(sx, sz) != null) {
+                return Optional.empty();
+            }
+        }
+        if (MacroTerrain.activeVolcanoWithin(sx, sz, 220.0)) {
+            return Optional.empty();
+        }
+        if (localHeightSpan(sx, sz, 8) > 14.0) {
+            return Optional.empty();
+        }
+
+        if (structure instanceof JigsawStructure && pos.getY() >= 58) {
+            return pruneJigsawPieces(stub, hSurf);
+        }
+        return Optional.of(stub);
+    }
+
+    public static boolean isSurfaceOnlyStructure(Structure structure, Structure.GenerationStub stub) {
+        if (structure.step() == GenerationStep.Decoration.UNDERGROUND_STRUCTURES
+                || structure.step() == GenerationStep.Decoration.STRONGHOLDS) {
+            return false;
+        }
+        if (structure instanceof MineshaftStructure
+                || structure instanceof StrongholdStructure
+                || structure instanceof BuriedTreasureStructure
+                || structure instanceof NetherFossilStructure
+                || structure instanceof OceanMonumentStructure
+                || structure instanceof OceanRuinStructure
+                || structure instanceof ShipwreckStructure
+                || structure instanceof RuinedPortalStructure) {
+            return false;
+        }
+        if (structure instanceof JigsawStructure) {
+            BlockPos pos = stub.position();
+            if (pos.getY() < 58 && MacroErosion.finalHeight(pos.getX(), pos.getZ()) > pos.getY() + 12.0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Optional<Structure.GenerationStub> pruneJigsawPieces(Structure.GenerationStub stub, double anchorH) {
+        StructurePiecesBuilder builder = stub.getPiecesBuilder();
+        List<StructurePiece> pieces = ((StructurePiecesBuilderAccessor) builder).wegener$getPieces();
+        int n = pieces.size();
+        if (n <= 1) {
+            return Optional.of(new Structure.GenerationStub(stub.position(), Either.right(builder)));
+        }
+
+        boolean[] valid = new boolean[n];
+        valid[0] = true;
+        for (int i = 1; i < n; i++) {
+            BoundingBox bb = pieces.get(i).getBoundingBox();
+            BlockPos c = bb.getCenter();
+            int cx = c.getX(), cz = c.getZ();
+            double ch = MacroErosion.finalHeight(cx, cz);
+            double wl = Drainage.surfaceWaterForBed(cx, cz, ch);
+            if (ch < 62.0 || (!Double.isNaN(wl) && wl - ch > 1.5)) continue;
+            if (MacroHydro.channelProfile(cx, cz) != null) continue;
+            if (Math.abs(ch - anchorH) > 10.0) continue;
+            double minC = Math.min(
+                Math.min(MacroErosion.finalHeight(bb.minX(), bb.minZ()), MacroErosion.finalHeight(bb.maxX(), bb.minZ())),
+                Math.min(MacroErosion.finalHeight(bb.minX(), bb.maxZ()), MacroErosion.finalHeight(bb.maxX(), bb.maxZ()))
+            );
+            double maxC = Math.max(
+                Math.max(MacroErosion.finalHeight(bb.minX(), bb.minZ()), MacroErosion.finalHeight(bb.maxX(), bb.minZ())),
+                Math.max(MacroErosion.finalHeight(bb.minX(), bb.maxZ()), MacroErosion.finalHeight(bb.maxX(), bb.maxZ()))
+            );
+            if (maxC - minC > 11.0) continue;
+            valid[i] = true;
+        }
+
+        boolean[] visited = new boolean[n];
+        ArrayDeque<Integer> q = new ArrayDeque<>();
+        visited[0] = true;
+        q.add(0);
+        while (!q.isEmpty()) {
+            int cur = q.poll();
+            BoundingBox bbCur = pieces.get(cur).getBoundingBox();
+            for (int j = 1; j < n; j++) {
+                if (visited[j] || !valid[j]) continue;
+                BoundingBox bbNext = pieces.get(j).getBoundingBox();
+                boolean xzTouch = bbCur.minX() - 1 <= bbNext.maxX() && bbCur.maxX() + 1 >= bbNext.minX()
+                    && bbCur.minZ() - 1 <= bbNext.maxZ() && bbCur.maxZ() + 1 >= bbNext.minZ();
+                int yGap = Math.max(bbCur.minY(), bbNext.minY()) - Math.min(bbCur.maxY(), bbNext.maxY());
+                if (xzTouch && yGap <= 16) {
+                    visited[j] = true;
+                    q.add(j);
+                }
+            }
+        }
+
+        List<StructurePiece> kept = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            if (visited[i]) kept.add(pieces.get(i));
+        }
+        pieces.clear();
+        pieces.addAll(kept);
+        return Optional.of(new Structure.GenerationStub(stub.position(), Either.right(builder)));
+    }
+
+    private static boolean isValidWatersideVillageChunk(int cx, int cz) {
+        int wx = (cx << 4) + 8;
+        int wz = (cz << 4) + 8;
+        double h = MacroErosion.finalHeight(wx, wz);
+        if (h < 64.0 || h > 210.0) return false;
+        if (!Double.isNaN(Drainage.surfaceWaterForBed(wx, wz, h))) return false;
+        if (MacroHydro.channelProfile(wx, wz) != null) return false;
+        if (MacroTerrain.activeVolcanoWithin(wx, wz, 400.0)) return false;
+        if (!isVillageBiome(MacroClimate.classify(wx, wz))) return false;
+        if (!isFlatDryNeighborhood(wx, wz, h)) return false;
+        return isFreshWaterside(wx, wz) || isViableCoast(wx, wz);
+    }
+
+    private static boolean isVillageBiome(ClimateZone z) {
+        return switch (z) {
+            case PLAINS, MEADOW, DESERT, SAVANNA, TAIGA, SNOWY_PLAINS, FOREST_TUNDRA -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isFlatDryNeighborhood(int wx, int wz, double h0) {
+        if (MacroHydro.channelProfile(wx, wz) != null) return false;
+        double hMin = h0, hMax = h0;
+        int[][] offs = {{12, 0}, {-12, 0}, {0, 12}, {0, -12}};
+        for (int[] o : offs) {
+            double hi = MacroErosion.finalHeight(wx + o[0], wz + o[1]);
+            if (hi < 63.0 || !Double.isNaN(Drainage.surfaceWaterForBed(wx + o[0], wz + o[1], hi))) return false;
+            if (MacroHydro.channelProfile(wx + o[0], wz + o[1]) != null) return false;
+            if (Math.abs(hi - h0) > 6.5) return false;
+            if (hi < hMin) hMin = hi;
+            if (hi > hMax) hMax = hi;
+        }
+        return hMax - hMin <= 9.0;
+    }
+
+    private static boolean isFreshWaterside(int wx, int wz) {
+        if (MacroHydro.riverEdgeDistance(wx, wz) <= 96.0) return true;
+        if (Drainage.creekEdgeDistance(wx, wz) <= 72.0) return true;
+        int[] radii = {28, 56, 88};
+        for (int r : radii) {
+            for (int k = 0; k < 8; k++) {
+                double ang = k * (Math.PI * 0.25);
+                double px = wx + r * Math.cos(ang);
+                double pz = wz + r * Math.sin(ang);
+                double ph = MacroErosion.finalHeight(px, pz);
+                if (ph > 62.8 && !Double.isNaN(Drainage.surfaceWaterForBed(px, pz, ph))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isViableCoast(int wx, int wz) {
+        if (MacroClimate.precipitation(wx, wz) < 0.30 || MacroClimate.temperature(wx, wz) < 0.0) {
+            return false;
+        }
+        int[] radii = {28, 56, 88};
+        for (int r : radii) {
+            for (int k = 0; k < 8; k++) {
+                double ang = k * (Math.PI * 0.25);
+                double px = wx + r * Math.cos(ang);
+                double pz = wz + r * Math.sin(ang);
+                if (MacroErosion.finalHeight(px, pz) <= 62.5) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static double localHeightSpan(int x, int z, int r) {
+        double h0 = MacroErosion.finalHeight(x, z);
+        double h1 = MacroErosion.finalHeight(x + r, z);
+        double h2 = MacroErosion.finalHeight(x - r, z);
+        double h3 = MacroErosion.finalHeight(x, z + r);
+        double h4 = MacroErosion.finalHeight(x, z - r);
+        double min = Math.min(h0, Math.min(Math.min(h1, h2), Math.min(h3, h4)));
+        double max = Math.max(h0, Math.max(Math.max(h1, h2), Math.max(h3, h4)));
+        return max - min;
+    }
+
+    private static double suppHash01(long seed, int rx, int rz) {
+        long h = seed * 0x9E3779B97F4A7C15L ^ (rx * 0xBF58476D1CE4E5B9L) ^ (rz * 0x94D049BB133111EBL) ^ 0xA11A9E5L;
+        h ^= h >>> 30;
+        h *= 0xBF58476D1CE4E5B9L;
+        h ^= h >>> 27;
+        h *= 0x94D049BB133111EBL;
+        h ^= h >>> 31;
+        return (h >>> 11) * (1.0 / (1L << 53));
+    }
+}

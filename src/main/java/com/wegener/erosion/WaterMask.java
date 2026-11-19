@@ -13,11 +13,14 @@ import com.wegener.terrain.macro.MacroTerrain;
  *   <tr><td>大河</td><td>谷内归一距离 0.55–1 渐起，或离槽边 12–70 格渐起（取大者；峡湾谷底不用后者）</td><td>河槽列不刻 + 湿节点渐隐</td></tr>
  *   <tr><td>大湖</td><td>湖面上正起伏 0；负起伏按高出湖面 0.5–12 格渐起</td><td>高出湖面 0.5–64 格余量渐隐（湖内 ≤ 湖面+0.5 不刻）</td></tr>
  *   <tr><td>小溪</td><td>离水边 2–12 格渐起；负起伏不把岸压到溪面 +1 以下（槽边 25 格内全保护、25–40 渐弱）</td><td>—</td></tr>
- *   <tr><td>小湖</td><td>湖内 0；正起伏离湖边 0–14 格渐起；负起伏按高出湖面 0.5–12 格或离湖边 14–28 格渐起</td><td>—</td></tr>
+ *   <tr><td>小湖</td><td>湖内 0；正起伏离湖边 0–32 格渐起；负起伏按高出湖面 0.5–12 格或离湖边 18–36 格渐起</td><td>—</td></tr>
  *   <tr><td>破火山口底</td><td>口径 1.0–1.3 倍内降到 30%（与 A3 共用 CAL_LO/CAL_HI）</td><td>口径 1.0–1.3 倍内不刻（共用 CAL_LO/CAL_HI）</td></tr>
  *   <tr><td>海</td><td>海岸低地 64–72 渐隐（大断崖 63.5–66）；原在海面上的地面不压到 64 以下</td><td>海面下不刻、离海余量渐隐</td></tr>
  * </table>
- * <p>不在此处的（逐列真实方块级，属装饰阶段）：WegenerChunkGenerator.raiseBanks 垫岸 / 跌水坎 / 瀑布口；Creeks 天然堤与 Oxbows 垫岸（各自水位的局部护堤）。</p>
+ * <p><b>刻槽/装饰阶段局部护堤契约（明确留在各自模块与装饰阶段，不迁入本掩膜）</b>：
+ * ① {@code Creeks.carve} 天然堤（{@code LEVEE_W=2.5, LEVEE_H=0.6}，仅在陆上非 Cliff/Water 处依溪水位抬升）；
+ * ② {@code Oxbows.carve} 牛轭湖外缘余弦平滑低堤（{@code LEVEE_W=8.0} 格内垫至 {@code lv+0.65}，依赖叠加前最终面与自身弧带水位）；
+ * ③ {@code WegenerChunkGenerator.raiseBanks} 区块级托底 / 跌水坎 / 垫岸（读四邻实际含水与实心方块）。三者均强依赖自身局地水位或终稿方块邻接，留在原处为既定统一规范。</p>
  */
 public final class WaterMask {
     private WaterMask() {}
@@ -27,8 +30,8 @@ public final class WaterMask {
     /** 海岸低地渐隐（起伏层的随机起伏与谷—岭）。 */
     public static double coastFade(double h1) { return MacroErosion.sstep(64, 72, h1); }
 
-    /** 大断崖只避开紧贴海面的一圈（0092：它就立在离岸一两百格的海岸低地上）。 */
-    public static double coastFadeEscarp(double h1) { return MacroErosion.sstep(63.5, 66, h1); }
+    /** 大断崖避开近海低地（13.5 格平缓渐起，与 coastFade 对齐并匹配 GE_H=40，防微弱岸坡放大成单格陡墙）。 */
+    public static double coastFadeEscarp(double h1) { return MacroErosion.sstep(63.5, 77.0, h1); }
 
     // ===== 河 =====
 
@@ -37,10 +40,30 @@ public final class WaterMask {
         return MacroHydro.isRiverWetColumn(x, z);
     }
 
-    /** 0128 A3 大湖渐隐：同海平面 SEA_MODE=1 余量渐隐（湖内 h ≤ lake+0.5 为 0，高出 HEAD=64 格内渐起，不触发 LakeShore 链式求解）。 */
+    /** 0128 A3 大湖渐隐：随距湿湖格连续距离平滑衰减（d≥448 渐隐为 1.0），消灭 512 边界台阶。 */
     static double a3LakeFade(double x, double z, double h) {
-        double lake = MacroHydro.nearWetLakeLevel(x, z);
-        return Double.isNaN(lake) ? 1.0 : MacroErosion.sstep(lake + 0.5, lake + A3Dissection.HEAD, h);
+        return MacroHydro.lakeProtectFade(x, z, h, A3Dissection.HEAD);
+    }
+
+    private static double lakeReliefFade(double x, double z, double h) {
+        double lp = MacroHydro.lakeProtectFade(x, z, h, 16.0);
+        if (lp <= 0) return 0;
+        double ll = MacroHydro.lakeWaterLevel(x, z);
+        if (!Double.isNaN(ll)) lp = Math.min(lp, MacroErosion.sstep(0.5, 16.0, h - ll));
+        return lp;
+    }
+
+    /**
+     * 0131 构造陡坎层（断层崖、克拉通陡崖、大断崖）近水掩膜：避免后置构造抬升在河道/湖泊内成坝，
+     * 或在破火山口底/海面附近突兀截断；不依赖 Creeks / Ponds（二者运行于构造层之后）。
+     */
+    public static double tectonicFade(double x, double z, double h) {
+        if (h <= 63.5) return 0;
+        double f = calderaFloor(x, z, 0.3);
+        if (f <= 0) return 0;
+        double lp = lakeReliefFade(x, z, h);
+        if (lp <= 0) return 0;
+        return f * lp * MacroHydro.riverReliefFade(x, z);
     }
 
     // ===== 破火山口底（湖相沉积平原）=====
@@ -67,22 +90,22 @@ public final class WaterMask {
      */
     static double relief(double x, double z, double h, double r) {
         if (r == 0) return 0;
-        double vn = MacroHydro.valleyNorm(x, z);
-        if (vn < 1) r *= Math.max(MacroErosion.sstep(0.55, 1.0, vn),
-            MacroErosion.sstep(12, 70, MacroHydro.riverEdgeDistance(x, z)) * (1 - MacroHydro.fjordness(x, z)));
-        if (r != 0) r *= MacroErosion.sstep(2, 12, Creeks.edgeDistance(x, z, 12, false));
+        double riverFade = MacroHydro.riverReliefFade(x, z);
+        if (riverFade <= 0) return 0;
+        double creekDist = Creeks.edgeDistance(x, z, 12, false);
+        return relief(x, z, h, r, riverFade, creekDist);
+    }
+
+    static double relief(double x, double z, double h, double r, double riverFade, double creekDist) {
+        if (r == 0) return 0;
+        r *= riverFade;
+        if (r != 0) r *= MacroErosion.sstep(2, 12, creekDist);
         if (r != 0) r *= calderaFloor(x, z, 0.3);
         if (r == 0) return 0;
-        double[] pn = Ponds.near(x, z);
-        if (pn != null) {
-            if (pn[0] < 1) return 0;
-            double de = (pn[0] - 1) * pn[2];
-            if (r > 0) r *= MacroErosion.sstep(0, 14, de);
-            else r *= Math.max(MacroErosion.sstep(pn[1] + 0.5, pn[1] + 12, h), MacroErosion.sstep(14, 28, de));
-        }
+        r *= Ponds.reliefFactor(x, z, h, r > 0);
+        if (r == 0) return 0;
         if (r < 0) {
-            double lake = MacroHydro.nearWetLakeLevel(x, z);
-            if (!Double.isNaN(lake)) r *= MacroErosion.sstep(lake + 0.5, lake + 12, h);
+            r *= MacroHydro.lakeProtectFade(x, z, h, 12.0);
             if (r < 0) {
                 double[] c = Creeks.at(x, z);
                 if (c[0] != Double.MAX_VALUE && !Double.isNaN(c[2])) {
@@ -93,8 +116,9 @@ public final class WaterMask {
                     }
                 }
             }
+        } else {
+            r *= lakeReliefFade(x, z, h);
         }
-        if (r > 0 && !Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return 0;
         return r;
     }
 }

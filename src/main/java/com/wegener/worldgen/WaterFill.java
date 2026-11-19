@@ -27,14 +27,15 @@ public final class WaterFill {
         // 水面下、块心却落在槽外不给水 → 水边一圈"低于水面的干坑"，装饰阶段再把它填到水面高 → 岸边全是与水面齐平的干列
         int[] cf = MacroErosion.craterFluid(x, z);   // 0082 死火山火山口湖（岩浆湖见 lavaTop）
         if (cf != null) return cf[1] == 0 ? cf[0] : NONE;
-        double wl = com.wegener.erosion.Drainage.surfaceWater(x, z);   // 0123 河 → 小湖 → 小溪 → 牛轭湖（统一入口）
+        double hBed = MacroErosion.finalHeight(x, z);
+        double wl = com.wegener.erosion.Drainage.surfaceWaterForBed(x, z, hBed);   // 0123 河 → 小湖 → 小溪 → 牛轭湖（统一入口）
         // 0066：有限性守卫（NaN/±∞ 不灌水）
         if (!Double.isFinite(wl) || wl < SEA) return NONE;
         // 0080m：最高水块 = ⌈水位⌉ − 1（水面 wl 处于该块顶面或其下）。原取 ⌊水位⌋，水位恰为整数时高一格——
         // 入海段水位钳在 63.0，河水顶在 y=63、海水顶在 y=62 → 装饰阶段把海边一列填成坝，河口与海被一格土隔开
         int t = (int) Math.ceil(wl) - 1;
         if (t < SEA) return NONE;   // 水面就在海平面：海水本身（底盘默认流体）已经填满
-        return t >= airFrom(x, z) ? t : NONE;
+        return t >= (int) Math.ceil(hBed) ? t : NONE;
     }
 
     /** 0082 本列活火山火山口岩浆顶 y（含），无 {@link #NONE}。 */

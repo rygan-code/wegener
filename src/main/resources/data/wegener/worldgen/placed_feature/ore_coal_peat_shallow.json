@@ -1,0 +1,32 @@
+{
+  "feature": "minecraft:ore_coal",
+  "placement": [
+    {
+      "type": "minecraft:count",
+      "count": 9
+    },
+    {
+      "type": "minecraft:in_square"
+    },
+    {
+      "type": "minecraft:height_range",
+      "height": {
+        "type": "minecraft:trapezoid",
+        "min_inclusive": {
+          "absolute": 48
+        },
+        "max_inclusive": {
+          "absolute": 128
+        }
+      }
+    },
+    {
+      "type": "wegener:geology_filter",
+      "province": "peat_shallow",
+      "min_score": 0.42
+    },
+    {
+      "type": "minecraft:biome"
+    }
+  ]
+}

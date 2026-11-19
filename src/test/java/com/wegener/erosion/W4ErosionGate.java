@@ -212,7 +212,7 @@ public final class W4ErosionGate {
             vCutT * area, vDepT * area, vTalusT * area, vDepT / Math.max(1, vCutT));
         double fanRate = apexN == 0 ? 0 : 100.0 * apexFilled / apexN;
         System.out.printf("冲积扇    检出=%d 有沉积=%.0f%% %s%n", apexN, fanRate,
-            (apexN >= 3 && fanRate >= 70) || apexN == 0 ? "[PASS]" : "[FAIL]");
+            apexN >= 3 && fanRate >= 70 ? "[PASS]" : "[FAIL]");
         if (apexN < 3) failures.add("扇顶过少 " + apexN);
         else if (fanRate < 70) failures.add("扇填充率 " + fanRate);
         double dRate = mouthN == 0 ? 0 : 100.0 * mouthFilled / mouthN;
@@ -242,7 +242,36 @@ public final class W4ErosionGate {
         if (washWet != 0) failures.add("干河床灌水 " + washWet);
         if (washN < 50) failures.add("干河床过少 " + washN);
 
+        // ⑨ 终稿竖直陡墙门禁（MacroErosion.finalHeight 细化扫描，兜底水文谷宽/折线/Ponds/断崖四类耦合直墙不回退）
+        int shear14 = 0, shear12 = 0;
+        double worstShear = 0;
+        long[][] shearWins = {
+            {263728757772868551L, -1201, -1258, 1280, 8},
+            {263728757772868551L, 0, 0, 4800, 16},
+            {2115L, 0, 0, 4000, 16},
+            {7L, 0, 0, 4000, 16},
+            {42L, 0, 0, 4000, 16},
+            {12345L, 0, 0, 4000, 16}
+        };
+        for (long[] win : shearWins) {
+            long sd = win[0];
+            MacroTerrain.bindSeed(sd);
+            MacroClimate.bindSeed(sd);
+            MacroHydro.bindSeed(sd);
+            MacroErosion.bindSeed(sd);
+            int[] res = scanShearWalls((int) win[1], (int) win[2], (int) win[3], (int) win[4]);
+            shear12 += res[0];
+            shear14 += res[1];
+            worstShear = Math.max(worstShear, res[2] / 100.0);
+        }
+        double localSpawnDrop = scanMaxDrop1(263728757772868551L, -1201, -1258, 128);
+        boolean shearOk = shear14 == 0 && shear12 <= 4 && localSpawnDrop < 4.0;
+        System.out.printf("终稿陡墙  ≥14格=%d ≥12格=%d 最大=%.2f (-1201,-1258)±128最大=%.2f %s%n",
+            shear14, shear12, worstShear, localSpawnDrop, shearOk ? "[PASS]" : "[FAIL]");
+        if (!shearOk) failures.add(String.format("终稿陡墙越界 ≥14:%d ≥12:%d (-1201,-1258):%.2f", shear14, shear12, localSpawnDrop));
+
         // ④ P6
+        MacroTerrain.bindSeed(2115L); MacroClimate.bindSeed(2115L); MacroHydro.bindSeed(2115L); MacroErosion.bindSeed(2115L);
         double a = MacroErosion.finalHeight(1234.5, -987.5);
         double b = MacroErosion.finalHeight(1234.5, -987.5);
         MacroTerrain.bindSeed(2L);
@@ -262,8 +291,51 @@ public final class W4ErosionGate {
     }
 
     static double depthAt(double x, double z) {
-        double rim = MacroHydro.finalHeight(x + 300, z);
-        double bed = MacroHydro.finalHeight(x, z);
+        double rim = MacroErosion.finalHeight(x + 300, z);
+        double bed = MacroErosion.finalHeight(x, z);
         return rim - bed;
+    }
+
+    /** 粗步 coarse 扫出 |Δh|>=8 对后再逐格细化，返回 {drop1>=12 计数, drop1>=14 计数, round(maxDrop1*100)}。 */
+    private static int[] scanShearWalls(int cx, int cz, int radius, int step) {
+        int n = 2 * radius / step + 1;
+        double[][] g = new double[n][n];
+        for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) g[j][i] = MacroErosion.finalHeight(cx - radius + i * step, cz - radius + j * step);
+        int c12 = 0, c14 = 0;
+        double mx = 0;
+        for (int j = 0; j < n; j++) {
+            for (int i = 0; i < n; i++) {
+                int x = cx - radius + i * step, z = cz - radius + j * step;
+                for (int dir = 0; dir < 2; dir++) {
+                    int i2 = i + (dir == 0 ? 1 : 0), j2 = j + (dir == 1 ? 1 : 0);
+                    if (i2 >= n || j2 >= n || Math.abs(g[j][i] - g[j2][i2]) < 8.0) continue;
+                    int dx = dir == 0 ? 1 : 0, dz = dir == 1 ? 1 : 0;
+                    double m1 = 0;
+                    for (int k = 0; k < step; k++) {
+                        int px = x + dx * k, pz = z + dz * k;
+                        m1 = Math.max(m1, Math.abs(MacroErosion.finalHeight(px, pz) - MacroErosion.finalHeight(px + dx, pz + dz)));
+                    }
+                    mx = Math.max(mx, m1);
+                    if (m1 >= 12.0) c12++;
+                    if (m1 >= 14.0) c14++;
+                }
+            }
+        }
+        return new int[]{c12, c14, (int) Math.round(mx * 100.0)};
+    }
+
+    private static double scanMaxDrop1(long seed, int cx, int cz, int r) {
+        MacroTerrain.bindSeed(seed); MacroClimate.bindSeed(seed); MacroHydro.bindSeed(seed); MacroErosion.bindSeed(seed);
+        int sz = 2 * r + 1;
+        double[][] h = new double[sz][sz];
+        double mx = 0;
+        for (int j = 0; j < sz; j++) {
+            for (int i = 0; i < sz; i++) {
+                h[j][i] = MacroErosion.finalHeight(cx - r + i, cz - r + j);
+                if (i > 0) mx = Math.max(mx, Math.abs(h[j][i] - h[j][i - 1]));
+                if (j > 0) mx = Math.max(mx, Math.abs(h[j][i] - h[j - 1][i]));
+            }
+        }
+        return mx;
     }
 }

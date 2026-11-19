@@ -48,8 +48,8 @@ public final class WegenerMapDump {
     public static int dump(ServerLevel level, int radius, int step, int interval, int centerX, int centerZ)
             throws IOException {
         ChunkGenerator generator = level.getChunkSource().getGenerator();
-        if (!(generator instanceof NoiseBasedChunkGenerator noiseGenerator)) {
-            throw new IllegalStateException("W0 地图导出只支持 NoiseBasedChunkGenerator 底盘，当前: " + generator.getClass());
+        if (!(generator instanceof com.wegener.worldgen.WegenerChunkGenerator noiseGenerator)) {
+            throw new IllegalStateException("W0 地图导出只支持 WegenerChunkGenerator 底盘，当前: " + generator.getClass());
         }
 
         int size = 2 * radius / step + 1;
@@ -58,6 +58,7 @@ public final class WegenerMapDump {
         }
 
         long seed = level.getSeed();
+        long dumpEpoch = com.wegener.util.SeedEpoch.world();
         NoiseGeneratorSettings settings = noiseGenerator.generatorSettings().value();
         int seaLevel = settings.seaLevel();
         RandomState randomState = RandomState.create(
@@ -73,6 +74,10 @@ public final class WegenerMapDump {
         int[][] plateKinds = new int[size][size];
         int progressStep = Math.max(1, size / 10);
         for (int j = 0; j < size; j++) {
+            if (!level.getServer().isRunning() || com.wegener.util.SeedEpoch.world() != dumpEpoch) {
+                LogUtils.getLogger().info("[Wegener] 检测到停服或世界/种子切换，中止地图导出");
+                return 0;
+            }
             if (j % progressStep == 0) {
                 LogUtils.getLogger().info("[Wegener] 地图采样进度：行 {}/{} ({}%)", j, size, j * 100 / size);
             }
@@ -91,13 +96,21 @@ public final class WegenerMapDump {
             }
         }
 
+        int minHStep = Math.max(4, (int) Math.ceil((2.0 * radius) / (Math.sqrt(MAX_SAMPLES) - 1.0)));
+        int hStep = Math.max(minHStep, step / 2);
+        BufferedImage hydroImg = renderHydroPass(level, dumpEpoch, radius, centerX, centerZ, hStep);
+        if (hydroImg == null || !level.getServer().isRunning() || com.wegener.util.SeedEpoch.world() != dumpEpoch) {
+            LogUtils.getLogger().info("[Wegener] 检测到停服或世界/种子切换，中止地图导出");
+            return 0;
+        }
+
         Files.createDirectories(OUT_DIR);
         String tag = "s" + seed + "-r" + radius + "-st" + step + "-i" + interval + "-c" + centerX + "_" + centerZ;
         writePng(OUT_DIR.resolve("biome-" + tag + ".png"), renderBiomes(colors));
         writePng(OUT_DIR.resolve("height-" + tag + ".png"), renderHeights(heights, seaLevel, interval));
         writePng(OUT_DIR.resolve("plates-" + tag + ".png"), renderPlates(plateKeys, plateKinds));
         // 0063h：水文视图独立通道，加密采样（主 step 16 曾漏采宽 7-10 的窄河——河道蓝仅 0.15% 集中于两条大河）
-        writePng(OUT_DIR.resolve("hydro-" + tag + ".png"), renderHydroPass(radius, centerX, centerZ, Math.max(4, step / 2)));   // 0063i：8→4——溪流宽 ~3.7 需 step≤4 采样
+        writePng(OUT_DIR.resolve("hydro-" + tag + ".png"), hydroImg);   // 0063i：8→4——溪流宽 ~3.7 需 step≤4 采样
         writeLegend(OUT_DIR.resolve("legend-biome-" + tag + ".txt"), biomes, level);
 
         int samples = size * size;
@@ -130,7 +143,7 @@ public final class WegenerMapDump {
             int water = biome.getWaterColor();
             float temp = biome.getBaseTemperature();
             // 冷水（冰洋系）向冰白偏移，暖水保持官方水色；deep 变体压暗 15%
-            float cold = 1.0f - Math.min(1.0f, Math.max(0.0f, (0.5f - temp) * 2.0f));
+            float cold = Math.min(1.0f, Math.max(0.0f, (0.5f - temp) * 2.0f));
             int r = (water >> 16) & 0xFF, g = (water >> 8) & 0xFF, b = water & 0xFF;
             int tintedR = (int) (r + (215 - r) * cold * 0.55f);
             int tintedG = (int) (g + (235 - g) * cold * 0.55f);
@@ -150,6 +163,9 @@ public final class WegenerMapDump {
         double temperature = net.minecraft.util.Mth.clamp(climate.temperature(), 0.0F, 1.0F);
         double downfall = net.minecraft.util.Mth.clamp(climate.downfall(), 0.0F, 1.0F);
         int base = effects.getGrassColorOverride().orElseGet(() -> WegenerColormaps.grass(temperature, downfall));
+        if (com.wegener.climate.TundraColors.isTundraGrassSentinel(base)) {
+            return com.wegener.climate.TundraColors.mixTundraGrass(base, x, z);
+        }
         return effects.getGrassColorModifier().modifyColor(x, z, base);
     }
 
@@ -186,19 +202,22 @@ public final class WegenerMapDump {
      * buildSurface 灌水判定，含蜿蜒）；冰蓝=冻河段（T&lt;0）；湖蓝=湖；淡蓝底=河格网络范围
      * （512 水网格粒度）。0063h：step8 独立采样——主 step16 对宽 7-10 的窄河漏采。
      */
-    private static BufferedImage renderHydroPass(int radius, int centerX, int centerZ, int hStep)
+    private static BufferedImage renderHydroPass(ServerLevel level, long dumpEpoch, int radius, int centerX, int centerZ, int hStep)
             throws IOException {
         int size = 2 * radius / hStep + 1;
         BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
         int progressStep = Math.max(1, size / 10);
         for (int j = 0; j < size; j++) {
+            if (!level.getServer().isRunning() || com.wegener.util.SeedEpoch.world() != dumpEpoch) {
+                return null;
+            }
             if (j % progressStep == 0) {
                 LogUtils.getLogger().info("[Wegener] 水文通道进度：行 {}/{} ({}%)", j, size, j * 100 / size);
             }
             int gz = centerZ - radius + j * hStep;
             for (int i = 0; i < size; i++) {
                 int gx = centerX - radius + i * hStep;
-                double h1 = com.wegener.terrain.macro.MacroTerrain.height(gx, gz);
+                double h1 = com.wegener.erosion.MacroErosion.finalHeight(gx, gz);
                 int rgb = h1 < 63.0
                     ? lighten(waterColor((int) (63 - h1)), 0.55f)
                     : rgb(216, 213, 197);
@@ -207,15 +226,27 @@ public final class WegenerMapDump {
                 if (riverCell && !lakeCell) {
                     rgb = blend(rgb, rgb(120, 170, 230), 0.45f);   // 河格网络淡底
                 }
-                double wl = com.wegener.hydro.MacroHydro.waterLevel(gx, gz);
-                if (!Double.isNaN(wl)) {
-                    // 0063l：湖色=湖面连通分量水（含亚格岸带延伸），河道水才走河/冻河色
-                    if (lakeCell || wl == com.wegener.hydro.MacroHydro.lakeWaterLevel(gx, gz)) {
-                        rgb = rgb(45, 135, 190);                   // 湖（含穿流湖出流格）
-                    } else if (com.wegener.climate.MacroClimate.temperature(gx, gz) < 0) {
-                        rgb = rgb(150, 202, 228);                  // 冻河
-                    } else {
-                        rgb = rgb(20, 70, 200);                    // 常流河
+                int lavaTop = com.wegener.worldgen.WaterFill.lavaTop(gx, gz);
+                if (lavaTop != com.wegener.worldgen.WaterFill.NONE) {
+                    rgb = rgb(235, 90, 20);                    // 火山口岩浆湖
+                } else {
+                    double wl = com.wegener.hydro.MacroHydro.waterLevel(gx, gz);
+                    if (!Double.isNaN(wl)) {
+                        // 0063l：湖色=湖面连通分量水（含亚格岸带延伸），河道水才走河/冻河色
+                        if (lakeCell || wl == com.wegener.hydro.MacroHydro.lakeWaterLevel(gx, gz)) {
+                            rgb = rgb(45, 135, 190);                   // 湖（含穿流湖出流格）
+                        } else if (com.wegener.climate.MacroClimate.temperature(gx, gz) < 0) {
+                            rgb = rgb(150, 202, 228);                  // 冻河
+                        } else {
+                            rgb = rgb(20, 70, 200);                    // 常流河
+                        }
+                    } else if (h1 >= 63.0) {
+                        int wTop = com.wegener.worldgen.WaterFill.top(gx, gz);
+                        if (wTop != com.wegener.worldgen.WaterFill.NONE) {
+                            rgb = com.wegener.climate.MacroClimate.temperature(gx, gz) < 0
+                                ? rgb(150, 202, 228)               // 冰面水体（冻溪/小湖/破火山口冰湖）
+                                : rgb(45, 135, 190);               // 小溪/小湖/牛轭湖/溶潭/火山口水湖
+                        }
                     }
                 }
                 img.setRGB(i, j, rgb);

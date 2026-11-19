@@ -16,6 +16,8 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  */
 public final class WegenerMapCommand {
 
+    private static final java.util.concurrent.atomic.AtomicBoolean RUNNING = new java.util.concurrent.atomic.AtomicBoolean(false);
+
     private WegenerMapCommand() {}
 
     public static void onRegisterCommands(RegisterCommandsEvent event) {
@@ -51,12 +53,22 @@ public final class WegenerMapCommand {
 
     private static int execute(CommandSourceStack source, int radius, int step, int interval, int cx, int cz) {
         ServerLevel level = source.getServer().overworld();
+        if (!(level.getChunkSource().getGenerator() instanceof com.wegener.worldgen.WegenerChunkGenerator)) {
+            source.sendFailure(Component.literal("[Wegener] 当前主世界并非魏格纳地形生成器，无法执行 /wegener map 导出。"));
+            return 0;
+        }
+        if (!RUNNING.compareAndSet(false, true)) {
+            source.sendFailure(Component.literal("[Wegener] 已有 /wegener map 导出任务正在运行，请等待其结束后再试。"));
+            return 0;
+        }
         // 采样是重活（每列一次完整噪声列计算），放后台线程，避免卡死服务器 tick（Watchdog）
         Thread worker = new Thread(() -> {
             try {
-                int samples = WegenerMapDump.dump(level, radius, step, interval, cx, cz);
+                WegenerMapDump.dump(level, radius, step, interval, cx, cz);
             } catch (Exception e) {
                 com.mojang.logging.LogUtils.getLogger().error("[Wegener] 地图导出失败", e);
+            } finally {
+                RUNNING.set(false);
             }
         }, "wegener-map-dump");
         worker.setDaemon(true);

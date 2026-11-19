@@ -1,0 +1,7 @@
+{
+  "replace": false,
+  "values": [
+    "wegener:extinct_volcano",
+    "wegener:active_volcano"
+  ]
+}

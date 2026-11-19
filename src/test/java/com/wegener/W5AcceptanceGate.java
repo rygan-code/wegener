@@ -29,29 +29,47 @@ public final class W5AcceptanceGate {
         long[] seeds = new long[12];
         for (int i = 0; i < 12; i++) seeds[i] = 1000L + i * 7717L;
         int landBad = 0, perBad = 0;
-        double landSum = 0;
+        double landSum = 0, corrSum = 0;
         int n = seeds.length;
+        final double gridOrg = -34 * 512 + 256;
+        final double gridStep = 2048.0;
         for (long seed : seeds) {
             MacroTerrain.bindSeed(seed);
             MacroClimate.bindSeed(seed);
             MacroHydro.bindSeed(seed);
             MacroErosion.bindSeed(seed);
             int land = 0, sea = 0;
-            for (int cz = -34; cz <= 34; cz += 4)
-                for (int cx = -34; cx <= 34; cx += 4) {
-                    if (MacroTerrain.height(cx * 512 + 256, cz * 512 + 256) < 63.0) sea++;
+            double[][] hGrid = new double[18][18];
+            int gzIdx = 0;
+            for (int cz = -34; cz <= 34; cz += 4, gzIdx++) {
+                int gxIdx = 0;
+                for (int cx = -34; cx <= 34; cx += 4, gxIdx++) {
+                    double h = MacroTerrain.height(cx * 512 + 256, cz * 512 + 256);
+                    hGrid[gzIdx][gxIdx] = h;
+                    if (h < 63.0) sea++;
                     else land++;
                 }
+            }
             double landPct = 100.0 * land / (land + sea);
             landSum += landPct;
             if (landPct < 15 || landPct > 75) landBad++;   // 小窗方差大：逐种子防病态（全海/全陆），均值卡真带
+            double cPer = corrAt(hGrid, 18, gridOrg, gridStep, 25600);
+            double cCtl = 0.5 * (corrAt(hGrid, 18, gridOrg, gridStep, 23600)
+                               + corrAt(hGrid, 18, gridOrg, gridStep, 27600));
+            double excess = Math.max(0.0, cPer - cCtl);
+            corrSum += excess;
+            if (cPer - cCtl >= 0.15) perBad++;
         }
         double landAvg = landSum / n;
+        double corrAvg = corrSum / n;
+        if (corrAvg >= 0.05) perBad++;
         boolean landOk = landBad == 0 && landAvg >= 25 && landAvg <= 60;
         System.out.printf("种子矩阵  %d 种子 陆地均值=%.1f%%（均值带 25-60，逐种子病态带 15-75 出带=%d）%s%n",
             n, landAvg, landBad, landOk ? "[PASS]" : "[FAIL]");
+        System.out.printf("格点共振  均值差=%.3f（<0.05，周期违例=%d）%s%n",
+            corrAvg, perBad, perBad == 0 ? "[PASS]" : "[FAIL]");
         if (!landOk) failures.add("陆地出带（均值=" + landAvg + " 病态种子 " + landBad + "）");
-        if (perBad != 0) failures.add("周期违例 " + perBad);
+        if (perBad != 0) failures.add("周期违例 " + perBad + String.format("（均值共振 %.3f）", corrAvg));
 
         // P6 种子敏感（同种子重放一致 + 异种子不同）
         double a = MacroErosion.finalHeight(1234.5, -987.5);
@@ -101,7 +119,10 @@ public final class W5AcceptanceGate {
             if (!rr.get(e.getKey()).equals(e.getValue())) revDiff++;
             if (!rn.get(e.getKey()).equals(e.getValue())) rndDiff++;
         }
-        System.out.printf("极端序残余  倒序=%d 随机=%d（≤基线 20=登记项不罚；区块序已零差异）%n", revDiff, rndDiff);
+        boolean ordOk = revDiff <= 20 && rndDiff <= 20;
+        System.out.printf("极端序残余  倒序=%d 随机=%d（≤基线 20；区块序已零差异）%s%n",
+            revDiff, rndDiff, ordOk ? "[PASS]" : "[FAIL]");
+        if (!ordOk) failures.add("极端序残余超限 倒序=" + revDiff + " 随机=" + rndDiff);
 
         // ④ 性能预算（证据预算：宏观层离线 ≤35 ms/chunk；测量=16 区块密度+群系+灌水负载）
         long t0 = System.nanoTime();
@@ -140,11 +161,28 @@ public final class W5AcceptanceGate {
         Map<Long, String> out = new TreeMap<>();
         for (int[] c : order) {
             double[] ci = MacroHydro.cellInfo(c[0] * 512 + 256, c[1] * 512 + 256);
+            long ehHash = 0L;
+            for (int sz = 0; sz < 4; sz++) for (int sx = 0; sx < 4; sx++) {
+                long bits = Double.doubleToRawLongBits(MacroErosion.finalHeight(c[0] * 512 + sx * 128 + 64, c[1] * 512 + sz * 128 + 64));
+                ehHash = ehHash * 0x9E3779B97F4A7C15L ^ bits;
+            }
             out.put(((long) c[1] << 32) ^ (c[0] & 0xFFFFFFFFL),
-                String.format("%.2f/%d/%d/%d/%d/%d", ci[2], (int) ci[0], (int) ci[3], (int) ci[4], (int) ci[5], (int) ci[6]));
-            for (int sz = 0; sz < 4; sz++) for (int sx = 0; sx < 4; sx++)
-                MacroErosion.finalHeight(c[0] * 512 + sx * 128 + 64, c[1] * 512 + sz * 128 + 64);
+                String.format("%.2f/%d/%d/%d/%d/%d/%x", ci[2], (int) ci[0], (int) ci[3], (int) ci[4], (int) ci[5], (int) ci[6], ehHash));
         }
         return out;
+    }
+
+    private static double corrAt(double[][] h, int n, double org, double step, int off) {
+        double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+        int m = 0;
+        for (int j = 0; j < n; j++) {
+            for (int i = 0; i < n; i++) {
+                double a = h[j][i];
+                double b = MacroTerrain.height(org + i * step + off, org + j * step + off);
+                sx += a; sy += b; sxx += a * a; syy += b * b; sxy += a * b; m++;
+            }
+        }
+        double denom = Math.sqrt((m * sxx - sx * sx) * (m * syy - sy * sy));
+        return denom <= 1e-12 ? 0.0 : Math.abs((m * sxy - sx * sy) / denom);
     }
 }

@@ -1,70 +1,196 @@
 package com.wegener.erosion;
 
 import com.wegener.hydro.MacroHydro;
+import com.wegener.terrain.Relief;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 0106 牛轭湖：平原大河泛滥平原上、紧挨河道的弯月形废弃河道湖（截弯取直后留下的旧河曲）。
+ * 牛轭湖（三阶段截弯取直演替）：宽阔冲积平原平直/缓弯主河段侧翼的 Ω 形废弃河曲故道。
  *
- * <p>选址（全局 192 格网格，每格一个候选点 P，纯函数——跨区块一致）：P 在大河（槽半宽 ≥3）谷底、离槽边 6–60 格、河面 64–140；
- * 河道方向取槽距离场的梯度。形状：以 P 为弧顶、圆心朝河道一侧（C = P + 指向河道 × R）的 220° 环带，两端收窄成弯月，开口朝河——
- * 像一段被截断的旧河曲。整条弧（内外两圈 + 中线）须在平地（高差 ≤3）、不碰河/溪/湖/海。</p>
- *
- * <p>水位 L = 弧带内外两圈与中线采样的地面（不含牛轭湖的最终面）最低处 − 0.4；湖底刻到 L 下 1–2 格；湖外 2 格内低于 L + 0.6 的洼处垫高——
- * 湖四邻不低于水面，不外溢（不靠采样密度）。作为最终面的最后一步叠加（在起伏层、火山口之后），水位按叠加前的面算，无循环依赖。</p>
+ * <ul>
+ *   <li><b>尺度与选址</b>（384 格网格，由 {@link MacroHydro#oxbowBendAt} 驱动）：仅出现在泛滥平原大中河流旁（半宽 ≥ 6 格），
+ *       跨度 45–110 格、环顶半宽为母河 76%–94%，两只牛角端头锚定在距母河岸 10–22 格处。</li>
+ *   <li><b>三阶段自然演替</b>：① ~25% 下游单口同水位微连故道（同层零落差可乘船驶入）；
+ *       ② ~55% 典型两端泥沙栓封闭 Ω 湖；③ ~20% 老年半淤积牛轭沼泽（两肢淤成泥滩湿地、环顶留残余弯月水塘）。</li>
+ *   <li><b>断面与迹线</b>：外侧（原凹岸）水深坡陡、内侧（原凸岸点坝）缓斜变浅；
+ *       外侧防溢为 8 格余弦平滑渐隐低堤，封闭角端保留指向母河的浅凹淤塞古河道迹线。</li>
+ * </ul>
  */
 final class Oxbows {
     private Oxbows() {}
 
-    static final int GRID = 192;
-    static final double R_MIN = 10, R_MAX = 40, SPAN = Math.toRadians(110);   // 弧半径、半张角
-    static final double BANK = 2.0;   // 湖外垫岸宽
+    static final int GRID = 384;
+    static final int NP = 28;
+    static final double OMEGA_THETA = Math.toRadians(147.6);   // 0.82π：环侧最宽、两端向截弯颈部收束
+    static final double LEVEE_W = 8.0;                         // 外缘平滑防溢低堤宽度
+    static final double SLOPE_RATE = 0.36;                     // 高台外坡向水面平滑过渡斜率
 
-    /**
-     * 一个牛轭湖候选：圆心、半径、带半宽、背河方向（单位矢量）、河槽半宽；水位与验证结果惰性求（只在有列落到弧带附近时——
-     * 沿弧验证每点要求一次最终面，全算让冷启动 +57%）。level：NaN = 未验证，−∞ = 验证不过。
-     */
+    static final int STAGE_CONNECTED = 0, STAGE_MATURE = 1, STAGE_MARSH = 2;
+
+    /** 一个牛轭湖站点：含 Ω 中心折线、两岸不对称宽度、两端淤塞迹线及惰性验证水位。 */
     static final class Site {
-        final double cx, cz, r, hw, ax, az, chw;
+        final int stage;
+        final double[] px, pz, ps;       // Ω 折线顶点及参数 s ∈ [-1, 1]（0..NP）
+        final double[] wArr;             // 各顶点基准半宽
+        final double[] scarA, scarB;     // {ux0,uz0, ux1,uz1} 与 {dx0,dz0, dx1,dz1}（无则 null）
+        final double orient;             // +1 / -1，将线段叉积统一映射为“外侧凹岸为正”
+        final double hw0, chw, maxDepth, scarHW;
+        final double minX, maxX, minZ, maxZ;
         volatile double level = Double.NaN;
-        Site(double cx, double cz, double r, double hw, double ax, double az, double chw) {
-            this.cx = cx; this.cz = cz; this.r = r; this.hw = hw; this.ax = ax; this.az = az; this.chw = chw;
+        volatile int effectiveStage;
+
+        Site(int stage, double[] px, double[] pz, double[] ps, double[] wArr,
+             double[] scarA, double[] scarB, double orient, double hw0, double chw, double maxDepth) {
+            this.stage = stage;
+            this.effectiveStage = stage;
+            this.px = px;
+            this.pz = pz;
+            this.ps = ps;
+            this.wArr = wArr;
+            this.scarA = scarA;
+            this.scarB = scarB;
+            this.orient = orient;
+            this.hw0 = hw0;
+            this.chw = chw;
+            this.maxDepth = maxDepth;
+            this.scarHW = Math.max(2.2, 0.42 * hw0);
+            double x0 = Double.POSITIVE_INFINITY, x1 = Double.NEGATIVE_INFINITY;
+            double z0 = Double.POSITIVE_INFINITY, z1 = Double.NEGATIVE_INFINITY;
+            for (int k = 0; k <= NP; k++) {
+                x0 = Math.min(x0, px[k]); x1 = Math.max(x1, px[k]);
+                z0 = Math.min(z0, pz[k]); z1 = Math.max(z1, pz[k]);
+            }
+            if (scarA != null) {
+                x0 = Math.min(x0, Math.min(scarA[0], scarA[2])); x1 = Math.max(x1, Math.max(scarA[0], scarA[2]));
+                z0 = Math.min(z0, Math.min(scarA[1], scarA[3])); z1 = Math.max(z1, Math.max(scarA[1], scarA[3]));
+            }
+            if (scarB != null) {
+                x0 = Math.min(x0, Math.min(scarB[0], scarB[2])); x1 = Math.max(x1, Math.max(scarB[0], scarB[2]));
+                z0 = Math.min(z0, Math.min(scarB[1], scarB[3])); z1 = Math.max(z1, Math.max(scarB[1], scarB[3]));
+            }
+            double pad = 1.15 * hw0 + 20.0;
+            this.minX = x0 - pad; this.maxX = x1 + pad;
+            this.minZ = z0 - pad; this.maxZ = z1 + pad;
         }
+
         double level() {
             double l = level;
-            if (Double.isNaN(l)) { l = validate(this); level = l; }
+            if (Double.isNaN(l)) {
+                l = validate(this);
+                level = l;
+            }
             return l;
+        }
+
+        boolean inBox(double x, double z) {
+            return x >= minX && x <= maxX && z >= minZ && z <= maxZ;
         }
     }
 
-    private static final Site NONE = new Site(0, 0, 0, 0, 1, 0, 0);
-    private static final ConcurrentHashMap<Long, Site> SITES = new ConcurrentHashMap<>();
-    private static volatile long seed;
+    private static final class State {
+        final long seed;
+        final int[] rank;
+        final ConcurrentHashMap<Long, Site> sites = new ConcurrentHashMap<>();
+        State(long seed) {
+            this.seed = seed;
+            this.rank = rankPerm(seed);
+        }
+    }
+
+    private static final Site NONE = new Site(1, new double[NP + 1], new double[NP + 1], new double[NP + 1],
+        new double[NP + 1], null, null, 1.0, 0, 0, 0);
+    private static volatile State STATE = new State(0L);
 
     static void bindSeed(long s) {
-        seed = s;
-        SITES.clear();
+        STATE = new State(s);
+    }
+
+    private static int rank(State st, int gx, int gz) {
+        return st.rank[(gx & 1) | ((gz & 1) << 1)];
+    }
+
+    private static int[] rankPerm(long s) {
+        int[] r = {0, 1, 2, 3};
+        long h = s ^ 0x0B0B313L;
+        for (int i = 3; i > 0; i--) {
+            h += 0x9E3779B97F4A7C15L;
+            long z = h;
+            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+            z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+            z ^= z >>> 31;
+            int j = (int) Long.remainderUnsigned(z, i + 1);
+            int tmp = r[i]; r[i] = r[j]; r[j] = tmp;
+        }
+        return r;
     }
 
     /** 叠加牛轭湖后的地面（h = 叠加前的最终面）。 */
     static double carve(double x, double z, double h) {
-        if (MacroHydro.valleyNorm(x, z) > 1.35) return h;
+        double vn = MacroHydro.valleyNorm(x, z);
+        if (vn >= 0.985) return h;
+        State st = STATE;
         double out = h;
+        double vnFade = 1.0 - sstep(0.78, 0.985, vn);
         int gx = Math.floorDiv((int) Math.floor(x), GRID), gz = Math.floorDiv((int) Math.floor(z), GRID);
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
-                Site s = site(gx + dx, gz + dz);
-                if (s == NONE) continue;
-                double e = edge(s, x, z);   // <0 湖内（-半宽..0），>0 湖外
-                if (e > BANK) continue;
+                Site s = site(st, gx + dx, gz + dz);
+                if (s == NONE || !s.inBox(x, z)) continue;
+                double[] q = nearestOnLoop(s, x, z);
+                double d = q[0], sp = q[1], wHalf = q[2], sideVal = q[3];
+                double sideF = sstep(-0.25 * wHalf, 0.25 * wHalf, sideVal);
+                double wLat = wHalf * (1.15 - 0.25 * sideF);
+                double e = d - wLat;
+                boolean nearScar = e > 0 && scarDist(s, x, z) <= s.scarHW + 7.0;
+                if (e > 20.0 && !nearScar) continue;
                 double lv = s.level();
                 if (lv == Double.NEGATIVE_INFINITY) continue;
+                int stage = s.effectiveStage;
+                double cand = out;
                 if (e < 0) {
-                    double t = -e / Math.max(0.5, halfWidth(s, x, z));
-                    out = Math.min(out, lv - 1.0 - 0.8 * Math.min(1, t));
+                    double qCut = Math.max(-1.0, Math.min(1.0, (2.0 * sideF - 1.0) * d / Math.max(0.5, wLat)));
+                    double thalweg = 0.35;
+                    double prof = qCut >= thalweg
+                        ? 1.0 - Math.pow((qCut - thalweg) / (1.0 - thalweg), 2.2)
+                        : 1.0 - Math.pow((thalweg - qCut) / (1.0 + thalweg), 1.35);
+                    prof = Math.max(0.0, prof);
+                    double depMul = depthFactor(stage, sp);
+                    double openBed = lv - Math.max(1.05, s.maxDepth * depMul * prof);
+                    if (stage == STAGE_MARSH) {
+                        double limb = sstep(0.36, 0.56, Math.abs(sp));
+                        if (limb > 0) {
+                            double nMarsh = Relief.fbmPublic(st.seed ^ 0x0B4A1L, x, z, 18, 2, 0.5);
+                            double edgeRise = 0.35 * (1.0 - prof);
+                            double marshBed = lv - 0.14 + 0.42 * sstep(-0.35, 0.45, nMarsh) + edgeRise;
+                            openBed = openBed + (marshBed - openBed) * limb;
+                        }
+                    }
+                    cand = Math.min(cand, openBed);
                 } else {
-                    out = Math.max(out, lv + 0.6);   // 垫岸（只抬洼处，原地面已不低于 L + 0.4 的不变）
+                    if (cand > lv + 0.4 + SLOPE_RATE * e && e < 18.0) {
+                        double rimFade = sstep(18.0, 12.0, e);
+                        double slopeTarget = lv + 0.4 + SLOPE_RATE * e;
+                        cand = Math.min(cand, cand + (slopeTarget - cand) * rimFade);
+                    }
+                    // 防外溢余弦平滑低堤：跳过连通故道的下游河口咽喉及母河湿槽，免筑死水口
+                    boolean mouthThroat = stage == STAGE_CONNECTED && sp > 0.86;
+                    if (e <= LEVEE_W && cand < lv + 0.65 && !(mouthThroat && MacroHydro.isRiverWetColumn(x, z))) {
+                        double fade = 0.5 * (1.0 + Math.cos(Math.PI * e / LEVEE_W));
+                        double lift = (lv + 0.65 - cand) * fade;
+                        if (mouthThroat) lift *= 1.0 - sstep(0.86, 0.96, sp);
+                        cand += Math.max(0.0, lift);
+                    }
                 }
+                if (nearScar) {
+                    double sd = scarDist(s, x, z);
+                    if (sd <= s.scarHW + 6.5) {
+                        double sw = 1.0 - sstep(s.scarHW * 0.5, s.scarHW + 6.5, sd);
+                        double u = Math.min(1.0, sd / s.scarHW);
+                        double scarFloor = lv + 0.52 + 0.48 * u * u;
+                        if (cand > scarFloor) cand = cand + (scarFloor - cand) * sw;
+                    }
+                }
+                out = out + (cand - out) * vnFade;
             }
         }
         return out;
@@ -72,12 +198,16 @@ final class Oxbows {
 
     /** 牛轭湖水面：湖内且地面低于水面 → 水位，否则 NaN。 */
     static double water(double x, double z, double ground) {
-        if (MacroHydro.valleyNorm(x, z) > 1.35) return Double.NaN;
+        if (MacroHydro.valleyNorm(x, z) >= 0.985) return Double.NaN;
+        State st = STATE;
         int gx = Math.floorDiv((int) Math.floor(x), GRID), gz = Math.floorDiv((int) Math.floor(z), GRID);
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
-                Site s = site(gx + dx, gz + dz);
-                if (s == NONE || edge(s, x, z) >= 0) continue;
+                Site s = site(st, gx + dx, gz + dz);
+                if (s == NONE || !s.inBox(x, z)) continue;
+                double[] q = nearestOnLoop(s, x, z);
+                double wLat = latWidth(q[2], q[3]);
+                if (q[0] >= wLat) continue;
                 double lv = s.level();
                 if (lv != Double.NEGATIVE_INFINITY && ground < lv) return lv;
             }
@@ -85,86 +215,245 @@ final class Oxbows {
         return Double.NaN;
     }
 
-    /** 到弧带边的有符号距离（负 = 带内）。带半宽随角度收窄（两端成尖），张角外按端点圆帽算。 */
-    private static double edge(Site s, double x, double z) {
-        double dx = x - s.cx, dz = z - s.cz, d = Math.hypot(dx, dz);
-        if (d > s.r + s.hw + BANK + 1 || d < s.r - s.hw - BANK - 1) return Double.MAX_VALUE;
-        double ang = angle(s, dx, dz);
-        if (ang > SPAN) return Double.MAX_VALUE;
-        return Math.abs(d - s.r) - halfWidth(s, x, z);
+    /**
+     * 生态与地表提示：0=无，1=牛轭湖水（含连通故道、成熟湖与老年残余弯月水塘），2=老年牛轭沼泽半淤浅滩或两端淤塞古河道凹槽。
+     * 先检查低谷与包围盒，确认命中后再按需读取 finalHeight（避免在无牛轭湖的列触发额外最终高程求值）。
+     */
+    static int biomeHint(double x, double z) {
+        if (MacroHydro.valleyNorm(x, z) >= 0.985) return 0;
+        State st = STATE;
+        int gx = Math.floorDiv((int) Math.floor(x), GRID), gz = Math.floorDiv((int) Math.floor(z), GRID);
+        int hint = 0;
+        double ground = Double.NaN;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                Site s = site(st, gx + dx, gz + dz);
+                if (s == NONE || !s.inBox(x, z)) continue;
+                double[] q = nearestOnLoop(s, x, z);
+                double wLat = latWidth(q[2], q[3]);
+                boolean inLoop = q[0] < wLat + 2.5;
+                boolean inScar = scarDist(s, x, z) <= s.scarHW + 2.0;
+                if (!inLoop && !inScar) continue;
+                double lv = s.level();
+                if (lv == Double.NEGATIVE_INFINITY) continue;
+                if (Double.isNaN(ground)) ground = MacroErosion.finalHeight(x, z);
+                if (q[0] < wLat && ground < lv) {
+                    if (s.effectiveStage == STAGE_MARSH && Math.abs(q[1]) > 0.45) hint = 2;
+                    else return 1;
+                } else if (inScar || (s.effectiveStage == STAGE_MARSH && inLoop && ground <= lv + 1.1)) {
+                    hint = 2;
+                }
+            }
+        }
+        return hint;
     }
 
-    private static double halfWidth(Site s, double x, double z) {
-        double ang = angle(s, x - s.cx, z - s.cz) / SPAN;   // 0 弧顶 … 1 端点
-        return s.hw * Math.sqrt(Math.max(0, 1 - ang * ang * ang * ang));
+    private static double latWidth(double wHalf, double sideVal) {
+        return wHalf * (1.15 - 0.25 * sstep(-0.25 * wHalf, 0.25 * wHalf, sideVal));
     }
 
-    /** (dx,dz) 与背河方向的夹角（弧度，0..π）。 */
-    private static double angle(Site s, double dx, double dz) {
-        double l = Math.hypot(dx, dz);
-        if (l < 1e-9) return Math.PI;
-        return Math.acos(Math.max(-1, Math.min(1, (dx * s.ax + dz * s.az) / l)));
+    private static double depthFactor(int stage, double sParam) {
+        if (stage == STAGE_CONNECTED) {
+            return 1.0 - 0.18 * Math.pow(Math.max(0.0, -sParam), 2.2);
+        }
+        return Math.max(0.28, 1.0 - 0.62 * Math.pow(Math.abs(sParam), 3.0));
     }
 
-    // ===== 选址 =====
+    /** 返回 {dist, sParam ∈ [-1,1], wHalfInterpolated, signedSideVal}。 */
+    private static double[] nearestOnLoop(Site s, double x, double z) {
+        double bd2 = Double.POSITIVE_INFINITY, bt = 0;
+        int bi = 0;
+        double[] px = s.px, pz = s.pz;
+        for (int k = 0; k < NP; k++) {
+            double ax = px[k], az = pz[k], ex = px[k + 1] - ax, ez = pz[k + 1] - az;
+            double l2 = ex * ex + ez * ez;
+            double t = l2 <= 1e-12 ? 0.0 : Math.max(0.0, Math.min(1.0, ((x - ax) * ex + (z - az) * ez) / l2));
+            double dx = ax + ex * t - x, dz = az + ez * t - z;
+            double d2 = dx * dx + dz * dz;
+            if (d2 < bd2) {
+                bd2 = d2;
+                bi = k;
+                bt = t;
+            }
+        }
+        double ex = px[bi + 1] - px[bi], ez = pz[bi + 1] - pz[bi];
+        double len = Math.max(1e-9, Math.hypot(ex, ez));
+        double sideVal = (ex * (z - pz[bi]) - ez * (x - px[bi])) * s.orient / len;
+        double sp = s.ps[bi] + (s.ps[bi + 1] - s.ps[bi]) * bt;
+        double wHalf = s.wArr[bi] + (s.wArr[bi + 1] - s.wArr[bi]) * bt;
+        return new double[]{Math.sqrt(bd2), sp, wHalf, sideVal};
+    }
 
-    private static Site site(int gx, int gz) {
+    private static double scarDist(Site s, double x, double z) {
+        double best = Double.POSITIVE_INFINITY;
+        if (s.scarA != null) best = Math.min(best, segDist(x, z, s.scarA[0], s.scarA[1], s.scarA[2], s.scarA[3]));
+        if (s.scarB != null) best = Math.min(best, segDist(x, z, s.scarB[0], s.scarB[1], s.scarB[2], s.scarB[3]));
+        return best;
+    }
+
+    private static double segDist(double x, double z, double ax, double az, double bx, double bz) {
+        double ex = bx - ax, ez = bz - az, l2 = ex * ex + ez * ez;
+        double t = l2 <= 1e-12 ? 0.0 : Math.max(0.0, Math.min(1.0, ((x - ax) * ex + (z - az) * ez) / l2));
+        return Math.hypot(ax + ex * t - x, az + ez * t - z);
+    }
+
+    // ===== 选址与几何构建 =====
+
+    private static Site site(State st, int gx, int gz) {
         long k = com.wegener.util.HashKeys.of(gx, gz);
-        Site s = SITES.get(k);
+        Site s = st.sites.get(k);
         if (s != null) return s;
-        s = build(gx, gz);
-        if (SITES.size() > 100_000) SITES.clear();
-        SITES.put(k, s);
-        return s;
+        s = build(st, gx, gz);
+        if (st.sites.size() > 100_000) st.sites.clear();
+        Site prev = st.sites.putIfAbsent(k, s);
+        return prev != null ? prev : s;
     }
 
-    private static Site build(int gx, int gz) {
-        // 0129 改由河流蜿蜒折线曲率峰驱动（外岸弯道极大处才可能截弯取直成牛轭湖），只在尺寸/离槽距保留哈希变化
+    private static Site build(State st, int gx, int gz) {
         double[] bend = MacroHydro.oxbowBendAt(gx, gz, GRID);
         if (bend == null) return NONE;
-        double bx = bend[0], bz = bend[1], ox = bend[2], oz = bend[3], chw = bend[4];
-        double r = Math.max(R_MIN, Math.min(R_MAX, 1.6 * chw + 6 + 10 * hash01(gx, gz, 3)));
-        double gap = Math.max(6 + 50 * hash01(gx, gz, 4), r - 0.5 * chw);   // 离槽边 6–56 格且圆心不越河中线
-        if (gap > 60) return NONE;
-        double px = bx + ox * (chw + gap), pz = bz + oz * (chw + gap);
-        if (MacroHydro.valleyNorm(px, pz) >= 0.9) return NONE;
-        double hw = Math.max(1.5, Math.min(4, 0.6 * chw));
-        double cx = px - ox * r, cz = pz - oz * r;
-        return new Site(cx, cz, r, hw, ox, oz, chw);   // 背河方向 = 弯道外法向
+        double bx = bend[0], bz = bend[1], tx = bend[2], tz = bend[3], ox = bend[4], oz = bend[5], chw = bend[6];
+
+        double stRoll = hash01(st.seed, gx, gz, 10);
+        int stage = stRoll < 0.25 ? STAGE_CONNECTED : stRoll < 0.80 ? STAGE_MATURE : STAGE_MARSH;
+        double h1 = hash01(st.seed, gx, gz, 1), h2 = hash01(st.seed, gx, gz, 2), h3 = hash01(st.seed, gx, gz, 3);
+        double h4 = hash01(st.seed, gx, gz, 4), h5 = hash01(st.seed, gx, gz, 5), h6 = hash01(st.seed, gx, gz, 6);
+        double phase = 6.28318 * hash01(st.seed, gx, gz, 7);
+
+        double hw0 = chw * (0.76 + 0.18 * h6);
+        double D = Math.min(105.0, Math.max(32.0, chw * (5.0 + 2.6 * h1)));
+        double Ru = Math.max(D * (0.58 + 0.16 * h2), 3.0 * hw0);
+        double skew = (0.08 + 0.16 * h3) * D;
+        double gapUp = 11.0 + 11.0 * h4;
+        double gapDown = stage == STAGE_CONNECTED ? -0.35 * chw : 10.0 + 11.0 * h5;
+
+        // 若首选泛滥平原侧外伸后出谷，则翻转至河对岸试建
+        double apexV = chw + 0.5 * (gapUp + Math.max(0.0, gapDown)) + D;
+        double testX = bx + tx * skew + ox * apexV, testZ = bz + tz * skew + oz * apexV;
+        if (MacroHydro.valleyNorm(testX, testZ) >= 0.86) {
+            double flipX = bx + tx * skew - ox * apexV, flipZ = bz + tz * skew - oz * apexV;
+            if (MacroHydro.valleyNorm(flipX, flipZ) < 0.86) {
+                ox = -ox; oz = -oz;
+            } else {
+                return NONE;
+            }
+        }
+
+        double cosEnd = Math.cos(OMEGA_THETA), denom = 1.0 - cosEnd;
+        double[] px = new double[NP + 1], pz = new double[NP + 1], ps = new double[NP + 1], wArr = new double[NP + 1];
+        for (int k = 0; k <= NP; k++) {
+            double s = -1.0 + 2.0 * k / NP;
+            double th = s * OMEGA_THETA;
+            double eta = (Math.cos(th) - cosEnd) / denom;
+            double vBase = chw + 0.5 * (1.0 - s) * gapUp + 0.5 * (1.0 + s) * gapDown + D * eta;
+            double uBase = Ru * Math.sin(th) + skew * eta;
+            double jit = 0.055 * D * Math.sin(3.7 * s + phase) * Math.sin(0.5 * Math.PI * (1.0 - Math.abs(s)));
+            vBase += jit;
+            px[k] = bx + tx * uBase + ox * vBase;
+            pz[k] = bz + tz * uBase + oz * vBase;
+            ps[k] = s;
+            double taperEnd = Math.pow(Math.max(0.0, 1.0 - s * s * s * s), 0.45);
+            double wF = stage == STAGE_CONNECTED && s > 0.0
+                ? Math.max(0.60, 0.28 + 0.72 * taperEnd)
+                : 0.28 + 0.72 * taperEnd;
+            wArr[k] = hw0 * wF;
+        }
+        double orient = (tx * oz - tz * ox) >= 0 ? 1.0 : -1.0;
+
+        // 封闭牛角端头向母河岸延伸的浅凹淤塞古河道迹线
+        double scarAEndX = px[0] - ox * Math.max(2.0, gapUp - 2.0);
+        double scarAEndZ = pz[0] - oz * Math.max(2.0, gapUp - 2.0);
+        double[] scarA = new double[]{px[0], pz[0], scarAEndX, scarAEndZ};
+        double[] scarB = null;
+        if (stage != STAGE_CONNECTED) {
+            double scarBEndX = px[NP] - ox * Math.max(2.0, gapDown - 2.0);
+            double scarBEndZ = pz[NP] - oz * Math.max(2.0, gapDown - 2.0);
+            scarB = new double[]{px[NP], pz[NP], scarBEndX, scarBEndZ};
+        }
+        double maxDepth = Math.min(3.8, 1.8 + 0.14 * chw);
+        Site cand = new Site(stage, px, pz, ps, wArr, scarA, scarB, orient, hw0, chw, maxDepth);
+        // 4 色无环优先级去重：若周围高优先级邻格已有有效牛轭湖且包围盒重叠，则主动让位，防相邻格双环套叠
+        int rk = rank(st, gx, gz);
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if ((dx == 0 && dz == 0) || rank(st, gx + dx, gz + dz) <= rk) continue;
+                Site nb = site(st, gx + dx, gz + dz);
+                if (nb == NONE) continue;
+                if (cand.maxX + 16 < nb.minX || cand.minX - 16 > nb.maxX || cand.maxZ + 16 < nb.minZ || cand.minZ - 16 > nb.maxZ) continue;
+                if (nb.level() != Double.NEGATIVE_INFINITY) return NONE;
+            }
+        }
+        return cand;
     }
 
-    /** 沿弧验证（每 10°，内外两圈与中线）：先查廉价的水体条件，全过再求地形；返回水位或 −∞。 */
+    /** 沿 Ω 环线验证：先查廉价谷域与水体互斥，再取地面样本定水位，高差过大淘汰。 */
     private static double validate(Site s) {
-        double base = Math.atan2(s.az, s.ax);
-        java.util.List<double[]> pts = new java.util.ArrayList<>();
-        for (double th = -SPAN; th <= SPAN + 1e-9; th += Math.toRadians(10)) {
-            double ca = Math.cos(base + th), sa = Math.sin(base + th);
-            double w = s.hw * Math.sqrt(Math.max(0, 1 - Math.pow(Math.abs(th) / SPAN, 4)));
-            for (double rr : new double[] {s.r - w - 1.5, s.r, s.r + w + 1.5}) pts.add(new double[] {s.cx + ca * rr, s.cz + sa * rr});
+        for (int k = 0; k <= NP; k += 2) {
+            if (MacroHydro.valleyNorm(s.px[k], s.pz[k]) >= 0.94) return Double.NEGATIVE_INFINITY;
         }
-        for (double[] p : pts) {
-            double[] q = MacroHydro.channelProfile(p[0], p[1]);
-            if (q != null && q[0] < q[1] + 3) return Double.NEGATIVE_INFINITY;                     // 碰河
-            if (!Double.isNaN(MacroHydro.waterLevel(p[0], p[1]))) return Double.NEGATIVE_INFINITY;   // 河/湖水
-            double[] pn = Ponds.near(p[0], p[1]);
-            if (pn != null && pn[0] < 1.3) return Double.NEGATIVE_INFINITY;                         // 小湖
+        for (int k = 0; k <= NP; k++) {
+            double x = s.px[k], z = s.pz[k];
+            boolean connTail = s.stage == STAGE_CONNECTED && s.ps[k] > 0.74;
+            if (!connTail) {
+                double[] q = MacroHydro.channelProfile(x, z);
+                if (q != null && q[0] < q[1] + 4.0) return Double.NEGATIVE_INFINITY;
+                if (!Double.isNaN(MacroHydro.waterLevel(x, z))) return Double.NEGATIVE_INFINITY;
+            } else {
+                // 下游连通端不得撞湖，只允许接入流动河道
+                if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return Double.NEGATIVE_INFINITY;
+            }
+            double[] pn = Ponds.near(x, z);
+            if (pn != null && pn[0] < 1.35) return Double.NEGATIVE_INFINITY;
         }
-        for (double[] p : pts) {
-            if (Creeks.edgeDistance(p[0], p[1], 4, false) < 3) return Double.NEGATIVE_INFINITY;      // 小溪
+
+        double[] gs = new double[NP + 1];
+        int gn = 0;
+        for (int k = 0; k <= NP; k++) {
+            double g = MacroErosion.withCrater(s.px[k], s.pz[k], MacroErosion.finalNoCrater(s.px[k], s.pz[k]));
+            if (g < 64.2) return Double.NEGATIVE_INFINITY;
+            gs[gn++] = g;
         }
-        double mn = Double.MAX_VALUE, mx = -Double.MAX_VALUE;
-        for (double[] p : pts) {
-            double g = MacroErosion.withCrater(p[0], p[1], MacroErosion.finalNoCrater(p[0], p[1]));
-            if (g < 64.5) return Double.NEGATIVE_INFINITY;                                          // 近海
-            mn = Math.min(mn, g); mx = Math.max(mx, g);
-            if (mx - mn > 3) return Double.NEGATIVE_INFINITY;                                       // 不平
+        double[] sorted = java.util.Arrays.copyOf(gs, gn);
+        java.util.Arrays.sort(sorted);
+        double p25 = sorted[Math.max(0, (int) (0.25 * (gn - 1)))];
+        double level = p25 - 0.35;
+        if (s.stage == STAGE_CONNECTED) {
+            double[] joinCh = MacroHydro.channelProfile(s.px[NP], s.pz[NP]);
+            if (joinCh == null || joinCh[4] > 0.5 || Double.isNaN(joinCh[2])) {
+                return Double.NEGATIVE_INFINITY;
+            }
+            double rLv = joinCh[2];
+            // 交汇处母河水位需能与牛轭湖地面平顺衔接（防高水外溢或深挖悬坎）
+            if (rLv > sorted[0] + 1.2 || sorted[gn - 1] - rLv > 7.5) {
+                return Double.NEGATIVE_INFINITY;
+            }
+            level = rLv;
+            s.effectiveStage = STAGE_CONNECTED;
         }
-        double level = mn - 0.4;
-        return level < 64.2 ? Double.NEGATIVE_INFINITY : level;
+        for (int k = 0; k < gn; k++) {
+            if (gs[k] - level > 7.5) return Double.NEGATIVE_INFINITY;
+        }
+        if (level < 64.2) return Double.NEGATIVE_INFINITY;
+
+        // 仅淘汰水位与牛轭湖相差 > 1.4 格的高落差交叉小溪；相近者允许自然汇入
+        for (int k = 0; k <= NP; k += 2) {
+            if (Creeks.edgeDistance(s.px[k], s.pz[k], 4, false) < 3.0) {
+                double cw = Creeks.water(s.px[k], s.pz[k]);
+                if (!Double.isNaN(cw) && Math.abs(cw - level) > 1.4) return Double.NEGATIVE_INFINITY;
+            }
+        }
+        return level;
     }
 
-    private static double hash01(long a, long b, long c) {
-        long h = seed * 0x9E3779B97F4A7C15L + a * 0xBF58476D1CE4E5B9L + b * 0x94D049BB133111EBL + c * 0x2545F4914F6CDD1DL + 0x0B0B0L;
+    private static double sstep(double a, double b, double v) {
+        double t = (v - a) / (b - a);
+        if (t <= 0) return 0;
+        if (t >= 1) return 1;
+        return t * t * (3 - 2 * t);
+    }
+
+    private static double hash01(long seedVal, long a, long b, long c) {
+        long h = seedVal * 0x9E3779B97F4A7C15L + a * 0xBF58476D1CE4E5B9L + b * 0x94D049BB133111EBL + c * 0x2545F4914F6CDD1DL + 0x0B0B0L;
         h ^= h >>> 30; h *= 0x94D049BB133111EBL;
         h ^= h >>> 27; h *= 0xBF58476D1CE4E5B9L;
         h ^= h >>> 31;

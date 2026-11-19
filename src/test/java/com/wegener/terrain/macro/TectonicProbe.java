@@ -68,7 +68,7 @@ public final class TectonicProbe {
         failures.addAll(scanWalls(seeds[0], out));
         for (double[] p : new double[][] {{29_999_000, 29_999_000}, {-29_999_000, 12_345_678}, {0.5, -0.5}}) {
             double v = MacroTerrain.height(p[0], p[1]);
-            if (!Double.isFinite(v) || v < -56.001 || v > 450.001) failures.add("世界边缘高程异常 " + v);   // 0087 用户指示上限 450
+            if (!Double.isFinite(v) || v < -56.001 || v >= 450.0) failures.add("世界边缘高程异常 " + v);   // 须严格 < 450
         }
         // 确定性（P6）：并行 vs 串行逐位一致；跨种子绑定后复原一致
         failures.addAll(determinism(seeds));
@@ -689,11 +689,11 @@ public final class TectonicProbe {
             kc[k]++; kn++;
         }
         double ridgeP = 100.0 * kc[MacroTerrain.KIND_RIDGE] / Math.max(1, kn), arcP = 100.0 * kc[MacroTerrain.KIND_ARC] / Math.max(1, kn);
-        System.out.printf(Locale.ROOT, "[地球] 陆地均高 %.0f m（地球 ~840）；<500 m %.0f%%（~47）；>2000 m %.0f%%（~14）；>4000 m %.1f%%（~3）；最高 y=%.1f（上限 450）%n",
+        System.out.printf(Locale.ROOT, "[地球] 陆地均高 %.0f m（地球 ~840）；<500 m %.0f%%（~47）；>2000 m %.0f%%（~14）；>4000 m %.1f%%（~3）；最高 y=%.1f（须 < 450）%n",
             mean, p500, p2k, p4k, max);
         System.out.printf(Locale.ROOT, "[地球] 陆架宽：俯冲型海岸 %.0f km / 被动陆缘 %.0f km（地球 ~30 / ~150）；洋底边界：洋脊 %.0f%% 洋内岛弧 %.0f%%（地球洋脊为主、岛弧 ~15）%n",
             shA, shP, ridgeP, arcP);
-        if (max > 450) fails.add(String.format(Locale.ROOT, "seed %d：地形最高 %.1f > 450（建造余量；0087 用户指示上限 380→450）", seed, max));
+        if (max >= 450) fails.add(String.format(Locale.ROOT, "seed %d：地形最高 %.1f >= 450（最高值须 < 450）", seed, max));
         if (mean < 450 || mean > 1400) fails.add(String.format(Locale.ROOT, "seed %d：陆地均高 %.0f m 不在 450-1400", seed, mean));
         if (p500 < 30) fails.add(String.format(Locale.ROOT, "seed %d：500 m 以下陆地 %.0f%% < 30（低平原不足）", seed, p500));
         if (p2k > 22) fails.add(String.format(Locale.ROOT, "seed %d：2000 m 以上陆地 %.0f%% > 22（整体过高）", seed, p2k));

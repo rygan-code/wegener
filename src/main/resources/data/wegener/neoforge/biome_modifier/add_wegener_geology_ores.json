@@ -1,0 +1,21 @@
+{
+  "type": "neoforge:add_features",
+  "biomes": "#wegener:all_overworld",
+  "features": [
+    "wegener:ore_coal_basin",
+    "wegener:ore_coal_peat_shallow",
+    "wegener:ore_iron_craton_deep",
+    "wegener:ore_iron_sedimentary",
+    "wegener:ore_iron_continental_bg",
+    "wegener:ore_copper_volcanic",
+    "wegener:ore_copper_continental_bg",
+    "wegener:ore_gold_volcanic",
+    "wegener:ore_gold_craton_deep",
+    "wegener:ore_diamond_kimberlite",
+    "wegener:ore_diamond_craton",
+    "wegener:ore_emerald_suture",
+    "wegener:ore_lapis_skarn",
+    "wegener:ore_redstone_hydrothermal"
+  ],
+  "step": "underground_ores"
+}

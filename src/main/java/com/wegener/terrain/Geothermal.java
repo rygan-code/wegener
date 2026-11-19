@@ -37,20 +37,46 @@ public final class Geothermal {
         return Math.max(ring, Math.max(dome, outer));
     }
 
-    private static final ConcurrentHashMap<Long, double[]> SPRINGS = new ConcurrentHashMap<>();
     private static final double[] NONE = new double[0];
-    private static volatile long springSeed = Long.MIN_VALUE;
+
+    private static final class State {
+        final long seed, epoch;
+        final ConcurrentHashMap<Long, double[]> springs = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, double[]> outflow = new ConcurrentHashMap<>();
+        State(long seed, long epoch) { this.seed = seed; this.epoch = epoch; }
+    }
+    private static volatile State STATE;
+
+    private static State stateFor(long seed) {
+        long e = com.wegener.util.SeedEpoch.world();
+        State s = STATE;
+        if (s != null && s.seed == seed && s.epoch == e) {
+            return s;
+        }
+        if (seed != com.wegener.climate.MacroClimate.seed()) {
+            return new State(seed, e);
+        }
+        synchronized (Geothermal.class) {
+            e = com.wegener.util.SeedEpoch.world();
+            s = STATE;
+            if (s == null || s.seed != seed || s.epoch != e) {
+                s = new State(seed, e);
+                STATE = s;
+            }
+            return s;
+        }
+    }
 
     /** 热泉候选（全局格点，跨区块一致）：{x, z, r, 泥泉, -, 硅华裙宽, 优先哈希, 间歇泉}；无 null。按格点缓存（每个候选要被 9 个邻格查重叠）。 */
     public static double[] spring(long seed, int gi, int gj) {
-        if (springSeed != seed) { SPRINGS.clear(); springSeed = seed; }
+        State st = stateFor(seed);
         long key = ((long) gi << 32) ^ (gj & 0xFFFFFFFFL);
-        double[] v = SPRINGS.get(key);
+        double[] v = st.springs.get(key);
         if (v == null) {
             v = springRaw(seed, gi, gj);
             if (v == null) v = NONE;
-            if (SPRINGS.size() > 200_000) SPRINGS.clear();
-            SPRINGS.put(key, v);
+            if (st.springs.size() > 200_000) st.springs.clear();
+            st.springs.put(key, v);
         }
         return v.length == 0 ? null : v;
     }
@@ -88,8 +114,6 @@ public final class Geothermal {
 
     // ===== 钙华 =====
 
-    private static final ConcurrentHashMap<Long, double[]> OUTFLOW = new ConcurrentHashMap<>();
-    private static volatile long outSeed = Long.MIN_VALUE;
     static final double OUT_RE = 1.15;   // 出流环（口外环断裂带）
     static final int OUT_N = 48;
 
@@ -97,10 +121,9 @@ public final class Geothermal {
      * 破火山口外坡的出流口方位（弧度，最多 3 个）：出流环上 48 向地面的局部最低点（比左右各 3 向都低）里最低的 3 个——热水从断裂带最低处溢出。按破火山口缓存。
      */
     static double[] outflows(double cx, double cz, double plateauR) {
-        long s = com.wegener.climate.MacroClimate.seed();
-        if (outSeed != s) { OUTFLOW.clear(); outSeed = s; }
+        State st = stateFor(com.wegener.climate.MacroClimate.seed());
         long key = Double.doubleToLongBits(cx) * 31 + Double.doubleToLongBits(cz);
-        double[] v = OUTFLOW.get(key);
+        double[] v = st.outflow.get(key);
         if (v != null) return v;
         double[] hs = new double[OUT_N];
         for (int k = 0; k < OUT_N; k++) {
@@ -119,8 +142,8 @@ public final class Geothermal {
         mins.sort((p, q) -> Double.compare(p[0], q[0]));
         v = new double[Math.min(3, mins.size())];
         for (int i = 0; i < v.length; i++) v[i] = mins.get(i)[1];
-        if (OUTFLOW.size() > 10_000) OUTFLOW.clear();
-        OUTFLOW.put(key, v);
+        if (st.outflow.size() > 10_000) st.outflow.clear();
+        st.outflow.put(key, v);
         return v;
     }
 
@@ -138,7 +161,10 @@ public final class Geothermal {
             double d = Math.atan2(Math.sin(th - a), Math.cos(th - a));
             fan = Math.max(fan, Math.exp(-sq(d / w)));
         }
-        return fan * (1 - 0.5 * sstep01((ca[1] - 1.5) / 0.4)) + 0.12 * (vnoise(seed ^ 0x7EA8L, x, z, 22) - 0.5);
+        double raw = fan * (1 - 0.5 * sstep01((ca[1] - 1.5) / 0.4)) + 0.12 * (vnoise(seed ^ 0x7EA8L, x, z, 22) - 0.5);
+        // 碳酸盐基岩调控钙华沉积：灰岩/台地覆盖区钙华扇更充分，纯结晶岩地盾略收缩（猛犸温泉富集于灰岩基盘之上）
+        double carb = Geology.at(x, z)[Geology.CARBONATE];
+        return raw * (0.60 + 0.55 * Math.min(1.0, carb * 1.6));
     }
 
     // ===== 工具 =====

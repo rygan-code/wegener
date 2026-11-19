@@ -1,0 +1,32 @@
+{
+  "feature": "minecraft:ore_iron",
+  "placement": [
+    {
+      "type": "minecraft:count",
+      "count": 7
+    },
+    {
+      "type": "minecraft:in_square"
+    },
+    {
+      "type": "minecraft:height_range",
+      "height": {
+        "type": "minecraft:trapezoid",
+        "min_inclusive": {
+          "absolute": -16
+        },
+        "max_inclusive": {
+          "absolute": 96
+        }
+      }
+    },
+    {
+      "type": "wegener:geology_filter",
+      "province": "sedimentary",
+      "min_score": 0.42
+    },
+    {
+      "type": "minecraft:biome"
+    }
+  ]
+}

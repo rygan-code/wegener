@@ -1,9 +1,13 @@
 package com.wegener.worldgen;
 
 import com.wegener.Wegener;
+import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.MacroErosion;
+import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.macro.MacroTerrain;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.worldgen.features.MiscOverworldFeatures;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.event.level.LevelEvent;
 
@@ -23,6 +27,14 @@ public final class WegenerSpawn {
     public static void onCreateSpawn(LevelEvent.CreateSpawnPosition event) {
         if (!(event.getLevel() instanceof ServerLevel level)) return;
         if (!(level.getChunkSource().getGenerator() instanceof WegenerChunkGenerator)) return;
+        long seed = level.getSeed();
+        if (!MacroTerrain.isBoundTo(seed)) {
+            MacroTerrain.bindSeed(seed);
+            MacroClimate.bindSeed(seed);
+            MacroHydro.bindSeed(seed);
+            MacroErosion.bindSeed(seed);
+            WegenerStructureRules.bindSeed(seed);
+        }
         int[] f = find();
         if (f == null) {
             Wegener.LOGGER.warn("Wegener: 出生点搜索未找到陆地，交还原版");
@@ -30,6 +42,12 @@ public final class WegenerSpawn {
         }
         BlockPos pos = new BlockPos(f[0], f[1], f[2]);
         event.getSettings().setSpawn(pos, 0.0f);
+        if (level.getServer().getWorldData().worldGenOptions().generateBonusChest()) {
+            level.registryAccess().registry(Registries.CONFIGURED_FEATURE)
+                .flatMap(reg -> reg.getHolder(MiscOverworldFeatures.BONUS_CHEST))
+                .ifPresent(holder -> holder.value().place(
+                    level, level.getChunkSource().getGenerator(), level.random, pos));
+        }
         event.setCanceled(true);
         Wegener.LOGGER.info("Wegener: 出生点设在 {}", pos);
     }

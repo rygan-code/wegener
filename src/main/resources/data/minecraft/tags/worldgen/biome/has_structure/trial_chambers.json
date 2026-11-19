@@ -1,0 +1,11 @@
+{
+  "replace": false,
+  "values": [
+    "wegener:extinct_volcano",
+    "wegener:geothermal_caldera",
+    "wegener:volcanic_island",
+    "wegener:tundra",
+    "wegener:forest_tundra",
+    "wegener:periglacial_barrens"
+  ]
+}

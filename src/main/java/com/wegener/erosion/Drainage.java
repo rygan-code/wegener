@@ -21,6 +21,17 @@ public final class Drainage {
         if (Double.isNaN(wl)) wl = MacroErosion.pondWater(x, z);
         if (Double.isNaN(wl)) wl = Creeks.water(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z);
+        if (Double.isNaN(wl)) wl = MacroErosion.karstTarnWater(x, z);
+        return wl;
+    }
+
+    /** 按已知最终地面 {@code finalBed} 求地表水面（灌水热路径使用，保证河/溪水体与最终地形一致）。 */
+    public static double surfaceWaterForBed(double x, double z, double finalBed) {
+        double wl = MacroHydro.waterLevelForBed(x, z, finalBed);
+        if (Double.isNaN(wl)) wl = MacroErosion.pondWater(x, z, finalBed);
+        if (Double.isNaN(wl)) wl = Creeks.waterForBed(x, z, finalBed);
+        if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z, finalBed);
+        if (Double.isNaN(wl)) wl = MacroErosion.karstTarnWater(x, z, finalBed);
         return wl;
     }
 
@@ -29,10 +40,16 @@ public final class Drainage {
         return MacroErosion.creekDistance(x, z);
     }
 
-    /** 0130 水道抛物线槽底高度：河（含峡湾）与小溪共用同一套槽型公式，槽内水位下至少 1 格。 */
+    /** 到最近小溪水缘的有符号距离（格；负 = 溪槽内，+∞ = 无溪）。 */
+    public static double creekSignedEdgeDistance(double x, double z) {
+        return Creeks.signedEdgeDistance(x, z);
+    }
+
+    /** 0130 水道抛物线槽底高度：河（含峡湾）与小溪共用同一套槽型公式，槽内水位下至少 1 格（近海压到 ≤61.82 以容 y62 真海水）。 */
     public static double carveBed(double dist, double halfWidth, double level, double depth) {
         double t = dist / halfWidth;
-        return level - Math.max(1.0, depth * (1 - t * t));
+        double minD = level <= 63.2 ? 1.18 : 1.0;
+        return level - Math.max(minD, depth * (1 - t * t));
     }
 
     /** 0130 统一刻槽入口：先叠河流刻槽透传（见 MacroHydro.carveChannel），再刻小溪槽与天然堤。 */

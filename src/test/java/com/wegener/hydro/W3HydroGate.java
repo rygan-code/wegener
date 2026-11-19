@@ -40,6 +40,7 @@ public final class W3HydroGate {
             MacroClimate.bindSeed(seed);
             MacroHydro.bindSeed(seed);
             WZ = Math.floor(MacroClimate.equatorZ() / 512) * 512;   // 0080z 赤道窗口（对齐粗格）
+            int wxCell = (int) Math.floor(WX / 512.0), wzCell = (int) Math.floor(WZ / 512.0);
             Set<Long> lakeLevels = new HashSet<>();
             Map<Long, Double> lakeMap = new HashMap<>();
             for (int cz = -12; cz < 12; cz++) {
@@ -116,7 +117,7 @@ public final class W3HydroGate {
                         long nk = ((long) (uz + d[1]) << 32) ^ ((ux + d[0]) & 0xFFFFFFFFL);
                         Double lvn = lakeMap.get(nk);
                         if (lvn == null || lvn >= lu - 0.01) continue;
-                        if (MacroHydro.height(ux + d[0], uz + d[1]) < lu - 0.01) lakeSpillBad++;
+                        if (MacroHydro.height(wxCell + ux + d[0], wzCell + uz + d[1]) < lu - 0.01) lakeSpillBad++;
                     }
                 }
             }
@@ -138,7 +139,10 @@ public final class W3HydroGate {
             density >= 3 && density <= 55 ? "[PASS]" : "[FAIL]");   // 0063i 带 40→50；0069 用户裁定 52.7 合理 → 上限 55
         if (density < 3 || density > 55) failures.add(String.format("河密度 %.1f%%", density));
 
-        // ⑤ 内陆湖（0081 按 D5 重挑夹具）：0081 气候带缩窄（纬度周期 24000→16000）、板内穹隆/盾状火山改变了降水与地形，
+        // ⑤ 内陆湖（按 D5 重挑夹具）：方案 C 调整造山带/高原宽度与幅度后，原 0081 窗 (−70..−58, −43..−31) 湖格变为 1。
+        //    按同一 LakeFinder（扫 ±75 粗格全部内流湖块，取最大连通块、并列取字典序第一）于 seed 2115 检出最大内流湖为 4 格 @(-48,-16)
+        //    （另有 4 格 @(15,-56)、3 格 @(-57,19)）→ 13×13 窗 (-54..-41, -22..-9)。期望值（≥2）不变。
+        // （旧）内陆湖（0081 按 D5 重挑夹具）：0081 气候带缩窄（纬度周期 24000→16000）、板内穹隆/盾状火山改变了降水与地形，
         //    原窗 (−41..−29, 40..52) 湖格 0。独立探针（LakeFinder，同 0080p 的 Lk 流程：扫 ±75 粗格列出全部湿湖连通块、取最大的内流湖）：
         //    全范围 5 个湖块，最大 2 格、无出口格，@(−64,−37)（另三处 2 格 @(−50,−29)/(−67,19)/(61,57)，并列取排序第一）→ 13×13 窗 (−70..−58, −43..−31)。期望值（≥2）不变。
         // （旧）内陆湖（0080j 按 D5 重挑夹具）：0080j 用户要求"超级大湖太多"，湿润外流盆地越大要越深才成湖
@@ -160,8 +164,8 @@ public final class W3HydroGate {
         MacroClimate.bindSeed(2115L);
         MacroHydro.bindSeed(2115L);
         com.wegener.erosion.MacroErosion.bindSeed(2115L);
-        for (int cz = -43; cz < -30; cz++) {
-            for (int cx = -70; cx < -57; cx++) {
+        for (int cz = -22; cz < -9; cz++) {
+            for (int cx = -54; cx < -41; cx++) {
                 double[] c = MacroHydro.cellInfo(cx * 512 + 256, cz * 512 + 256);
                 if (c[4] > 0.5) caspLake++;
             }

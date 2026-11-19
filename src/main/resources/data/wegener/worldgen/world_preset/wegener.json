@@ -56,10 +56,17 @@
             "minecraft:frozen_peaks",
             "minecraft:river",
             "minecraft:frozen_river",
+            "minecraft:mushroom_fields",
+            "minecraft:lush_caves",
+            "minecraft:dripstone_caves",
+            "minecraft:deep_dark",
             "wegener:active_volcano",
             "wegener:extinct_volcano",
             "wegener:geothermal_caldera",
-            "wegener:volcanic_island"
+            "wegener:volcanic_island",
+            "wegener:forest_tundra",
+            "wegener:tundra",
+            "wegener:periglacial_barrens"
           ]
         },
         "settings": "wegener:overworld"
