@@ -5,6 +5,7 @@ import com.wegener.erosion.Drainage;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
+import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
 
 /**
@@ -43,11 +44,46 @@ public final class DeepCavernsPlanner {
     private static final double HOT_AIR_MAX = 0.25;
     private static final double HOT_LAVA_MIN = 0.75;
 
+    private static final int CACHE_MAX = 48_000;
+    private static final double[] NO_AQUIFER = new double[0];
+
+    private static final class State {
+        final long seed, epoch;
+        final java.util.concurrent.ConcurrentHashMap<Long, double[]> karstCells = new java.util.concurrent.ConcurrentHashMap<>();
+        final java.util.concurrent.ConcurrentHashMap<Long, double[]> aquifers = new java.util.concurrent.ConcurrentHashMap<>();
+        State(long seed, long epoch) {
+            this.seed = seed;
+            this.epoch = epoch;
+        }
+    }
+
+    private static volatile State STATE;
+
+    private static State stateFor(long seed) {
+        long e = com.wegener.util.SeedEpoch.world();
+        State s = STATE;
+        if (s != null && s.seed == seed && s.epoch == e) return s;
+        if (!MacroTerrain.isBoundTo(seed)) return new State(seed, e);
+        synchronized (DeepCavernsPlanner.class) {
+            e = com.wegener.util.SeedEpoch.world();
+            s = STATE;
+            if (s == null || s.seed != seed || s.epoch != e) {
+                s = new State(seed, e);
+                STATE = s;
+            }
+            return s;
+        }
+    }
+
+    /** 释放地下洞穴/喀斯特格点与含水层静态缓存，供关服或测试切换调用。 */
+    public static void clearState() {
+        STATE = null;
+    }
+
     /** 纯 Java 单区块体素动作网格，供区块写入与离线单测共同验证。 */
     public static final class ChunkPlan {
         public final int x0, z0, minY, maxY, ySpan;
         public final byte[] actions;
-        public final byte[] sealKarstFlag;
         public final int[] karstWaterY;
 
         ChunkPlan(int x0, int z0, int minY, int maxY) {
@@ -58,7 +94,6 @@ public final class DeepCavernsPlanner {
             this.ySpan = Math.max(0, maxY - minY + 1);
             int total = 256 * this.ySpan;
             this.actions = new byte[total];
-            this.sealKarstFlag = new byte[total];
             this.karstWaterY = new int[256];
             java.util.Arrays.fill(this.karstWaterY, Integer.MIN_VALUE);
         }
@@ -86,7 +121,6 @@ public final class DeepCavernsPlanner {
         // 5×5 列宏观地质与水文表（4 格间隔），边缘需中心差分/邻域极值的字段扩展为 7×7 halo [-1..5]
         double[][] carbGrid = new double[5][5];
         double[][] sedGrid = new double[5][5];
-        double[][] volcGrid = new double[5][5];
         double[][] upliftGrid = new double[5][5];
         double[][] deepGrid = new double[5][5];
         double[][] caveMaskGrid = new double[5][5];
@@ -105,8 +139,8 @@ public final class DeepCavernsPlanner {
         double[][] portalGrid = new double[5][5];
         double[][] kRivVal = new double[7][7];
         double[][] kRivDistGrid = new double[5][5];
-        double[][] karstWtCont = new double[5][5];
-        boolean[][] activeVolcGrid = new boolean[5][5];
+        double maxCaveMask = 0.0;
+        double maxKarstHydro = 0.0;
 
         for (int hx = 0; hx < 7; hx++) {
             int ix = hx - 1;
@@ -154,15 +188,15 @@ public final class DeepCavernsPlanner {
 
                 if (!inner) continue;
 
-                activeVolcGrid[ix][iz] = activeVolc;
                 carbGrid[ix][iz] = carb;
                 sedGrid[ix][iz] = sstep(0.20, 0.65, g[Geology.SED]);
-                volcGrid[ix][iz] = g[Geology.VOLC];
                 upliftGrid[ix][iz] = uplift;
-                caveMaskGrid[ix][iz] = activeVolc ? 0.0 : sstep(55.0, 66.0, surfH);
+                double cMask = activeVolc ? 0.0 : sstep(55.0, 66.0, surfH);
+                caveMaskGrid[ix][iz] = cMask;
+                if (cMask > maxCaveMask) maxCaveMask = cMask;
 
-                double[] mt = MacroTerrain.geology(wx, wz);
-                boolean isHot = activeVolc || g[Geology.VOLC] >= 0.25 || mt[14] >= 2.0 || mt[6] < 0.62;
+                double[] rg = Relief.geology(wx, wz);
+                boolean isHot = activeVolc || g[Geology.VOLC] >= 0.25 || rg[7] >= 2.0 || rg[8] < 0.62;
                 hotGrid[ix][iz] = isHot ? 1.0 : 0.0;
                 deepGrid[ix][iz] = MacroClimate.caveSpecForHeight(wx, wz, surfH)[2] >= -1 ? 1.0 : 0.0;
                 pillarGrid[ix][iz] = fbm2(seed ^ 0x511A4L, wx, wz, 19.0);
@@ -172,10 +206,9 @@ public final class DeepCavernsPlanner {
                     ? sstep(0.28, 0.44, g[Geology.CARBONATE]) * sstep(0.28, 0.42, precip) * sstep(72.0, 78.0, surfH)
                     : 0.0;
                 karstHydroGrid[ix][iz] = kHydro;
+                if (kHydro > maxKarstHydro) maxKarstHydro = kHydro;
                 double phPatch = grad2(seed ^ 0x4A2E7L, wx / 160.0, wz / 160.0) + 0.14;
                 phreaticWeightGrid[ix][iz] = kHydro > 0.0 ? kHydro * sstep(0.0, 0.36, phPatch) : 0.0;
-                karstWtCont[ix][iz] = Math.max(-6.0, Math.min(36.0,
-                    Math.min(surfH - 22.0, 20.0 + 14.0 * grad2(seed ^ 0x4A257L, wx / 280.0, wz / 280.0))));
 
                 kRivDistGrid[ix][iz] = sstep(-0.08, 0.22, grad2(seed ^ 0x41F4L, wx / 260.0, wz / 260.0) + 0.16);
 
@@ -238,6 +271,7 @@ public final class DeepCavernsPlanner {
             }
         }
 
+        State st = stateFor(seed);
         // 含水层网格
         int ay0 = Math.floorDiv(hardMinY + 64, AQ_Y);
         int ay1 = Math.floorDiv(Math.min(MAX_CAVE_Y, maxSurf) + 64, AQ_Y);
@@ -255,7 +289,7 @@ public final class DeepCavernsPlanner {
             for (int iaz = 0; iaz < nAz; iaz++) {
                 int az = az0 + iaz;
                 for (int iay = 0; iay < nAy; iay++) {
-                    double[] aq = evalAquifer(seed, ax, ay0 + iay, az, hardMinY);
+                    double[] aq = evalAquifer(st, seed, ax, ay0 + iay, az, hardMinY);
                     aquifers[iax][iay][iaz] = aq;
                     if (aq != null) {
                         maxAqTopY = Math.max(maxAqTopY, Math.max(aq[1] + aq[4], aq[6] + 2.0));
@@ -263,45 +297,55 @@ public final class DeepCavernsPlanner {
                 }
             }
         }
+        boolean needKarstVor = maxKarstHydro >= 0.16;
+        boolean needDryNoise = maxCaveMask > 0.02;
+        boolean needCheese = needDryNoise || needKarstVor;
+        if (!needCheese && maxAqTopY < hardMinY) {
+            return null;
+        }
         int loopTopY = Math.min(MAX_CAVE_Y, Math.min(maxSurf, Math.max(topY, (int) Math.ceil(maxAqTopY))));
         int nY = ((loopTopY - Y_BASE) >> 2) + 2;
 
         // 3D 洞穴核心晶格场：cheese + spaghetti + noodle
-        double[][][] cheese = new double[5][nY][5];
-        double[][][] spagA = new double[5][nY][5];
-        double[][][] spagB = new double[5][nY][5];
-        double[][][] noodA = new double[5][nY][5];
-        double[][][] noodB = new double[5][nY][5];
+        double[][][] cheese = needCheese ? new double[5][nY][5] : null;
+        double[][][] spagA = needDryNoise ? new double[5][nY][5] : null;
+        double[][][] spagB = needDryNoise ? new double[5][nY][5] : null;
+        double[][][] noodA = needDryNoise ? new double[5][nY][5] : null;
+        double[][][] noodB = needDryNoise ? new double[5][nY][5] : null;
 
-        for (int ix = 0; ix < 5; ix++) {
-            double wx = x0 + (ix << 2);
-            for (int iz = 0; iz < 5; iz++) {
-                double wz = z0 + (iz << 2);
-                double carb = carbGrid[ix][iz];
-                double deep = deepGrid[ix][iz];
-                double sed = sedGrid[ix][iz];
-                double mask = caveMaskGrid[ix][iz];
-                for (int iy = 0; iy < nY; iy++) {
-                    double wy = Y_BASE + (iy << 2);
-                    double c0 = fbm3(seed ^ 0xC4E35EL, wx, wy, wz, 108.0, 40.0, 48.0, 22.0, 0.45);
-                    double deepLift = deep > 0.0
-                        ? 0.15 * Math.exp(-Math.pow((wy + 34.0) / 20.0, 2.0)) : 0.0;
-                    double sedBonus = 0.03 * sed * (wy < 28.0 ? 1.0 : 0.0);
-                    double botAtten = sstep(hardMinY - 1.0, hardMinY + 9.0, wy);
-                    cheese[ix][iy][iz] = (c0 * 1.25 + 0.11 * carb + sedBonus + deepLift) * botAtten * mask;
-                    spagA[ix][iy][iz] = fbm3(seed ^ 0x5A6A1L, wx, wy, wz, 76.0, 34.0, 34.0, 18.0, 0.35);
-                    spagB[ix][iy][iz] = fbm3(seed ^ 0x5A6B2L, wx, wy, wz, 76.0, 34.0, 34.0, 18.0, 0.35);
-                    noodA[ix][iy][iz] = grad3(seed ^ 0x400D1L, wx / 42.0, wy / 22.0, wz / 42.0);
-                    noodB[ix][iy][iz] = grad3(seed ^ 0x400D2L, wx / 42.0, wy / 22.0, wz / 42.0);
+        if (needCheese) {
+            for (int ix = 0; ix < 5; ix++) {
+                double wx = x0 + (ix << 2);
+                for (int iz = 0; iz < 5; iz++) {
+                    double wz = z0 + (iz << 2);
+                    double carb = carbGrid[ix][iz];
+                    double deep = deepGrid[ix][iz];
+                    double sed = sedGrid[ix][iz];
+                    double mask = caveMaskGrid[ix][iz];
+                    for (int iy = 0; iy < nY; iy++) {
+                        double wy = Y_BASE + (iy << 2);
+                        double c0 = fbm3(seed ^ 0xC4E35EL, wx, wy, wz, 108.0, 40.0, 48.0, 22.0, 0.45);
+                        double deepLift = deep > 0.0
+                            ? 0.15 * Math.exp(-Math.pow((wy + 34.0) / 20.0, 2.0)) : 0.0;
+                        double sedBonus = 0.03 * sed * (wy < 28.0 ? 1.0 : 0.0);
+                        double botAtten = sstep(hardMinY - 1.0, hardMinY + 9.0, wy);
+                        cheese[ix][iy][iz] = (c0 * 1.25 + 0.004 * carb + sedBonus + deepLift) * botAtten * mask;
+                        if (needDryNoise) {
+                            spagA[ix][iy][iz] = fbm3(seed ^ 0x5A6A1L, wx, wy, wz, 76.0, 34.0, 34.0, 18.0, 0.35);
+                            spagB[ix][iy][iz] = fbm3(seed ^ 0x5A6B2L, wx, wy, wz, 76.0, 34.0, 34.0, 18.0, 0.35);
+                            noodA[ix][iy][iz] = grad3(seed ^ 0x400D1L, wx / 42.0, wy / 22.0, wz / 42.0);
+                            noodB[ix][iy][iz] = grad3(seed ^ 0x400D2L, wx / 42.0, wy / 22.0, wz / 42.0);
+                        }
+                    }
                 }
             }
         }
 
         // 垂向连通井候选（72 格粗网，避开水面与含水层）
-        java.util.List<double[]> shafts = collectShafts(seed, x0, z0, hardMinY);
+        java.util.List<double[]> shafts = needDryNoise ? collectShafts(seed, x0, z0, hardMinY) : null;
 
         // 喀斯特 Voronoi 水位扇区（用于暗河与潜流充水溶洞的等水位分层及隔水坝）
-        double[][] kVor = collectKarstVoronoi(seed, x0, z0);
+        double[][] kVor = needKarstVor ? collectKarstVoronoi(st, seed, x0, z0) : null;
 
         ChunkPlan plan = new ChunkPlan(x0, z0, hardMinY, loopTopY);
         double[] vorRes = new double[4];
@@ -319,14 +363,22 @@ public final class DeepCavernsPlanner {
                 double tx = (lx & 3) * 0.25;
                 int wx = x0 + lx;
                 int ax = Math.floorDiv(wx, AQ_XZ) - ax0;
+                boolean colHasAq = false;
+                for (int iay = 0; iay < nAy; iay++) {
+                    if (aquifers[ax][iay][az] != null) {
+                        colHasAq = true;
+                        break;
+                    }
+                }
+                double caveMask = bilerp(caveMaskGrid, ix, iz, tx, tz);
+                double kHydro = bilerp(karstHydroGrid, ix, iz, tx, tz);
+                if (!colHasAq && caveMask <= 0.02 && (!needKarstVor || kHydro < 0.16)) continue;
 
                 double carb = bilerp(carbGrid, ix, iz, tx, tz);
                 double sed = bilerp(sedGrid, ix, iz, tx, tz);
                 double deep = bilerp(deepGrid, ix, iz, tx, tz);
-                double caveMask = bilerp(caveMaskGrid, ix, iz, tx, tz);
                 double hot = bilerp(hotGrid, ix, iz, tx, tz);
                 double pBase = bilerp(pillarGrid, ix, iz, tx, tz);
-                double kHydro = bilerp(karstHydroGrid, ix, iz, tx, tz);
                 double phWeight = bilerp(phreaticWeightGrid, ix, iz, tx, tz);
                 double dRiv = bilerp(kRivAbsDist, ix, iz, tx, tz);
                 double fGate = bilerp(fissGateGrid, ix, iz, tx, tz);
@@ -351,26 +403,33 @@ public final class DeepCavernsPlanner {
                 }
 
                 // 喀斯特 Voronoi 水位扇区查询（含三岔界邻域全部扇区防漏检）
-                evalKarstVoronoi(kVor, wx, wz, vorRes);
-                int kWaterY = (int) Math.round(vorRes[0]);
-                int kMinSeamY = (int) Math.round(vorRes[1]);
-                int kMaxSeamY = (int) Math.round(vorRes[2]);
-                boolean atKarstSeam = vorRes[3] > 0.5;
-                plan.karstWaterY[colIdx] = kWaterY;
+                int kWaterY = 16;
+                int kMinSeamY = 16;
+                int kMaxSeamY = 16;
+                boolean atKarstSeam = false;
+                if (needKarstVor) {
+                    evalKarstVoronoi(kVor, wx, wz, vorRes);
+                    kWaterY = (int) Math.round(vorRes[0]);
+                    kMinSeamY = (int) Math.round(vorRes[1]);
+                    kMaxSeamY = (int) Math.round(vorRes[2]);
+                    atKarstSeam = vorRes[3] > 0.5;
+                    plan.karstWaterY[colIdx] = kWaterY;
+                }
 
-                boolean karstHydroOk = kHydro >= 0.35 && kWaterY >= hardMinY + 14 && localMinSurf >= kWaterY + 20.0 && baseCeil >= kWaterY + 10;
-                boolean atKarstFadeEdge = kHydro >= 0.16 && kHydro < 0.35;
+                boolean karstHydroOk = needKarstVor && kHydro >= 0.35 && kWaterY >= hardMinY + 14 && localMinSurf >= kWaterY + 20.0 && baseCeil >= kWaterY + 10;
+                boolean atKarstFadeEdge = needKarstVor && kHydro >= 0.16 && kHydro < 0.35;
                 boolean phreaticOn = karstHydroOk && phWeight >= 0.40 && !atKarstSeam;
-                boolean phreaticRimZone = kHydro >= 0.16 && (phWeight > 0.02 || atKarstSeam);
-                boolean riverNear = kHydro >= 0.16 && dRiv <= KARST_RIVER_SEAL_HW;
+                boolean phreaticRimZone = needKarstVor && kHydro >= 0.16 && (phWeight > 0.02 || atKarstSeam);
+                boolean riverNear = needKarstVor && kHydro >= 0.16 && dRiv <= KARST_RIVER_SEAL_HW;
 
-                double carbThr = 0.50 - 0.06 * carb;
+                double carbThr = 0.66 - 0.01 * carb;
                 double nonCarbThr = 0.59 - 0.04 * sed;
-                double spagLimit = caveMask * 0.0102 * (1.0 + 0.72 * carb);
-                double noodLimit = caveMask * 0.0046 * (1.0 + 0.45 * carb);
+                double spagLimit = caveMask * 0.0102 * (1.0 + 0.08 * carb);
+                double noodLimit = caveMask * 0.0046 * (1.0 + 0.04 * carb);
 
+                int colLoopTop = colHasAq ? loopTopY : Math.min(loopTopY, colPortalCeil);
                 int baseOff = colIdx * plan.ySpan;
-                for (int y = hardMinY; y <= loopTopY; y++) {
+                for (int y = hardMinY; y <= colLoopTop; y++) {
                     int relY = y - Y_BASE;
                     int iy = relY >> 2;
                     double ty = (relY & 3) * 0.25;
@@ -443,26 +502,32 @@ public final class DeepCavernsPlanner {
                         continue;
                     }
 
-                    double ch = trilerp(cheese, ix, iy, iz, tx, ty, tz);
+                    boolean wantPhreatic = phreaticRimZone && y >= kWaterY - 18 && y <= kWaterY + 1;
+                    boolean wantDryCheese = caveMask > 0.02 && y <= colDryCeil;
+                    if (!wantPhreatic && !wantDryCheese && !(caveMask > 0.02 && y > colDryCeil)) continue;
 
-                    if (phreaticRimZone && y >= kWaterY - 18 && y <= kWaterY + 1) {
+                    double ch = cheese != null && (wantPhreatic || wantDryCheese)
+                        ? trilerp(cheese, ix, iy, iz, tx, ty, tz)
+                        : -10.0;
+
+                    if (wantPhreatic) {
                         if (y <= kWaterY - 16) {
                             // 潜流充水溶洞底板防漏隔层
-                            if (ch > carbThr - 0.18 && y <= sTop - 1) {
+                            if (ch > carbThr - 0.33 && y <= sTop - 1) {
                                 plan.actions[baseOff + (y - hardMinY)] = ACT_KARST_SEAL;
                                 continue;
                             }
-                        } else if (phreaticOn && ch > carbThr + 0.05 && y <= kWaterY) {
+                        } else if (phreaticOn && ch > carbThr - 0.20 && y <= kWaterY) {
                             plan.actions[baseOff + (y - hardMinY)] = ACT_WATER;
                             continue;
-                        } else if (ch > carbThr - 0.14 && y <= sTop - 1) {
+                        } else if (ch > carbThr - 0.33 && y <= sTop - 1) {
                             // 0.14 厚度防漏灰岩壳：>= 2 格实体石墙隔离外部干洞与陡崖
                             plan.actions[baseOff + (y - hardMinY)] = ACT_KARST_SEAL;
                             continue;
                         }
                     }
 
-                    if (caveMask <= 0.02) continue;
+                    if (!needDryNoise || caveMask <= 0.02) continue;
 
                     // 3. 深层熔岩池滞回隔离墙：hot ∈ [0.25, 0.75) 保持实心深板岩，隔离熔岩与干洞
                     if (y <= -53 && hot >= HOT_AIR_MAX && hot < HOT_LAVA_MIN) {
@@ -538,8 +603,8 @@ public final class DeepCavernsPlanner {
                 if (sh < 68.0 || MacroTerrain.activeVolcanoWithin(cx, cz, 240.0)) continue;
                 if (WaterFill.top((int) Math.floor(cx), (int) Math.floor(cz)) != WaterFill.NONE) continue;
                 double[] g = Geology.at(cx, cz);
-                double[] mt = MacroTerrain.geology(cx, cz);
-                if (g[Geology.VOLC] >= 0.25 || mt[14] >= 2.0 || mt[6] < 0.62) continue;
+                double[] rg = Relief.geology(cx, cz);
+                if (g[Geology.VOLC] >= 0.25 || rg[7] >= 2.0 || rg[8] < 0.62) continue;
                 double yTop = Math.min(MAX_CAVE_Y - 2, sh - SURFACE_SHIELD - 2.0);
                 double yBot = hardMinY + 12.0 + 18.0 * hash01(seed, sx, 0, sz, 0x54AF3);
                 if (yTop - yBot < 22.0) continue;
@@ -566,7 +631,7 @@ public final class DeepCavernsPlanner {
         return false;
     }
 
-    private static double[][] collectKarstVoronoi(long seed, int x0, int z0) {
+    private static double[][] collectKarstVoronoi(State st, long seed, int x0, int z0) {
         int gx0 = Math.floorDiv(x0 + 8, (int) KARST_CELL);
         int gz0 = Math.floorDiv(z0 + 8, (int) KARST_CELL);
         double[][] cells = new double[9][3];
@@ -574,16 +639,21 @@ public final class DeepCavernsPlanner {
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 int cx = gx0 + dx, cz = gz0 + dz;
-                double vx = (cx + 0.18 + 0.64 * hash01(seed, cx, 0, cz, 0x4A511)) * KARST_CELL;
-                double vz = (cz + 0.18 + 0.64 * hash01(seed, cx, 0, cz, 0x4A512)) * KARST_CELL;
-                double wtRaw = 14.0 + 18.0 * grad2(seed ^ 0x4A519L, vx / 320.0, vz / 320.0)
-                    + 6.0 * (hash01(seed, cx, 0, cz, 0x4A513) - 0.5);
-                double sh = MacroErosion.finalHeight(vx, vz);
-                double wt = Math.max(-6.0, Math.min(34.0, Math.min(sh - 24.0, Math.round(wtRaw))));
-                cells[k][0] = vx;
-                cells[k][1] = vz;
-                cells[k][2] = wt;
-                k++;
+                long ck = com.wegener.util.HashKeys.of(cx, cz);
+                double[] cell = st.karstCells.get(ck);
+                if (cell == null) {
+                    double vx = (cx + 0.18 + 0.64 * hash01(seed, cx, 0, cz, 0x4A511)) * KARST_CELL;
+                    double vz = (cz + 0.18 + 0.64 * hash01(seed, cx, 0, cz, 0x4A512)) * KARST_CELL;
+                    double wtRaw = 14.0 + 18.0 * grad2(seed ^ 0x4A519L, vx / 320.0, vz / 320.0)
+                        + 6.0 * (hash01(seed, cx, 0, cz, 0x4A513) - 0.5);
+                    double sh = MacroTerrain.height(vx, vz);
+                    double wt = Math.max(-6.0, Math.min(34.0, Math.min(sh - 26.0, Math.round(wtRaw))));
+                    cell = new double[]{vx, vz, wt};
+                    if (st.karstCells.size() > CACHE_MAX) st.karstCells.clear();
+                    double[] prev = st.karstCells.putIfAbsent(ck, cell);
+                    if (prev != null) cell = prev;
+                }
+                cells[k++] = cell;
             }
         }
         return cells;
@@ -623,32 +693,49 @@ public final class DeepCavernsPlanner {
     }
 
     /** 返回 {acx, acy, acz, rx, ry, rz, waterLevel}，未通过门控返回 {@code null}。 */
-    private static double[] evalAquifer(long seed, int ax, int ay, int az, int hardMinY) {
+    private static double[] evalAquifer(State st, long seed, int ax, int ay, int az, int hardMinY) {
         double acy = ay * (double) AQ_Y - 64.0 + 18.0;
         if (acy < -44.0) return null;
         double ry = 8.0 + 3.0 * hash01(seed, ax, ay, az, 4);
         if (acy - ry < hardMinY + 2) return null;
+        long ak = (((long) (ax & 0x1FFFFFF)) << 39) | (((long) (az & 0x1FFFFFF)) << 14) | ((long) (ay + 64) & 0x3FFFL);
+        ak ^= ak >>> 30;
+        ak *= 0xBF58476D1CE4E5B9L;
+        ak ^= ak >>> 27;
+        ak *= 0x94D049BB133111EBL;
+        ak ^= ak >>> 31;
+        double[] cached = st.aquifers.get(ak);
+        if (cached != null) return cached.length == 0 ? null : cached;
+
         double acx = ax * (double) AQ_XZ + 34.0 + 28.0 * hash01(seed, ax, ay, az, 1);
         double acz = az * (double) AQ_XZ + 34.0 + 28.0 * hash01(seed, ax, ay, az, 2);
-        double hSurf = MacroErosion.finalHeight(acx, acz);
-        if (hSurf < 64.0 || hSurf - 16.0 <= acy + ry) return null;
-        if (MacroTerrain.activeVolcanoWithin(acx, acz, 260.0)) return null;
-        double[] g = Geology.at(acx, acz);
-        double poro = Math.max(g[Geology.SED], g[Geology.CARBONATE]);
-        if (poro < 0.24) return null;
-        if (hash01(seed, ax, ay, az, 0) >= AQ_KEEP * (0.45 + 0.90 * poro)) return null;
-        double p = MacroClimate.precipitation(acx, acz);
-        if (p < 0.14 && MacroHydro.riverEdgeDistance(acx, acz) > 140.0) return null;
-        double rx = 22.0 + 8.0 * hash01(seed, ax, ay, az, 3);
-        double rz = 22.0 + 8.0 * hash01(seed, ax, ay, az, 5);
-        double minFootprintH = Math.min(hSurf, Math.min(
-            Math.min(MacroErosion.finalHeight(acx + rx, acz), MacroErosion.finalHeight(acx - rx, acz)),
-            Math.min(MacroErosion.finalHeight(acx, acz + rz), MacroErosion.finalHeight(acx, acz - rz))));
-        if (minFootprintH - 16.0 <= acy + ry) return null;
-        double maxWaterY = minFootprintH - (16.0 + 48.0 * g[Geology.ARID]);
-        if (acy - ry + 2.0 > maxWaterY) return null;
-        double waterLv = Math.min(maxWaterY, acy - ry + 2.0 * ry * (0.35 + 0.50 * Math.min(1.0, p / 0.65)));
-        return new double[]{acx, acy, acz, rx, ry, rz, waterLv};
+        double hSurf = MacroTerrain.height(acx, acz);
+        double[] res = NO_AQUIFER;
+        if (hSurf >= 64.0 && hSurf - 18.0 > acy + ry && !MacroTerrain.activeVolcanoWithin(acx, acz, 260.0)) {
+            double[] g = Geology.at(acx, acz);
+            double poro = Math.max(g[Geology.SED], g[Geology.CARBONATE]);
+            if (poro >= 0.24 && hash01(seed, ax, ay, az, 0) < AQ_KEEP * (0.45 + 0.90 * poro)) {
+                double p = MacroClimate.precipitation(acx, acz);
+                if (p >= 0.14 || MacroHydro.riverEdgeDistance(acx, acz) <= 140.0) {
+                    double rx = 22.0 + 8.0 * hash01(seed, ax, ay, az, 3);
+                    double rz = 22.0 + 8.0 * hash01(seed, ax, ay, az, 5);
+                    double minFootprintH = Math.min(hSurf, Math.min(
+                        Math.min(MacroTerrain.height(acx + rx, acz), MacroTerrain.height(acx - rx, acz)),
+                        Math.min(MacroTerrain.height(acx, acz + rz), MacroTerrain.height(acx, acz - rz)))) - 6.0;
+                    if (minFootprintH - 16.0 > acy + ry) {
+                        double maxWaterY = minFootprintH - (16.0 + 48.0 * g[Geology.ARID]);
+                        if (acy - ry + 2.0 <= maxWaterY) {
+                            double waterLv = Math.min(maxWaterY, acy - ry + 2.0 * ry * (0.35 + 0.50 * Math.min(1.0, p / 0.65)));
+                            res = new double[]{acx, acy, acz, rx, ry, rz, waterLv};
+                        }
+                    }
+                }
+            }
+        }
+        if (st.aquifers.size() > CACHE_MAX) st.aquifers.clear();
+        double[] prev = st.aquifers.putIfAbsent(ak, res);
+        double[] out = prev != null ? prev : res;
+        return out.length == 0 ? null : out;
     }
 
     private static double bilerp(double[][] g, int ix, int iz, double tx, double tz) {

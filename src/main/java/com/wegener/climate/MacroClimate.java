@@ -41,7 +41,7 @@ public final class MacroClimate {
 
     // ===== 粗格缓存 =====
     static final int CELL = 256;
-    static final int CACHE_MAX = 400_000;            // 超限清空（确定性重算，P6 不受影响）
+    static final int CACHE_MAX = 48_000;             // 超限清空（控制 CHM ≤ 65536 桶，防 2MB Humongous 分配；确定性重算）
 
     private static final class State {
         final long seed, epoch;
@@ -70,6 +70,12 @@ public final class MacroClimate {
     public static void bindSeed(long seed) {
         double ph = hash01(seed, 0x0073L, 0x1A7L) * LAT_PERIOD;   // 0080z 纬度相位（决策0073）
         STATE = new State(seed, com.wegener.util.SeedEpoch.nextClimate(), ph);
+    }
+
+    /** 释放静态气候缓存并在纪元计数上推进，供关服或测试切换调用。 */
+    public static void clearState() {
+        STATE = null;
+        com.wegener.util.SeedEpoch.nextClimate();
     }
 
     private static State requireState() {
@@ -333,6 +339,208 @@ public final class MacroClimate {
         return classify(x, z, Double.NaN);
     }
 
+    private static ClimateZone volcanoZoneOnly(double x, double z, double h, double[] ventQOut) {
+        ClimateZone vz = null;
+        double ventQ = Double.MAX_VALUE;
+        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
+            double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
+            if (q >= 1.35) continue;
+            if (vo.length > 7 && vo[7] == 2) {
+                if (q < 0.92) {
+                    int ct = MacroTerrain.calderaType(vo);
+                    if (ct == MacroTerrain.CAL_YELLOWSTONE) vz = ClimateZone.GEOTHERMAL_CALDERA;
+                    else if (ct == MacroTerrain.CAL_MEADOW && q < 0.5)
+                        vz = temperatureAtHeight(x, z, h) > 18 ? ClimateZone.SAVANNA : ClimateZone.MEADOW;
+                }
+                continue;
+            }
+            int kind = MacroTerrain.volcanoKind((int) vo[4]);
+            if (kind == MacroTerrain.VOLC_OLD) continue;
+            boolean arc = vo[7] == 1, active = kind == MacroTerrain.VOLC_ACTIVE;
+            double ext = volcanicExtent(vo, x, z, q, active);
+            if (vo[5] > 0.5) {
+                double extIsl = Math.max(0.65, Math.min(1.55, 1.0 + 0.45 * (ext - 1.0)));
+                double qvIsl = q / extIsl;
+                if (active && qvIsl < (arc ? 0.28 : 0.22)) { vz = ClimateZone.ACTIVE_VOLCANO; ventQ = q; break; }
+                if (!active && qvIsl < (arc ? 0.18 : 0.15)) vz = ClimateZone.EXTINCT_VOLCANO;
+                else if (active && qvIsl < (arc ? 0.44 : 0.36) && vz == null) vz = ClimateZone.VOLCANIC_ISLAND;
+            } else {
+                double qv = q / ext;
+                if (active && qv < (arc ? 0.45 : 0.55)) { vz = ClimateZone.ACTIVE_VOLCANO; ventQ = q; break; }
+                if (!active && qv < (arc ? 0.25 : 0.32)) vz = ClimateZone.EXTINCT_VOLCANO;
+            }
+        }
+        if (ventQOut != null) ventQOut[0] = ventQ;
+        return vz;
+    }
+
+    /**
+     * 纯宏观快速群系分类（仅供要塞环搜索等 {@code !findClosest} 场景及粗筛使用）：
+     * 仅依赖 {@code MacroTerrain} 与 {@code MacroClimate}，完全不触发水文 {@code computeTile} / 侵蚀 / 小溪 / 小湖求解。
+     */
+    public static ClimateZone classifyMacroFast(double x, double z) {
+        double h = MacroTerrain.height(x, z);
+        double[] ventQOut = new double[1];
+        ClimateZone vz = volcanoZoneOnly(x, z, h, ventQOut);
+        if (vz != null) {
+            if (h >= 63.0) {
+                if (vz == ClimateZone.VOLCANIC_ISLAND && h < SHORE_TOP) return climateZoneMacroFast(x, z, h);
+                return volcanoSnow(vz, climateZoneMacroFast(x, z, h), h, ventQOut[0]);
+            }
+            return climateZoneMacroFast(x, z, h);
+        }
+        return climateZoneMacroFast(x, z, h);
+    }
+
+    /** 100% 无水文海岸邻近判定，供 {@code findClosest} 海岸群系粗筛使用。 */
+    public static boolean isNearCoastFast(double x, double z) {
+        return approxSeaDistance(x, z) <= SHORE_REACH;
+    }
+
+    /** 100% 无水文地下洞穴群系候选预筛，供 {@code findClosest} 洞穴群系搜索使用。 */
+    public static boolean caveCandidateNoHydro(double x, double z, boolean wantLush, boolean wantDrip, boolean wantDeep) {
+        double hM = MacroTerrain.height(x, z);
+        if (hM < 10.0 || MacroTerrain.activeVolcanoWithin(x, z, 220.0)) return false;
+        double[] g = com.wegener.terrain.Relief.geology(x, z);
+        long s = seed();
+        if (wantDeep && hM >= 45.0 && (g[12] >= 0.35 || g[0] >= 25.0)
+                && com.wegener.terrain.Relief.fbmPublic(s ^ 0xDEE9D4L, x, z, 1400, 2, 0.5) > 0.25) {
+            return true;
+        }
+        if (wantDrip) {
+            double nDrip = com.wegener.terrain.Relief.fbmPublic(s ^ 0xCA7E2L, x, z, 900, 2, 0.5);
+            if ((g[15] >= 0.38 && nDrip > -0.08) || (g[15] >= 0.26 && nDrip > 0.12)) {
+                return true;
+            }
+        }
+        return wantLush && hM >= 20.0 && g[6] >= 0.46 && g[5] >= 3.0
+            && com.wegener.terrain.Relief.fbmPublic(s ^ 0xCA7E1L, x, z, 900, 2, 0.5) > 0.10;
+    }
+
+    /**
+     * 100% 无水文/侵蚀状态依赖的陆海表面群系候选包络判定（供 {@code WegenerBiomeSource} {@code findClosest} 两阶段预筛使用）：
+     * 使用 {@code MacroTerrain} + {@code Relief.noHydroParts} + {@code Relief.tectonicNoHydro} 构造高度与温湿区间，
+     * 完全不触发 {@code MacroHydro.computeTile} / {@code Creeks} / {@code Ponds} / {@code A3Dissection}。
+     */
+    public static boolean matchesLandCandidateNoHydro(double x, double z, java.util.EnumSet<ClimateZone> targetZones) {
+        double hM = MacroTerrain.height(x, z);
+        ClimateZone vz = volcanoZoneOnly(x, z, hM, null);
+        if (vz != null) {
+            if (hM >= 45.0 && targetZones.contains(vz)) return true;
+            if (vz == ClimateZone.ACTIVE_VOLCANO && hM >= 60.0 && targetZones.contains(ClimateZone.SNOWY_SLOPES)) {
+                return true;
+            }
+        }
+        if (hM <= 64.0) {
+            double tOcean = temperatureAtHeight(x, z, hM);
+            double smO = smoothedHeight(x, z);
+            ClimateZone oz = ClimateZone.ocean(tOcean, Math.min(smO, hM));
+            if (targetZones.contains(oz)) return true;
+            if (oz == ClimateZone.WARM_OCEAN && targetZones.contains(ClimateZone.LUKEWARM_OCEAN)) return true;
+            if (hM < -30.0 && targetZones.contains(ClimateZone.ocean(tOcean, -25.0))) return true;
+            if (hM <= 50.0) return false;
+        }
+        double[] rp = com.wegener.terrain.Relief.noHydroParts(x, z, hM);
+        double r0 = rp[0] + rp[1];
+        double k = Math.max(-1.0, Math.min(1.0, r0 / 6.0));
+        double gx = (com.wegener.terrain.Relief.noHydroAt(x + 6.0, z, hM) - com.wegener.terrain.Relief.noHydroAt(x - 6.0, z, hM)) / 12.0
+                  + (MacroTerrain.heightMacro(x + 32.0, z) - MacroTerrain.heightMacro(x - 32.0, z)) / 64.0;
+        double gz = (com.wegener.terrain.Relief.noHydroAt(x, z + 6.0, hM) - com.wegener.terrain.Relief.noHydroAt(x, z - 6.0, hM)) / 12.0
+                  + (MacroTerrain.heightMacro(x, z + 32.0) - MacroTerrain.heightMacro(x, z - 32.0)) / 64.0;
+        double slopeL = Math.hypot(gx, gz);
+        double tz = Math.floorMod((long) Math.floor(z + latPhase()), (long) LAT_PERIOD);
+        double poleSign = tz > LAT_PERIOD * 0.5 ? 1.0 : -1.0;
+        double asp = Math.max(-1.0, Math.min(1.0, gz * poleSign / 0.35));
+        double[] g = com.wegener.terrain.Relief.geology(x, z);
+        double crat = g[1], sed = g[2];
+        double dt = -0.8 * Math.max(0.0, -k) - 0.4 * Math.max(0.0, k) + 1.8 * asp;
+        double dpDry = -0.10 * k - 0.05 * asp - 0.07 * crat + 0.04 * sed;
+        double dv = 0.25 * (crat - 0.5 * sed) + 0.10 * k;
+
+        double tec = com.wegener.terrain.Relief.tectonicNoHydro(x, z, hM);
+        double baseR = 0.6 * rp[0] + rp[1];
+        double hHigh = Math.min(446.0, hM + Math.max(0.0, tec) + baseR + rp[2] + 8.0);
+        double hMid = Math.max(63.5, Math.min(446.0, hM + tec + baseR + 0.55 * rp[2]));
+        double hLow = Math.max(63.0, hM + Math.min(0.0, tec) + baseR - 36.0);
+
+        double sm = smoothedHeight(x, z);
+        double smUse = sm < 72.0 ? Math.max(sm, 66.0) : sm;
+        double plateauWarm = smUse > 125.0 ? 3.8 * Math.min(1.0, (smUse - 125.0) / 135.0) : 0.0;
+        double steep = 0.0;
+        for (int d = 0; d < 4; d++) {
+            double dx = d == 0 ? CELL : d == 1 ? -CELL : 0;
+            double dz = d == 2 ? CELL : d == 3 ? -CELL : 0;
+            steep = Math.max(steep, Math.abs(smUse - heightBilinear(x + dx, z + dz)));
+        }
+        double steepN = Math.min(1.0, steep / 120.0);
+
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        double[] tp = m.tpFast;
+        tempAndPrecip(x, z, hMid, tp);
+        long s = st.seed;
+        double tBaseMid = tp[0] + plateauWarm + 0.6 * valueNoise(s ^ 0xC13F1L, x, z, 600) + dt;
+        double pRaw = tp[1] + 0.025 * valueNoise(s ^ 0xC13F2L, x, z, 760);
+        double pMid = Math.max(0.02, Math.min(1.0, pRaw + dpDry));
+        double pLow = Math.max(0.02, pMid - 0.03);
+        double pOasis = pRaw < 0.45 ? Math.min(0.45, pRaw + 0.22) : pRaw;
+        double pHigh = Math.max(0.02, Math.min(1.0, pOasis + dpDry + 0.15));
+        double vMicro = clamp01(regionVariant(x, z) + dv);
+        double vValley = clamp01(vMicro - 0.10 * Math.max(0.0, k + 0.6));
+
+        if (targetZones.contains(ClimateZone.BAMBOO_JUNGLE)) {
+            double tAtLow = tBaseMid + LAPSE_PER_BLOCK * Math.max(0.0, hMid - hLow) + 1.0;
+            double tAtHigh = tBaseMid - LAPSE_PER_BLOCK * Math.max(0.0, hHigh - hMid) - 1.0;
+            if (tAtLow >= 16.0 && tAtHigh <= 28.0 && pHigh >= 0.64 && hHigh >= 68.0 && hLow < 165.0
+                    && (vMicro > 0.56 || m.co[2] > 0.12)
+                    && valueNoise(s ^ 0xBA4B0L, x, z, 280) > 0.42) {
+                return true;
+            }
+        }
+
+        double[] hs = {hMid, hHigh, 0.5 * (hMid + hHigh), 0.5 * (hLow + hMid), hLow};
+        double lMid = Math.max(0.0, hMid - 63.0);
+        for (int idx = 0; idx < hs.length; idx++) {
+            double hi = hs[idx];
+            double ti = tBaseMid - LAPSE_PER_BLOCK * (Math.max(0.0, hi - 63.0) - lMid);
+            if (targetZones.contains(ClimateZone.classify(ti, pMid, smUse, steepN, vMicro, k, hi, slopeL))) return true;
+            if (targetZones.contains(ClimateZone.classify(ti, pHigh, smUse, steepN, vMicro, k, hi, slopeL))) return true;
+            if (targetZones.contains(ClimateZone.classify(ti, pLow, smUse, steepN, vMicro, k, hi, slopeL))) return true;
+            if (hi <= hMid && targetZones.contains(
+                    ClimateZone.classify(ti + 0.8, pHigh, smUse, steepN, vValley, Math.min(k, -0.5), hi, slopeL))) {
+                return true;
+            }
+            if (hi == hHigh) {
+                double kPeak = Math.min(1.0, k + 0.05);
+                if (targetZones.contains(ClimateZone.classify(ti - 1.2, pHigh, smUse, steepN, vMicro, kPeak, hi, slopeL + 0.08))) return true;
+                if (targetZones.contains(ClimateZone.classify(ti - 1.2, pMid, smUse, steepN, vMicro, kPeak, hi, slopeL + 0.08))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static ClimateZone climateZoneMacroFast(double x, double z, double h) {
+        double sm = smoothedHeight(x, z);
+        if (h <= 62.0) {
+            return ClimateZone.ocean(temperatureAtHeight(x, z, h), Math.min(sm, h));
+        }
+        double smUse = sm < 72.0 ? Math.max(sm, 66.0) : sm;
+        double plateauWarm = smUse > 125.0 ? 3.8 * Math.min(1.0, (smUse - 125.0) / 135.0) : 0.0;
+        double[] tp = new double[2];
+        tempAndPrecip(x, z, h, tp);
+        double steep = 0;
+        for (int d = 0; d < 4; d++) {
+            double dx = d == 0 ? CELL : d == 1 ? -CELL : 0;
+            double dz = d == 2 ? CELL : d == 3 ? -CELL : 0;
+            steep = Math.max(steep, Math.abs(smUse - heightBilinear(x + dx, z + dz)));
+        }
+        long s = seed();
+        double t = tp[0] + plateauWarm + 0.6 * valueNoise(s ^ 0xC13F1L, x, z, 600);
+        double p = clamp01(tp[1] + 0.025 * valueNoise(s ^ 0xC13F2L, x, z, 760));
+        double v = regionVariant(x, z);
+        return ClimateZone.classify(t, p, smUse, Math.min(1.0, steep / 120.0), v, 0.0, h, 0.0);
+    }
+
     private static ClimateZone classify(double x, double z, double hKnown) {
         // 0061：水系覆盖——水柱→河/冻河；河廊加成→干旱区绿洲带（P→水网→群系单向，无环）
         double wl = com.wegener.hydro.MacroHydro.waterLevel(x, z);
@@ -516,10 +724,19 @@ public final class MacroClimate {
         return ClimateZone.classify(t, p, sm[0], Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL);
     }
 
+    /** 100% 无水文的孤立远洋微岛预筛（供 {@code findClosest} 搜索蘑菇岛使用）。 */
+    public static boolean isIsolatedOceanIslandNoHydro(double x, double z) {
+        return isIsolatedOceanIsland(x, z, false);
+    }
+
     /**
      * 识别远离大陆与活跃火山的孤立远洋微岛（极罕见），用于极低比例放置原版蘑菇岛，补齐主世界全群系清单。
      */
     static boolean isIsolatedOceanIsland(double x, double z) {
+        return isIsolatedOceanIsland(x, z, true);
+    }
+
+    private static boolean isIsolatedOceanIsland(double x, double z, boolean checkInlandSea) {
         int cx = cellX(x), cz = cellZ(z);
         int mcx = cx, mcz = cz;
         double maxH = -Double.MAX_VALUE;
@@ -547,7 +764,7 @@ public final class MacroClimate {
         }
         if (hash01(seed() ^ 0x4D555348L, mcx, mcz) >= 0.20) return false;
         if (temperature(x, z) < 4.0) return false;
-        if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return false;
+        if (checkInlandSea && com.wegener.hydro.MacroHydro.inlandSea(x, z)) return false;
         return !MacroTerrain.activeVolcanoWithin(x, z, 500.0);
     }
 
@@ -905,6 +1122,7 @@ public final class MacroClimate {
         final double[][] cov = new double[256][];
         final double[] co = new double[3];
         final double[] here = new double[2];
+        final double[] tpFast = new double[2];
         final long[] smk = new long[16];
         final double[][] smv = new double[16][9];
         final boolean[] smkv = new boolean[16];

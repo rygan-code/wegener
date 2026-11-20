@@ -37,6 +37,11 @@ public final class Geology {
     }
     private static volatile State STATE;
 
+    /** 释放静态地质缓存，供关服或测试切换调用。 */
+    public static void clearState() {
+        STATE = null;
+    }
+
     private static State state() {
         long e = com.wegener.util.SeedEpoch.world();
         State s = STATE;
@@ -113,7 +118,7 @@ public final class Geology {
         v = new double[N];
         System.arraycopy(rn, 16, v, 0, N);
         v[B] = incisionPotential(i * GRID, j * GRID, rn[28]);
-        if (st.nodes.size() > 400_000) st.nodes.clear();
+        if (st.nodes.size() > 48_000) st.nodes.clear();
         st.nodes.put(key, v);
         return v;
     }
@@ -168,7 +173,7 @@ public final class Geology {
             }
         }
         double[] res = n == 0 ? EMPTY_BASE : java.util.Arrays.copyOf(buf, n);
-        if (st.baseCells.size() > 100_000) st.baseCells.clear();
+        if (st.baseCells.size() > 48_000) st.baseCells.clear();
         st.baseCells.put(key, res);
         return res;
     }

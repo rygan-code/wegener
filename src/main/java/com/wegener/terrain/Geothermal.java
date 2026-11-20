@@ -47,6 +47,11 @@ public final class Geothermal {
     }
     private static volatile State STATE;
 
+    /** 释放静态地热弹簧与溢出缓存，供关服或测试切换调用。 */
+    public static void clearState() {
+        STATE = null;
+    }
+
     private static State stateFor(long seed) {
         long e = com.wegener.util.SeedEpoch.world();
         State s = STATE;
@@ -75,7 +80,7 @@ public final class Geothermal {
         if (v == null) {
             v = springRaw(seed, gi, gj);
             if (v == null) v = NONE;
-            if (st.springs.size() > 200_000) st.springs.clear();
+            if (st.springs.size() > 48_000) st.springs.clear();
             st.springs.put(key, v);
         }
         return v.length == 0 ? null : v;

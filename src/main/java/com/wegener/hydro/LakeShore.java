@@ -21,7 +21,7 @@ final class LakeShore {
     static final double RIM_END = 0.60;
     static final double RIM_PEAK = 0.25;
     static final double RIM_MARGIN = 0.8;
-    static final int CACHE_MAX = 300_000;
+    static final int CACHE_MAX = 48_000;
 
     private static final class State {
         final long gen;

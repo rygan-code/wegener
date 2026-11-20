@@ -22,7 +22,7 @@ final class KarstTarns {
     private static final double LOBE = 1.18;   // R_MAX * LOBE = 27.14 < PAD(32)，绝对自包含于本单元
     private static final double P_KEEP = 0.75;
     private static final int RIM_N = 24;
-    private static final int CACHE_MAX = 100_000;
+    private static final int CACHE_MAX = 48_000;
     private static final Object REJECT = new Object();
 
     private static final class State {
@@ -65,6 +65,10 @@ final class KarstTarns {
 
     static void bindSeed(long s) {
         STATE = new State(s);
+    }
+
+    static void clearState() {
+        STATE = new State(0L);
     }
 
     /** 快速判定并刻凹喀斯特溶潭；非温湿碳酸盐区或范围外直接返回 {@code h}。 */

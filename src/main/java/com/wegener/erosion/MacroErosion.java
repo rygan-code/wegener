@@ -64,7 +64,7 @@ public final class MacroErosion {
         State(long epoch) { this.epoch = epoch; }
     }
 
-    private static final int COL_CACHE_MAX = 200_000;
+    private static final int COL_CACHE_MAX = 96_000;
     private static volatile State STATE = new State(com.wegener.util.SeedEpoch.erosion());
 
     public static void bindSeed(long seed) {
@@ -75,6 +75,16 @@ public final class MacroErosion {
         Oxbows.bindSeed(seed);   // 0106 牛轭湖
         KarstTarns.bindSeed(seed);   // 喀斯特封闭溶潭
         A3Dissection.bindSeed(seed);   // 0074：解剖层缓存随种子失效（P6）
+    }
+
+    /** 释放侵蚀及子层静态缓存并在纪元计数上推进，供关服或测试切换调用。 */
+    public static void clearState() {
+        STATE = new State(com.wegener.util.SeedEpoch.nextErosion());
+        Ponds.clearState();
+        Creeks.clearState();
+        Oxbows.clearState();
+        KarstTarns.clearState();
+        A3Dissection.clearState();
     }
 
     static final double TOP_SOFT = 432, TOP_MAX = 446;   // 高位轻度兜底：常规峰不触顶压钝，极端叠加仍保实体 <= 445、雪(+1)/间歇泉(+2)严格 < 450
@@ -200,7 +210,7 @@ public final class MacroErosion {
                 double l = Math.floor(mn - 2) + 0.5;   // 半格：水顶/岩浆顶整格落在液面下
                 if (l >= 66) lv = l;
             }
-            if (cache.size() > 50_000) cache.clear();
+            if (cache.size() > 48_000) cache.clear();
             cache.put(key, lv);
         }
         if (lv.isNaN()) return null;
@@ -244,7 +254,7 @@ public final class MacroErosion {
                 : type == com.wegener.terrain.macro.MacroTerrain.CAL_MEADOW ? Double.NaN
                 : Math.floor(Math.min(hs[(int) ((type == com.wegener.terrain.macro.MacroTerrain.CAL_CONES ? 0.10 : 0.18) * n)] + 1, rim - 2)) + 0.5;
             lv = !Double.isNaN(l) && l >= 66 ? l : Double.NaN;
-            if (cache.size() > 50_000) cache.clear();
+            if (cache.size() > 48_000) cache.clear();
             cache.put(key, lv);
         }
         if (lv.isNaN()) return null;
@@ -483,7 +493,7 @@ public final class MacroErosion {
             h = v;
         } else {
             h = preTalus(st, i * TALUS_GRID, j * TALUS_GRID);
-            if (st.talusNodes.size() > 1 << 20) st.talusNodes.clear();   // 纯函数缓存
+            if (st.talusNodes.size() > 48_000) st.talusNodes.clear();   // 纯函数缓存
             Double prev = st.talusNodes.putIfAbsent(k, h);
             h = prev != null ? prev : h;
         }
@@ -517,7 +527,7 @@ public final class MacroErosion {
                 if (Math.hypot(nx - mo[0], nz - mo[1]) < reach) v.add(mo);
             }
         }
-        if (st.fans.size() > 200_000) st.fans.clear();
+        if (st.fans.size() > 48_000) st.fans.clear();
         java.util.List<double[]> prev = st.fans.putIfAbsent(k, v);
         return prev != null ? prev : v;
     }
@@ -650,7 +660,7 @@ public final class MacroErosion {
             }
         }
         v = list == null ? NO_DEP_CELLS : list.toArray(new double[0][]);
-        if (st.depCells.size() > 200_000) st.depCells.clear();
+        if (st.depCells.size() > 48_000) st.depCells.clear();
         double[][] prev = st.depCells.putIfAbsent(k, v);
         return prev != null ? prev : v;
     }

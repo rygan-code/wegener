@@ -1,5 +1,6 @@
 package com.wegener;
 
+import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.hydro.MacroHydro;
@@ -34,7 +35,11 @@ public final class SeedAndHydroDeterminismTest {
             t.lakeOutletOrderIndependence();
             t.concurrentAndCrossSeedIsolation();
             t.deepCavernsOfflineInvariants();
-            System.out.println("确定性/并发/洞穴单测 5/5 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量) [PASS]");
+            t.classifyMacroFastDoesNotTouchHydroAndDetectsOceansAndLand();
+            t.watersideVillageRevivedOnMainRiverbank();
+            t.clearStateAndRebindIsBitIdentical();
+            t.noHydroLocateCandidateMatchesFrozenPeaksAndDesertWithoutTouchingHydro();
+            System.out.println("确定性/并发/洞穴单测 9/9 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络) [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -369,5 +374,168 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(totalWater > 0, "DeepCaverns 离线网格应存在喀斯特暗河/含水层水体素，实测=" + totalWater);
         assertTrue(totalSeal + totalKarstSeal > 0, "DeepCaverns 离线网格应存在封闭防水隔离壳体素，实测=" + (totalSeal + totalKarstSeal));
         assertTrue(totalLava > 0, "DeepCaverns 离线网格应存在极深热层熔岩体素，实测=" + totalLava);
+    }
+
+    @Test
+    void classifyMacroFastDoesNotTouchHydroAndDetectsOceansAndLand() {
+        MacroTerrain.bindSeed(2115L);
+        MacroClimate.bindSeed(2115L);
+        // 故意清空并置空 MacroHydro：若 classifyMacroFast 触碰水文将立即抛 IllegalStateException
+        MacroHydro.clearState();
+
+        long t0 = System.nanoTime();
+        int oceanCount = 0;
+        int landCount = 0;
+        for (int z = -8000; z <= 8000; z += 500) {
+            for (int x = -8000; x <= 8000; x += 500) {
+                ClimateZone z1 = MacroClimate.classifyMacroFast(x, z);
+                ClimateZone z2 = MacroClimate.classifyMacroFast(x, z);
+                assertEquals(z1, z2, "classifyMacroFast 同点重复求值须一致");
+                double h = MacroTerrain.height(x, z);
+                if (h <= 62.0) {
+                    oceanCount++;
+                    assertTrue(z1.biomeKey.contains("ocean"),
+                        "低海平面点 h=" + h + " 应分入海洋群系，实际=" + z1);
+                } else {
+                    landCount++;
+                    assertFalse(z1.biomeKey.contains("ocean"),
+                        "高出海平面点 h=" + h + " 不应分入海洋群系，实际=" + z1);
+                }
+            }
+        }
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        assertTrue(oceanCount > 10 && landCount > 10, "采样应同时命中海陆 ocean=" + oceanCount + " land=" + landCount);
+        assertTrue(elapsedMs < 3_000L, "classifyMacroFast 1089 点冷热扫面应在 3s 内完成，实测=" + elapsedMs + " ms");
+        bindAll(2115L);
+    }
+
+    @Test
+    void watersideVillageRevivedOnMainRiverbank() {
+        long seed = 2115L;
+        bindAll(seed);
+
+        int validDryRiverbank = 0;
+        for (int z = -4096; z <= 4096 && validDryRiverbank < 5; z += 16) {
+            for (int x = -4096; x <= 4096 && validDryRiverbank < 5; x += 16) {
+                int wx = x + 8, wz = z + 8;
+                if (MacroHydro.isRiverWetColumn(wx, wz)) continue;
+                if (MacroHydro.channelProfile(wx, wz) == null) continue;
+                if (MacroHydro.riverEdgeDistance(wx, wz) > 96.0) continue;
+                double h = MacroErosion.finalHeight(wx, wz);
+                if (h < 64.0 || h > 210.0) continue;
+                ClimateZone zone = MacroClimate.classify(wx, wz);
+                boolean villageBiome = switch (zone) {
+                    case PLAINS, MEADOW, DESERT, SAVANNA, TAIGA, SNOWY_PLAINS, FOREST_TUNDRA -> true;
+                    default -> false;
+                };
+                if (!villageBiome) continue;
+                // 验证四邻 ±12 格同属非河道湿列的平缓干岸（满足原 WegenerStructureRules.isFlatDryNeighborhood）
+                boolean flatDry = true;
+                double hMin = h, hMax = h;
+                int[][] offs = {{12, 0}, {-12, 0}, {0, 12}, {0, -12}};
+                for (int[] o : offs) {
+                    double hi = MacroErosion.finalHeight(wx + o[0], wz + o[1]);
+                    if (hi < 63.0 || MacroHydro.isRiverWetColumn(wx + o[0], wz + o[1]) || Math.abs(hi - h) > 6.5) {
+                        flatDry = false;
+                        break;
+                    }
+                    hMin = Math.min(hMin, hi);
+                    hMax = Math.max(hMax, hi);
+                }
+                if (flatDry && hMax - hMin <= 9.0) {
+                    validDryRiverbank++;
+                }
+            }
+        }
+        assertTrue(validDryRiverbank > 0,
+            "干流河谷平缓干岸（channelProfile != null && !isRiverWetColumn && riverEdgeDistance <= 96）应存在可用临河村址");
+    }
+
+    @Test
+    void clearStateAndRebindIsBitIdentical() {
+        long seed = 2115L;
+        bindAll(seed);
+
+        int[] xs = {128, -512, 1632};
+        int[] zs = {-256, 768, 2240};
+        double[] hBefore = new double[xs.length];
+        ClimateZone[] zBefore = new ClimateZone[xs.length];
+        ClimateZone[] fBefore = new ClimateZone[xs.length];
+        for (int i = 0; i < xs.length; i++) {
+            hBefore[i] = MacroErosion.finalHeight(xs[i], zs[i]);
+            zBefore[i] = MacroClimate.classify(xs[i], zs[i]);
+            fBefore[i] = MacroClimate.classifyMacroFast(xs[i], zs[i]);
+        }
+        int[] floorBefore = new int[256];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                floorBefore[(lz << 4) | lx] = (int) Math.floor(MacroErosion.finalHeight(1600 + lx, 2240 + lz));
+            }
+        }
+        DeepCavernsPlanner.ChunkPlan caveBefore = DeepCavernsPlanner.evaluateChunkActions(seed, 1600, 2240, floorBefore, -64);
+
+        DeepCavernsPlanner.clearState();
+        MacroErosion.clearState();
+        MacroHydro.clearState();
+        MacroClimate.clearState();
+        Relief.clearState();
+        Geology.clearState();
+        Geothermal.clearState();
+        MacroTerrain.clearState();
+
+        bindAll(seed);
+
+        for (int i = 0; i < xs.length; i++) {
+            assertBitEqual(hBefore[i], MacroErosion.finalHeight(xs[i], zs[i]), "clearState+重绑后最终地形须逐位一致");
+            assertEquals(zBefore[i], MacroClimate.classify(xs[i], zs[i]), "clearState+重绑后气候分类须一致");
+            assertEquals(fBefore[i], MacroClimate.classifyMacroFast(xs[i], zs[i]), "clearState+重绑后快速分类须一致");
+        }
+        DeepCavernsPlanner.ChunkPlan caveAfter = DeepCavernsPlanner.evaluateChunkActions(seed, 1600, 2240, floorBefore, -64);
+        if (caveBefore == null) {
+            assertEquals(null, caveAfter, "clearState+重绑后空洞穴计划须一致");
+        } else {
+            assertNotNull(caveAfter);
+            assertArrayEquals(caveBefore.actions, caveAfter.actions, "clearState+重绑后洞穴体素动作须逐字节一致");
+        }
+    }
+
+    @Test
+    void noHydroLocateCandidateMatchesFrozenPeaksAndDesertWithoutTouchingHydro() {
+        MacroTerrain.bindSeed(2115L);
+        MacroClimate.bindSeed(2115L);
+        Relief.clearState();
+        MacroHydro.clearState();
+        MacroErosion.clearState();
+
+        var frozenSet = java.util.EnumSet.of(ClimateZone.FROZEN_PEAKS);
+        var desertSet = java.util.EnumSet.of(ClimateZone.DESERT);
+        assertTrue(MacroClimate.matchesLandCandidateNoHydro(19968.0, 8960.0, frozenSet),
+            "无水文候选包络必须命中 seed 2115 冰封山峰 (19968, 8960)");
+        assertTrue(MacroClimate.matchesLandCandidateNoHydro(-640.0, 3712.0, desertSet),
+            "无水文候选包络必须命中 seed 2115 沙漠 (-640, 3712)");
+
+        long t0 = System.nanoTime();
+        int frozenHits = 0;
+        int desertHits = 0;
+        for (int z = -6000; z <= 6000; z += 500) {
+            for (int x = -6000; x <= 6000; x += 500) {
+                if (MacroClimate.matchesLandCandidateNoHydro(x, z, frozenSet)) frozenHits++;
+                if (MacroClimate.matchesLandCandidateNoHydro(x, z, desertSet)) desertHits++;
+                MacroClimate.caveCandidateNoHydro(x, z, true, true, true);
+                MacroClimate.isNearCoastFast(x, z);
+                MacroClimate.isIsolatedOceanIslandNoHydro(x, z);
+                Relief.badlandsPreGate(x, z, MacroTerrain.height(x, z));
+            }
+        }
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        assertTrue(elapsedMs < 2_000L, "无水文 Locate 粗筛 625 点扫面应在 2s 内完成，实测=" + elapsedMs + " ms");
+        assertTrue(frozenHits < 30, "无水文 FROZEN_PEAKS 候选命中有较高选择性 (<30/625)，实测=" + frozenHits);
+        assertTrue(desertHits > 0, "625 点网格中应能命中至少一处沙漠候选");
+
+        bindAll(2115L);
+        assertEquals(ClimateZone.FROZEN_PEAKS, MacroClimate.classify(19968.0, 8960.0),
+            "完整分类应确认 (19968, 8960) 为 FROZEN_PEAKS");
+        assertEquals(ClimateZone.DESERT, MacroClimate.classify(-640.0, 3712.0),
+            "完整分类应确认 (-640, 3712) 为 DESERT");
     }
 }

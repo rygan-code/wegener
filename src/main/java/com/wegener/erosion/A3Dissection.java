@@ -73,9 +73,9 @@ public final class A3Dissection {
     /** 节点掩码膨胀半径（节点数）。1 → 湿节点周围 64 格内不刻。 */
     static final int WET_DILATE = 1;
 
-    /** 缓存上限（每节点 4096 格² → 300k ≈ 1.2e9 格²，远超单存档探索面）。 */
-    static final int NODE_CACHE_MAX = 300_000;
-    static final int WET_CACHE_MAX = 200_000;
+    /** 缓存上限（控制 CHM ≤ 65536 桶，避免 2MB G1 Humongous 分配）。 */
+    static final int NODE_CACHE_MAX = 48_000;
+    static final int WET_CACHE_MAX = 48_000;
 
     private static final class State {
         final long seed, epoch;
@@ -95,6 +95,10 @@ public final class A3Dissection {
     /** P6：与 MacroTerrain/MacroHydro/MacroErosion 同种子生命周期（由 MacroErosion.bindSeed 转调）。 */
     static void bindSeed(long seed) {
         STATE = new State(seed, com.wegener.util.SeedEpoch.nextErosion());
+    }
+
+    static void clearState() {
+        STATE = null;
     }
 
     private static State requireState() {

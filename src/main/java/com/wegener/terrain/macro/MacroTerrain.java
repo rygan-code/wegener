@@ -262,6 +262,12 @@ public final class MacroTerrain {
         STATE = new State(seed, com.wegener.util.SeedEpoch.nextTerrain());
     }
 
+    /** 释放静态地形缓存并在纪元计数上推进，供关服或测试切换调用。 */
+    public static void clearState() {
+        STATE = null;
+        com.wegener.util.SeedEpoch.nextTerrain();
+    }
+
     public static boolean isBoundTo(long seed) {
         State s = STATE;
         return s != null && s.seed == seed;
@@ -608,11 +614,11 @@ public final class MacroTerrain {
         double lastGap, lastSec;
         final boolean[] cont = new boolean[MAX_PLATES], crustDone = new boolean[MAX_PLATES];
         final ContBlock[] cblk = new ContBlock[16];
-        // 参数缓存（键含 epoch → 换种子自动失效；纯函数记忆，不影响结果）
-        final long[] memoX = new long[MEMO], memoZ = new long[MEMO], memoEpoch = new long[MEMO];
-        final double[] memoH = new double[MEMO];
-        final long[] memoX2 = new long[MEMO], memoZ2 = new long[MEMO], memoEpoch2 = new long[MEMO];
-        final double[] memoH2 = new double[MEMO];
+        // 参数缓存（键含 epoch → 换种子自动失效；纯函数记忆，不影响结果；仅主 WORK 分配以节省嵌套栈内存）
+        final long[] memoX, memoZ, memoEpoch;
+        final double[] memoH;
+        final long[] memoX2, memoZ2, memoEpoch2;
+        final double[] memoH2;
         final long[] hsKey;
         final double[][] hsVal;
         final long[] fineKeyC;
@@ -621,8 +627,17 @@ public final class MacroTerrain {
         final double[][] plateVal;
         final long[] contKeyC;
         final double[][] contVal;
-        Work(SiteCache sites) {
+        Work(SiteCache sites, boolean withMemo) {
             this.sites = sites;
+            if (withMemo) {
+                this.memoX = new long[MEMO]; this.memoZ = new long[MEMO]; this.memoEpoch = new long[MEMO];
+                this.memoH = new double[MEMO];
+                this.memoX2 = new long[MEMO]; this.memoZ2 = new long[MEMO]; this.memoEpoch2 = new long[MEMO];
+                this.memoH2 = new double[MEMO];
+            } else {
+                this.memoX = null; this.memoZ = null; this.memoEpoch = null; this.memoH = null;
+                this.memoX2 = null; this.memoZ2 = null; this.memoEpoch2 = null; this.memoH2 = null;
+            }
             this.hsKey = sites.hsKey;
             this.hsVal = sites.hsVal;
             this.fineKeyC = sites.fineKeyC;
@@ -940,10 +955,10 @@ public final class MacroTerrain {
         return v;
     }
 
-    private static final ThreadLocal<Work> WORK = ThreadLocal.withInitial(() -> new Work(new SiteCache()));
-    private static final ThreadLocal<Work> WORK_NESTED = ThreadLocal.withInitial(() -> new Work(WORK.get().sites));
+    private static final ThreadLocal<Work> WORK = ThreadLocal.withInitial(() -> new Work(new SiteCache(), true));
+    private static final ThreadLocal<Work> WORK_NESTED = ThreadLocal.withInitial(() -> new Work(WORK.get().sites, false));
     private static final ThreadLocal<boolean[]> ARC_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
-    private static final ThreadLocal<Work> WORK_CAL = ThreadLocal.withInitial(() -> new Work(WORK.get().sites));
+    private static final ThreadLocal<Work> WORK_CAL = ThreadLocal.withInitial(() -> new Work(WORK.get().sites, false));
     private static final ThreadLocal<boolean[]> CAL_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
 
     // ===== 核心求值 =====
@@ -1834,7 +1849,7 @@ public final class MacroTerrain {
         }
         g = new double[] {d.crust, d.core, com.wegener.climate.MacroClimate.latitudePrecip(com.wegener.climate.MacroClimate.latitude01(seed, hz))};
         if (cache != null) {
-            if (cache.size() > 50_000) cache.clear();
+            if (cache.size() > 48_000) cache.clear();
             cache.put(key, g);
         }
         return g;
@@ -2929,7 +2944,7 @@ public final class MacroTerrain {
         if (u01(mix(k, 3)) >= 0.75) {
             v = new double[] {Double.NaN};
             if (cache != null) {
-                if (cache.size() > 200_000) cache.clear();
+                if (cache.size() > 48_000) cache.clear();
                 cache.put(k, v);
             }
             return v;
@@ -2957,7 +2972,7 @@ public final class MacroTerrain {
             v = new double[] {Double.NaN};
         }
         if (cache != null) {
-            if (cache.size() > 200_000) cache.clear();
+            if (cache.size() > 48_000) cache.clear();
             cache.put(k, v);
         }
         return v;

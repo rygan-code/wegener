@@ -44,7 +44,7 @@ public final class MacroHydro {
     static final double DEPTH_BASE = 1.5, DEPTH_PER_Q = 0.35;   // 0083：随河宽加深（1.0/0.2→1.3/0.3）；0085 → 1.5/0.35   // 0080j：随河宽一起收（1.5/0.35→1.0/0.2），宽深比 ~3
     static final double MAX_DROP = 200.0;        // 单格水面最大落差。0080k：30→200（实质放开）——审阅实测深切（>30 格）取样 74% 出在
                                                  // "格水位比粗格高程低 >20"处：陡山上地形每格降 >30，封顶把水位压到地面下，切出 60 格峡谷；真实山溪随坡急降
-    static final int CACHE_MAX = 300_000;
+    static final int CACHE_MAX = 48_000;
     static final double AREA_UNIT = (512.0 * 512.0) / (256.0 * 256.0);   // 0061b：512 格的面积系数（Q 语义不变）
     static final int LAKE_CELL_CAP = 24000;      // 泛洪格数兜底
     static final int CHAIN_MAX = 4096;           // 0069：链式求解的链长上限（防 D8 环/极平地形）
@@ -71,8 +71,8 @@ public final class MacroHydro {
         }
     }
 
-    private static final int HCOL_CACHE_MAX = 400_000;
-    private static final int CHCOL_CACHE_MAX = 400_000;
+    private static final int HCOL_CACHE_MAX = 96_000;
+    private static final int CHCOL_CACHE_MAX = 96_000;
 
     private static final class TileState {
         final ConcurrentHashMap<Long, Double> fill = new ConcurrentHashMap<>();
@@ -86,6 +86,8 @@ public final class MacroHydro {
     private static final class State {
         final long seed, epoch;
         volatile TileState tiles = new TileState();
+        final Object tileCommitLock = new Object();
+        final Object[] tileLocks = new Object[64];
         final ConcurrentHashMap<Long, HCell> cells = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> q = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Boolean> fast = new ConcurrentHashMap<>();
@@ -112,6 +114,9 @@ public final class MacroHydro {
         State(long seed, long epoch) {
             this.seed = seed;
             this.epoch = epoch;
+            for (int i = 0; i < tileLocks.length; i++) {
+                tileLocks[i] = new Object();
+            }
         }
     }
 
@@ -123,6 +128,13 @@ public final class MacroHydro {
         LakeShore.clear();
         long epoch = com.wegener.util.SeedEpoch.nextHydro();   // 0080s：线程内水文格小缓存作废与跨世界代数递增
         STATE = new State(seed, epoch);
+    }
+
+    /** 释放静态水文缓存并在纪元计数上推进，供关服或测试切换调用。 */
+    public static void clearState() {
+        LakeShore.clear();
+        STATE = null;
+        com.wegener.util.SeedEpoch.nextHydro();
     }
 
     private static State state() {
@@ -1003,7 +1015,7 @@ public final class MacroHydro {
             double uh = height(st, ux, uz);
             if (uh >= SEA && d8(st, ux, uz, uh) == u) mask |= 1 << u;
         }
-        if (st.d8in.size() > 1 << 20) st.d8in.clear();   // 纯函数缓存，清空只影响性能
+        if (st.d8in.size() > CACHE_MAX) st.d8in.clear();   // 纯函数缓存，清空只影响性能
         st.d8in.put(k, mask);
         return mask;
     }
@@ -2272,9 +2284,12 @@ public final class MacroHydro {
         TileState ts = st.tiles;
         Long low = ts.basinLow.get(k);
         if (low == null) {
-            computeTile(st, Math.floorDiv(cx, TILE), Math.floorDiv(cz, TILE));
-            ts = st.tiles;
-            low = ts.basinLow.get(k);
+            int tx = Math.floorDiv(cx, TILE), tz = Math.floorDiv(cz, TILE);
+            if (!ts.tiles.containsKey(com.wegener.util.HashKeys.of(tx, tz))) {
+                computeTile(st, tx, tz);
+                ts = st.tiles;
+                low = ts.basinLow.get(k);
+            }
         }
         double p = low == null ? precip(st, cx, cz) : precip(st, (int) (long) low, (int) (low >> 32));
         return p >= ENDORHEIC_P;
@@ -2446,7 +2461,9 @@ public final class MacroHydro {
         TileState ts = st.tiles;
         Double depthObj = ts.basinDepth.get(k);
         if (depthObj == null) {
-            computeTile(st, Math.floorDiv(cx, TILE), Math.floorDiv(cz, TILE));
+            int tx = Math.floorDiv(cx, TILE), tz = Math.floorDiv(cz, TILE);
+            if (ts.tiles.containsKey(com.wegener.util.HashKeys.of(tx, tz))) return false;
+            computeTile(st, tx, tz);
             ts = st.tiles;
             depthObj = ts.basinDepth.get(k);
             if (depthObj == null) return false;
@@ -2544,7 +2561,7 @@ public final class MacroHydro {
             x += NEIGHBORS[d][0];
             z += NEIGHBORS[d][1];
         }
-        if (st.fast.size() > 500_000) st.fast.clear();
+        if (st.fast.size() > CACHE_MAX) st.fast.clear();
         for (long k : path) st.fast.putIfAbsent(k, ok);
         return ok;
     }
@@ -2586,9 +2603,10 @@ public final class MacroHydro {
      *  结果不可信 → halo 加倍重算，直到盆完整落在内部（或到上限 128 兜底），仅将最终结果原子提交全局表。 */
     static void computeTile(State st, int tx, int tz) {
         long tk = com.wegener.util.HashKeys.of(tx, tz);
-        synchronized (st) {
-            TileState ts = st.tiles;
-            if (ts.tiles.containsKey(tk)) return;
+        if (st.tiles.tiles.containsKey(tk)) return;
+        int stripe = (tx * 31 + tz) & 63;
+        synchronized (st.tileLocks[stripe]) {
+            if (st.tiles.tiles.containsKey(tk)) return;
             int halo = HALO;
             TileFloodResult res;
             while (true) {
@@ -2596,25 +2614,29 @@ public final class MacroHydro {
                 if (!res.truncated || halo >= HALO_MAX) break;
                 halo *= 2;
             }
-            boolean replace = ts.tiles.size() > 40_000;
-            if (replace) ts = new TileState();
-            for (int i = 0; i < res.keys.length; i++) {
-                if (res.isBasin[i]) ts.basinDepth.put(res.keys[i], res.basinDepth[i]);
+            synchronized (st.tileCommitLock) {
+                TileState cur = st.tiles;
+                if (cur.tiles.containsKey(tk)) return;
+                boolean replace = cur.tiles.size() > 3_000;
+                TileState ts = replace ? new TileState() : cur;
+                for (int i = 0; i < res.keys.length; i++) {
+                    if (res.isBasin[i]) ts.basinDepth.put(res.keys[i], res.basinDepth[i]);
+                }
+                for (int i = 0; i < res.keys.length; i++) {
+                    if (res.isBasin[i]) ts.basinSize.put(res.keys[i], res.basinSize[i]);
+                }
+                for (int i = 0; i < res.keys.length; i++) {
+                    if (res.isBasin[i]) ts.basinLow.put(res.keys[i], res.basinLow[i]);
+                }
+                for (int i = 0; i < res.keys.length; i++) {
+                    ts.route.put(res.keys[i], res.routes[i]);
+                }
+                for (int i = 0; i < res.keys.length; i++) {
+                    ts.fill.put(res.keys[i], res.fills[i]);
+                }
+                ts.tiles.put(tk, 1.0);
+                if (replace) st.tiles = ts;
             }
-            for (int i = 0; i < res.keys.length; i++) {
-                if (res.isBasin[i]) ts.basinSize.put(res.keys[i], res.basinSize[i]);
-            }
-            for (int i = 0; i < res.keys.length; i++) {
-                if (res.isBasin[i]) ts.basinLow.put(res.keys[i], res.basinLow[i]);
-            }
-            for (int i = 0; i < res.keys.length; i++) {
-                ts.route.put(res.keys[i], res.routes[i]);
-            }
-            for (int i = 0; i < res.keys.length; i++) {
-                ts.fill.put(res.keys[i], res.fills[i]);
-            }
-            ts.tiles.put(tk, 1.0);
-            if (replace) st.tiles = ts;
         }
     }
 
@@ -3071,7 +3093,7 @@ public final class MacroHydro {
                         aborted = true;
                         break;
                     }
-                    if (st.q.size() > 500_000) st.q.clear();
+                    if (st.q.size() > CACHE_MAX) st.q.clear();
                     st.q.put(k, q);
                     if (k == root) rootQ = q;
                     onStack.remove(k);
@@ -3191,7 +3213,7 @@ public final class MacroHydro {
                 enqueued.add(new long[]{nx, nz});
             }
         }
-        if (st.inland.size() > 100_000) st.inland.clear();
+        if (st.inland.size() > CACHE_MAX) st.inland.clear();
         Boolean val = enclosed;
         for (long[] e : enqueued) st.inland.put(key((int) e[0], (int) e[1]), val);
         return enclosed;
@@ -3605,7 +3627,7 @@ public final class MacroHydro {
     }
 
     static HCell store(State st, HCell c, int cx, int cz) {
-        if (st.cells.size() > 500_000) st.cells.clear();
+        if (st.cells.size() > CACHE_MAX) st.cells.clear();
         st.cells.putIfAbsent(key(cx, cz), c);
         return c;
     }

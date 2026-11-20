@@ -34,7 +34,18 @@ public final class Wegener {
         WegenerWorldGen.PLACEMENT_MODIFIER_TYPES.register(modEventBus);
         NeoForge.EVENT_BUS.addListener(WegenerMapCommand::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(com.wegener.worldgen.WegenerSpawn::onCreateSpawn);   // 0080t 出生点落在魏格纳陆地上
-        NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> WegenerStructureRules.onServerStopped());
+        NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> {
+            WegenerStructureRules.onServerStopped();
+            com.wegener.worldgen.WegenerBiomeSource.clearState();
+            com.wegener.worldgen.DeepCavernsPlanner.clearState();
+            com.wegener.erosion.MacroErosion.clearState();
+            com.wegener.hydro.MacroHydro.clearState();
+            com.wegener.climate.MacroClimate.clearState();
+            com.wegener.terrain.Relief.clearState();
+            com.wegener.terrain.Geology.clearState();
+            com.wegener.terrain.Geothermal.clearState();
+            com.wegener.terrain.macro.MacroTerrain.clearState();
+        });
         LOGGER.info("Wegener (魏格纳) entry loaded — W0-W5 chain (macro terrain → climate → hydro → erosion).");
     }
 }

@@ -51,7 +51,7 @@ public final class WegenerStructureRules {
     public static final int VILLAGE_SEPARATION = 8;
     public static final int VILLAGE_SALT = 10387312;
 
-    private static final int CACHE_MAX = 50_000;
+    private static final int CACHE_MAX = 48_000;
     private static final ChunkPos SUPPRESSED = new ChunkPos(Integer.MIN_VALUE, Integer.MIN_VALUE);
     private static final Set<ChunkGeneratorStructureState> WEGENER_STATES =
         Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
@@ -61,9 +61,13 @@ public final class WegenerStructureRules {
         final long seed;
         final long epoch;
         final ConcurrentHashMap<Long, ChunkPos> cache = new ConcurrentHashMap<>();
+        final Object[] regionLocks = new Object[64];
         VillageState(long seed, long epoch) {
             this.seed = seed;
             this.epoch = epoch;
+            for (int i = 0; i < regionLocks.length; i++) {
+                regionLocks[i] = new Object();
+            }
         }
     }
     private static volatile VillageState state;
@@ -136,58 +140,64 @@ public final class WegenerStructureRules {
         ChunkPos cached = cacheMap.get(key);
         if (cached != null) return cached == SUPPRESSED ? null : cached;
 
-        int minCx = Math.max(rx * VILLAGE_SPACING, vanillaPos.x - 16);
-        int maxCx = Math.min(rx * VILLAGE_SPACING + (VILLAGE_SPACING - VILLAGE_SEPARATION - 1), vanillaPos.x + 16);
-        int minCz = Math.max(rz * VILLAGE_SPACING, vanillaPos.z - 16);
-        int maxCz = Math.min(rz * VILLAGE_SPACING + (VILLAGE_SPACING - VILLAGE_SEPARATION - 1), vanillaPos.z + 16);
+        ChunkPos res;
+        synchronized (st.regionLocks[(rx * 31 + rz) & 63]) {
+            cached = cacheMap.get(key);
+            if (cached != null) return cached == SUPPRESSED ? null : cached;
 
-        ChunkPos best = null;
-        double bestScore = Double.POSITIVE_INFINITY;
+            int minCx = Math.max(rx * VILLAGE_SPACING, vanillaPos.x - 16);
+            int maxCx = Math.min(rx * VILLAGE_SPACING + (VILLAGE_SPACING - VILLAGE_SEPARATION - 1), vanillaPos.x + 16);
+            int minCz = Math.max(rz * VILLAGE_SPACING, vanillaPos.z - 16);
+            int maxCz = Math.min(rz * VILLAGE_SPACING + (VILLAGE_SPACING - VILLAGE_SEPARATION - 1), vanillaPos.z + 16);
 
-        if (isValidWatersideVillageChunk(vanillaPos.x, vanillaPos.z)) {
-            best = vanillaPos;
-            bestScore = 0.0;
-        } else {
-            for (int cz = minCz; cz <= maxCz; cz += 2) {
-                for (int cx = minCx; cx <= maxCx; cx += 2) {
-                    if (cx == vanillaPos.x && cz == vanillaPos.z) continue;
-                    int wx = (cx << 4) + 8;
-                    int wz = (cz << 4) + 8;
-                    if (!isValidWatersideVillageChunk(cx, cz)) continue;
-                    double h = MacroErosion.finalHeight(wx, wz);
-                    double distSq = (double) (cx - vanillaPos.x) * (cx - vanillaPos.x)
-                                  + (double) (cz - vanillaPos.z) * (cz - vanillaPos.z);
-                    double score = distSq + 0.08 * Math.max(0.0, h - 95.0);
-                    if (score < bestScore) {
-                        bestScore = score;
-                        best = new ChunkPos(cx, cz);
+            ChunkPos best = null;
+            double bestScore = Double.POSITIVE_INFINITY;
+
+            if (isValidWatersideVillageChunk(vanillaPos.x, vanillaPos.z)) {
+                best = vanillaPos;
+                bestScore = 0.0;
+            } else {
+                for (int cz = minCz; cz <= maxCz; cz += 2) {
+                    for (int cx = minCx; cx <= maxCx; cx += 2) {
+                        if (cx == vanillaPos.x && cz == vanillaPos.z) continue;
+                        int wx = (cx << 4) + 8;
+                        int wz = (cz << 4) + 8;
+                        if (!isValidWatersideVillageChunk(cx, cz)) continue;
+                        double h = MacroErosion.finalHeight(wx, wz);
+                        double distSq = (double) (cx - vanillaPos.x) * (cx - vanillaPos.x)
+                                      + (double) (cz - vanillaPos.z) * (cz - vanillaPos.z);
+                        double score = distSq + 0.08 * Math.max(0.0, h - 95.0);
+                        if (score < bestScore) {
+                            bestScore = score;
+                            best = new ChunkPos(cx, cz);
+                        }
                     }
                 }
             }
-        }
 
-        if (best == null) {
-            int wx0 = (vanillaPos.x << 4) + 8;
-            int wz0 = (vanillaPos.z << 4) + 8;
-            double h0 = MacroErosion.finalHeight(wx0, wz0);
-            double p0 = MacroClimate.precipitation(wx0, wz0);
-            double t0 = MacroClimate.temperature(wx0, wz0);
-            boolean humidPlain = p0 >= 0.32 && t0 >= 1.0 && h0 >= 64.0 && h0 <= 210.0
-                && !MacroTerrain.activeVolcanoWithin(wx0, wz0, 400.0)
-                && isVillageBiome(MacroClimate.classify(wx0, wz0))
-                && MacroHydro.channelProfile(wx0, wz0) == null
-                && isFlatDryNeighborhood(wx0, wz0, h0);
-            if (!humidPlain) {
-                best = SUPPRESSED;
-            } else {
-                double keepProb = 0.62 + 0.15 * Geology.at(wx0, wz0)[Geology.SED];
-                best = suppHash01(seed, rx, rz) < keepProb ? vanillaPos : SUPPRESSED;
+            if (best == null) {
+                int wx0 = (vanillaPos.x << 4) + 8;
+                int wz0 = (vanillaPos.z << 4) + 8;
+                double h0 = MacroErosion.finalHeight(wx0, wz0);
+                double p0 = MacroClimate.precipitation(wx0, wz0);
+                double t0 = MacroClimate.temperature(wx0, wz0);
+                boolean humidPlain = p0 >= 0.32 && t0 >= 1.0 && h0 >= 64.0 && h0 <= 210.0
+                    && !MacroTerrain.activeVolcanoWithin(wx0, wz0, 400.0)
+                    && isVillageBiome(MacroClimate.classify(wx0, wz0))
+                    && !MacroHydro.isRiverWetColumn(wx0, wz0)
+                    && isFlatDryNeighborhood(wx0, wz0, h0);
+                if (!humidPlain) {
+                    best = SUPPRESSED;
+                } else {
+                    double keepProb = 0.62 + 0.15 * Geology.at(wx0, wz0)[Geology.SED];
+                    best = suppHash01(seed, rx, rz) < keepProb ? vanillaPos : SUPPRESSED;
+                }
             }
-        }
 
-        if (cacheMap.size() > CACHE_MAX) cacheMap.clear();
-        ChunkPos prev = cacheMap.putIfAbsent(key, best);
-        ChunkPos res = prev != null ? prev : best;
+            if (cacheMap.size() > CACHE_MAX) cacheMap.clear();
+            ChunkPos prev = cacheMap.putIfAbsent(key, best);
+            res = prev != null ? prev : best;
+        }
         return res == SUPPRESSED ? null : res;
     }
 
@@ -222,7 +232,7 @@ public final class WegenerStructureRules {
 
         if (!(structure instanceof SwampHutStructure)) {
             if (hSurf < 62.5 || !Double.isNaN(Drainage.surfaceWaterForBed(sx, sz, hSurf))
-                    || MacroHydro.channelProfile(sx, sz) != null) {
+                    || MacroHydro.isRiverWetColumn(sx, sz)) {
                 return Optional.empty();
             }
         }
@@ -280,16 +290,14 @@ public final class WegenerStructureRules {
             double ch = MacroErosion.finalHeight(cx, cz);
             double wl = Drainage.surfaceWaterForBed(cx, cz, ch);
             if (ch < 62.0 || (!Double.isNaN(wl) && wl - ch > 1.5)) continue;
-            if (MacroHydro.channelProfile(cx, cz) != null) continue;
+            if (MacroHydro.isRiverWetColumn(cx, cz)) continue;
             if (Math.abs(ch - anchorH) > 10.0) continue;
-            double minC = Math.min(
-                Math.min(MacroErosion.finalHeight(bb.minX(), bb.minZ()), MacroErosion.finalHeight(bb.maxX(), bb.minZ())),
-                Math.min(MacroErosion.finalHeight(bb.minX(), bb.maxZ()), MacroErosion.finalHeight(bb.maxX(), bb.maxZ()))
-            );
-            double maxC = Math.max(
-                Math.max(MacroErosion.finalHeight(bb.minX(), bb.minZ()), MacroErosion.finalHeight(bb.maxX(), bb.minZ())),
-                Math.max(MacroErosion.finalHeight(bb.minX(), bb.maxZ()), MacroErosion.finalHeight(bb.maxX(), bb.maxZ()))
-            );
+            double h00 = MacroErosion.finalHeight(bb.minX(), bb.minZ());
+            double h10 = MacroErosion.finalHeight(bb.maxX(), bb.minZ());
+            double h01 = MacroErosion.finalHeight(bb.minX(), bb.maxZ());
+            double h11 = MacroErosion.finalHeight(bb.maxX(), bb.maxZ());
+            double minC = Math.min(Math.min(h00, h10), Math.min(h01, h11));
+            double maxC = Math.max(Math.max(h00, h10), Math.max(h01, h11));
             if (maxC - minC > 11.0) continue;
             valid[i] = true;
         }
@@ -329,7 +337,7 @@ public final class WegenerStructureRules {
         double h = MacroErosion.finalHeight(wx, wz);
         if (h < 64.0 || h > 210.0) return false;
         if (!Double.isNaN(Drainage.surfaceWaterForBed(wx, wz, h))) return false;
-        if (MacroHydro.channelProfile(wx, wz) != null) return false;
+        if (MacroHydro.isRiverWetColumn(wx, wz)) return false;
         if (MacroTerrain.activeVolcanoWithin(wx, wz, 400.0)) return false;
         if (!isVillageBiome(MacroClimate.classify(wx, wz))) return false;
         if (!isFlatDryNeighborhood(wx, wz, h)) return false;
@@ -344,13 +352,13 @@ public final class WegenerStructureRules {
     }
 
     private static boolean isFlatDryNeighborhood(int wx, int wz, double h0) {
-        if (MacroHydro.channelProfile(wx, wz) != null) return false;
+        if (MacroHydro.isRiverWetColumn(wx, wz)) return false;
         double hMin = h0, hMax = h0;
         int[][] offs = {{12, 0}, {-12, 0}, {0, 12}, {0, -12}};
         for (int[] o : offs) {
             double hi = MacroErosion.finalHeight(wx + o[0], wz + o[1]);
             if (hi < 63.0 || !Double.isNaN(Drainage.surfaceWaterForBed(wx + o[0], wz + o[1], hi))) return false;
-            if (MacroHydro.channelProfile(wx + o[0], wz + o[1]) != null) return false;
+            if (MacroHydro.isRiverWetColumn(wx + o[0], wz + o[1])) return false;
             if (Math.abs(hi - h0) > 6.5) return false;
             if (hi < hMin) hMin = hi;
             if (hi > hMax) hMax = hi;

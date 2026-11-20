@@ -66,6 +66,55 @@ public final class Relief {
         return parts(x, z, h1, false);
     }
 
+    /** 100% 无水文/侵蚀状态依赖的起伏分项，供群系定位候选粗筛使用。 */
+    public static double[] noHydroParts(double x, double z, double h1) {
+        double[] out3 = new double[3];
+        evalNoHydro(x, z, h1, true, out3);
+        return out3;
+    }
+
+    /** 100% 无水文/侵蚀状态依赖的标量起伏，供梯度采样免分配使用。 */
+    public static double noHydroAt(double x, double z, double h1) {
+        return evalNoHydro(x, z, h1, false, null);
+    }
+
+    private static double evalNoHydro(double x, double z, double h1, boolean withDrain, double[] out3) {
+        double fc = com.wegener.erosion.WaterMask.coastFade(h1);
+        if (fc <= 0) return 0.0;
+        double[] g = MEMO.get().gStaticParts;
+        geoInto(x, z, g);
+        double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[4], t = g[5], p = g[6];
+        long s = MacroClimate.seed();
+        double aBase = BASE_AMP * (1 - BASE_SED_DAMP * sed);
+        double aKnob = KNOB_AMP * crat;
+        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * br;
+        double aMtn = MTN_CRAG_SHARE * Math.max(0, mtn);
+        double arid = g[14];
+        double glac = sstep(-2, -9, t) * sstep(0.12, 0.30, p);
+        double f150 = fbm(s ^ 0x5E11L, x, z, MESO_WL, MESO_OCT, MESO_PERSIST);
+        double mh = Math.min(1, hill);
+        double mesoN = mh > 0 ? f150 + (fbm(s ^ 0x5E19L, x, z, MESO_HILL_WL, MESO_OCT, MESO_PERSIST) - f150) * mh : f150;
+        double meso = (aBase + aHill) * (1 - ARID_RELIEF_DAMP * arid) * mesoN;
+        double knob = aKnob > 0 ? aKnob * (ridged(s ^ 0x5E12L, x, z, KNOB_WL) - 0.555) * 2.5 : 0;
+        double crag = aMtn > 0 ? aMtn * (ridged(s ^ 0x5E13L, x, z, MTN_CRAG_WL) - 0.555) * 2.5 : 0;
+        double micro = (MICRO_SHARE * (aBase + aHill + aKnob) + MICRO_GLAC_AMP * glac) * fbm(s ^ 0x5E14L, x, z, MICRO_WL, MICRO_OCT, MICRO_PERSIST);
+        double lowland = (1 - mh) * (1 - sstep(20, 60, mtn));
+        double undul = lowland > 0 ? lowland * (1 - 0.4 * sed) * (1 - ARID_RELIEF_DAMP * arid)
+            * (UNDUL_L_AMP * fbm(s ^ 0x5E21L, x, z, UNDUL_L_WL, UNDUL_OCT, UNDUL_PERSIST)
+             + UNDUL_S_AMP * fbm(s ^ 0x5E22L, x, z, UNDUL_S_WL, UNDUL_OCT, UNDUL_PERSIST)) : 0;
+        double cliffs = karstRelief(s, x, z, g, h1);
+        double p0 = fc * (meso + knob + crag + micro + undul);
+        double p1 = fc * cliffs;
+        if (out3 != null) {
+            double inc = withDrain ? DRAIN_UK * Math.max(0, g[10] - DRAIN_U0) * (DRAIN_KB + g[11]) : 0.0;
+            double drain = withDrain ? fc * ((1.0 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - ARID_RELIEF_DAMP * arid) + inc) : 0.0;
+            out3[0] = p0;
+            out3[1] = p1;
+            out3[2] = drain;
+        }
+        return p0 + p1;
+    }
+
     /** {@code Ponds.siteLevel} 专用零开销拒止筛查：先计算谷—岭幅度 drain 并在超 {@code drainMax} 时跳过随机/孤山噪点，否则校验预估拔高不超 {@code liftMax}（位一致）。 */
     public static double pondMountainDrainOrReject(double x, double z, double h1, double drainMax, double liftMax) {
         double fc = com.wegener.erosion.WaterMask.coastFade(h1);
@@ -260,6 +309,31 @@ public final class Relief {
         double vf = youngVolcanoFade(x, z);
         if (vf <= 0) return 0;
         return raw * vf * com.wegener.erosion.WaterMask.tectonicFade(x, z, h1);
+    }
+
+    /** 与 {@link #tectonic} 同口径但不读取水文掩膜，供纯宏观群系定位预筛使用。 */
+    public static double tectonicNoHydro(double x, double z, double h1) {
+        double fcE = com.wegener.erosion.WaterMask.coastFadeEscarp(h1);
+        if (fcE <= 0) return 0;
+        double fc = com.wegener.erosion.WaterMask.coastFade(h1);
+        double[] g = MEMO.get().gTec;
+        geoInto(x, z, g);
+        long s = MacroClimate.seed();
+        double cliffs = fc > 0 ? fc * (faultScarps(s, x, z, g[4], g[7]) + escarpment(s, x, z, g[1], g[14])) : 0;
+        double ge = fcE * greatEscarpment(s, x, z, g);
+        double raw = cliffs + ge;
+        if (raw == 0) return 0;
+        double vf = youngVolcanoFade(x, z);
+        return vf <= 0 ? 0 : raw * vf;
+    }
+
+    /** 100% 无水文/解剖依赖的恶地地质与气候前置门控，供群系定位粗筛使用。 */
+    public static boolean badlandsPreGate(double x, double z, double h1) {
+        if (h1 <= 72.0 || h1 >= 270.0) return false;
+        double[] g = MEMO.get().gStaticParts;
+        geoInto(x, z, g);
+        double sub = Math.max(g[2], 0.8 * g[1]);
+        return sub > 0.15 && g[14] > 0.50 && g[5] > 4.0 && g[0] < 80.0;
     }
 
     // ===== 0081b 陡崖与孤山（地质逻辑见各函数；都在覆盖层，水体附近由 MacroErosion.withRelief 渐隐）=====
@@ -570,7 +644,7 @@ public final class Relief {
                 r = gate * (MacroTerrain.height(x + gx / gl * 400, z + gz / gl * 400) - MacroTerrain.height(x - gx / gl * 400, z - gz / gl * 400));
             }
         }
-        if (st.contr.size() > 400_000) st.contr.clear();
+        if (st.contr.size() > 48_000) st.contr.clear();
         st.contr.put(key, r);
         return r;
     }
@@ -674,7 +748,7 @@ public final class Relief {
                 r = gate * Math.max(0, m - 63);
             }
         }
-        if (st.hint.size() > 400_000) st.hint.clear();
+        if (st.hint.size() > 48_000) st.hint.clear();
         st.hint.put(key, r);
         return r;
     }
@@ -767,7 +841,7 @@ public final class Relief {
         Boolean v = st.pingoDry.get(k);
         if (v == null) {
             v = !probe.wet(cx, cz, r * 1.35 + 6.0);
-            if (st.pingoDry.size() > 200_000) st.pingoDry.clear();
+            if (st.pingoDry.size() > 48_000) st.pingoDry.clear();
             st.pingoDry.put(k, v);
         }
         return v;
@@ -834,7 +908,7 @@ public final class Relief {
         Boolean v = st.dry.get(k);
         if (v == null) {
             v = !probe.wet(cx, cz, r * 1.3);
-            if (st.dry.size() > 200_000) st.dry.clear();
+            if (st.dry.size() > 48_000) st.dry.clear();
             st.dry.put(k, v);
         }
         return v;
@@ -893,6 +967,11 @@ public final class Relief {
         }
     }
     private static volatile State STATE;
+
+    /** 释放静态地形起伏/岩性缓存，供关服或测试切换调用。 */
+    public static void clearState() {
+        STATE = null;
+    }
 
     private static State state() {
         long we = com.wegener.util.SeedEpoch.world();
@@ -999,7 +1078,7 @@ public final class Relief {
             v = new double[] {mtn, crat, sed, hill, br, t, p, g[14], g[6], Math.min(1e5, g[7]),
                 q[Geology.U], q[Geology.K], q[Geology.BASEMENT], q[Geology.SOFT], q[Geology.ARID], q[Geology.CARBONATE],
                 q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], hNode, tablePreW};
-            if (st.nodes.size() > 400_000) st.nodes.clear();
+            if (st.nodes.size() > 48_000) st.nodes.clear();
             st.nodes.put(key, v);
         }
         m.k[slot] = key;

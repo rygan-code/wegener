@@ -7,6 +7,7 @@ import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
 import com.wegener.terrain.macro.MacroTerrain;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -77,6 +78,10 @@ public final class WegenerBiomeSource extends BiomeSource {
     private record ColCache(long epoch, java.util.concurrent.ConcurrentHashMap<Long, ColumnBiomes> cols) {}
     private static volatile ColCache COL_CACHE;
 
+    public static void clearState() {
+        COL_CACHE = null;
+    }
+
     private static java.util.concurrent.ConcurrentHashMap<Long, ColumnBiomes> colCache() {
         long epoch = MacroClimate.epoch();
         ColCache c = COL_CACHE;
@@ -102,7 +107,7 @@ public final class WegenerBiomeSource extends BiomeSource {
             ClimateZone zone = (ClimateZone) spec[0];
             int[] cs = (int[]) spec[1];
             col = new ColumnBiomes(zone, (byte) cs[0], cs[1], cs[2]);
-            if (cols.size() > 400_000) cols.clear();
+            if (cols.size() > 96_000) cols.clear();
             cols.put(k, col);
         }
         return col;
@@ -155,6 +160,8 @@ public final class WegenerBiomeSource extends BiomeSource {
         boolean allOcean = true;
         boolean allLand = true;
         boolean allVolcano = true;
+        boolean hasUnknownSurface = false;
+        EnumSet<ClimateZone> targetZones = EnumSet.noneOf(ClimateZone.class);
 
         for (Holder<Biome> h : targets) {
             if ((lushCaves != null && h.equals(lushCaves))
@@ -163,6 +170,9 @@ public final class WegenerBiomeSource extends BiomeSource {
                 continue;
             }
             hasSurface = true;
+            ClimateZone tz = zoneForHolder(h);
+            if (tz != null) targetZones.add(tz);
+            else hasUnknownSurface = true;
             String id = h.unwrapKey().map(k -> k.location().toString()).orElse("");
             boolean isOcean = id.contains("ocean");
             if (!isOcean) allOcean = false;
@@ -175,8 +185,40 @@ public final class WegenerBiomeSource extends BiomeSource {
         }
 
         boolean oceanOnly = !hasCave && hasSurface && allOcean;
-        boolean landOnly = !hasCave && hasSurface && allLand;
+        boolean landOnly = (hasSurface && allLand) || (!hasSurface && hasCave);
         boolean volcanoOnly = !hasCave && hasSurface && allVolcano;
+
+        boolean hasHydroWater = false, hasShore = false, hasBadlands = false, hasMushroom = false, hasOcean = false, hasStandardLand = false;
+        for (ClimateZone z : targetZones) {
+            if (isHydroWaterZone(z)) hasHydroWater = true;
+            else if (isShoreZone(z)) hasShore = true;
+            else if (isBadlandsZone(z)) hasBadlands = true;
+            else if (z == ClimateZone.MUSHROOM_FIELDS) hasMushroom = true;
+            else if (isOceanZone(z)) hasOcean = true;
+            else hasStandardLand = true;
+        }
+
+        double reqMinT = Double.POSITIVE_INFINITY;
+        double reqMaxT = Double.NEGATIVE_INFINITY;
+        double reqMinH = Double.POSITIVE_INFINITY;
+        double reqMaxH = Double.NEGATIVE_INFINITY;
+        double reqMaxP = Double.NEGATIVE_INFINITY;
+        if (!hasCave && !hasUnknownSurface && hasSurface) {
+            for (ClimateZone z : targetZones) {
+                reqMinT = Math.min(reqMinT, zoneMinTempBound(z));
+                reqMaxT = Math.max(reqMaxT, zoneMaxTempBound(z));
+                reqMinH = Math.min(reqMinH, zoneMinHeightBound(z));
+                reqMaxH = Math.max(reqMaxH, zoneMaxHeightBound(z));
+                reqMaxP = Math.max(reqMaxP, zoneMaxPrecipBound(z));
+            }
+        } else {
+            reqMinT = Double.NEGATIVE_INFINITY;
+            reqMaxT = Double.POSITIVE_INFINITY;
+            reqMinH = Double.NEGATIVE_INFINITY;
+            reqMaxH = Double.POSITIVE_INFINITY;
+            reqMaxP = Double.POSITIVE_INFINITY;
+        }
+        MacroBounds bounds = new MacroBounds(reqMinT, reqMaxT, reqMinH, reqMaxH, reqMaxP);
 
         double bestDistSq = Double.POSITIVE_INFINITY;
         BlockPos bestPos = null;
@@ -184,22 +226,24 @@ public final class WegenerBiomeSource extends BiomeSource {
 
         int nearMax = Math.min(effRadius, 768);
         int farStart = ((nearMax / 128) + 1) * 128;
-        int[] evalBudget = {25_000};
+        int[] evalBudget = {findClosest ? 600 : 25_000};
         int scanRemaining = 250_000;
+        long deadlineNs = findClosest ? (System.nanoTime() + 6_000_000_000L) : Long.MAX_VALUE;
 
         for (int pass = 0; pass < 2; pass++) {
             int dStart = pass == 0 ? 0 : farStart;
             int dEnd = pass == 0 ? nearMax : effRadius;
             int step = pass == 0 ? nearStep : 128;
             for (int d = dStart; d <= dEnd; ) {
-                int curStep = (pass == 1 && d > 6400) ? 256 : step;
+                int curStep = (pass == 1 && d >= 6400) ? 256 : step;
                 if (bestHolder != null && d > Math.ceil(Math.sqrt(bestDistSq))) break;
                 if (d == 0) {
-                    if (evalBudget[0] <= 0 || scanRemaining-- <= 0) {
+                    if (evalBudget[0] <= 0 || scanRemaining-- <= 0 || (findClosest && System.nanoTime() > deadlineNs)) {
                         return bestHolder == null ? null : Pair.of(bestPos, bestHolder);
                     }
-                    var hit = checkColumn(ox, oy, oz, targets, hasSurface, hasCave, hasLush, hasDrip, hasDeep,
-                        volcanoOnly, landOnly, oceanOnly, minYBlock, maxYBlock, evalBudget);
+                    var hit = checkColumn(ox, oy, oz, targets, targetZones, hasUnknownSurface, hasHydroWater, hasShore, hasBadlands,
+                        hasMushroom, hasOcean, hasStandardLand, findClosest, hasSurface, hasCave, hasLush, hasDrip, hasDeep,
+                        volcanoOnly, landOnly, oceanOnly, bounds, deadlineNs, minYBlock, maxYBlock, evalBudget);
                     if (hit != null) {
                         if (!findClosest) return hit;
                         bestDistSq = 0.0;
@@ -226,11 +270,13 @@ public final class WegenerBiomeSource extends BiomeSource {
                             int dz = horizEdge ? dSigned : sSigned;
                             double dSq = (double) dx * dx + (double) dz * dz;
                             if (dSq >= bestDistSq) continue;
-                            if (evalBudget[0] <= 0 || scanRemaining-- <= 0) {
+                            if (evalBudget[0] <= 0 || scanRemaining-- <= 0
+                                    || (findClosest && (scanRemaining & 63) == 0 && System.nanoTime() > deadlineNs)) {
                                 return bestHolder == null ? null : Pair.of(bestPos, bestHolder);
                             }
-                            var hit = checkColumn(ox + dx, oy, oz + dz, targets, hasSurface, hasCave,
-                                hasLush, hasDrip, hasDeep, volcanoOnly, landOnly, oceanOnly, minYBlock, maxYBlock, evalBudget);
+                            var hit = checkColumn(ox + dx, oy, oz + dz, targets, targetZones, hasUnknownSurface, hasHydroWater, hasShore, hasBadlands,
+                                hasMushroom, hasOcean, hasStandardLand, findClosest, hasSurface, hasCave, hasLush, hasDrip, hasDeep,
+                                volcanoOnly, landOnly, oceanOnly, bounds, deadlineNs, minYBlock, maxYBlock, evalBudget);
                             if (hit != null) {
                                 if (!findClosest) return hit;
                                 bestDistSq = dSq;
@@ -247,22 +293,170 @@ public final class WegenerBiomeSource extends BiomeSource {
         return bestHolder == null ? null : Pair.of(bestPos, bestHolder);
     }
 
+    private record MacroBounds(double minT, double maxT, double minH, double maxH, double maxP) {}
+
+    private static boolean isOceanZone(ClimateZone z) {
+        return switch (z) {
+            case WARM_OCEAN, LUKEWARM_OCEAN, OCEAN, COLD_OCEAN, FROZEN_OCEAN,
+                 DEEP_LUKEWARM_OCEAN, DEEP_OCEAN, DEEP_COLD_OCEAN, DEEP_FROZEN_OCEAN -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isShoreZone(ClimateZone z) {
+        return z == ClimateZone.BEACH || z == ClimateZone.SNOWY_BEACH || z == ClimateZone.STONY_SHORE;
+    }
+
+    private static boolean isBadlandsZone(ClimateZone z) {
+        return z == ClimateZone.BADLANDS || z == ClimateZone.WOODED_BADLANDS || z == ClimateZone.ERODED_BADLANDS;
+    }
+
+    private static boolean isHydroWaterZone(ClimateZone z) {
+        return z == ClimateZone.RIVER || z == ClimateZone.FROZEN_RIVER || z == ClimateZone.SWAMP || z == ClimateZone.MANGROVE_SWAMP;
+    }
+
+    private ClimateZone zoneForHolder(Holder<Biome> holder) {
+        String id = holder.unwrapKey().map(k -> k.location().toString()).orElse("");
+        for (var e : byZone.entrySet()) {
+            if (e.getValue().equals(holder)) return e.getKey();
+            String zid = e.getKey().biomeKey;
+            if (zid.equals(id)) return e.getKey();
+        }
+        return null;
+    }
+
+    private static double zoneMinTempBound(ClimateZone z) {
+        return switch (z) {
+            case WARM_OCEAN, MANGROVE_SWAMP -> 18.0;
+            case BAMBOO_JUNGLE, JUNGLE, SPARSE_JUNGLE -> 15.5;
+            case DESERT -> 14.5;
+            case SUNFLOWER_PLAINS -> 12.5;
+            case SAVANNA, SAVANNA_PLATEAU, WINDSWEPT_SAVANNA, LUKEWARM_OCEAN, DEEP_LUKEWARM_OCEAN -> 11.5;
+            case FLOWER_FOREST -> 10.0;
+            default -> Double.NEGATIVE_INFINITY;
+        };
+    }
+
+    private static double zoneMaxTempBound(ClimateZone z) {
+        return switch (z) {
+            case ICE_SPIKES -> -13.5;
+            case SNOWY_PLAINS -> -12.0;
+            case FROZEN_PEAKS -> -11.0;
+            case JAGGED_PEAKS -> -6.0;
+            case GROVE, SNOWY_SLOPES -> -5.5;
+            case SNOWY_TAIGA -> -2.0;
+            case FROZEN_OCEAN, DEEP_FROZEN_OCEAN, SNOWY_BEACH -> -1.5;
+            case TUNDRA, PERIGLACIAL_BARRENS, FROZEN_RIVER -> 0.5;
+            case FOREST_TUNDRA -> 1.0;
+            case COLD_OCEAN, DEEP_COLD_OCEAN -> 4.5;
+            case WINDSWEPT_HILLS, WINDSWEPT_GRAVELLY_HILLS, WINDSWEPT_FOREST -> 8.5;
+            default -> Double.POSITIVE_INFINITY;
+        };
+    }
+
+    private static double zoneMinHeightBound(ClimateZone z) {
+        return switch (z) {
+            case FROZEN_PEAKS, JAGGED_PEAKS, GROVE, STONY_PEAKS -> 140.0;
+            case CHERRY_GROVE -> 100.0;
+            default -> Double.NEGATIVE_INFINITY;
+        };
+    }
+
+    private static double zoneMaxHeightBound(ClimateZone z) {
+        return switch (z) {
+            case BEACH, SNOWY_BEACH, STONY_SHORE -> 68.5;
+            case SWAMP, MANGROVE_SWAMP -> 155.0;
+            default -> Double.POSITIVE_INFINITY;
+        };
+    }
+
+    private static double zoneMaxPrecipBound(ClimateZone z) {
+        return switch (z) {
+            case DESERT -> 0.28;
+            case ICE_SPIKES -> 0.42;
+            default -> Double.POSITIVE_INFINITY;
+        };
+    }
+
     private Pair<BlockPos, Holder<Biome>> checkColumn(int wx, int oy, int wz, Set<Holder<Biome>> targets,
-                                                      boolean hasSurface, boolean hasCave,
+                                                      EnumSet<ClimateZone> targetZones, boolean hasUnknownSurface,
+                                                      boolean hasHydroWater, boolean hasShore, boolean hasBadlands,
+                                                      boolean hasMushroom, boolean hasOcean, boolean hasStandardLand,
+                                                      boolean findClosest, boolean hasSurface, boolean hasCave,
                                                       boolean hasLush, boolean hasDrip, boolean hasDeep,
                                                       boolean volcanoOnly, boolean landOnly, boolean oceanOnly,
-                                                      int minYBlock, int maxYBlock, int[] evalBudget) {
+                                                      MacroBounds bounds, long deadlineNs, int minYBlock, int maxYBlock, int[] evalBudget) {
         if (volcanoOnly && !hasNearbyVolcano(wx, wz)) return null;
         if (landOnly && MacroTerrain.heightMacro(wx, wz) < 34.0 && !hasNearbyVolcano(wx, wz)) return null;
         if (oceanOnly && MacroTerrain.heightMacro(wx, wz) > 105.0) return null;
         if (!hasSurface && hasCave && MacroTerrain.heightMacro(wx, wz) < 28.0 && !hasNearbyVolcano(wx, wz)) return null;
 
+        if (!findClosest && hasSurface) {
+            evalBudget[0]--;
+            ClimateZone fastZone = MacroClimate.classifyMacroFast(wx, wz);
+            Holder<Biome> sh = byZone.getOrDefault(fastZone, fallback);
+            if (targets.contains(sh)) {
+                int rawSurfY = Math.max(64, (int) Math.ceil(MacroTerrain.height(wx, wz)) + 1);
+                int ySurf = Math.max(minYBlock, Math.min(maxYBlock, rawSurfY));
+                return Pair.of(new BlockPos(wx, ySurf, wz), sh);
+            }
+            return null;
+        }
+
+        if (!hasCave && !hasUnknownSurface && hasSurface) {
+            if (bounds.minH() > -1e9 && !hasNearbyVolcano(wx, wz) && MacroTerrain.heightMacro(wx, wz) < bounds.minH() - 85.0) {
+                return null;
+            }
+            if (bounds.maxH() < 1e9 && MacroTerrain.heightMacro(wx, wz) > bounds.maxH() + 45.0) {
+                return null;
+            }
+            if (bounds.minT() > -1e9 && MacroClimate.temperatureAtHeight(wx, wz, 63.0) + 6.5 < bounds.minT()) {
+                return null;
+            }
+            if (bounds.maxT() < 1e9 && !hasNearbyVolcano(wx, wz)) {
+                double tSea = MacroClimate.temperatureAtHeight(wx, wz, 63.0);
+                double hCeil = MacroTerrain.heightMacro(wx, wz) + 105.0;
+                if (tSea - 0.143 * Math.max(0.0, hCeil - 63.0) - 3.5 > bounds.maxT()) {
+                    return null;
+                }
+            }
+            if (bounds.maxP() < 1e9 && MacroClimate.precipitation(wx, wz) - 0.25 > bounds.maxP()) {
+                return null;
+            }
+        }
+
+        if (findClosest && !hasUnknownSurface && !hasHydroWater) {
+            boolean candidate = false;
+            if (hasCave && MacroClimate.caveCandidateNoHydro(wx, wz, hasLush, hasDrip, hasDeep)) {
+                candidate = true;
+            }
+            if (!candidate && hasShore && MacroTerrain.height(wx, wz) < 82.0 && MacroClimate.isNearCoastFast(wx, wz)) {
+                candidate = true;
+            }
+            if (!candidate && hasBadlands && com.wegener.terrain.Relief.badlandsPreGate(wx, wz, MacroTerrain.height(wx, wz))) {
+                candidate = true;
+            }
+            if (!candidate && hasMushroom && MacroClimate.isIsolatedOceanIslandNoHydro(wx, wz)) {
+                candidate = true;
+            }
+            if (!candidate && (hasStandardLand || hasOcean) && MacroClimate.matchesLandCandidateNoHydro(wx, wz, targetZones)) {
+                candidate = true;
+            }
+            if (!candidate) {
+                return null;
+            }
+        }
+
+        if (findClosest && System.nanoTime() > deadlineNs) {
+            evalBudget[0] = 0;
+            return null;
+        }
         evalBudget[0]--;
         ColumnBiomes col = columnAt(QuartPos.fromBlock(wx), QuartPos.fromBlock(wz));
         if (hasSurface) {
             Holder<Biome> sh = byZone.getOrDefault(col.surface(), fallback);
             if (targets.contains(sh)) {
-                int rawSurfY = col.caveMaxQ() == Integer.MIN_VALUE ? 64 : Math.max(64, (col.caveMaxQ() + 5) * 4);
+                int rawSurfY = Math.max(64, (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(wx, wz)) + 1);
                 int ySurf = Math.max(minYBlock, Math.min(maxYBlock, rawSurfY));
                 return Pair.of(new BlockPos(wx, ySurf, wz), sh);
             }

@@ -314,7 +314,7 @@ final class Creeks {
 
     private static final Creek[] NONE = new Creek[0];
     private static final SeedEntry[] NONE_SEEDS = new SeedEntry[0];
-    private static final int COL_CACHE_MAX = 400_000;
+    private static final int COL_CACHE_MAX = 96_000;
     private static final double EDGE_W_BOUND = 8.0;   // 0132 粗预筛安全半宽上界（实际 W_MAX=5.5）
     private static final java.util.concurrent.atomic.AtomicLong EPOCH = new java.util.concurrent.atomic.AtomicLong();
     private static volatile State STATE = new State(0L, 0L);
@@ -352,6 +352,10 @@ final class Creeks {
 
     static void bindSeed(long s) {
         STATE = new State(s, EPOCH.incrementAndGet());
+    }
+
+    static void clearState() {
+        STATE = new State(0L, EPOCH.incrementAndGet());
     }
 
     // ===== 查询 =====
@@ -561,7 +565,7 @@ final class Creeks {
         double[][][] g = st.gullies.get(k);
         if (g == null) {
             g = buildGullies(st, cx, cz);
-            if (st.gullies.size() > 100_000) st.gullies.clear();
+            if (st.gullies.size() > 48_000) st.gullies.clear();
             double[][][] prev = st.gullies.putIfAbsent(k, g);
             if (prev != null) g = prev;
         }
@@ -645,7 +649,7 @@ final class Creeks {
             return prev != null ? prev : NONE_SEEDS;
         }
         SeedEntry[] res = list.toArray(NONE_SEEDS);
-        if (st.seeds.size() > 100_000) st.seeds.clear();
+        if (st.seeds.size() > 48_000) st.seeds.clear();
         SeedEntry[] prev = st.seeds.putIfAbsent(k, res);
         return prev != null ? prev : res;
     }
@@ -776,7 +780,7 @@ final class Creeks {
         Creek[] c = st.cells.get(k);
         if (c == null) {
             c = build(st, cx, cz);
-            if (st.cells.size() > 60_000) st.cells.clear();
+            if (st.cells.size() > 48_000) st.cells.clear();
             Creek[] prev = st.cells.putIfAbsent(k, c);
             if (prev != null) c = prev;
         }
@@ -1081,7 +1085,7 @@ final class Creeks {
             double tec = com.wegener.terrain.Relief.tectonic(sx, sz, hm);
             if (tec < 0 && hm >= 64.0) tec = Math.max(tec, 64.0 - hm);
             v = A3Dissection.apply(sx, sz, hm + tec);
-            if (st.dirs.size() > 200_000) st.dirs.clear();
+            if (st.dirs.size() > 48_000) st.dirs.clear();
             Double prev = st.dirs.putIfAbsent(k, v);
             if (prev != null) v = prev;
         }

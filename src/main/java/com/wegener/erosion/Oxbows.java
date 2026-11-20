@@ -105,6 +105,10 @@ final class Oxbows {
         STATE = new State(s);
     }
 
+    static void clearState() {
+        STATE = new State(0L);
+    }
+
     private static int rank(State st, int gx, int gz) {
         return st.rank[(gx & 1) | ((gz & 1) << 1)];
     }
@@ -304,7 +308,7 @@ final class Oxbows {
         Site s = st.sites.get(k);
         if (s != null) return s;
         s = build(st, gx, gz);
-        if (st.sites.size() > 100_000) st.sites.clear();
+        if (st.sites.size() > 48_000) st.sites.clear();
         Site prev = st.sites.putIfAbsent(k, s);
         return prev != null ? prev : s;
     }

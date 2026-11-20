@@ -280,7 +280,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 } else {
                     continue;
                 }
-                if (com.wegener.hydro.MacroHydro.channelProfile(sx, sz) != null) continue;
+                if (com.wegener.hydro.MacroHydro.isRiverWetColumn(sx, sz)) continue;
                 if (com.wegener.erosion.Drainage.creekSignedEdgeDistance(sx, sz) <= 7.0) continue;
                 if (com.wegener.erosion.MacroErosion.deltaU(sx, sz) <= 1.2) continue;
 
@@ -326,7 +326,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     double q = dist / (rad * shp);
                     if (q >= 1.0) continue;
                     if (WaterFill.top(x, z) != WaterFill.NONE) continue;
-                    if (com.wegener.hydro.MacroHydro.channelProfile(x, z) != null) continue;
+                    if (com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)) continue;
                     if (com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 4.0) continue;
 
                     double fh = com.wegener.erosion.MacroErosion.finalHeight(x, z);
@@ -454,7 +454,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (com.wegener.climate.MacroClimate.temperature(x, z) < 8.0) continue;
                 if (com.wegener.climate.MacroClimate.precipitation(x, z) < 0.34) continue;
                 if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) continue;
-                if (com.wegener.hydro.MacroHydro.channelProfile(x, z) != null) continue;
+                if (com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)) continue;
 
                 bp.set(x, 61, z);
                 var stFloor = chunk.getBlockState(bp);
@@ -867,7 +867,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (drop) continue;
                 double sx = c[0], sz = c[1], r = c[2];
                 if (WaterFill.top((int) sx, (int) sz) != WaterFill.NONE) continue;
-                if (com.wegener.hydro.MacroHydro.channelProfile(sx, sz) != null) continue;
+                if (com.wegener.hydro.MacroHydro.isRiverWetColumn(sx, sz)) continue;
                 int lv = Integer.MAX_VALUE, hi = Integer.MIN_VALUE;
                 int R = (int) Math.ceil(r + 2);
                 for (int dz = -R; dz <= R; dz++) {
@@ -983,7 +983,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 int x = x0 + lx, z = z0 + lz;
                 double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z);
                 if (com.wegener.terrain.Geothermal.travertineZone(seed, x, z, ca) < 0.5) continue;
-                if (WaterFill.top(x, z) != WaterFill.NONE || com.wegener.hydro.MacroHydro.channelProfile(x, z) != null) continue;
+                if (WaterFill.top(x, z) != WaterFill.NONE || com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)) continue;
                 double h = com.wegener.erosion.MacroErosion.finalHeight(x, z);
                 double hx = com.wegener.erosion.MacroErosion.finalHeight(x + 1, z), hxm = com.wegener.erosion.MacroErosion.finalHeight(x - 1, z);
                 double hz = com.wegener.erosion.MacroErosion.finalHeight(x, z + 1), hzm = com.wegener.erosion.MacroErosion.finalHeight(x, z - 1);
@@ -1093,7 +1093,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (!isTundraZone(zone)) continue;
                 int x = x0 + lx, z = z0 + lz;
                 if (WaterFill.top(x, z) != WaterFill.NONE) continue;
-                if (com.wegener.hydro.MacroHydro.channelProfile(x, z) != null
+                if (com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)
                         || com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5) continue;
 
                 bp.set(x, y0, z);
@@ -1254,7 +1254,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     && Math.abs(yB1 - yB) <= 1
                     && WaterFill.top(bx, bz) == WaterFill.NONE
                     && WaterFill.top(bx + 1, bz) == WaterFill.NONE
-                    && com.wegener.hydro.MacroHydro.channelProfile(bx, bz) == null
+                    && com.wegener.hydro.MacroHydro.isRiverWetColumn(bx, bz)
                     && com.wegener.erosion.Drainage.creekSignedEdgeDistance(bx, bz) > 2.5) {
                 var ground = chunk.getBlockState(bp.set(bx, yB, bz));
                 var ground1 = chunk.getBlockState(bp.set(bx + 1, yB1, bz));
@@ -1296,7 +1296,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (!isTundraZone(zone)) continue;
                 int x = x0 + lx, z = z0 + lz;
                 if (WaterFill.top(x, z) != WaterFill.NONE) continue;
-                if (com.wegener.hydro.MacroHydro.channelProfile(x, z) != null
+                if (com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)
                         || com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5) continue;
                 bp.set(x, y0 + 1, z);
                 if (!chunk.getBlockState(bp).isAir()) continue;
@@ -1348,7 +1348,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     : (tLoc > -6.5 ? 0.08 : 0.0);
                 if (colHash01(seed, sx, sz, 0x7A23L) >= pSite) continue;
                 if (WaterFill.top(sx, sz) != WaterFill.NONE
-                        || com.wegener.hydro.MacroHydro.channelProfile(sx, sz) != null
+                        || com.wegener.hydro.MacroHydro.isRiverWetColumn(sx, sz)
                         || com.wegener.erosion.Drainage.creekSignedEdgeDistance(sx, sz) <= 3.5) continue;
                 int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, lx, lz);
                 if (y < 64 || y > 380) continue;
@@ -1424,10 +1424,36 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     private static void raiseBanks(net.minecraft.world.level.WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk, int margin) {
         var pos = chunk.getPos();
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
-        // 0080t：窗口外扩 R=8 格（原 1 格）——落差处高处的水流下后在下游溪面上铺开（原版流体最远 7 格），要按它预判垫岸
-        final int R = 8 + margin, W = 16 + 2 * R;
         int yMax = level.getMaxBuildHeight() - 2;
         int minY = level.getMinBuildHeight();
+
+        // 预扫 3×3 区块在 SEA - 1 以上的所有区块段：完全无流体/冰的邻域直接免分配跳过
+        var chunks = new net.minecraft.world.level.chunk.ChunkAccess[3][3];
+        int[][] chunkMaxWetY = new int[3][3];
+        int globalMaxWetY = Integer.MIN_VALUE;
+        int startSec = Math.max(0, chunk.getSectionIndex(WaterFill.SEA - 1));
+        for (int dzc = -1; dzc <= 1; dzc++) {
+            for (int dxc = -1; dxc <= 1; dxc++) {
+                var c = (dxc == 0 && dzc == 0) ? chunk : level.getChunk(pos.x + dxc, pos.z + dzc);
+                chunks[dxc + 1][dzc + 1] = c;
+                var secs = c.getSections();
+                int cMax = Integer.MIN_VALUE;
+                for (int si = secs.length - 1; si >= startSec; si--) {
+                    var sec = secs[si];
+                    if (sec != null && !sec.hasOnlyAir()
+                            && sec.maybeHas(s -> !s.getFluidState().isEmpty() || s.is(net.minecraft.world.level.block.Blocks.ICE))) {
+                        cMax = Math.min(yMax, (c.getSectionYFromSectionIndex(si) << 4) + 15);
+                        break;
+                    }
+                }
+                chunkMaxWetY[dxc + 1][dzc + 1] = cMax;
+                if (cMax > globalMaxWetY) globalMaxWetY = cMax;
+            }
+        }
+        if (globalMaxWetY < WaterFill.SEA) return;
+
+        // 0080t：窗口外扩 R=8 格（原 1 格）——落差处高处的水流下后在下游溪面上铺开（原版流体最远 7 格），要按它预判垫岸
+        final int R = 8 + margin, W = 16 + 2 * R;
         net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
         int[][] wt = new int[W][W];   // 真实水面（最高含水/顶冰方块的 y），无水 MIN
         int[][] of = new int[W][W];   // 实心顶之上第一格
@@ -1437,12 +1463,15 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         boolean any = false;
         for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
             int x = x0 + i - R, z = z0 + j - R;
+            int ci = (x >> 4) - pos.x + 1;
+            int cj = (z >> 4) - pos.z + 1;
+            var c = chunks[ci][cj];
             // 水面 = 实心顶之上 SCAN 格内最高的含水/顶冰方块（WORLD_SURFACE_WG 高度图不随灌水 setBlockState(...,false) 更新，不能用；
             // 先剥除雪层/粉末雪，防止风积雪被当成基岩床面）
-            int f = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, x, z);
+            int f = c.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, x, z);
             while (f > minY) {
                 bp.set(x, f - 1, z);
-                var fb = level.getBlockState(bp);
+                var fb = c.getBlockState(bp);
                 if (fb.is(net.minecraft.world.level.block.Blocks.SNOW)
                         || fb.is(net.minecraft.world.level.block.Blocks.POWDER_SNOW)
                         || fb.is(net.minecraft.world.level.block.Blocks.ICE)
@@ -1453,22 +1482,25 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 }
             }
             int t = Integer.MIN_VALUE;
-            for (int y = Math.min(yMax, f + SCAN); y >= f; y--) {
-                bp.set(x, y, z);
-                var bsY = level.getBlockState(bp);
-                if (bsY.is(net.minecraft.world.level.block.Blocks.ICE)) {
-                    t = y;
-                    hasTopIce[j][i] = true;
-                    break;
+            int colWetCap = chunkMaxWetY[ci][cj];
+            if (colWetCap >= WaterFill.SEA - 1) {
+                for (int y = Math.min(colWetCap, Math.min(yMax, f + SCAN)); y >= f; y--) {
+                    bp.set(x, y, z);
+                    var bsY = c.getBlockState(bp);
+                    if (bsY.is(net.minecraft.world.level.block.Blocks.ICE)) {
+                        t = y;
+                        hasTopIce[j][i] = true;
+                        break;
+                    }
+                    var fs = bsY.getFluidState();
+                    // 只认水源块高度作为真水面；忽略悬空瀑布（LEVEL=8）或流动水（LEVEL=1），防止跨区块或二次补垫把瀑布水帘当水源水平扩淹
+                    if (fs.is(net.minecraft.tags.FluidTags.WATER) && fs.isSource()) { t = y; break; }
                 }
-                var fs = bsY.getFluidState();
-                // 只认水源块高度作为真水面；忽略悬空瀑布（LEVEL=8）或流动水（LEVEL=1），防止跨区块或二次补垫把瀑布水帘当水源水平扩淹
-                if (fs.is(net.minecraft.tags.FluidTags.WATER) && fs.isSource()) { t = y; break; }
             }
             if (margin > 0 && t == Integer.MIN_VALUE) {
                 while (f <= yMax) {
                     bp.set(x, f, z);
-                    var bs = level.getBlockState(bp);
+                    var bs = c.getBlockState(bp);
                     if (bs.blocksMotion()
                             && !bs.is(net.minecraft.tags.BlockTags.LEAVES)
                             && !bs.is(net.minecraft.world.level.block.Blocks.SNOW)

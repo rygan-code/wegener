@@ -179,6 +179,10 @@ final class Ponds {
         STATE = new State(s);
     }
 
+    static void clearState() {
+        STATE = new State(0L);
+    }
+
     static State stateFor(long seed) {
         State s = STATE;
         return (s != null && s.seed == seed) ? s : new State(seed);
@@ -614,7 +618,7 @@ final class Ponds {
             if (infR > maxReach) maxReach = infR;
         }
         rc = new RawCell(out.toArray(new double[0][]), maxReach, maxBaseReach);
-        if (st.raw.size() > 100_000) st.raw.clear();
+        if (st.raw.size() > 48_000) st.raw.clear();
         RawCell prev = st.raw.putIfAbsent(key, rc);
         return prev != null ? prev : rc;
     }
