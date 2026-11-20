@@ -47,6 +47,7 @@ public final class WegenerSurfaceFeatures {
     public static void postDecoration(WorldGenLevel level, ChunkAccess chunk, BlockPos.MutableBlockPos bp) {
         var pos = chunk.getPos();
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
+        decorateHamada(chunk, x0, z0, bp);
         decorateCoralAtoll(chunk, x0, z0, bp);
         activateHydrothermalBubbles(level, chunk, x0, z0, bp);
     }
@@ -60,7 +61,7 @@ public final class WegenerSurfaceFeatures {
             return;
         }
         long seed = MacroClimate.seed();
-        final double polyCell = 9.0;
+        final double polyCell = 14.0;
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -76,48 +77,65 @@ public final class WegenerSurfaceFeatures {
                 double intensity = si[0];
                 boolean isBrine = si[1] > 0.5;
                 double rho = si[2];
+                double wRho = Math.max(0.0, Math.min(1.0,
+                    rho + 0.07 * Relief.fbmPublic(seed ^ 0x5A179L, x, z, 24.0, 2, 0.5)));
 
                 if (isBrine) {
-                    Block b = colHash01(seed, x, z, 0x5A172L) < 0.65 ? Blocks.CALCITE : Blocks.CLAY;
-                    chunk.setBlockState(bp, b.defaultBlockState(), false);
-                    continue;
-                }
-                if (rho >= 0.84 && intensity < 0.85) {
-                    double rRim = colHash01(seed, x, z, 0x5A173L);
-                    Block rim = rRim < 0.36 ? Blocks.PACKED_MUD
-                        : rRim < 0.64 ? Blocks.COARSE_DIRT
-                        : rRim < 0.84 ? Blocks.SAND : Blocks.LIGHT_GRAY_TERRACOTTA;
-                    chunk.setBlockState(bp, rim.defaultBlockState(), false);
+                    Block bed = Blocks.CALCITE;
+                    if (wRho > 0.42 && Relief.fbmPublic(seed ^ 0x5A17CL, x, z, 18.0, 2, 0.5) > 0.25) {
+                        bed = Blocks.WHITE_TERRACOTTA;
+                    }
+                    chunk.setBlockState(bp, bed.defaultBlockState(), false);
+                    bp.set(x, y0 - 1, z);
+                    BlockState sub = chunk.getBlockState(bp);
+                    if (!sub.isAir() && sub.getFluidState().isEmpty() && !sub.is(Blocks.BEDROCK)) {
+                        chunk.setBlockState(bp, Blocks.CALCITE.defaultBlockState(), false);
+                    }
                     continue;
                 }
 
-                // Voronoi 多边形盐脊龟裂纹理
-                double wx = x + 1.4 * Relief.fbmPublic(seed ^ 0x5A174L, x, z, 14.0, 2, 0.5);
-                double wz = z + 1.4 * Relief.fbmPublic(seed ^ 0x5A175L, x, z, 14.0, 2, 0.5);
-                long cx0 = (long) Math.floor(wx / polyCell), cz0 = (long) Math.floor(wz / polyCell);
-                double d1 = 1e9, d2 = 1e9;
-                for (long oz = cz0 - 1; oz <= cz0 + 1; oz++) {
-                    for (long ox = cx0 - 1; ox <= cx0 + 1; ox++) {
-                        double px = (ox + 0.18 + 0.64 * colHash01(seed, ox, oz, 0x5A176L)) * polyCell;
-                        double pz = (oz + 0.18 + 0.64 * colHash01(seed, ox, oz, 0x5A177L)) * polyCell;
-                        double dSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
-                        if (dSq < d1) { d2 = d1; d1 = dSq; } else if (dSq < d2) { d2 = dSq; }
+                if (wRho < 0.72 && intensity >= 0.40) {
+                    // 高净度大型多边形盐脊龟裂（Voronoi λ=14），去除碎粉噪点斑块
+                    double wx = x + 1.8 * Relief.fbmPublic(seed ^ 0x5A174L, x, z, 18.0, 2, 0.5);
+                    double wz = z + 1.8 * Relief.fbmPublic(seed ^ 0x5A175L, x, z, 18.0, 2, 0.5);
+                    long cx0 = (long) Math.floor(wx / polyCell), cz0 = (long) Math.floor(wz / polyCell);
+                    double d1 = 1e9, d2 = 1e9;
+                    for (long oz = cz0 - 1; oz <= cz0 + 1; oz++) {
+                        for (long ox = cx0 - 1; ox <= cx0 + 1; ox++) {
+                            double px = (ox + 0.18 + 0.64 * colHash01(seed, ox, oz, 0x5A176L)) * polyCell;
+                            double pz = (oz + 0.18 + 0.64 * colHash01(seed, ox, oz, 0x5A177L)) * polyCell;
+                            double dSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
+                            if (dSq < d1) { d2 = d1; d1 = dSq; } else if (dSq < d2) { d2 = dSq; }
+                        }
                     }
-                }
-                double edge = (Math.sqrt(d2) - Math.sqrt(d1)) / polyCell;
-                double rRoll = colHash01(seed, x, z, 0x5A178L);
-                Block crust;
-                if (edge < 0.15) {
-                    crust = rRoll < 0.58 ? Blocks.CALCITE : Blocks.WHITE_CONCRETE_POWDER;
+                    double edge = (Math.sqrt(d2) - Math.sqrt(d1)) / polyCell;
+                    Block crust = edge < 0.095
+                        ? (wRho < 0.56 ? Blocks.BONE_BLOCK : Blocks.WHITE_TERRACOTTA)
+                        : Blocks.CALCITE;
+                    chunk.setBlockState(bp, crust.defaultBlockState(), false);
+                    bp.set(x, y0 - 1, z);
+                    BlockState sub = chunk.getBlockState(bp);
+                    if (!sub.isAir() && sub.getFluidState().isEmpty() && !sub.is(Blocks.BEDROCK)) {
+                        chunk.setBlockState(bp, Blocks.CALCITE.defaultBlockState(), false);
+                    }
+                } else if (wRho < 0.86) {
+                    double streak = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A17AL, x, z, 18.0, 2, 0.5);
+                    Block evap = (wRho < 0.77 && streak > 0.52) ? Blocks.CALCITE
+                        : (wRho > 0.82 && streak < 0.46) ? Blocks.SMOOTH_SANDSTONE
+                        : Blocks.WHITE_TERRACOTTA;
+                    chunk.setBlockState(bp, evap.defaultBlockState(), false);
+                    bp.set(x, y0 - 1, z);
+                    BlockState sub = chunk.getBlockState(bp);
+                    if (!sub.isAir() && sub.getFluidState().isEmpty() && !sub.is(Blocks.BEDROCK)) {
+                        chunk.setBlockState(bp, Blocks.WHITE_TERRACOTTA.defaultBlockState(), false);
+                    }
                 } else {
-                    crust = rRoll < 0.44 ? Blocks.WHITE_TERRACOTTA
-                        : rRoll < 0.78 ? Blocks.LIGHT_GRAY_CONCRETE_POWDER : Blocks.CALCITE;
-                }
-                chunk.setBlockState(bp, crust.defaultBlockState(), false);
-                bp.set(x, y0 - 1, z);
-                BlockState sub = chunk.getBlockState(bp);
-                if (!sub.isAir() && sub.getFluidState().isEmpty() && !sub.is(Blocks.BEDROCK)) {
-                    chunk.setBlockState(bp, Blocks.WHITE_TERRACOTTA.defaultBlockState(), false);
+                    double apron = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A17BL, x, z, 18.0, 2, 0.5);
+                    if (apron > 0.62) {
+                        chunk.setBlockState(bp, Blocks.PACKED_MUD.defaultBlockState(), false);
+                    } else if (apron > 0.32) {
+                        chunk.setBlockState(bp, Blocks.SMOOTH_SANDSTONE.defaultBlockState(), false);
+                    }
                 }
             }
         }
@@ -133,6 +151,7 @@ public final class WegenerSurfaceFeatures {
         if (pMin >= 0.24 || tMax < 8.0) return;
 
         long seed = MacroClimate.seed();
+        double chunkBase = Geology.at(x0 + 8.0, z0 + 8.0)[Geology.BASEMENT];
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -146,29 +165,138 @@ public final class WegenerSurfaceFeatures {
                 if (Relief.badlands(x, z) > 0.35 || Relief.tablelandGate(x, z) > 0.15) continue;
 
                 int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                if (y0 < 64) continue;
+                if (y0 <= 65) continue;
                 bp.set(x, y0, z);
                 BlockState st = chunk.getBlockState(bp);
                 Block b = st.getBlock();
                 if (b != Blocks.SAND && b != Blocks.RED_SAND && b != Blocks.GRASS_BLOCK && b != Blocks.DIRT) continue;
 
-                double hamW = sstep01((0.45 - erg) / 0.12);
-                double patch = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3A1L, x, z, 28.0, 2, 0.5);
-                if (patch * hamW < 0.36 && colHash01(seed, x, z, 0x4A3A2L) > 0.35) continue;
+                double coastFade = sstep01((y0 - 65.5) / 5.5);
+                double hamW = sstep01((0.45 - erg) / 0.14);
+                double effW = hamW * coastFade;
+                if (effW <= 0.04) continue;
 
-                double r = colHash01(seed, x, z, 0x4A3A3L);
-                Block gBlock = r < 0.36 ? Blocks.GRAVEL
-                    : r < 0.64 ? Blocks.COARSE_DIRT
-                    : r < 0.84 ? Blocks.SANDSTONE
-                    : r < 0.94 ? Blocks.ANDESITE : Blocks.TERRACOTTA;
+                double drift = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3A1L, x * 0.68, z * 1.12, 56.0, 2, 0.5);
+                double cover = effW * (0.35 + 0.95 * drift);
+                if (cover < 0.38) continue;
+
+                double matN = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3A2L, x * 0.78, z * 1.05, 26.0, 2, 0.5);
+                double detail = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3A3L, x, z, 9.0, 2, 0.5);
+                double jit = (colHash01(seed, x, z, 0x4A3A4L) - 0.5) * 0.07;
+                double m = Math.max(0.0, Math.min(1.0, 0.68 * matN + 0.32 * detail + jit));
+                double edgeBias = sstep01((cover - 0.38) / 0.32);
+                double v = m * (0.28 + 0.72 * edgeBias);
+
+                boolean isRed = b == Blocks.RED_SAND;
+                Block gBlock;
+                if (isRed) {
+                    gBlock = v < 0.24 ? Blocks.SMOOTH_RED_SANDSTONE
+                        : v < 0.46 ? Blocks.RED_SANDSTONE
+                        : v < 0.65 ? Blocks.ORANGE_TERRACOTTA
+                        : v < 0.82 ? Blocks.TERRACOTTA
+                        : v < 0.93 ? Blocks.PACKED_MUD
+                        : (y0 >= 70 ? Blocks.COARSE_DIRT : Blocks.BROWN_TERRACOTTA);
+                } else {
+                    gBlock = v < 0.24 ? Blocks.SMOOTH_SANDSTONE
+                        : v < 0.46 ? Blocks.SANDSTONE
+                        : v < 0.63 ? Blocks.LIGHT_GRAY_TERRACOTTA
+                        : v < 0.79 ? Blocks.PACKED_MUD
+                        : v < 0.89 ? (chunkBase > 0.55 ? Blocks.DRIPSTONE_BLOCK : Blocks.TERRACOTTA)
+                        : v < 0.95 ? (y0 >= 72 ? Blocks.COARSE_DIRT : Blocks.PACKED_MUD)
+                        : (y0 >= 82 && erg <= 0.32 ? Blocks.GRAVEL : Blocks.PACKED_MUD);
+                }
                 chunk.setBlockState(bp, gBlock.defaultBlockState(), false);
 
-                if (lx >= 1 && lx <= 14 && lz >= 1 && lz <= 14 && colHash01(seed, x, z, 0x4A3A4L) < 0.008 * hamW) {
-                    bp.set(x, y0 + 1, z);
-                    if (chunk.getBlockState(bp).isAir()) {
-                        Block mound = r < 0.5 ? Blocks.COBBLESTONE : Blocks.ANDESITE;
-                        chunk.setBlockState(bp, mound.defaultBlockState(), false);
+                if (gBlock == Blocks.SANDSTONE || gBlock == Blocks.SMOOTH_SANDSTONE
+                        || gBlock == Blocks.DRIPSTONE_BLOCK
+                        || gBlock == Blocks.RED_SANDSTONE || gBlock == Blocks.SMOOTH_RED_SANDSTONE) {
+                    bp.set(x, y0 - 1, z);
+                    Block sub = chunk.getBlockState(bp).getBlock();
+                    if (sub == Blocks.SAND || sub == Blocks.RED_SAND) {
+                        chunk.setBlockState(bp, (isRed ? Blocks.RED_SANDSTONE : Blocks.SANDSTONE).defaultBlockState(), false);
                     }
+                }
+            }
+        }
+
+        // 每 ~5 个内陆高燥戈壁区块至多放置 1 处 2–3 格低矮风蚀基岩小露头，完全消除 1×1 散粒碎石
+        int cx = x0 >> 4, cz = z0 >> 4;
+        if (colHash01(seed, cx, cz, 0x4A3A7L) < 0.20) {
+            int lx = 2 + (int) (12 * colHash01(seed, cx, cz, 0x4A3A8L));
+            int lz = 2 + (int) (12 * colHash01(seed, cx, cz, 0x4A3A9L));
+            int ox = x0 + lx, oz = z0 + lz;
+            double erg = Relief.aridErgFactor(ox, oz);
+            if (erg >= 0.0 && erg <= 0.36
+                    && WaterFill.top(ox, oz) == WaterFill.NONE
+                    && MacroHydro.valleyNorm(ox, oz) >= 1.25
+                    && Drainage.creekSignedEdgeDistance(ox, oz) >= 4.0
+                    && MacroErosion.saltPlayaInfo(ox, oz) == null
+                    && Relief.badlands(ox, oz) <= 0.35
+                    && Relief.tablelandGate(ox, oz) <= 0.15) {
+                int yC = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                if (yC >= 71 && Math.abs(chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx + 1, lz) - yC) <= 1
+                        && Math.abs(chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx - 1, lz) - yC) <= 1
+                        && Math.abs(chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz + 1) - yC) <= 1
+                        && Math.abs(chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz - 1) - yC) <= 1) {
+                    bp.set(ox, yC, oz);
+                    Block topB = chunk.getBlockState(bp).getBlock();
+                    if (topB == Blocks.PACKED_MUD || topB == Blocks.DRIPSTONE_BLOCK
+                            || topB == Blocks.SANDSTONE || topB == Blocks.SMOOTH_SANDSTONE
+                            || topB == Blocks.TERRACOTTA || topB == Blocks.RED_SANDSTONE
+                            || topB == Blocks.SMOOTH_RED_SANDSTONE) {
+                        boolean redCluster = topB == Blocks.RED_SANDSTONE || topB == Blocks.SMOOTH_RED_SANDSTONE;
+                        Block rock1 = redCluster ? Blocks.RED_SANDSTONE : Blocks.SANDSTONE;
+                        Block rock2 = redCluster ? Blocks.TERRACOTTA : Blocks.DRIPSTONE_BLOCK;
+                        int[][] clOff = {{0, 0}, {1, 0}, {0, 1}};
+                        int nPut = 2 + (colHash01(seed, ox, oz, 0x4A3AAL) < 0.5 ? 1 : 0);
+                        for (int k = 0; k < nPut; k++) {
+                            int px = ox + clOff[k][0], pz = oz + clOff[k][1];
+                            int py = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx + clOff[k][0], lz + clOff[k][1]);
+                            bp.set(px, py, pz);
+                            BlockState gSt = chunk.getBlockState(bp);
+                            if (gSt.isAir() || !gSt.getFluidState().isEmpty() || !gSt.isFaceSturdy(chunk, bp, Direction.UP)) continue;
+                            bp.set(px, py + 1, pz);
+                            if (chunk.getBlockState(bp).isAir()) {
+                                chunk.setBlockState(bp, (k == 0 ? rock1 : rock2).defaultBlockState(), false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void decorateHamada(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
+        double pMin = Math.min(MacroClimate.precipitation(x0 + 8.0, z0 + 8.0),
+            Math.min(Math.min(MacroClimate.precipitation(x0, z0), MacroClimate.precipitation(x0 + 15.0, z0)),
+                     Math.min(MacroClimate.precipitation(x0, z0 + 15.0), MacroClimate.precipitation(x0 + 15.0, z0 + 15.0))));
+        double tMax = Math.max(MacroClimate.temperature(x0 + 8.0, z0 + 8.0),
+            Math.max(Math.max(MacroClimate.temperature(x0, z0), MacroClimate.temperature(x0 + 15.0, z0)),
+                     Math.max(MacroClimate.temperature(x0, z0 + 15.0), MacroClimate.temperature(x0 + 15.0, z0 + 15.0))));
+        if (pMin >= 0.24 || tMax < 8.0) return;
+
+        long seed = MacroClimate.seed();
+        for (int lz = 1; lz < 15; lz++) {
+            int z = z0 + lz;
+            for (int lx = 1; lx < 15; lx++) {
+                int x = x0 + lx;
+                double erg = Relief.aridErgFactor(x, z);
+                if (erg < 0.0 || erg > 0.45) continue;
+                if (WaterFill.top(x, z) != WaterFill.NONE) continue;
+                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                if (y0 < 66) continue;
+                bp.set(x, y0 + 1, z);
+                if (!chunk.getBlockState(bp).isAir()) continue;
+                bp.set(x, y0, z);
+                Block base = chunk.getBlockState(bp).getBlock();
+                if (base != Blocks.SAND && base != Blocks.RED_SAND
+                        && base != Blocks.COARSE_DIRT && base != Blocks.TERRACOTTA
+                        && base != Blocks.LIGHT_GRAY_TERRACOTTA) {
+                    continue;
+                }
+                double clump = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3ABL, x, z, 22.0, 2, 0.5);
+                if (colHash01(seed, x, z, 0x4A3ACL) < 0.020 * (0.4 + 1.2 * clump)) {
+                    chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.DEAD_BUSH.defaultBlockState(), false);
                 }
             }
         }

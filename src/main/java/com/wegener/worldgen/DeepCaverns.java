@@ -1,11 +1,22 @@
 package com.wegener.worldgen;
 
+import java.util.ArrayList;
+import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.BuiltinStructures;
+import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructurePiece;
+import net.minecraft.world.level.levelgen.structure.StructureStart;
 
 /**
  * 模块 3：地质驱动型全套地下洞穴、喀斯特充水溶洞/暗河、熔岩管、构造裂隙与封闭含水层。
@@ -127,5 +138,106 @@ public final class DeepCaverns {
             }
         }
         return false;
+    }
+
+    /** 在远古城市周围雕出可探索的深层穹顶大溶洞，并对溶洞外 2 格护壳内的渗水/岩浆做深板岩封堵。 */
+    public static void carveAncientCityCaverns(long seed, StructureManager structureManager, ChunkAccess chunk) {
+        Structure ancientCity = structureManager.registryAccess().registryOrThrow(Registries.STRUCTURE)
+            .get(BuiltinStructures.ANCIENT_CITY);
+        if (ancientCity == null) return;
+        List<StructureStart> starts = structureManager.startsForStructure(SectionPos.bottomOf(chunk), ancientCity);
+        if (starts.isEmpty()) return;
+
+        int x0 = chunk.getPos().getMinBlockX();
+        int z0 = chunk.getPos().getMinBlockZ();
+        int minBuildY = chunk.getMinBuildHeight();
+        int maxBuildY = chunk.getMaxBuildHeight() - 1;
+        int[] surfFloor = new int[256];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                surfFloor[(lz << 4) | lx] = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+            }
+        }
+
+        BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
+        BlockState caveAir = Blocks.CAVE_AIR.defaultBlockState();
+        BlockState deepslate = Blocks.DEEPSLATE.defaultBlockState();
+
+        for (StructureStart start : starts) {
+            if (!start.isValid()) continue;
+            List<StructurePiece> pieces = start.getPieces();
+            if (pieces.isEmpty()) continue;
+
+            BoundingBox cityBb = start.getBoundingBox();
+            int[] cityBox = {
+                cityBb.minX(), cityBb.minY(), cityBb.minZ(),
+                cityBb.maxX(), cityBb.maxY(), cityBb.maxZ()
+            };
+            StructurePiece root = pieces.get(0);
+            BoundingBox rootBb = root.getBoundingBox();
+            int rawBaseY = root instanceof PoolElementStructurePiece poolRoot
+                ? rootBb.minY() + poolRoot.getGroundLevelDelta()
+                : rootBb.minY();
+            int cityBaseY = Math.max(minBuildY + 6, Math.min(-40, rawBaseY));
+
+            List<int[]> nearPieces = new ArrayList<>();
+            for (StructurePiece p : pieces) {
+                BoundingBox bb = p.getBoundingBox();
+                if (bb.maxX() < x0 - 14 || bb.minX() > x0 + 29 || bb.maxZ() < z0 - 14 || bb.minZ() > z0 + 29) {
+                    continue;
+                }
+                int groundY = p instanceof PoolElementStructurePiece poolPiece
+                    ? Math.max(bb.minY(), Math.min(bb.maxY(), bb.minY() + poolPiece.getGroundLevelDelta()))
+                    : bb.minY();
+                nearPieces.add(new int[] {bb.minX(), bb.minY(), bb.minZ(), bb.maxX(), bb.maxY(), bb.maxZ(), groundY});
+            }
+
+            DeepCavernsPlanner.AncientCityMask mask = DeepCavernsPlanner.computeAncientCityCavern(
+                seed, x0, z0, surfFloor, minBuildY, cityBox, cityBaseY, nearPieces.toArray(new int[0][]));
+
+            for (int lz = 0; lz < 16; lz++) {
+                int wz = z0 + lz;
+                for (int lx = 0; lx < 16; lx++) {
+                    int wx = x0 + lx;
+                    int selfIdx = (lz + 2) * 20 + (lx + 2);
+                    int cMin = mask.minY[selfIdx];
+                    int cMax = mask.maxY[selfIdx];
+                    boolean selfCarved = cMin <= cMax;
+
+                    int sealMin = Integer.MAX_VALUE;
+                    int sealMax = Integer.MIN_VALUE;
+                    for (int dz = -2; dz <= 2; dz++) {
+                        for (int dx = -2; dx <= 2; dx++) {
+                            int nIdx = (lz + dz + 2) * 20 + (lx + dx + 2);
+                            int nMin = mask.minY[nIdx];
+                            int nMax = mask.maxY[nIdx];
+                            if (nMin <= nMax) {
+                                sealMin = Math.min(sealMin, nMin - 1);
+                                sealMax = Math.max(sealMax, nMax + 2);
+                            }
+                        }
+                    }
+                    if (!selfCarved && sealMin > sealMax) continue;
+
+                    int loopMin = selfCarved ? Math.min(cMin, sealMin) : sealMin;
+                    int loopMax = selfCarved ? Math.max(cMax, sealMax) : sealMax;
+                    loopMin = Math.max(minBuildY, loopMin);
+                    loopMax = Math.min(maxBuildY, loopMax);
+
+                    for (int y = loopMin; y <= loopMax; y++) {
+                        bp.set(wx, y, wz);
+                        BlockState cur = chunk.getBlockState(bp);
+                        if (cur.is(Blocks.BEDROCK)) continue;
+                        if (selfCarved && y >= cMin && y <= cMax) {
+                            if (!cur.isAir() || !cur.getFluidState().isEmpty()) {
+                                chunk.setBlockState(bp, caveAir, false);
+                            }
+                        } else if (!cur.getFluidState().isEmpty()) {
+                            chunk.setBlockState(bp, deepslate, false);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

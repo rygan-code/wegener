@@ -1081,4 +1081,117 @@ public final class DeepCavernsPlanner {
         double t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)));
         return t * t * (3.0 - 2.0 * t);
     }
+
+    /** 远古城市周围穹顶大溶洞体素掩膜（20×20 覆盖本区块 [0..15] 及外围 2 格封水护壳，minY > maxY 表示不雕空）。 */
+    public static final class AncientCityMask {
+        public final int[] minY;
+        public final int[] maxY;
+
+        public AncientCityMask(int[] minY, int[] maxY) {
+            this.minY = minY;
+            this.maxY = maxY;
+        }
+    }
+
+    /**
+     * 计算远古城市（Ancient City）周围的地下大溶洞清除与建筑拱穹空间掩膜（纯 Java 确定性，离线可测）。
+     *
+     * @param cityBox    结构总包围盒 {minX, minY, minZ, maxX, maxY, maxZ}
+     * @param cityBaseY  结构基准地面 Y
+     * @param pieceBoxes 本区块邻域结构件列表，每行 {minX, minY, minZ, maxX, maxY, maxZ, groundY}
+     */
+    public static AncientCityMask computeAncientCityCavern(long seed, int x0, int z0, int[] surfFloor,
+                                                         int minBuildY, int[] cityBox, int cityBaseY,
+                                                         int[][] pieceBoxes) {
+        int[] minY = new int[400];
+        int[] maxY = new int[400];
+        java.util.Arrays.fill(minY, 1);
+        java.util.Arrays.fill(maxY, 0);
+        if (cityBox == null || cityBox.length < 6) {
+            return new AncientCityMask(minY, maxY);
+        }
+
+        double cx = 0.5 * (cityBox[0] + cityBox[3]);
+        double cz = 0.5 * (cityBox[2] + cityBox[5]);
+        double rx = Math.max(48.0, 0.5 * (cityBox[3] - cityBox[0]) + 10.0);
+        double rz = Math.max(48.0, 0.5 * (cityBox[5] - cityBox[2]) + 10.0);
+        int floorHardMin = Math.max(minBuildY + 6, -54);
+
+        for (int oz = 0; oz < 20; oz++) {
+            int lz = oz - 2;
+            int wz = z0 + lz;
+            for (int ox = 0; ox < 20; ox++) {
+                int lx = ox - 2;
+                int wx = x0 + lx;
+                int sTop = (lx >= 0 && lx < 16 && lz >= 0 && lz < 16)
+                    ? surfFloor[(lz << 4) | lx]
+                    : (int) Math.floor(MacroErosion.finalHeight(wx, wz));
+
+                double minPieceDist = Double.MAX_VALUE;
+                int floor = Integer.MAX_VALUE;
+                int ceil = Integer.MIN_VALUE;
+
+                if (pieceBoxes != null) {
+                    for (int[] pb : pieceBoxes) {
+                        double dxP = Math.max(0.0, Math.max(pb[0] - wx, wx - pb[3]));
+                        double dzP = Math.max(0.0, Math.max(pb[2] - wz, wz - pb[5]));
+                        double dXZ = Math.hypot(dxP, dzP);
+                        if (dXZ < minPieceDist) minPieceDist = dXZ;
+                        if (dXZ <= 10.0) {
+                            int gY = pb[6];
+                            if (dXZ == 0.0) {
+                                floor = Math.min(floor, gY);
+                                ceil = Math.max(ceil, pb[4] + 6);
+                            } else {
+                                double arch = 1.0 - sstep(0.0, 10.0, dXZ);
+                                if (arch > 0.15) {
+                                    double roofNoise = 3.5 * grad2(seed ^ 0xAC1D1L, wx / 28.0, wz / 28.0)
+                                        + 1.8 * grad2(seed ^ 0xAC1D2L, wx / 11.0, wz / 11.0);
+                                    int pTop = gY + (int) Math.round(((pb[4] - gY + 6.0) + roofNoise) * arch);
+                                    floor = Math.min(floor, gY);
+                                    ceil = Math.max(ceil, pTop);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                double rCity = Math.hypot((wx - cx) / (rx * 0.98), (wz - cz) / (rz * 0.98));
+                double wallNoise = 0.12 * grad2(seed ^ 0xAC1D3L, wx / 44.0, wz / 44.0);
+                double rEff = rCity + wallNoise;
+                if (rEff < 0.96) {
+                    double t = rEff / 0.96;
+                    double dome = Math.sqrt(Math.max(0.0, 1.0 - t * t));
+                    double roofN = 4.5 * fbm2(seed ^ 0xAC1D4L, wx, wz, 30.0);
+                    int domeCeil = cityBaseY + (int) Math.round(36.0 * dome + roofN);
+                    ceil = Math.max(ceil, domeCeil);
+                    int domeFloor = cityBaseY;
+                    if (minPieceDist > 2.0) {
+                        int fVar = (int) Math.round(grad2(seed ^ 0xAC1D5L, wx / 18.0, wz / 18.0));
+                        domeFloor = cityBaseY + Math.max(0, fVar);
+                    }
+                    floor = Math.min(floor, domeFloor);
+
+                    if (minPieceDist >= 9.0 && rEff > 0.25) {
+                        double pil = 1.0 - Math.abs(grad2(seed ^ 0xAC1D6L, wx / 16.0, wz / 16.0));
+                        double gate = grad2(seed ^ 0xAC1D7L, wx / 42.0, wz / 42.0);
+                        if (pil > 0.88 && gate > 0.12) {
+                            floor = 1;
+                            ceil = 0;
+                        }
+                    }
+                }
+
+                if (floor > ceil) continue;
+                int cMin = Math.max(floorHardMin, floor);
+                int cMax = Math.min(sTop - SURFACE_SHIELD - 2, Math.min(-4, ceil));
+                if (cMax >= cMin + 2) {
+                    int idx = oz * 20 + ox;
+                    minY[idx] = cMin;
+                    maxY[idx] = cMax;
+                }
+            }
+        }
+        return new AncientCityMask(minY, maxY);
+    }
 }

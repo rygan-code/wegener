@@ -78,18 +78,26 @@ public final class SaltPlayas {
 
     /** 在连续未侵蚀+水系面 {@code h} 上平滑压平干盐盘盆底。 */
     static double carve(double x, double z, double h) {
-        if (h < 65.0 || MacroClimate.precipitation(x, z) >= 0.24) return h;
+        if (h < 65.0) return h;
+        double prec = MacroClimate.precipitation(x, z);
+        if (prec >= 0.26) return h;
         double dryFill = MacroHydro.nearDryLakeLevel(x, z);
-        if (!Double.isNaN(dryFill) && h < dryFill - 0.5 && MacroClimate.temperature(x, z) >= 4.0) {
-            double flatY = Math.max(65.0, dryFill - 3.2);
-            double wEdge = sstep(dryFill - 0.5, dryFill - 4.2, h);
-            double deepPocket = sstep(flatY - 0.8, flatY - 2.4, h);
-            long seed = STATE.seed;
-            double pn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A171L, x, z, 180.0, 2, 0.5);
-            double brine = deepPocket * sstep(0.58, 0.78, pn);
-            double target = flatY - 1.15 * brine;
-            return h + (target - h) * wEdge;
+        if (!Double.isNaN(dryFill) && h < dryFill - 0.5) {
+            double temp = MacroClimate.temperature(x, z);
+            double climW = sstep(-4.0, 0.0, temp) * sstep(0.26, 0.20, prec);
+            if (climW > 0.0) {
+                double flatY = Math.max(65.0, dryFill - 3.2);
+                double wEdge = sstep(dryFill - 0.5, dryFill - 4.2, h);
+                double w = wEdge * climW;
+                double deepPocket = sstep(flatY - 0.8, flatY - 2.4, h);
+                long seed = STATE.seed;
+                double pn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A171L, x, z, 180.0, 2, 0.5);
+                double brine = deepPocket * sstep(0.58, 0.78, pn) * sstep(0.75, 0.95, wEdge) * sstep(0.75, 0.95, climW);
+                double target = flatY - 1.15 * brine;
+                return h + (target - h) * w;
+            }
         }
+        if (prec >= 0.24) return h;
         Playa p = at(x, z);
         if (p == null) return h;
         double rho = p.rho(x, z);
@@ -102,9 +110,12 @@ public final class SaltPlayas {
 
     /** 封闭浅卤水镜面水位（仅当实心床面严格低于水面），非卤水区返回 NaN。 */
     static double water(double x, double z, double ground) {
-        if (ground < 64.5 || MacroClimate.precipitation(x, z) >= 0.24) return Double.NaN;
+        if (ground < 64.5) return Double.NaN;
+        double prec = MacroClimate.precipitation(x, z);
+        if (prec >= 0.24) return Double.NaN;
         double dryFill = MacroHydro.nearDryLakeLevel(x, z);
-        if (!Double.isNaN(dryFill) && ground < dryFill - 1.2 && MacroClimate.temperature(x, z) >= 4.0) {
+        if (!Double.isNaN(dryFill) && ground < dryFill - 1.2
+                && MacroClimate.temperature(x, z) >= -2.0 && prec <= 0.22) {
             double flatY = Math.max(65.0, dryFill - 3.2);
             double lv = flatY - 0.25;
             if (ground < lv && lv <= dryFill - 2.0) return lv;
@@ -118,18 +129,23 @@ public final class SaltPlayas {
      * 查询 {@code (x, z)} 处的干盐湖盐滩状态：{intensity(0..1), isBrineCenter(0/1), edgeRho}，无返回 {@code null}。
      */
     public static double[] infoAt(double x, double z) {
-        if (MacroClimate.precipitation(x, z) >= 0.24 || MacroClimate.temperature(x, z) < 4.0) return null;
+        double prec = MacroClimate.precipitation(x, z);
+        double temp = MacroClimate.temperature(x, z);
+        if (prec >= 0.26 || temp < -4.0) return null;
         double dryFill = MacroHydro.nearDryLakeLevel(x, z);
         if (!Double.isNaN(dryFill)) {
             double h = MacroErosion.finalHeight(x, z);
-            if (h >= 64.5 && h < dryFill - 0.6) {
+            if (h >= 64.5 && h < dryFill + 1.4) {
                 double flatY = Math.max(65.0, dryFill - 3.2);
-                double intensity = sstep(dryFill - 0.6, dryFill - 3.2, h);
-                double edgeRho = 1.0 - intensity * 0.7;
-                double brine = h < flatY - 0.25 ? 1.0 : 0.0;
+                double climW = sstep(-4.0, 0.0, temp) * sstep(0.26, 0.20, prec);
+                if (climW <= 0.02) return null;
+                double intensity = climW * sstep(dryFill + 1.4, dryFill - 2.6, h);
+                double edgeRho = 1.0 - sstep(dryFill + 1.4, dryFill - 3.0, h) * 0.78 * climW;
+                double brine = (h < flatY - 0.25 && temp >= -2.0 && prec <= 0.22) ? 1.0 : 0.0;
                 return new double[] {intensity, brine, edgeRho};
             }
         }
+        if (prec >= 0.24 || temp < 4.0) return null;
         Playa p = at(x, z);
         if (p == null) return null;
         double rho = p.rho(x, z);

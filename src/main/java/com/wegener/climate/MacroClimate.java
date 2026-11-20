@@ -94,6 +94,11 @@ public final class MacroClimate {
         return requireState().epoch;
     }
 
+    /** 当前是否已绑定气候种子。 */
+    public static boolean isBound() {
+        return STATE != null;
+    }
+
     /**
      * 纬度 0=赤道 1=极地（三角波，周期 24000）：lat = |floorMod(z + φ, 24000) − 12000| / 12000。
      * 0080z（决策0073 落地）：φ 随种子在 [0, 24000) 均匀分布，一个 φ 管整个纬度框架（气温、风带、雨带、东西岸、群系同相）。

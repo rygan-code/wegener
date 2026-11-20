@@ -70,6 +70,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                              net.minecraft.world.level.levelgen.GenerationStep.Carving step) {
         if (step == net.minecraft.world.level.levelgen.GenerationStep.Carving.AIR) {
             DeepCaverns.carve(seed, chunk);
+            DeepCaverns.carveAncientCityCaverns(seed, structureManager, chunk);
         }
     }
 

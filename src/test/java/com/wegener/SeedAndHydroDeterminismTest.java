@@ -859,5 +859,39 @@ public final class SeedAndHydroDeterminismTest {
         bindAll(seed);
         assertBitEqual(pBefore, MacroErosion.finalHeight(playaHit[0], playaHit[1]), "SaltPlayas clearState+重绑须逐位一致");
         assertBitEqual(cBefore, MacroErosion.finalHeight(cirqueHit[0], cirqueHit[1]), "GlacialCirques clearState+重绑须逐位一致");
+
+        // 7. 远古城市周围大溶洞掩膜不变量
+        int[] cityBox = {-100, -56, -100, 100, -18, 100};
+        int cityBaseY = -51;
+        int[][] pieceBoxes = {
+            {-20, -52, -20, 20, -18, 20, -51},
+            {-72, -52, -12, -22, -40, 12, -51}
+        };
+        int[] highSurf = new int[256];
+        java.util.Arrays.fill(highSurf, 120);
+        DeepCavernsPlanner.AncientCityMask cMask = DeepCavernsPlanner.computeAncientCityCavern(
+            seed, 0, 0, highSurf, -64, cityBox, cityBaseY, pieceBoxes);
+        int centerIdx = (0 + 2) * 20 + (0 + 2);
+        assertTrue(cMask.minY[centerIdx] <= -51 && cMask.minY[centerIdx] >= -54,
+            "古城中心溶洞底面须在 -51..-54 不切入熔岩层: minY=" + cMask.minY[centerIdx]);
+        assertTrue(cMask.maxY[centerIdx] - cMask.minY[centerIdx] >= 28,
+            "古城中心穹顶挑高须 >= 28 格: span=" + (cMask.maxY[centerIdx] - cMask.minY[centerIdx]));
+
+        DeepCavernsPlanner.AncientCityMask wMask = DeepCavernsPlanner.computeAncientCityCavern(
+            seed, -64, 0, highSurf, -64, cityBox, cityBaseY, pieceBoxes);
+        int walkIdx = (4 + 2) * 20 + (4 + 2);   // wx=-60, wz=4（走廊片区内）
+        assertTrue(wMask.minY[walkIdx] <= -51, "走廊地上须清理: minY=" + wMask.minY[walkIdx]);
+        assertTrue(wMask.maxY[walkIdx] - (-40) >= 6, "走廊顶上方净空须 >= 6 格: maxY=" + wMask.maxY[walkIdx]);
+
+        DeepCavernsPlanner.AncientCityMask outMask = DeepCavernsPlanner.computeAncientCityCavern(
+            seed, 160, 160, highSurf, -64, cityBox, cityBaseY, pieceBoxes);
+        int outIdx = (8 + 2) * 20 + (8 + 2);
+        assertTrue(outMask.minY[outIdx] > outMask.maxY[outIdx], "古城范围外 rEff > 1 须保持未雕空实心");
+
+        DeepCavernsPlanner.AncientCityMask cMask2 = DeepCavernsPlanner.computeAncientCityCavern(
+            seed, 0, 0, highSurf, -64, cityBox, cityBaseY, pieceBoxes);
+        assertTrue(java.util.Arrays.equals(cMask.minY, cMask2.minY)
+                && java.util.Arrays.equals(cMask.maxY, cMask2.maxY),
+            "古城溶洞掩膜复算须逐位一致");
     }
 }
