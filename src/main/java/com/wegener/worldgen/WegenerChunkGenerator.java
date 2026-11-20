@@ -97,6 +97,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         coastalReefs(chunk, x0, z0, bp); // 海岸潮间带礁石簇 + 岬角海蚀立柱 + 沙滩边缘羽化
         marineKarstNotches(chunk, x0, z0, bp);   // 温暖湿润碳酸盐潮间带溶蚀海蚀凹槽与灰岩露头
         tundraPeriglacialSurface(chunk, x0, z0, bp);   // 冻原风积雪斑、冰核冻胀丘、多边形冻土、冰川漂砾与地衣
+        WegenerSurfaceFeatures.applyAll(chunk, x0, z0, bp);
         int yMax = level.getMaxBuildHeight() - 2, yMin = level.getMinBuildHeight();
         // 0080h：本区块水顶一次算完再灌（水文粗格状态有记忆，先后调用可差 1 格）；
         // 防悬空水的垫岸挪到装饰阶段按四邻区块的真实方块做，见 raiseBanks
@@ -149,6 +150,13 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     /** 0105 辫状河砾石滩、月牙渐变点坝边滩与老年牛轭沼泽泥滩。 */
     private static void braidBars(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
                                   net.minecraft.core.BlockPos.MutableBlockPos bp) {
+        if (com.wegener.hydro.MacroHydro.valleyNorm(x0 + 8.0, z0 + 8.0) >= 1.85
+                && com.wegener.hydro.MacroHydro.valleyNorm(x0, z0) >= 1.85
+                && com.wegener.hydro.MacroHydro.valleyNorm(x0 + 15.0, z0) >= 1.85
+                && com.wegener.hydro.MacroHydro.valleyNorm(x0, z0 + 15.0) >= 1.85
+                && com.wegener.hydro.MacroHydro.valleyNorm(x0 + 15.0, z0 + 15.0) >= 1.85) {
+            return;
+        }
         long seed = com.wegener.climate.MacroClimate.seed();
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
@@ -1027,6 +1035,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         raiseBanks(level, chunk, 0);   // 跌水坎 + 垫岸
         super.applyBiomeDecoration(level, chunk, structureManager);
         tundraKrummholz(level, chunk, new net.minecraft.core.BlockPos.MutableBlockPos());
+        WegenerSurfaceFeatures.postDecoration(level, chunk, new net.minecraft.core.BlockPos.MutableBlockPos());
         raiseBanks(level, chunk, 2);   // 0131 装饰后补垫：forest_rock 等地物把浅水列替成干石后，补齐四邻新露出的 1 格岸阶
     }
 
@@ -1208,6 +1217,16 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     }
                 }
 
+                // 湿润洼地与泥炭斑块替换为苔藓块（阴湿泥炭藓垫基底）
+                double concaveCol = Math.max(0.0, 0.25 * (ym + yp + zm + zp) - y0);
+                if (!onStoneRim && (zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA || zone == com.wegener.climate.ClimateZone.TUNDRA)
+                        && y0 >= 64 && isExposeSoil(st0.getBlock(), false)) {
+                    double mossN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7055L, x, z, 24.0, 2, 0.5);
+                    if (concaveCol > 0.15 || mossN > 0.64) {
+                        chunk.setBlockState(bp.set(x, y0, z), net.minecraft.world.level.block.Blocks.MOSS_BLOCK.defaultBlockState(), false);
+                    }
+                }
+
                 // 地衣：顺鹿地衣与贴岩寒漠地衣（需上方空气）
                 bp.set(x, y0 + 1, z);
                 if (chunk.getBlockState(bp).isAir()) {
@@ -1254,7 +1273,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     && Math.abs(yB1 - yB) <= 1
                     && WaterFill.top(bx, bz) == WaterFill.NONE
                     && WaterFill.top(bx + 1, bz) == WaterFill.NONE
-                    && com.wegener.hydro.MacroHydro.isRiverWetColumn(bx, bz)
+                    && !com.wegener.hydro.MacroHydro.isRiverWetColumn(bx, bz)
                     && com.wegener.erosion.Drainage.creekSignedEdgeDistance(bx, bz) > 2.5) {
                 var ground = chunk.getBlockState(bp.set(bx, yB, bz));
                 var ground1 = chunk.getBlockState(bp.set(bx + 1, yB1, bz));
@@ -1287,7 +1306,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             }
         }
 
-        // 3. 风积薄雪斑（仅背风/凹洼，绝不把冻原草皮全白覆盖，保持三色混合苔原裸露基底）
+        // 3. 风向驱动冻原风积雪斑（迎风高脊裸露，背风坡与微洼地聚雪，保留三色冻原与石环基底并同步 snowy=true）
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int y0 = h[lz][lx];
@@ -1307,19 +1326,47 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
                 double tLoc = com.wegener.climate.MacroClimate.temperature(x, z);
                 double pLoc = com.wegener.climate.MacroClimate.precipitation(x, z);
-                double cold = sstep01((-tLoc - 1.5) / 9.5);
+                double cold;
+                double baseCov;
+                if (zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA) {
+                    cold = sstep01((-tLoc + 0.5) / 8.0);
+                    baseCov = 0.18;
+                } else if (zone == com.wegener.climate.ClimateZone.PERIGLACIAL_BARRENS) {
+                    cold = sstep01((-tLoc - 2.0) / 8.5);
+                    baseCov = 0.28;
+                } else {
+                    cold = sstep01((-tLoc - 1.5) / 9.0);
+                    baseCov = 0.34;
+                }
                 if (cold <= 0.02) continue;
-                double wetSnow = sstep01((pLoc - 0.08) / 0.22);
+
                 int ym = hPad[lz + 1][lx], yp = hPad[lz + 1][lx + 2];
                 int zm = hPad[lz][lx + 1], zp = hPad[lz + 2][lx + 1];
+                double gx = 0.5 * (yp - ym), gz = 0.5 * (zp - zm);
+                double slope = Math.hypot(gx, gz);
                 double concave = Math.max(0.0, 0.25 * (ym + yp + zm + zp) - y0);
-                double driftN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5A0DFL, x * 1.4, z * 0.7, 26.0, 2, 0.5);
-                double snowCov = cold * wetSnow * (0.28 + 0.52 * sstep01(concave / 1.5) + 0.35 * (driftN - 0.5));
-                if (snowCov > 0.38) {
-                    int layers = snowCov > 0.82 ? 3 : snowCov > 0.62 ? 2 : 1;
-                    chunk.setBlockState(bp.set(x, y0 + 1, z),
-                        net.minecraft.world.level.block.Blocks.SNOW.defaultBlockState()
-                            .setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS, layers), false);
+                double[] wind = com.wegener.climate.MacroClimate.windUpwindPublic(z);
+                double lee = Math.max(0.0, -(gx * wind[0] + gz * wind[1]));
+
+                double wetSnow = 0.45 + 0.55 * sstep01((pLoc - 0.04) / 0.22);
+                double patch = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5A0DFL, x * 1.1, z * 0.85, 42.0, 2, 0.5);
+                double snowCov = cold * wetSnow * (baseCov + 0.42 * sstep01(concave / 1.2) + 0.34 * sstep01(lee / 0.9) + 0.42 * (patch - 0.5));
+                if (zone == com.wegener.climate.ClimateZone.PERIGLACIAL_BARRENS && concave < 0.05 && slope > 0.45 && lee < 0.1) {
+                    snowCov *= 0.48;   // 寒漠高脊风蚀面保持碎石/地衣裸露
+                }
+                if (snowCov > 0.24) {
+                    net.minecraft.world.level.block.state.BlockState snowSt;
+                    if (snowCov > 0.86) {
+                        snowSt = net.minecraft.world.level.block.Blocks.SNOW_BLOCK.defaultBlockState();
+                    } else {
+                        int layers = snowCov > 0.70 ? 4 : snowCov > 0.54 ? 3 : snowCov > 0.38 ? 2 : 1;
+                        snowSt = net.minecraft.world.level.block.Blocks.SNOW.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS, layers);
+                    }
+                    if (st0.hasProperty(net.minecraft.world.level.block.SnowyDirtBlock.SNOWY)) {
+                        chunk.setBlockState(bp, st0.setValue(net.minecraft.world.level.block.SnowyDirtBlock.SNOWY, true), false);
+                    }
+                    chunk.setBlockState(bp.set(x, y0 + 1, z), snowSt, false);
                 }
             }
         }
@@ -1333,6 +1380,50 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
         if (chunkOutsideTundraRange(x0, z0)) return;
         long seed = com.wegener.climate.MacroClimate.seed();
+        // 冻原微地形生态植物（苔藓毯 / 三色草本 / 蕨类 / 浆果丛），严格避开积雪、地衣与水域
+        for (int lz = 1; lz < 15; lz++) {
+            for (int lx = 1; lx < 15; lx++) {
+                int sx = x0 + lx, sz = z0 + lz;
+                var zone = com.wegener.climate.MacroClimate.classify(sx, sz);
+                if (zone != com.wegener.climate.ClimateZone.FOREST_TUNDRA
+                        && zone != com.wegener.climate.ClimateZone.TUNDRA) continue;
+                if (WaterFill.top(sx, sz) != WaterFill.NONE
+                        || com.wegener.hydro.MacroHydro.isRiverWetColumn(sx, sz)
+                        || com.wegener.erosion.Drainage.creekSignedEdgeDistance(sx, sz) <= 1.8) continue;
+                int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                if (y < 64 || y > 380) continue;
+                bp.set(sx, y + 1, sz);
+                if (!chunk.getBlockState(bp).isAir()) continue;
+                bp.set(sx, y, sz);
+                var gSt = chunk.getBlockState(bp);
+                if (gSt.is(net.minecraft.world.level.block.Blocks.MOSS_BLOCK)) {
+                    if (colHash01(seed, sx, sz, 0x7A101L) < 0.48) {
+                        chunk.setBlockState(bp.set(sx, y + 1, sz),
+                            net.minecraft.world.level.block.Blocks.MOSS_CARPET.defaultBlockState(), false);
+                    }
+                    continue;
+                }
+                if (!gSt.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
+                        && !gSt.is(net.minecraft.world.level.block.Blocks.PODZOL)) continue;
+                double floraPatch = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7A102L, sx, sz, 20.0, 2, 0.5);
+                double pFlora = zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA ? 0.34 : 0.26;
+                double roll = colHash01(seed, sx, sz, 0x7A103L);
+                if (roll >= pFlora * (0.45 + 0.90 * floraPatch)) continue;
+                double pick = colHash01(seed, sx, sz, 0x7A104L);
+                net.minecraft.world.level.block.state.BlockState plant;
+                if (zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA && pick < 0.09) {
+                    int age = 1 + (int) (2 * colHash01(seed, sx, sz, 0x7A105L));
+                    plant = net.minecraft.world.level.block.Blocks.SWEET_BERRY_BUSH.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, age);
+                } else if (pick < 0.28) {
+                    plant = net.minecraft.world.level.block.Blocks.FERN.defaultBlockState();
+                } else {
+                    plant = net.minecraft.world.level.block.Blocks.SHORT_GRASS.defaultBlockState();
+                }
+                chunk.setBlockState(bp.set(sx, y + 1, sz), plant, false);
+            }
+        }
+
         for (int gLz = 0; gLz < 2; gLz++) {
             for (int gLx = 0; gLx < 2; gLx++) {
                 int lx = 2 + gLx * 6 + (int) (5 * colHash01(seed, (x0 >> 4) * 2 + gLx, (z0 >> 4) * 2 + gLz, 0x7A21L));
@@ -1344,8 +1435,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (zone != com.wegener.climate.ClimateZone.FOREST_TUNDRA
                         && zone != com.wegener.climate.ClimateZone.TUNDRA) continue;
                 double tLoc = com.wegener.climate.MacroClimate.temperature(sx, sz);
-                double pSite = zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA ? 0.34
-                    : (tLoc > -6.5 ? 0.08 : 0.0);
+                double pSite = zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA ? 0.42
+                    : (tLoc > -9.5 ? 0.18 : 0.04);
                 if (colHash01(seed, sx, sz, 0x7A23L) >= pSite) continue;
                 if (WaterFill.top(sx, sz) != WaterFill.NONE
                         || com.wegener.hydro.MacroHydro.isRiverWetColumn(sx, sz)
@@ -1355,6 +1446,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 bp.set(sx, y, sz);
                 var gSt = chunk.getBlockState(bp);
                 if (gSt.is(net.minecraft.world.level.block.Blocks.SNOW)) {
+                    int layers = gSt.getValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS);
+                    if (layers >= 2) continue;   // 避让厚风积雪舌
                     chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false);
                     y--;
                     bp.set(sx, y, sz);
@@ -1384,10 +1477,13 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         }
                     }
                 } else {
-                    var leaves = (zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA
+                    var shrubBlk = (zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA)
                         ? net.minecraft.world.level.block.Blocks.BIRCH_LEAVES
-                        : net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES).defaultBlockState()
-                            .setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true);
+                        : (colHash01(seed, sx, sz, 0x7A28L) < 0.35
+                            ? net.minecraft.world.level.block.Blocks.AZALEA_LEAVES
+                            : net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES);
+                    var leaves = shrubBlk.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true);
                     bp.set(sx, y + 1, sz);
                     if (chunk.getBlockState(bp).isAir() || chunk.getBlockState(bp).canBeReplaced()) {
                         chunk.setBlockState(bp, leaves, false);

@@ -1,0 +1,238 @@
+package com.wegener.erosion;
+
+import com.wegener.climate.MacroClimate;
+import com.wegener.hydro.MacroHydro;
+import com.wegener.terrain.Relief;
+import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.util.HashKeys;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 双尺度干盐湖盐滩（Playa / Salar）：
+ * <ul>
+ *   <li><b>宏观尺度</b>：直接落地 {@link MacroHydro#nearDryLakeLevel} 极旱内流大盆（如乌尤尼/罗布泊型）；</li>
+ *   <li><b>中尺度</b>：在降水 &lt; 0.22 干旱/盆岭封闭洼地以 {@code 320×320} 自包含单元生成半径 28–64 格盐盘（补足 {@link Ponds} 干旱空窗）。</li>
+ * </ul>
+ * 盐盘中心经 24 点封闭圈闭校验后平滑压平，并在部分盆心保留 1 格极浅封闭卤水镜面（水位严格低于盆沿 ≥2 格）。
+ */
+public final class SaltPlayas {
+    private SaltPlayas() {}
+
+    static final int GRID = 320;
+    private static final double PAD = 80.0;
+    private static final double R_MIN = 28.0, R_MAX = 64.0;
+    private static final double LOBE = 1.15;   // R_MAX * LOBE = 73.6 < PAD(80)，绝不跨格
+    private static final double P_KEEP = 0.65;
+    private static final int RIM_N = 24;
+    private static final int CACHE_MAX = 48_000;
+    private static final Object REJECT = new Object();
+
+    private static final class State {
+        final long seed;
+        final ConcurrentHashMap<Long, Object> playas = new ConcurrentHashMap<>();
+        State(long seed) { this.seed = seed; }
+    }
+
+    private static volatile State STATE = new State(0L);
+
+    static final class Playa {
+        final double cx, cz, r, floorY, brineLevel;
+        final boolean hasBrine;
+        final double ang, a1, a2, p1, p2;
+
+        Playa(double cx, double cz, double r, double floorY, boolean hasBrine, double brineLevel,
+              double ang, double a1, double a2, double p1, double p2) {
+            this.cx = cx;
+            this.cz = cz;
+            this.r = r;
+            this.floorY = floorY;
+            this.hasBrine = hasBrine;
+            this.brineLevel = brineLevel;
+            this.ang = ang;
+            this.a1 = a1;
+            this.a2 = a2;
+            this.p1 = p1;
+            this.p2 = p2;
+        }
+
+        double shape(double th) {
+            return 1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2);
+        }
+
+        double rho(double x, double z) {
+            double dx = x - cx, dz = z - cz;
+            double d = Math.hypot(dx, dz);
+            if (d < 1e-9) return 0.0;
+            double th = Math.atan2(dz, dx) - ang;
+            return d / (r * shape(th));
+        }
+    }
+
+    static void bindSeed(long s) {
+        STATE = new State(s);
+    }
+
+    static void clearState() {
+        STATE = new State(0L);
+    }
+
+    /** 在连续未侵蚀+水系面 {@code h} 上平滑压平干盐盘盆底。 */
+    static double carve(double x, double z, double h) {
+        if (h < 65.0 || MacroClimate.precipitation(x, z) >= 0.24) return h;
+        double dryFill = MacroHydro.nearDryLakeLevel(x, z);
+        if (!Double.isNaN(dryFill) && h < dryFill - 0.5 && MacroClimate.temperature(x, z) >= 4.0) {
+            double flatY = Math.max(65.0, dryFill - 3.2);
+            double wEdge = sstep(dryFill - 0.5, dryFill - 4.2, h);
+            double deepPocket = sstep(flatY - 0.8, flatY - 2.4, h);
+            long seed = STATE.seed;
+            double pn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A171L, x, z, 180.0, 2, 0.5);
+            double brine = deepPocket * sstep(0.58, 0.78, pn);
+            double target = flatY - 1.15 * brine;
+            return h + (target - h) * wEdge;
+        }
+        Playa p = at(x, z);
+        if (p == null) return h;
+        double rho = p.rho(x, z);
+        if (rho >= 1.0) return h;
+        double w = sstep(1.0, 0.62, rho);
+        double cut = p.hasBrine ? 1.15 * sstep(0.42, 0.24, rho) : 0.0;
+        double target = Math.min(h, p.floorY) - cut;
+        return h + (target - h) * w;
+    }
+
+    /** 封闭浅卤水镜面水位（仅当实心床面严格低于水面），非卤水区返回 NaN。 */
+    static double water(double x, double z, double ground) {
+        if (ground < 64.5 || MacroClimate.precipitation(x, z) >= 0.24) return Double.NaN;
+        double dryFill = MacroHydro.nearDryLakeLevel(x, z);
+        if (!Double.isNaN(dryFill) && ground < dryFill - 1.2 && MacroClimate.temperature(x, z) >= 4.0) {
+            double flatY = Math.max(65.0, dryFill - 3.2);
+            double lv = flatY - 0.25;
+            if (ground < lv && lv <= dryFill - 2.0) return lv;
+        }
+        Playa p = at(x, z);
+        if (p == null || !p.hasBrine || ground >= p.brineLevel || p.rho(x, z) >= 0.45) return Double.NaN;
+        return p.brineLevel;
+    }
+
+    /**
+     * 查询 {@code (x, z)} 处的干盐湖盐滩状态：{intensity(0..1), isBrineCenter(0/1), edgeRho}，无返回 {@code null}。
+     */
+    public static double[] infoAt(double x, double z) {
+        if (MacroClimate.precipitation(x, z) >= 0.24 || MacroClimate.temperature(x, z) < 4.0) return null;
+        double dryFill = MacroHydro.nearDryLakeLevel(x, z);
+        if (!Double.isNaN(dryFill)) {
+            double h = MacroErosion.finalHeight(x, z);
+            if (h >= 64.5 && h < dryFill - 0.6) {
+                double flatY = Math.max(65.0, dryFill - 3.2);
+                double intensity = sstep(dryFill - 0.6, dryFill - 3.2, h);
+                double edgeRho = 1.0 - intensity * 0.7;
+                double brine = h < flatY - 0.25 ? 1.0 : 0.0;
+                return new double[] {intensity, brine, edgeRho};
+            }
+        }
+        Playa p = at(x, z);
+        if (p == null) return null;
+        double rho = p.rho(x, z);
+        if (rho >= 1.0) return null;
+        double intensity = sstep(1.0, 0.72, rho);
+        double brine = (p.hasBrine && rho < 0.40) ? 1.0 : 0.0;
+        return new double[] {intensity, brine, rho};
+    }
+
+    private static Playa at(double x, double z) {
+        State st = STATE;
+        long s = st.seed;
+        int gx = Math.floorDiv((int) Math.floor(x), GRID);
+        int gz = Math.floorDiv((int) Math.floor(z), GRID);
+        long m = cellMix(s, gx, gz);
+        if ((m & 0xFFFFL) * (1.0 / 65536.0) >= P_KEEP) return null;
+        double uX = ((m >>> 16) & 0xFFFFL) * (1.0 / 65536.0);
+        double uZ = ((m >>> 32) & 0xFFFFL) * (1.0 / 65536.0);
+        double uR = ((m >>> 48) & 0xFFFFL) * (1.0 / 65536.0);
+        double cx = gx * (double) GRID + PAD + (GRID - 2.0 * PAD) * uX;
+        double cz = gz * (double) GRID + PAD + (GRID - 2.0 * PAD) * uZ;
+        double r = R_MIN + (R_MAX - R_MIN) * uR;
+        double reach = r * LOBE;
+        if (Math.abs(x - cx) > reach || Math.abs(z - cz) > reach) return null;
+        return getOrEval(st, gx, gz, cx, cz, r);
+    }
+
+    private static Playa getOrEval(State st, int gx, int gz, double cx, double cz, double r) {
+        long key = HashKeys.of(gx, gz);
+        Object cached = st.playas.get(key);
+        if (cached == null) {
+            Playa p = validate(st.seed, gx, gz, cx, cz, r);
+            cached = p == null ? REJECT : p;
+            if (st.playas.size() > CACHE_MAX) st.playas.clear();
+            Object prev = st.playas.putIfAbsent(key, cached);
+            if (prev != null) cached = prev;
+        }
+        return cached == REJECT ? null : (Playa) cached;
+    }
+
+    private static Playa validate(long s, int gx, int gz, double cx, double cz, double r) {
+        if (MacroTerrain.height(cx, cz) < 66.0) return null;
+        if (MacroClimate.temperature(cx, cz) < 4.0 || MacroClimate.precipitation(cx, cz) >= 0.22) return null;
+        if (MacroTerrain.inActiveVolcanoCore(cx, cz, 80.0)) return null;
+        if (MacroHydro.valleyNorm(cx, cz) < 2.0 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return null;
+        if (!Double.isNaN(MacroHydro.nearDryLakeLevel(cx, cz))) return null;
+        if (Creeks.edgeDistance(cx, cz, 14, false) < 14.0 || Ponds.at(cx, cz) != null) return null;
+
+        double hCenter = MacroErosion.preTarnHeight(cx, cz);
+        if (hCenter < 66.0) return null;
+
+        double ang = 2.0 * Math.PI * hash01(s, gx, gz, 4);
+        double a1 = 0.04 + 0.06 * hash01(s, gx, gz, 5);
+        double a2 = 0.02 + 0.04 * hash01(s, gx, gz, 6);
+        double p1 = 2.0 * Math.PI * hash01(s, gx, gz, 7);
+        double p2 = 2.0 * Math.PI * hash01(s, gx, gz, 8);
+
+        double rimMin = Double.POSITIVE_INFINITY, rimMax = Double.NEGATIVE_INFINITY;
+        for (int k = 0; k < RIM_N; k++) {
+            double th = (2.0 * Math.PI * k) / RIM_N;
+            double rr = r * (1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2));
+            double rx = cx + rr * Math.cos(th + ang), rz = cz + rr * Math.sin(th + ang);
+            if (MacroHydro.valleyNorm(rx, rz) < 1.8 || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
+                    || Creeks.edgeDistance(rx, rz, 12, false) < 6.0) {
+                return null;
+            }
+            double rh = MacroErosion.preTarnHeight(rx, rz);
+            if (rh < 66.0) return null;
+            if (rh < rimMin) rimMin = rh;
+            if (rh > rimMax) rimMax = rh;
+        }
+        if (rimMax - rimMin > 8.5) return null;
+        if (hCenter > rimMin + 2.0) return null;
+
+        double floorY = Math.floor(rimMin - 2.0) + 0.3;
+        if (floorY < 64.8) return null;
+        boolean hasBrine = hash01(s, gx, gz, 9) < 0.60;
+        double brineLevel = floorY - 0.15;
+        return new Playa(cx, cz, r, floorY, hasBrine, brineLevel, ang, a1, a2, p1, p2);
+    }
+
+    private static long cellMix(long s, int gx, int gz) {
+        long h = s * 0x9E3779B97F4A7C15L ^ (gx * 0xBF58476D1CE4E5B9L) ^ (gz * 0x94D049BB133111EBL);
+        h ^= h >>> 30;
+        h *= 0xBF58476D1CE4E5B9L;
+        h ^= h >>> 27;
+        h *= 0x94D049BB133111EBL;
+        return h ^ (h >>> 31);
+    }
+
+    private static double hash01(long s, int gx, int gz, int salt) {
+        long h = s * 0x9E3779B97F4A7C15L ^ (gx * 0xBF58476D1CE4E5B9L)
+               ^ (gz * 0x94D049BB133111EBL) ^ (salt * 0x517CC1B727220A95L);
+        h ^= h >>> 30;
+        h *= 0xBF58476D1CE4E5B9L;
+        h ^= h >>> 27;
+        h *= 0x94D049BB133111EBL;
+        h ^= h >>> 31;
+        return (h >>> 11) * (1.0 / (1L << 53));
+    }
+
+    private static double sstep(double edge0, double edge1, double x) {
+        double t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)));
+        return t * t * (3.0 - 2.0 * t);
+    }
+}

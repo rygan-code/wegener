@@ -102,6 +102,8 @@ public final class MacroHydro {
         final ConcurrentHashMap<Long, Integer> d8 = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, WetLake[]> wetBoxes = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> lakeLv = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, WetLake[]> dryBoxes = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> dryLakeLv = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Piece[]> cellPieces = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Piece[]> windows = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> mouths = new ConcurrentHashMap<>();
@@ -503,6 +505,38 @@ public final class MacroHydro {
 
     private static double nearWetLakeLevel(State st, double x, double z) {
         WetLake[] boxes = wetBoxesAt(st, cellX(x), cellZ(z));
+        if (boxes.length == 0) return Double.NaN;
+        double lv = Double.NaN;
+        for (WetLake b : boxes) {
+            if (b.distToBox(x, z) < LAKE_SHORE_RANGE && (Double.isNaN(lv) || b.level > lv)) lv = b.level;
+        }
+        return lv;
+    }
+
+    private static WetLake[] dryBoxesAt(State st, int cx, int cz) {
+        long k = key(cx, cz);
+        WetLake[] cached = st.dryBoxes.get(k);
+        if (cached != null) return cached;
+        java.util.List<WetLake> found = null;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                double nb = dryLakeLevelOf(st, cx + dx, cz + dz);
+                if (!Double.isNaN(nb)) {
+                    if (found == null) found = new java.util.ArrayList<>(2);
+                    found.add(new WetLake(cx + dx, cz + dz, nb));
+                }
+            }
+        }
+        WetLake[] res = found == null ? NO_WET_LAKES : found.toArray(NO_WET_LAKES);
+        if (st.dryBoxes.size() > CACHE_MAX) st.dryBoxes.clear();
+        st.dryBoxes.put(k, res);
+        return res;
+    }
+
+    /** 3×3 邻域内干盐湖最大几何填充高程（仅在距干盐湖格 &lt; LAKE_SHORE_RANGE 内生效），无则返回 NaN。 */
+    public static double nearDryLakeLevel(double x, double z) {
+        State st = state();
+        WetLake[] boxes = dryBoxesAt(st, cellX(x), cellZ(z));
         if (boxes.length == 0) return Double.NaN;
         double lv = Double.NaN;
         for (WetLake b : boxes) {
@@ -2270,6 +2304,23 @@ public final class MacroHydro {
         }
         if (st.lakeLv.size() > CACHE_MAX) st.lakeLv.clear();
         st.lakeLv.put(k, res);
+        return res;
+    }
+
+    static double dryLakeLevelOf(State st, int cx, int cz) {
+        long k = key(cx, cz);
+        Double cached = st.dryLakeLv.get(k);
+        if (cached != null) return cached;
+        double h = height(st, cx, cz);
+        double res;
+        if (h < SEA) {
+            res = Double.NaN;
+        } else {
+            double fill = fillLevel(st, cx, cz);
+            res = (!isLakeCell(st, cx, cz, h, fill) || !isDryLake(st, cx, cz)) ? Double.NaN : fill;
+        }
+        if (st.dryLakeLv.size() > CACHE_MAX) st.dryLakeLv.clear();
+        st.dryLakeLv.put(k, res);
         return res;
     }
 

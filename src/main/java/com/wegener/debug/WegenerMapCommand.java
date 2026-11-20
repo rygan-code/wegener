@@ -48,7 +48,32 @@ public final class WegenerMapCommand {
                                         IntegerArgumentType.getInteger(ctx, "step"),
                                         IntegerArgumentType.getInteger(ctx, "interval"),
                                         IntegerArgumentType.getInteger(ctx, "centerX"),
-                                        IntegerArgumentType.getInteger(ctx, "centerZ"))))))))));
+                                        IntegerArgumentType.getInteger(ctx, "centerZ")))))))))
+            .then(Commands.literal("info")
+                .executes(ctx -> queryInfo(ctx.getSource(),
+                    (int) Math.floor(ctx.getSource().getPosition().x),
+                    (int) Math.floor(ctx.getSource().getPosition().z)))
+                .then(Commands.argument("x", IntegerArgumentType.integer())
+                    .then(Commands.argument("z", IntegerArgumentType.integer())
+                        .executes(ctx -> queryInfo(ctx.getSource(),
+                            IntegerArgumentType.getInteger(ctx, "x"),
+                            IntegerArgumentType.getInteger(ctx, "z")))))));
+    }
+
+    private static int queryInfo(CommandSourceStack source, int x, int z) {
+        ServerLevel level = source.getServer().overworld();
+        if (!(level.getChunkSource().getGenerator() instanceof com.wegener.worldgen.WegenerChunkGenerator)) {
+            source.sendFailure(Component.literal("[Wegener] 当前主世界并非魏格纳地形生成器，无法执行 /wegener info。"));
+            return 0;
+        }
+        String report = buildInfoReport(x, z);
+        source.sendSuccess(() -> Component.literal(report), false);
+        return com.mojang.brigadier.Command.SINGLE_SUCCESS;
+    }
+
+    /** 构建只读地质勘探与地貌简报（纯确定性函数，支持指令与离线单测复用）。 */
+    public static String buildInfoReport(int x, int z) {
+        return com.wegener.erosion.MacroErosion.geologyInfoReport(x, z);
     }
 
     private static int execute(CommandSourceStack source, int radius, int step, int interval, int cx, int cz) {

@@ -67,12 +67,20 @@ public final class MacroErosion {
     private static final int COL_CACHE_MAX = 96_000;
     private static volatile State STATE = new State(com.wegener.util.SeedEpoch.erosion());
 
+    /** 当前侵蚀状态纪元号（供密度函数线程缓存失效判定）。 */
+    public static long epoch() {
+        return STATE.epoch;
+    }
+
     public static void bindSeed(long seed) {
         long epoch = com.wegener.util.SeedEpoch.nextErosion();
         STATE = new State(epoch);
         Ponds.bindSeed(seed);    // 0080p 小湖层（先于 Creeks 绑定以便共享 Ponds.State）
         Creeks.bindSeed(seed);   // 0080j 小溪层
         Oxbows.bindSeed(seed);   // 0106 牛轭湖
+        CoralAtolls.bindSeed(seed);
+        SaltPlayas.bindSeed(seed);
+        GlacialCirques.bindSeed(seed);
         KarstTarns.bindSeed(seed);   // 喀斯特封闭溶潭
         A3Dissection.bindSeed(seed);   // 0074：解剖层缓存随种子失效（P6）
     }
@@ -83,6 +91,9 @@ public final class MacroErosion {
         Ponds.clearState();
         Creeks.clearState();
         Oxbows.clearState();
+        CoralAtolls.clearState();
+        SaltPlayas.clearState();
+        GlacialCirques.clearState();
         KarstTarns.clearState();
         A3Dissection.clearState();
     }
@@ -103,7 +114,11 @@ public final class MacroErosion {
         double[] cached = st.cols.get(k);
         if (cached != null) return cached[0];
         double sx = qx * 0.25, sz = qz * 0.25;
-        double result = KarstTarns.carve(sx, sz, preTarnHeight(sx, sz));
+        double result = preTarnHeight(sx, sz);
+        result = CoralAtolls.apply(sx, sz, result);
+        result = SaltPlayas.carve(sx, sz, result);
+        result = GlacialCirques.carve(sx, sz, result);
+        result = KarstTarns.carve(sx, sz, result);
         // 0087 最终地形软上限 450（用户指示）：宏观面已在 400 起软钳，起伏层/峰群在其后叠加，实测种子 42 到 458
         if (result > TOP_SOFT) result = TOP_SOFT + (TOP_MAX - TOP_SOFT) * Math.tanh((result - TOP_SOFT) / (TOP_MAX - TOP_SOFT));
         if (st.cols.size() > COL_CACHE_MAX) st.cols.clear();
@@ -370,6 +385,103 @@ public final class MacroErosion {
     /** 查询半径 r 内是否存在成型喀斯特溶潭。 */
     public static boolean hasKarstTarnWithin(double x, double z, double r) {
         return KarstTarns.anyWithin(x, z, r);
+    }
+
+    /** 干盐湖盆心封闭浅卤水镜面水位（无或地面高于水面返回 NaN）。 */
+    public static double saltPlayaWater(double x, double z) {
+        return SaltPlayas.water(x, z, finalHeight(x, z));
+    }
+
+    /** 以已知最终地面判干盐湖浅卤水水位。 */
+    public static double saltPlayaWater(double x, double z, double finalBed) {
+        return SaltPlayas.water(x, z, finalBed);
+    }
+
+    /** 封闭高山冰斗湖水位（无或地面高于水面返回 NaN）。 */
+    public static double glacialTarnWater(double x, double z) {
+        return GlacialCirques.water(x, z, finalHeight(x, z));
+    }
+
+    /** 以已知最终地面判封闭高山冰斗湖水位。 */
+    public static double glacialTarnWater(double x, double z, double finalBed) {
+        return GlacialCirques.water(x, z, finalBed);
+    }
+
+    /** 干盐湖盐滩状态透传，无则返回 null。 */
+    public static double[] saltPlayaInfo(double x, double z) {
+        return SaltPlayas.infoAt(x, z);
+    }
+
+    /** 热带珊瑚环礁状态透传，无则返回 null。 */
+    public static double[] coralAtollInfo(double x, double z) {
+        return CoralAtolls.infoAt(x, z);
+    }
+
+    /** 高山冰斗状态透传，无则返回 null。 */
+    public static double[] glacialCirqueInfo(double x, double z) {
+        return GlacialCirques.infoAt(x, z);
+    }
+
+    /** 构建只读地质勘探与地貌简报（纯 Java 离线可测，供 {@code /wegener info} 复用）。 */
+    public static String geologyInfoReport(int x, int z) {
+        double hFinal = finalHeight(x, z);
+        double[] tg = com.wegener.terrain.macro.MacroTerrain.geology(x, z);
+        double[] g = com.wegener.terrain.Geology.at(x, z);
+        double temp = com.wegener.climate.MacroClimate.temperature(x, z);
+        double precip = com.wegener.climate.MacroClimate.precipitation(x, z);
+        double[] wind = com.wegener.climate.MacroClimate.windUpwindPublic(z);
+        var zone = com.wegener.climate.MacroClimate.classify(x, z);
+        int[] cave = com.wegener.climate.MacroClimate.caveSpecForHeight(x, z, hFinal);
+
+        String boundary = switch ((int) Math.round(tg[8])) {
+            case 0 -> "陆陆碰撞造山带";
+            case 1 -> "俯冲消减带";
+            case 2 -> "洋中脊扩张带";
+            case 3 -> "转换走滑断层";
+            case 4 -> "残余造山带";
+            case 5 -> "大陆裂谷带";
+            case 6 -> "被动大陆边缘";
+            case 7 -> "岛弧带";
+            default -> "板内稳定区";
+        };
+        String windDir = Math.abs(wind[0]) >= Math.abs(wind[1])
+            ? (wind[0] > 0 ? "偏东风" : "偏西风")
+            : (wind[1] > 0 ? "偏南风" : "偏北风");
+
+        java.util.List<String> ores = new java.util.ArrayList<>();
+        if (com.wegener.terrain.Geology.provinceScore("kimberlite", x, z) >= 0.32) ores.add("金伯利岩钻石");
+        else if (com.wegener.terrain.Geology.provinceScore("craton", x, z) >= 0.42) ores.add("深层钻石/金/铁");
+        if (com.wegener.terrain.Geology.provinceScore("collision_suture", x, z) >= 0.30) ores.add("缝合带绿宝石");
+        if (com.wegener.terrain.Geology.provinceScore("volcanic", x, z) >= 0.34) ores.add("火山铜/金矿");
+        if (com.wegener.terrain.Geology.provinceScore("hydrothermal_deep", x, z) >= 0.32) ores.add("深热液红石");
+        if (com.wegener.terrain.Geology.provinceScore("carbonate_contact", x, z) >= 0.16) ores.add("夕卡岩青金石");
+        if (com.wegener.terrain.Geology.provinceScore("sedimentary", x, z) >= 0.38) ores.add("沉积煤/铁矿");
+        if (com.wegener.terrain.Geology.provinceScore("peat_shallow", x, z) >= 0.42) ores.add("浅泥炭煤");
+        if (com.wegener.terrain.Geology.provinceScore("continental_bg", x, z) >= 0.50) ores.add("陆壳背景铁/铜");
+
+        java.util.List<String> features = new java.util.ArrayList<>();
+        if (com.wegener.terrain.macro.MacroTerrain.inActiveVolcanoCore(x, z)) features.add("活火山岩浆通道核心");
+        if (com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z) != null) features.add("破火山口地热系统");
+        if (saltPlayaInfo(x, z) != null) features.add("干盐湖盐滩(Playa)");
+        double erg = com.wegener.terrain.Relief.aridErgFactor(x, z);
+        if (erg >= 0.5) features.add("风成沙海沙丘");
+        else if (erg >= 0.0) features.add("戈壁砾漠(Hamada)");
+        if (coralAtollInfo(x, z) != null) features.add("热带珊瑚环礁");
+        if (glacialCirqueInfo(x, z) != null) features.add("高山冰斗/终碛");
+        if ((int) Math.round(tg[8]) == 2 && tg[7] <= 180.0 && hFinal < 38.0) features.add("洋中脊热液黑烟囱带");
+        if (cave[2] >= -1) features.add("地下:深暗之域");
+        else if (cave[0] == 1) features.add("地下:繁茂洞穴");
+        else if (cave[0] == 2) features.add("地下:溶洞");
+
+        return String.format(
+            "[Wegener 地质勘探 @ (%d, %d)] 高程=%.1f 群系=%s | 构造=%s(板界距=%.0f, 地壳=%.2f) | 气候=%.1f°C 降水=%.2f 主导=%s%n"
+                + "岩性[基底=%.2f 沉积=%.2f 碳酸盐=%.2f 褶皱=%.2f 火山=%.2f 缝合=%.2f] | 成矿潜力=[%s] | 地貌=[%s]",
+            x, z, hFinal, zone.biomeKey, boundary, tg[7], tg[6], temp, precip, windDir,
+            g[com.wegener.terrain.Geology.BASEMENT], g[com.wegener.terrain.Geology.SED],
+            g[com.wegener.terrain.Geology.CARBONATE], g[com.wegener.terrain.Geology.FOLDBELT],
+            g[com.wegener.terrain.Geology.VOLC], g[com.wegener.terrain.Geology.SUTURE],
+            ores.isEmpty() ? "一般基岩背景" : String.join(" / ", ores),
+            features.isEmpty() ? "常规地貌" : String.join(", ", features));
     }
 
     /** 牛轭湖生态提示（0=无，1=湖水主槽，2=老年牛轭沼泽浅滩或两端淤塞古河道凹槽），供群系与地表使用。 */

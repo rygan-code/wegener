@@ -40,7 +40,8 @@ public final class SeedAndHydroDeterminismTest {
             t.clearStateAndRebindIsBitIdentical();
             t.noHydroLocateCandidateMatchesFrozenPeaksAndDesertWithoutTouchingHydro();
             t.volcanoFlankCavesAndMagmaConduitInvariants();
-            System.out.println("确定性/并发/洞穴单测 10/10 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴) [PASS]");
+            t.realisticLandformsAndExplorationInvariants();
+            System.out.println("确定性/并发/洞穴/地貌单测 11/11 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量) [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -725,5 +726,138 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(calDeepLava > 500, "活跃破火山口盆底极深处应生成封闭深部岩浆库, 实测=" + calDeepLava);
         assertTrue(calBaked > 100, "活跃破火山口深部岩浆库顶部应有烘烤衬层");
         assertTrue(calMidAir > 100, "活跃破火山口盆底中浅层 (y > -26) 应恢复正常洞穴生成, 实测=" + calMidAir);
+    }
+
+    @Test
+    void realisticLandformsAndExplorationInvariants() {
+        long seed = 2115L;
+        bindAll(seed);
+
+        // 1. 干盐湖双尺度盐滩：命中率、平底与封闭卤水（无陡墙）、clearState 重绑逐位一致
+        double[] playaHit = null;
+        int playaCount = 0;
+        for (int z = -19200; z <= 19200; z += 320) {
+            for (int x = -19200; x <= 19200; x += 320) {
+                for (int oz = 96; oz <= 224; oz += 64) {
+                    for (int ox = 96; ox <= 224; ox += 64) {
+                        double[] si = MacroErosion.saltPlayaInfo(x + ox, z + oz);
+                        if (si != null && si[0] > 0.2) {
+                            playaCount++;
+                            if (playaHit == null) playaHit = new double[] {x + (double) ox, z + (double) oz};
+                            double h = MacroErosion.finalHeight(x + (double) ox, z + (double) oz);
+                            double hn = MacroErosion.finalHeight(x + (double) ox + 1.0, z + (double) oz);
+                            assertTrue(Math.abs(h - hn) < 6.0, "盐滩内单格高差不得超 6, 实测=" + Math.abs(h - hn));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(playaCount >= 3, "seed 2115 应存在充足干盐湖盐滩, 实测=" + playaCount);
+
+        // 2. 风成沙丘 vs 戈壁砾漠均衡分区 + 远坐标无频率混叠
+        int ergCnt = 0, hamadaCnt = 0;
+        for (int z = -24000; z <= 24000; z += 320) {
+            for (int x = -24000; x <= 24000; x += 320) {
+                double erg = Relief.aridErgFactor(x, z);
+                if (erg < 0.0) continue;
+                if (erg > 0.5) ergCnt++;
+                else hamadaCnt++;
+            }
+        }
+        assertTrue(ergCnt > 20 && hamadaCnt > 20,
+            "干旱低地应同时包含沙海与戈壁砾漠分区: erg=" + ergCnt + ", hamada=" + hamadaCnt);
+        double hFar1 = MacroErosion.finalHeight(1_000_000.0, 12000.0);
+        double hFar2 = MacroErosion.finalHeight(1_000_001.0, 12000.0);
+        assertTrue(Math.abs(hFar2 - hFar1) < 5.0, "远坐标 (1e6) 沙丘不得产生频率混叠陡墙");
+
+        // 3. 热带珊瑚环礁：至少在一颗种子内命中并具备环带/潟湖结构
+        double[] atollHit = null;
+        for (long sd : new long[] {2115L, 7L, 42L}) {
+            bindAll(sd);
+            for (int z = -28000; z <= 28000 && atollHit == null; z += 1000) {
+                for (int x = -28000; x <= 28000; x += 1000) {
+                    for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
+                        double[] ci = MacroErosion.coralAtollInfo(vo[0], vo[1]);
+                        if (ci != null) {
+                            atollHit = new double[] {sd, vo[0], vo[1]};
+                            break;
+                        }
+                    }
+                    if (atollHit != null) break;
+                }
+            }
+            if (atollHit != null) break;
+        }
+        assertNotNull(atollHit, "暖海下沉热点应生成热带珊瑚环礁");
+        double[] atCenter = MacroErosion.coralAtollInfo(atollHit[1], atollHit[2]);
+        assertNotNull(atCenter);
+        assertEquals(3.0, atCenter[0], "环礁正中心应为中央潟湖 (zone=3)");
+        double hAt1 = MacroErosion.finalHeight(atollHit[1] + 50.0, atollHit[2]);
+        double hAt2 = MacroErosion.finalHeight(atollHit[1] + 51.0, atollHit[2]);
+        assertTrue(Math.abs(hAt2 - hAt1) < 4.0, "环礁剖面过渡须平滑无陡墙");
+
+        // 4. 高山冰斗与封闭冰斗湖：深冰斗、无陡墙、冰斗湖严格低于围缘
+        bindAll(seed);
+        double[] cirqueHit = null;
+        int cirqueCount = 0;
+        for (int z = -24576; z <= 24576; z += 256) {
+            for (int x = -24576; x <= 24576; x += 256) {
+                for (int oz = 64; oz <= 192; oz += 64) {
+                    for (int ox = 64; ox <= 192; ox += 64) {
+                        double[] ci = MacroErosion.glacialCirqueInfo(x + ox, z + oz);
+                        if (ci != null) {
+                            cirqueCount++;
+                            if (cirqueHit == null) cirqueHit = new double[] {x + (double) ox, z + (double) oz};
+                            double hc = MacroErosion.finalHeight(x + (double) ox, z + (double) oz);
+                            double hn = MacroErosion.finalHeight(x + (double) ox + 1.0, z + (double) oz);
+                            assertTrue(Math.abs(hc - hn) < 10.0, "冰斗内部单格斜率不得超 10, 实测=" + Math.abs(hc - hn));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(cirqueCount >= 1, "高寒山地应生成高山冰斗, 实测=" + cirqueCount);
+
+        // 5. 低地/丘陵天然洞口可进入性与 /wegener info 评分一致
+        int lowlandPortals = 0;
+        for (int z = -12000; z <= 12000 && lowlandPortals < 5; z += 128) {
+            for (int x = -12000; x <= 12000 && lowlandPortals < 5; x += 128) {
+                double hM = MacroErosion.finalHeight(x + 8.0, z + 8.0);
+                if (hM >= 70.0 && hM <= 84.0) {
+                    int[] fl = sampleChunkFloor(x, z);
+                    DeepCavernsPlanner.ChunkPlan cp = DeepCavernsPlanner.evaluateChunkActions(seed, x, z, fl, -64);
+                    if (cp == null) continue;
+                    for (int lz = 0; lz < 16; lz++) {
+                        for (int lx = 0; lx < 16; lx++) {
+                            int sTop = fl[(lz << 4) | lx];
+                            if (sTop >= 70 && sTop <= 84 && cp.actionAt(lx, sTop - 1, lz) == DeepCavernsPlanner.ACT_AIR) {
+                                lowlandPortals++;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(lowlandPortals >= 1, "低地/丘陵 (70..84) 应存在至少 1 处天然洞口或塌陷天坑, 实测=" + lowlandPortals);
+        double s1 = Geology.provinceScore("craton", 1000.0, -1000.0);
+        String info = MacroErosion.geologyInfoReport(1000, -1000);
+        assertTrue(info.contains("成矿潜力") && info.contains("地貌"), "/wegener info 报告须含成矿潜力与地貌标签");
+        assertTrue(s1 >= 0.0 && s1 <= 1.0, "地质成矿评分应位于 [0, 1]");
+
+        // 6. 新增缓存 clearState + 重绑逐位一致
+        double pBefore = MacroErosion.finalHeight(playaHit[0], playaHit[1]);
+        double cBefore = MacroErosion.finalHeight(cirqueHit[0], cirqueHit[1]);
+        MacroErosion.clearState();
+        MacroHydro.clearState();
+        MacroClimate.clearState();
+        Relief.clearState();
+        Geology.clearState();
+        MacroTerrain.clearState();
+        bindAll(seed);
+        assertBitEqual(pBefore, MacroErosion.finalHeight(playaHit[0], playaHit[1]), "SaltPlayas clearState+重绑须逐位一致");
+        assertBitEqual(cBefore, MacroErosion.finalHeight(cirqueHit[0], cirqueHit[1]), "GlacialCirques clearState+重绑须逐位一致");
     }
 }

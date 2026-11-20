@@ -154,6 +154,11 @@ public final class MacroClimate {
         return windUpwindG(geoLat01(lat01));
     }
 
+    /** 给定世界 z 处的连续上风单位向量 {ux, uz}（供沙丘、冻原风积雪与地质信息查询复用）。 */
+    public static double[] windUpwindPublic(double z) {
+        return windUpwind(latitude01(z));
+    }
+
     private static double[] windUpwindG(double g) {
         if (g <= 0.30 || g >= 0.72) return new double[] {1.0, 0.0};
         if (g >= 0.40 && g <= 0.62) return new double[] {-1.0, 0.0};

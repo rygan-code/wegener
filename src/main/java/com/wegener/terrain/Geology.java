@@ -202,5 +202,29 @@ public final class Geology {
         return bSum / wSum;
     }
 
+    /** 计算指定世界坐标 (x, z) 在成矿地质省 {@code province} 的潜力评分（矿石放置器与 /wegener info 共用）。 */
+    public static double provinceScore(String province, double x, double z) {
+        double[] g = at(x, z);
+        double[] rg = Relief.geology(x, z);
+        return switch (province) {
+            case "volcanic" -> Math.max(g[VOLC], Relief.sstep(3.0, 14.0, rg[7]) * 0.65);
+            case "sedimentary" -> g[SED];
+            case "peat_shallow" -> (Relief.macroHeightApprox(x, z) >= 63.0 ? 1.0 : 0.0)
+                * Math.max(g[SED] * 0.85,
+                    Relief.sstep(0.42, 0.72, rg[6])
+                    * (1.0 - Relief.sstep(25.0, 70.0, rg[0])));
+            case "craton" -> Math.max(g[BASEMENT] * (0.45 + 0.55 * rg[1]), rg[1]);
+            case "kimberlite" -> rg[1] * g[BASEMENT] * Relief.sstep(0.75, 0.92, rg[8]);
+            case "collision_suture" -> Math.max(g[SUTURE], g[FOLDBELT] * Relief.sstep(35.0, 95.0, rg[0]));
+            case "carbonate" -> g[CARBONATE];
+            case "carbonate_contact" -> g[CARBONATE]
+                * Math.max(0.28, 0.35 + 0.65 * Math.max(g[VOLC], Math.max(g[FOLDBELT], g[SUTURE])));
+            case "hydrothermal_deep" -> Math.max(g[VOLC],
+                Math.max(Relief.sstep(2.0, 12.0, rg[7]), Math.max(g[SUTURE] * 0.8, 1.0 - Relief.sstep(0.52, 0.72, rg[8]))));
+            case "continental_bg" -> rg[8] >= 0.56 ? 1.0 : 0.0;
+            default -> 0.0;
+        };
+    }
+
     private static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 }

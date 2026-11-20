@@ -224,8 +224,10 @@ public final class Relief {
             * (UNDUL_L_AMP * fbm(s ^ 0x5E21L, x, z, UNDUL_L_WL, UNDUL_OCT, UNDUL_PERSIST)
              + UNDUL_S_AMP * fbm(s ^ 0x5E22L, x, z, UNDUL_S_WL, UNDUL_OCT, UNDUL_PERSIST)) : 0;   // 0127 3.2/1.3→1.8/0.8（22 m/格 下平原缓丘 ~30–60 m）
         // 0131 断层崖 / 克拉通陡崖 / 大断崖已拆分至 Relief.tectonic()，后置于水文与沉积层之后、A3 与 talus 之前
+        double tableW = tb != null ? 1.0 : 0.0;
         double badR = badW <= 0.02 ? 0 : badlandsReliefWithW(s, x, z, badW, h1);
-        double cliffs = (tb != null ? tb[0] : 0.0) + badR
+        double dunes = duneRelief(s, x, z, g, h1, badW, tableW);
+        double cliffs = (tb != null ? tb[0] : 0.0) + badR + dunes
             + (probeInselbergs ? inselbergs(s, x, z) + (t < 1.0 ? pingoRelief(s, x, z, h1) : 0.0) : 0) + karstRelief(s, x, z, g, h1);
         // 谷—岭幅度：同地质省份的起伏幅度（沉积平原 ~3、一般大陆 ~6、丘陵省 ~25、地盾 +6、山地 +0.5×岩脊），干旱区减半、平顶山台面压低
         // 0111 山地 + 0.2×山体包络、高地 + 0.15×(海拔 − 100)：用户"山脉、丘陵比较少，大多数是平原"——玩家尺度（64 格 ≈ 53 km 窗）高差 &gt;300 m
@@ -929,6 +931,45 @@ public final class Relief {
     /** 公开版 {@link #geo}（小气候用）。 */
     public static double[] geology(double x, double z) {
         return geo(x, z);
+    }
+
+    /**
+     * 干旱低地沙海/戈壁砾漠分区权重 ∈ [0, 1]（&gt;0.5 沙海沙丘区，≤0.5 戈壁砾漠区）；非干旱低地返回 -1.0。
+     */
+    public static double aridErgFactor(double x, double z) {
+        double[] g = geo(x, z);
+        if (g[5] < 8.0 || g[6] >= 0.24 || g[0] >= 32.0) return -1.0;
+        double v = aridErgFactorWithGeo(MacroClimate.seed(), x, z, g);
+        return Math.max(0.0, Math.min(1.0, v));
+    }
+
+    private static double aridErgFactorWithGeo(long s, double x, double z, double[] g) {
+        double patch = 0.5 + 0.5 * fbm(s ^ 0xD04E0L, x, z, 640.0, 2, 0.5);
+        double sed = Math.max(0.0, Math.min(1.0, g[2]));
+        double crat = Math.max(0.0, Math.min(1.0, g[1]));
+        double sedBias = 0.62 * sed + 0.28 * (1.0 - crat);
+        return 0.72 * patch + 0.28 * sedBias + 0.04;
+    }
+
+    /**
+     * 风向非对称沙丘起伏（迎风缓坡 + 背风陡滑落面，高 ~4–10 格，固定 x 轴波长 + 域扭曲防止远坐标混叠）。
+     */
+    static double duneRelief(long s, double x, double z, double[] g, double h1, double badW, double tableW) {
+        if (h1 < 65.5 || g[5] < 8.0 || g[6] >= 0.24 || g[0] >= 32.0 || badW >= 0.05 || tableW >= 0.05) {
+            return 0.0;
+        }
+        double erg = aridErgFactorWithGeo(s, x, z, g);
+        double ergW = sstep(0.42, 0.62, erg);
+        if (ergW <= 0.01) return 0.0;
+        double dryW = sstep(0.24, 0.10, g[6]) * sstep(8.0, 14.0, g[5]) * (1.0 - sstep(18.0, 32.0, g[0]));
+        if (dryW <= 0.01) return 0.0;
+        double badFade = 1.0 - sstep(0.0, 0.05, badW);
+        double xWarp = x + 18.0 * fbm(s ^ 0xD04E1L, x, z, 110.0, 2, 0.5);
+        double phase = (xWarp / 52.0) * (2.0 * Math.PI);
+        double wxU = MacroClimate.windUpwindPublic(z)[0];
+        double wave = Math.sin(phase) + 0.35 * wxU * Math.sin(2.0 * phase) + 0.12 * Math.sin(3.0 * phase);
+        double crestMod = 0.55 + 0.45 * (0.5 + 0.5 * fbm(s ^ 0xD04E2L, x, z, 140.0, 2, 0.5));
+        return 3.8 * ergW * dryW * badFade * crestMod * wave;
     }
 
     /** {山体包络, 克拉通, 沉积, 丘陵省, 盆岭, 年均气温, 降水, 裂谷深, 地壳值, 离板界距离（封顶 1e5）, 0125 U, K, 0129 BASEMENT, SOFT, ARID, 阶段1 碳酸盐 CARBONATE}，双线性插值。 */

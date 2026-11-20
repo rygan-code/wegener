@@ -1275,14 +1275,11 @@ public final class MacroTerrain {
     /** 0132 §5 板块对边界作用独立方法：与 eval/evalRelief 拆开，确保三者字节码均远小于 JIT 内联与编译上限。 */
     private static void evalPairs(Work w, long seed, double wx, double wz, double coastN, int m, Diag diag) {
         double e1 = computeE1(w, m);
-        if (e1 >= E_CUT) {
-            clearPairAccum(w);
-            return;
-        }
+        // 避免罕见 e1 >= E_CUT 早退触发 C2 unstable_if 去优化陷阱；循环内按对自然跳过并延迟算 strikeVar
         double tau = PAIR_TAU0 + PAIR_TAU_K * (e1 == Double.MAX_VALUE ? 0 : e1);
         double openJit = Double.NaN;   // 按需（只有快速离散边界用）
         double cvPt = Double.NaN;      // 0125 动力地形场（按需；褶皱盖层与第 6 步克拉通共用）
-        double strikeVar = CONV_STRIKE_VAR * noise(seed ^ 0x5A1E7L, wx, wz, CONV_STRIKE_WL, 2);
+        double strikeVar = Double.NaN;
         double sumW = 0;
         double forearc = 0;   // 0080d：弧前陡坡（活动陆缘陆架窄）
         double mtn = 0, plateau = 0, trench = 0, ridge = 0, rift = 0, shoulder = 0, transform = 0, dCrust = 0, foreland = 0;
@@ -1313,6 +1310,9 @@ public final class MacroTerrain {
                 double nl = Math.sqrt(nx * nx + nz * nz + 0.25);   // 退化处不归一（光滑版 max(0.5,|n|)）
                 nx /= nl; nz /= nl;
                 double rvx = w.vx[ia] - w.vx[ib], rvz = w.vz[ia] - w.vz[ib];
+                if (Double.isNaN(strikeVar)) {
+                    strikeVar = CONV_STRIKE_VAR * noise(seed ^ 0x5A1E7L, wx, wz, CONV_STRIKE_WL, 2);
+                }
                 double conv = rvx * nx + rvz * nz + strikeVar;        // >0 汇聚
                 double shear = Math.abs(rvx * nz - rvz * nx);
                 double sA = (w.dP[ib] - w.dP[ia]) * 0.5;                // A 侧为正的边界坐标
@@ -1601,12 +1601,11 @@ public final class MacroTerrain {
                 }
             }
         }
-        if (sumW > 0) {
-            mtn /= sumW; plateau /= sumW; trench /= sumW; forearc /= sumW; ridge /= sumW;
-            rift /= sumW; shoulder /= sumW; transform /= sumW; dCrust /= sumW; foreland /= sumW;
-            mgx /= sumW; mgz /= sumW; fold /= sumW;
-            hdW /= sumW; brAcc /= sumW; brW /= sumW;
-        }
+        double denom = Math.max(sumW, Double.MIN_NORMAL);
+        mtn /= denom; plateau /= denom; trench /= denom; forearc /= denom; ridge /= denom;
+        rift /= denom; shoulder /= denom; transform /= denom; dCrust /= denom; foreland /= denom;
+        mgx /= denom; mgz /= denom; fold /= denom;
+        hdW /= denom; brAcc /= denom; brW /= denom;
         w.mtn = mtn; w.plateau = plateau; w.trench = trench; w.forearc = forearc; w.ridge = ridge;
         w.rift = rift; w.shoulder = shoulder; w.transform = transform; w.dCrust = dCrust; w.foreland = foreland;
         w.mgx = mgx; w.mgz = mgz; w.fold = fold; w.hdW = hdW; w.brAcc = brAcc; w.brW = brW;

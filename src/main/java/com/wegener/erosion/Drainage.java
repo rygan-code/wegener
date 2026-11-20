@@ -22,6 +22,8 @@ public final class Drainage {
         if (Double.isNaN(wl)) wl = Creeks.water(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.karstTarnWater(x, z);
+        if (Double.isNaN(wl)) wl = MacroErosion.saltPlayaWater(x, z);
+        if (Double.isNaN(wl)) wl = MacroErosion.glacialTarnWater(x, z);
         return wl;
     }
 
@@ -32,6 +34,8 @@ public final class Drainage {
         if (Double.isNaN(wl)) wl = Creeks.waterForBed(x, z, finalBed);
         if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z, finalBed);
         if (Double.isNaN(wl)) wl = MacroErosion.karstTarnWater(x, z, finalBed);
+        if (Double.isNaN(wl)) wl = MacroErosion.saltPlayaWater(x, z, finalBed);
+        if (Double.isNaN(wl)) wl = MacroErosion.glacialTarnWater(x, z, finalBed);
         return wl;
     }
 
