@@ -93,14 +93,14 @@ public final class DeepCaverns {
                         }
                     } else if (act == DeepCavernsPlanner.ACT_BAKED_ROCK) {
                         if (y < sTop) {
-                            BlockState baked = DeepCavernsPlanner.hash01(seed, wx, y, wz, 0xB45A) < 0.35
-                                ? blackstone : smoothBasalt;
+                            double n = com.wegener.terrain.Relief.fbmPublic(seed ^ 0xB45AL, wx, wz + y * 1.7, 7.5, 2, 0.5);
+                            BlockState baked = n > 0.14 ? blackstone : smoothBasalt;
                             chunk.setBlockState(bp, baked, false);
                         }
                     } else if (act == DeepCavernsPlanner.ACT_MAGMA_RIND) {
                         if (y < sTop) {
-                            BlockState rind = DeepCavernsPlanner.hash01(seed, wx, y, wz, 0x9A6A) < 0.48
-                                ? magmaBlock : blackstone;
+                            double n = com.wegener.terrain.Relief.fbmPublic(seed ^ 0x9A6AL, wx, wz + y * 1.7, 7.5, 2, 0.5);
+                            BlockState rind = n > 0.04 ? magmaBlock : blackstone;
                             chunk.setBlockState(bp, rind, false);
                         }
                     } else if (act == DeepCavernsPlanner.ACT_AIR) {

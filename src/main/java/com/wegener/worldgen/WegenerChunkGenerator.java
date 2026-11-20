@@ -1183,14 +1183,14 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     double edge = (Math.sqrt(d2) - Math.sqrt(d1)) / POLY_CELL;
                     if (edge < 0.16) {
                         onStoneRim = true;
-                        double rRim = colHash01(seed, x, z, 0x90175L);
+                        double rm = 0.5 + 0.45 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x90175L, x, z, 9.0, 2, 0.5);
                         var rimB = zone == com.wegener.climate.ClimateZone.PERIGLACIAL_BARRENS
-                            ? (rRim < 0.45 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                                : rRim < 0.78 ? net.minecraft.world.level.block.Blocks.COBBLESTONE
-                                : net.minecraft.world.level.block.Blocks.ANDESITE)
-                            : (rRim < 0.52 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                                : rRim < 0.82 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                                : net.minecraft.world.level.block.Blocks.COBBLESTONE);
+                            ? (rm < 0.35 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                                : rm < 0.68 ? net.minecraft.world.level.block.Blocks.TUFF
+                                : net.minecraft.world.level.block.Blocks.GRAVEL)
+                            : (rm < 0.34 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
+                                : rm < 0.68 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                                : net.minecraft.world.level.block.Blocks.TUFF);
                         bp.set(x, y0, z);
                         if (isExposeSoil(chunk.getBlockState(bp).getBlock(), false)
                                 || chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.STONE)) {
@@ -1262,47 +1262,54 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             }
         }
 
-        // 2. 散落冰川漂砾与附着极地壳状地衣（严格落在 lx,lz ∈ [2..13]，免跨区块切割）
+        // 2. 散落圆石冰川漂砾簇（3–5 格自然石堆与附着极地壳状地衣，严格落在 [1..14]，免跨区块切割）
         int bCellX = Math.floorDiv(x0 + 8, 16), bCellZ = Math.floorDiv(z0 + 8, 16);
         if (colHash01(seed, bCellX, bCellZ, 0xE22A71L) < 0.28) {
             int lxB = 2 + (int) (12 * colHash01(seed, bCellX, bCellZ, 0xE22A72L));
             int lzB = 2 + (int) (12 * colHash01(seed, bCellX, bCellZ, 0xE22A73L));
             int bx = x0 + lxB, bz = z0 + lzB;
             int yB = h[lzB][lxB];
-            int yB1 = h[lzB][lxB + 1];
             if (yB >= 64 && isTundraZone(qZone[lzB >> 2][lxB >> 2])
-                    && Math.abs(yB1 - yB) <= 1
                     && WaterFill.top(bx, bz) == WaterFill.NONE
-                    && WaterFill.top(bx + 1, bz) == WaterFill.NONE
                     && !com.wegener.hydro.MacroHydro.isRiverWetColumn(bx, bz)
                     && com.wegener.erosion.Drainage.creekSignedEdgeDistance(bx, bz) > 2.5) {
                 var ground = chunk.getBlockState(bp.set(bx, yB, bz));
-                var ground1 = chunk.getBlockState(bp.set(bx + 1, yB1, bz));
-                if (!ground.isAir() && ground.getFluidState().isEmpty() && ground.blocksMotion()
-                        && !ground1.isAir() && ground1.getFluidState().isEmpty() && ground1.blocksMotion()) {
-                    var rockSt = (colHash01(seed, bx, bz, 0xE22A74L) < 0.45 ? net.minecraft.world.level.block.Blocks.GRANITE
-                        : colHash01(seed, bx, bz, 0xE22A75L) < 0.7 ? net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE
-                        : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
-                    chunk.setBlockState(bp.set(bx, yB + 1, bz), rockSt, false);
-                    chunk.setBlockState(bp.set(bx, yB + 2, bz), rockSt, false);
-                    int sideTop = Math.max(yB + 1, yB1 + 1);
-                    for (int ry = yB1 + 1; ry <= sideTop; ry++) {
-                        chunk.setBlockState(bp.set(bx + 1, ry, bz), rockSt, false);
+                if (!ground.isAir() && ground.getFluidState().isEmpty() && ground.blocksMotion()) {
+                    double rRock = colHash01(seed, bx, bz, 0xE22A74L);
+                    var coreRock = (rRock < 0.45 ? net.minecraft.world.level.block.Blocks.STONE
+                        : rRock < 0.80 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                        : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+                    var mossRock = net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE.defaultBlockState();
+                    var lichen = com.wegener.block.WegenerBlocks.ARCTIC_LICHEN.get().defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.MultifaceBlock.getFaceProperty(net.minecraft.core.Direction.DOWN), true);
+
+                    int[][] bOffs = {{0, 0}, {1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+                    int clusterN = 3 + (int) (3 * colHash01(seed, bx, bz, 0xE22A75L));
+                    int rot = (int) (4 * colHash01(seed, bx, bz, 0xE22A76L)) & 3;
+                    for (int k = 0; k < clusterN; k++) {
+                        int[] bo = k == 0 ? bOffs[0] : bOffs[1 + ((k - 1 + rot) & 3)];
+                        int pxL = lxB + bo[0], pzL = lzB + bo[1];
+                        if (pxL < 1 || pxL > 14 || pzL < 1 || pzL > 14) continue;
+                        int py = h[pzL][pxL];
+                        if (Math.abs(py - yB) > 1) continue;
+                        int px = x0 + pxL, pz = z0 + pzL;
+                        if (WaterFill.top(px, pz) != WaterFill.NONE
+                                || com.wegener.hydro.MacroHydro.isRiverWetColumn(px, pz)) continue;
+                        var pGround = chunk.getBlockState(bp.set(px, py, pz));
+                        if (pGround.isAir() || !pGround.getFluidState().isEmpty() || !pGround.blocksMotion()) continue;
+
+                        int capY = py + (k == 0 ? 2 : 1);
+                        for (int ry = py + 1; ry <= capY; ry++) {
+                            chunk.setBlockState(bp.set(px, ry, pz),
+                                (k > 1 && colHash01(seed, px, pz, 0xE22A77L) < 0.40) ? mossRock : coreRock, false);
+                        }
+                        bp.set(px, capY + 1, pz);
+                        if (chunk.getBlockState(bp).isAir() && (k == 0 || colHash01(seed, px, pz, 0xE22A78L) < 0.65)) {
+                            chunk.setBlockState(bp, lichen, false);
+                        }
+                        h[pzL][pxL] = capY;
+                        hPad[pzL + 1][pxL + 1] = capY;
                     }
-                    bp.set(bx, yB + 3, bz);
-                    if (chunk.getBlockState(bp).isAir()) {
-                        chunk.setBlockState(bp, com.wegener.block.WegenerBlocks.ARCTIC_LICHEN.get().defaultBlockState()
-                            .setValue(net.minecraft.world.level.block.MultifaceBlock.getFaceProperty(net.minecraft.core.Direction.DOWN), true), false);
-                    }
-                    bp.set(bx + 1, sideTop + 1, bz);
-                    if (chunk.getBlockState(bp).isAir()) {
-                        chunk.setBlockState(bp, com.wegener.block.WegenerBlocks.ARCTIC_LICHEN.get().defaultBlockState()
-                            .setValue(net.minecraft.world.level.block.MultifaceBlock.getFaceProperty(net.minecraft.core.Direction.DOWN), true), false);
-                    }
-                    h[lzB][lxB] = yB + 2;
-                    hPad[lzB + 1][lxB + 1] = yB + 2;
-                    h[lzB][lxB + 1] = sideTop;
-                    hPad[lzB + 1][lxB + 2] = sideTop;
                 }
             }
         }
@@ -1468,9 +1475,14 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         var cur = chunk.getBlockState(bp);
                         if (cur.isAir() || cur.canBeReplaced()) chunk.setBlockState(bp, log, false);
                     }
-                    int leeDx = colHash01(seed, sx, sz, 0x7A26L) < 0.5 ? 1 : -1;
+                    double[] wind = com.wegener.climate.MacroClimate.windUpwindPublic(sz);
+                    int leeDx = (int) Math.round(-wind[0]);
+                    int leeDz = (int) Math.round(-wind[1]);
+                    if (leeDx == 0 && leeDz == 0) leeDx = 1;
                     chunk.setBlockState(bp.set(sx, y + hTree + 1, sz), leaves, false);
-                    int[][] crown = {{leeDx, 0}, {0, 1}, {0, -1}};
+                    int[][] crown = leeDx != 0
+                        ? new int[][] {{leeDx, 0}, {0, 1}, {0, -1}}
+                        : new int[][] {{0, leeDz}, {1, 0}, {-1, 0}};
                     for (int[] off : crown) {
                         bp.set(sx + off[0], y + hTree, sz + off[1]);
                         if (chunk.getBlockState(bp).isAir() || chunk.getBlockState(bp).canBeReplaced()) {
@@ -1479,7 +1491,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     }
                 } else {
                     var shrubBlk = (zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA)
-                        ? net.minecraft.world.level.block.Blocks.BIRCH_LEAVES
+                        ? net.minecraft.world.level.block.Blocks.OAK_LEAVES
                         : (colHash01(seed, sx, sz, 0x7A28L) < 0.35
                             ? net.minecraft.world.level.block.Blocks.AZALEA_LEAVES
                             : net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES);
