@@ -38,6 +38,9 @@ public final class DeepCaverns {
         BlockState stone = Blocks.STONE.defaultBlockState();
         BlockState deepslate = Blocks.DEEPSLATE.defaultBlockState();
         BlockState calcite = Blocks.CALCITE.defaultBlockState();
+        BlockState smoothBasalt = Blocks.SMOOTH_BASALT.defaultBlockState();
+        BlockState blackstone = Blocks.BLACKSTONE.defaultBlockState();
+        BlockState magmaBlock = Blocks.MAGMA_BLOCK.defaultBlockState();
 
         for (int lz = 0; lz < 16; lz++) {
             int wz = z0 + lz;
@@ -76,6 +79,18 @@ public final class DeepCaverns {
                     } else if (act == DeepCavernsPlanner.ACT_LAVA) {
                         if (!cur.isAir() && cur.getFluidState().isEmpty()) {
                             chunk.setBlockState(bp, lava, false);
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_BAKED_ROCK) {
+                        if (y < sTop) {
+                            BlockState baked = DeepCavernsPlanner.hash01(seed, wx, y, wz, 0xB45A) < 0.35
+                                ? blackstone : smoothBasalt;
+                            chunk.setBlockState(bp, baked, false);
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_MAGMA_RIND) {
+                        if (y < sTop) {
+                            BlockState rind = DeepCavernsPlanner.hash01(seed, wx, y, wz, 0x9A6A) < 0.48
+                                ? magmaBlock : blackstone;
+                            chunk.setBlockState(bp, rind, false);
                         }
                     } else if (act == DeepCavernsPlanner.ACT_AIR) {
                         if (cur.isAir() || !cur.getFluidState().isEmpty()) continue;

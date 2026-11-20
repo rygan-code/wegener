@@ -3143,6 +3143,110 @@ public final class MacroTerrain {
         return false;
     }
 
+    /** 活跃破火山口深部岩浆库的最大破火山口归一距离 {@code re}（&lt;1 位于破火山口盆内）。 */
+    public static final double CALDERA_MAGMA_RE = 0.70;
+
+    /**
+     * 区块级活跃岩浆系统描述符，由缓存接口 {@link #activeMagmaSystemForChunk} 返回。
+     * {@code kind}: {@code 1} = 活火山锥（含深部岩浆房与垂向通道），{@code 2} = 活跃地热破火山口（含盆底深部岩浆库）。
+     */
+    public record MagmaSystem(int kind, double cx, double cz, double baseR, double craterR, double chamberR, long key, int calderaType) {}
+
+    /** 判断候选火山记录是否为活火山锥（排除死火山、老火山及全部破火山口）。 */
+    public static boolean isActiveVolcanoCone(double[] vo) {
+        return vo[4] == 0 && !(vo.length > 7 && vo[7] == 2);
+    }
+
+    /** 活火山锥深部岩浆房水平半径（格，16–44 格随火山体量缩放）。 */
+    public static double activeVolcanoChamberRadius(double[] vo) {
+        return Math.max(16.0, Math.min(44.0, 0.08 * vo[2]));
+    }
+
+    /**
+     * 活火山锥核心禁洞半径（格）：仅封禁火山口与岩浆通道/深部岩浆房安全壳体（约 38–110 格），
+     * 保证核心内至少保留 22 格隔离岩壁同时彻底恢复火山中下坡与周边山地的洞穴和熔岩隧道。
+     */
+    public static double activeVolcanoCoreRadius(double[] vo) {
+        long vk = volcanoKey(vo);
+        double rc = craterRadius(vk, 0) * vo[2];
+        double rChamber = activeVolcanoChamberRadius(vo);
+        return Math.max(rChamber + 22.0, Math.max(1.6 * rc + 24.0, 0.18 * vo[2]));
+    }
+
+    /** 0132 (x, z) 是否位于任一活火山锥核心禁洞区内（基于线程缓存 {@link #volcanoCandidates}，不含破火山口）。 */
+    public static boolean inActiveVolcanoCore(double x, double z) {
+        return inActiveVolcanoCore(x, z, 0.0);
+    }
+
+    /** 0132 带附加外扩半径 {@code extraPad} 判定 (x, z) 是否位于活火山锥核心禁洞区内。 */
+    public static boolean inActiveVolcanoCore(double x, double z, double extraPad) {
+        for (double[] vo : volcanoCandidates(x, z)) {
+            if (!isActiveVolcanoCone(vo)) continue;
+            double rCore = activeVolcanoCoreRadius(vo) + extraPad;
+            if (Math.hypot(x - vo[0], z - vo[1]) < rCore) return true;
+        }
+        return false;
+    }
+
+    /** 是否为具备活跃深部岩浆库的热液破火山口（黄石型 / 中央火山锥型）。 */
+    public static boolean isActiveThermalCaldera(double[] vo) {
+        if (vo.length <= 7 || vo[7] != 2) return false;
+        int ct = calderaType(vo);
+        return ct == CAL_YELLOWSTONE || ct == CAL_CONES;
+    }
+
+    /** 计算 (x, z) 相对指定破火山口记录的不规则轮廓归一距离 {@code re}（&lt;1 位于破火山口内）。 */
+    public static double calderaRe(double cx, double cz, double baseR, long key, double x, double z) {
+        double rr = Math.hypot(x - cx, z - cz) / baseR;
+        double shp = craterShape(key, 0, Math.atan2(z - cz, x - cx));
+        return rr / (1.0 + 0.6 * (shp - 1.0)) / CAL_RC;
+    }
+
+    /** 0132 (x, z) 是否落在活跃地热破火山口深部封闭岩浆库安全缓冲域（re &lt; 0.75）内。 */
+    public static boolean inActiveCalderaMagma(double x, double z) {
+        double[] ca = calderaAt(x, z);
+        if (ca == null) return false;
+        int ct = (int) ca[5];
+        return (ct == CAL_YELLOWSTONE || ct == CAL_CONES) && ca[1] < 0.75;
+    }
+
+    /**
+     * 0132 查询以 (cx, cz) 为中心、半对角线为 {@code halfDiag} 的区块命中的最近活跃岩浆系统；
+     * 非火山核心/破火山口盆底区块直接返回 {@code null}（零额外分配与热循环开销）。
+     */
+    public static MagmaSystem activeMagmaSystemForChunk(double cx, double cz, double halfDiag) {
+        MagmaSystem best = null;
+        double bestNorm = Double.MAX_VALUE;
+        for (double[] vo : volcanoCandidates(cx, cz)) {
+            if (isActiveVolcanoCone(vo)) {
+                long vk = volcanoKey(vo);
+                double rc = craterRadius(vk, 0) * vo[2];
+                double rCh = activeVolcanoChamberRadius(vo);
+                double reach = Math.max(rCh + 8.0, 26.0) + halfDiag;
+                double d = Math.hypot(cx - vo[0], cz - vo[1]);
+                if (d < reach) {
+                    double norm = d / reach;
+                    if (norm < bestNorm) {
+                        bestNorm = norm;
+                        best = new MagmaSystem(1, vo[0], vo[1], vo[2], rc, rCh, vk, -1);
+                    }
+                }
+            } else if (isActiveThermalCaldera(vo)) {
+                double maxBasinR = CAL_RC * vo[2] * 1.35 * 0.78;
+                double reach = maxBasinR + halfDiag;
+                double d = Math.hypot(cx - vo[0], cz - vo[1]);
+                if (d < reach) {
+                    double norm = d / reach;
+                    if (norm < bestNorm) {
+                        bestNorm = norm;
+                        best = new MagmaSystem(2, vo[0], vo[1], vo[2], CAL_RC * vo[2], 0.0, volcanoKey(vo), calderaType(vo));
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
     /** 0084 热点火山锥剖面：洋上钟形 (1−r²)²（盾状，夏威夷型）；陆上三成钟形七成凹形 (1−r)²（山顶突出，乞力马扎罗型）。 */
     static double hsShape(double r, double widen) {
         double b = bell(r);

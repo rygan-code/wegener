@@ -217,7 +217,9 @@ public final class WegenerStructureRules {
         int sx = pos.getX();
         int sz = pos.getZ();
         if (structure instanceof MineshaftStructure) {
-            if (MacroErosion.finalHeight(sx, sz) < 58.0 || MacroTerrain.activeVolcanoWithin(sx, sz, 220.0)) {
+            if (MacroErosion.finalHeight(sx, sz) < 58.0
+                    || MacroTerrain.inActiveVolcanoCore(sx, sz, 16.0)
+                    || MacroTerrain.inActiveCalderaMagma(sx, sz)) {
                 return Optional.empty();
             }
             return Optional.of(stub);

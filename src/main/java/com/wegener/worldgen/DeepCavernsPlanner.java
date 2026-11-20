@@ -22,6 +22,8 @@ public final class DeepCavernsPlanner {
     public static final byte ACT_LAVA = 3;
     public static final byte ACT_SEAL = 4;
     public static final byte ACT_KARST_SEAL = 5;
+    public static final byte ACT_BAKED_ROCK = 6;
+    public static final byte ACT_MAGMA_RIND = 7;
 
     public static final int SURFACE_SHIELD = 12;
     private static final int MIN_Y = -59;
@@ -153,7 +155,7 @@ public final class DeepCavernsPlanner {
                 double[] g = Geology.at(wx, wz);
                 double surfH = MacroErosion.finalHeight(wx, wz);
                 surfHGrid[hx][hz] = surfH;
-                boolean activeVolc = MacroTerrain.activeVolcanoWithin(wx, wz, 220.0);
+                boolean activeVolc = MacroTerrain.inActiveVolcanoCore(wx, wz);
                 double carb = sstep(0.28, 0.60, g[Geology.CARBONATE]);
                 double uplift = sstep(42.0, 95.0, g[Geology.U]);
 
@@ -297,10 +299,12 @@ public final class DeepCavernsPlanner {
                 }
             }
         }
+        MacroTerrain.MagmaSystem magmaSys = MacroTerrain.activeMagmaSystemForChunk(x0 + 8.0, z0 + 8.0, 18.0);
+        boolean hasMagma = magmaSys != null;
         boolean needKarstVor = maxKarstHydro >= 0.16;
         boolean needDryNoise = maxCaveMask > 0.02;
         boolean needCheese = needDryNoise || needKarstVor;
-        if (!needCheese && maxAqTopY < hardMinY) {
+        if (!needCheese && maxAqTopY < hardMinY && !hasMagma) {
             return null;
         }
         int loopTopY = Math.min(MAX_CAVE_Y, Math.min(maxSurf, Math.max(topY, (int) Math.ceil(maxAqTopY))));
@@ -578,7 +582,159 @@ public final class DeepCavernsPlanner {
                 }
             }
         }
+        if (magmaSys != null) {
+            applyMagmaSystem(seed, x0, z0, surfFloor, hardMinY, loopTopY, plan, magmaSys);
+        }
         return plan;
+    }
+
+    /** 0132 活火山锥核心垂向岩浆通道+深部岩浆房，或活跃地热破火山口深部封闭岩浆库，外围包裹烘烤变质衬层。 */
+    private static void applyMagmaSystem(long seed, int x0, int z0, int[] surfFloor,
+                                         int hardMinY, int loopTopY, ChunkPlan plan,
+                                         MacroTerrain.MagmaSystem magmaSys) {
+        if (magmaSys.kind() == 1) {
+            applyVolcanoConduitAndChamber(seed, x0, z0, surfFloor, hardMinY, loopTopY, plan, magmaSys);
+        } else if (magmaSys.kind() == 2) {
+            applyCalderaDeepMagma(seed, x0, z0, surfFloor, hardMinY, loopTopY, plan, magmaSys);
+        }
+    }
+
+    private static void applyVolcanoConduitAndChamber(long seed, int x0, int z0, int[] surfFloor,
+                                                      int hardMinY, int loopTopY, ChunkPlan plan,
+                                                      MacroTerrain.MagmaSystem sys) {
+        double vcx = sys.cx(), vcz = sys.cz();
+        double rc = sys.craterR();
+        double rCh = sys.chamberR();
+        double rTop = Math.max(2.2, Math.min(8.5, 0.42 * rc));
+        double chCenterY = -38.0;
+        double chRy = Math.min(20.0, 14.0 + 0.14 * rCh);
+        double chTopY = chCenterY + chRy;
+        double summitRefY = Math.max(70.0, MacroErosion.finalHeight(vcx, vcz));
+        double meanderAmp = Math.max(1.5, Math.min(5.5, 0.22 * rc));
+        long vk = sys.key();
+        double phX = ((vk & 0xFFFFL) / 65536.0) * Math.PI * 2.0;
+        double phZ = (((vk >>> 16) & 0xFFFFL) / 65536.0) * Math.PI * 2.0;
+
+        int spanY = loopTopY - hardMinY + 1;
+        if (spanY <= 0) return;
+        double[] axisX = new double[spanY];
+        double[] axisZ = new double[spanY];
+        double[] condR = new double[spanY];
+        for (int iy = 0; iy < spanY; iy++) {
+            int y = hardMinY + iy;
+            double taperTop = 1.0 - sstep(summitRefY - 42.0, summitRefY - 6.0, y);
+            double taperBot = sstep(chTopY - 8.0, chTopY + 18.0, y);
+            double amp = meanderAmp * taperTop * taperBot;
+            axisX[iy] = vcx + amp * (0.7 * Math.sin(y * 0.045 + phX) + 0.3 * Math.cos(y * 0.095 + phZ));
+            axisZ[iy] = vcz + amp * (0.7 * Math.cos(y * 0.042 + phZ) + 0.3 * Math.sin(y * 0.088 + phX));
+            double funnel = 1.0 - sstep(chTopY - 4.0, chTopY + 26.0, y);
+            condR[iy] = rTop * (1.0 + 0.55 * funnel);
+        }
+
+        double maxReachXZ = Math.max(rCh + 8.0, rTop * 1.55 + meanderAmp + 7.0);
+        double pipeSkipXZ = rTop * 1.55 + meanderAmp + 7.0;
+        double chScale = Math.min(rCh, chRy);
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = x0 + lx;
+                double dCenter = Math.hypot(wx - vcx, wz - vcz);
+                if (dCenter > maxReachXZ) continue;
+
+                int colIdx = (lz << 4) | lx;
+                int sTop = surfFloor[colIdx];
+                boolean hasWater = sTop <= 62 || WaterFill.top(wx, wz) != WaterFill.NONE
+                    || !Double.isNaN(MacroHydro.waterLevel(wx, wz))
+                    || !Double.isNaN(MacroHydro.lakeWaterLevel(wx, wz));
+                boolean hasCraterLava = !hasWater && sTop >= 64 && WaterFill.lavaTop(wx, wz) != WaterFill.NONE;
+
+                int maxLavaY = hasCraterLava ? (sTop - 1) : (sTop - SURFACE_SHIELD);
+                int maxRindY = hasCraterLava ? (sTop - 1) : (hasWater ? (sTop - SURFACE_SHIELD) : (sTop - 4));
+                int colMaxY = Math.min(loopTopY, Math.min(sTop - 1, Math.max(maxLavaY, maxRindY)));
+                if (colMaxY < hardMinY) continue;
+
+                boolean inChamberCol = dCenter <= rCh + 7.0;
+                boolean inPipeCol = dCenter <= pipeSkipXZ;
+                if (!inChamberCol && !inPipeCol) continue;
+
+                double dxC = (wx - vcx) / rCh;
+                double dzC = (wz - vcz) / rCh;
+                double xzChSq = dxC * dxC + dzC * dzC;
+                int baseOff = colIdx * plan.ySpan;
+                for (int y = hardMinY; y <= colMaxY; y++) {
+                    double dChBlocks = Double.MAX_VALUE;
+                    if (inChamberCol && y <= chTopY + 8.0) {
+                        double dyC = (y - chCenterY) / chRy;
+                        double n3 = 0.08 * grad3(seed ^ 0xA1A6A1L, wx / 24.0, y / 16.0, wz / 24.0);
+                        double qCh = Math.sqrt(xzChSq + dyC * dyC) + n3;
+                        dChBlocks = (qCh - 1.0) * chScale;
+                    }
+                    double dPipeBlocks = Double.MAX_VALUE;
+                    if (inPipeCol && y >= chCenterY) {
+                        int iy = y - hardMinY;
+                        double nPipe = 0.75 * grad3(seed ^ 0xA1A6A2L, wx / 12.0, y / 16.0, wz / 12.0);
+                        dPipeBlocks = Math.hypot(wx - axisX[iy], wz - axisZ[iy]) - condR[iy] + nPipe;
+                    }
+                    double dMin = Math.min(dChBlocks, dPipeBlocks);
+                    if (dMin >= 4.5) continue;
+
+                    int off = baseOff + (y - hardMinY);
+                    if (dMin < 0.0) {
+                        if (y <= maxLavaY) {
+                            plan.actions[off] = ACT_LAVA;
+                        } else if (y <= maxRindY) {
+                            plan.actions[off] = ACT_BAKED_ROCK;
+                        }
+                    } else if (dMin < 1.5) {
+                        if (y <= maxRindY) plan.actions[off] = ACT_MAGMA_RIND;
+                    } else {
+                        if (y <= maxRindY) plan.actions[off] = ACT_BAKED_ROCK;
+                    }
+                }
+            }
+        }
+    }
+
+    private static void applyCalderaDeepMagma(long seed, int x0, int z0, int[] surfFloor,
+                                              int hardMinY, int loopTopY, ChunkPlan plan,
+                                              MacroTerrain.MagmaSystem sys) {
+        double vcx = sys.cx(), vcz = sys.cz(), baseR = sys.baseR();
+        long vk = sys.key();
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = x0 + lx;
+                double re = MacroTerrain.calderaRe(vcx, vcz, baseR, vk, wx, wz);
+                if (re >= 0.75) continue;
+
+                int colIdx = (lz << 4) | lx;
+                int sTop = surfFloor[colIdx];
+                int capY = Math.min(loopTopY, Math.min(sTop - SURFACE_SHIELD, -26));
+                if (capY < hardMinY) continue;
+
+                double dome = 1.0 - sstep(0.0, MacroTerrain.CALDERA_MAGMA_RE, re);
+                double nTop = 2.2 * grad2(seed ^ 0xCA1D3L, wx / 36.0, wz / 36.0);
+                double lavaTopD = -58.0 + 22.0 * dome + nTop;
+
+                int baseOff = colIdx * plan.ySpan;
+                for (int y = hardMinY; y <= capY; y++) {
+                    double dy = y - lavaTopD;
+                    int off = baseOff + (y - hardMinY);
+                    if (re < MacroTerrain.CALDERA_MAGMA_RE && dy <= 0.0 && y <= -36) {
+                        plan.actions[off] = ACT_LAVA;
+                    } else if (re < 0.72 && dy <= 1.8 && y <= -33) {
+                        plan.actions[off] = ACT_MAGMA_RIND;
+                    } else if (re < 0.74 && dy <= 5.5 && y <= -28) {
+                        plan.actions[off] = ACT_BAKED_ROCK;
+                    } else {
+                        byte prev = plan.actions[off];
+                        if (prev == ACT_AIR || prev == ACT_WATER || prev == ACT_LAVA) {
+                            plan.actions[off] = ACT_SEAL;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private static double signedFieldDist(double[][] halo, int hx, int hz, double step, double minGrad) {
@@ -600,7 +756,7 @@ public final class DeepCavernsPlanner {
                 double cz = (sz + 0.22 + 0.56 * hash01(seed, sx, 0, sz, 0x54AF2)) * SHAFT_CELL;
                 if (cx + 12.0 < x0 || cx - 12.0 > x0 + 15 || cz + 12.0 < z0 || cz - 12.0 > z0 + 15) continue;
                 double sh = MacroErosion.finalHeight(cx, cz);
-                if (sh < 68.0 || MacroTerrain.activeVolcanoWithin(cx, cz, 240.0)) continue;
+                if (sh < 68.0 || MacroTerrain.inActiveVolcanoCore(cx, cz, 8.0)) continue;
                 if (WaterFill.top((int) Math.floor(cx), (int) Math.floor(cz)) != WaterFill.NONE) continue;
                 double[] g = Geology.at(cx, cz);
                 double[] rg = Relief.geology(cx, cz);
@@ -711,7 +867,7 @@ public final class DeepCavernsPlanner {
         double acz = az * (double) AQ_XZ + 34.0 + 28.0 * hash01(seed, ax, ay, az, 2);
         double hSurf = MacroTerrain.height(acx, acz);
         double[] res = NO_AQUIFER;
-        if (hSurf >= 64.0 && hSurf - 18.0 > acy + ry && !MacroTerrain.activeVolcanoWithin(acx, acz, 260.0)) {
+        if (hSurf >= 64.0 && hSurf - 18.0 > acy + ry && !MacroTerrain.inActiveVolcanoCore(acx, acz, 24.0)) {
             double[] g = Geology.at(acx, acz);
             double poro = Math.max(g[Geology.SED], g[Geology.CARBONATE]);
             if (poro >= 0.24 && hash01(seed, ax, ay, az, 0) < AQ_KEEP * (0.45 + 0.90 * poro)) {

@@ -39,7 +39,8 @@ public final class SeedAndHydroDeterminismTest {
             t.watersideVillageRevivedOnMainRiverbank();
             t.clearStateAndRebindIsBitIdentical();
             t.noHydroLocateCandidateMatchesFrozenPeaksAndDesertWithoutTouchingHydro();
-            System.out.println("确定性/并发/洞穴单测 9/9 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络) [PASS]");
+            t.volcanoFlankCavesAndMagmaConduitInvariants();
+            System.out.println("确定性/并发/洞穴单测 10/10 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴) [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -340,8 +341,8 @@ public final class SeedAndHydroDeterminismTest {
                         boolean hasSurfaceWater = sTop <= 62
                             || !Double.isNaN(MacroHydro.waterLevel(wx, wz))
                             || !Double.isNaN(MacroHydro.lakeWaterLevel(wx, wz))
-                            || WaterFill.top(wx, wz) != WaterFill.NONE
-                            || WaterFill.lavaTop(wx, wz) != WaterFill.NONE;
+                            || WaterFill.top(wx, wz) != WaterFill.NONE;
+                        boolean hasCraterLava = !hasSurfaceWater && WaterFill.lavaTop(wx, wz) != WaterFill.NONE;
 
                         for (int y = p1.minY; y <= p1.maxY; y++) {
                             byte act = p1.actionAt(lx, y, lz);
@@ -349,8 +350,15 @@ public final class SeedAndHydroDeterminismTest {
                                 "任何洞穴动作不得穿透或覆盖地表 y=" + y + " sTop=" + sTop);
 
                             if (hasSurfaceWater && y > sTop - DeepCavernsPlanner.SURFACE_SHIELD) {
-                                assertFalse(act == DeepCavernsPlanner.ACT_AIR || act == DeepCavernsPlanner.ACT_WATER || act == DeepCavernsPlanner.ACT_LAVA,
-                                    "海洋/河流/湖泊地表护层区内禁止凿穿洞穴 @(" + wx + "," + y + "," + wz + ")");
+                                assertFalse(act == DeepCavernsPlanner.ACT_AIR || act == DeepCavernsPlanner.ACT_WATER
+                                        || act == DeepCavernsPlanner.ACT_LAVA
+                                        || act == DeepCavernsPlanner.ACT_BAKED_ROCK
+                                        || act == DeepCavernsPlanner.ACT_MAGMA_RIND,
+                                    "海洋/河流/湖泊地表护层区内禁止凿穿或穿透岩浆/烘烤层 @(" + wx + "," + y + "," + wz + ")");
+                            }
+                            if (hasCraterLava && y > sTop - DeepCavernsPlanner.SURFACE_SHIELD) {
+                                assertFalse(act == DeepCavernsPlanner.ACT_AIR || act == DeepCavernsPlanner.ACT_WATER,
+                                    "火山口岩浆湖下方护层禁止凿穿干洞或水体 @(" + wx + "," + y + "," + wz + ")");
                             }
 
                             switch (act) {
@@ -358,7 +366,10 @@ public final class SeedAndHydroDeterminismTest {
                                 case DeepCavernsPlanner.ACT_WATER -> totalWater++;
                                 case DeepCavernsPlanner.ACT_LAVA -> {
                                     totalLava++;
-                                    assertTrue(y <= -55, "DeepCaverns 熔岩仅限 y <= -55 极深热层, 实际 y=" + y);
+                                    assertTrue(y <= -55
+                                            || MacroTerrain.inActiveVolcanoCore(wx, wz)
+                                            || MacroTerrain.inActiveCalderaMagma(wx, wz),
+                                        "DeepCaverns 非核心熔岩仅限 y <= -55 极深热层, 实际 y=" + y + " @(" + wx + "," + wz + ")");
                                 }
                                 case DeepCavernsPlanner.ACT_SEAL -> totalSeal++;
                                 case DeepCavernsPlanner.ACT_KARST_SEAL -> totalKarstSeal++;
@@ -537,5 +548,182 @@ public final class SeedAndHydroDeterminismTest {
             "完整分类应确认 (19968, 8960) 为 FROZEN_PEAKS");
         assertEquals(ClimateZone.DESERT, MacroClimate.classify(-640.0, 3712.0),
             "完整分类应确认 (-640, 3712) 为 DESERT");
+    }
+
+    private static int[] sampleChunkFloor(int x0, int z0) {
+        int[] surfFloor = new int[256];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                surfFloor[(lz << 4) | lx] = (int) Math.ceil(MacroErosion.finalHeight(x0 + lx, z0 + lz));
+            }
+        }
+        return surfFloor;
+    }
+
+    @Test
+    void volcanoFlankCavesAndMagmaConduitInvariants() {
+        // 1. 实测零洞穴死区坐标回归：seed 1026243866011344531 @ (1086, -616) 周边雪坡恢复充足洞穴与深暗之域
+        long reportSeed = 1026243866011344531L;
+        bindAll(reportSeed);
+        int baseCx = Math.floorDiv(1086, 16);
+        int baseCz = Math.floorDiv(-616, 16);
+        int chunksWithCaves = 0;
+        int totalChecked = 0;
+        int caveBiomeHits = 0;
+        for (int dz = -6; dz <= 6; dz += 2) {
+            for (int dx = -6; dx <= 6; dx += 2) {
+                int x0 = (baseCx + dx) << 4;
+                int z0 = (baseCz + dz) << 4;
+                totalChecked++;
+                int[] floor = sampleChunkFloor(x0, z0);
+                DeepCavernsPlanner.ChunkPlan plan = DeepCavernsPlanner.evaluateChunkActions(reportSeed, x0, z0, floor, -64);
+                int airCount = 0;
+                if (plan != null) {
+                    for (byte a : plan.actions) {
+                        if (a == DeepCavernsPlanner.ACT_AIR) airCount++;
+                    }
+                }
+                if (airCount >= 50) chunksWithCaves++;
+
+                double wx = x0 + 8.0, wz = z0 + 8.0;
+                int[] spec = MacroClimate.caveSpecForHeight(wx, wz, MacroErosion.finalHeight(wx, wz));
+                if (spec[0] == 1 || spec[0] == 2 || spec[2] >= -1) {
+                    caveBiomeHits++;
+                    boolean cand = MacroClimate.caveCandidateNoHydro(
+                        wx, wz, spec[0] == 1, spec[0] == 2, spec[2] >= -1);
+                    assertTrue(cand, "caveCandidateNoHydro 必须覆盖 caveSpecForHeight 命中的全部点 @(" + wx + "," + wz + ")");
+                }
+            }
+        }
+        assertTrue(chunksWithCaves * 10 >= totalChecked * 7,
+            "修复后 (1086, -616) 周边至少 70% 采样区块应恢复充足洞穴, 实测 " + chunksWithCaves + "/" + totalChecked);
+        assertTrue(caveBiomeHits > 0, "修复后 (1086, -616) 周边应至少命中一处地下洞穴群系或深暗之域");
+
+        // 2. 活火山锥：垂向岩浆通道直通火山口岩浆湖 + 深部岩浆房 + 烘烤围岩 + 核心内防漏 + 中下坡恢复洞穴
+        long testSeed = 2115L;
+        bindAll(testSeed);
+        double[] foundCone = null;
+        searchCone:
+        for (int z = -24000; z <= 24000; z += 1000) {
+            for (int x = -24000; x <= 24000; x += 1000) {
+                for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
+                    if (!MacroTerrain.isActiveVolcanoCone(vo) || vo[5] > 0.5) continue;
+                    int vx = (int) Math.round(vo[0]), vz = (int) Math.round(vo[1]);
+                    if (WaterFill.lavaTop(vx, vz) != WaterFill.NONE) {
+                        foundCone = vo;
+                        break searchCone;
+                    }
+                }
+            }
+        }
+        assertNotNull(foundCone, "seed 2115 内应存在至少一座带火山口岩浆湖的陆上活火山锥");
+        int vcx = (int) Math.round(foundCone[0]), vcz = (int) Math.round(foundCone[1]);
+        int cCx0 = vcx & ~15, cCz0 = vcz & ~15;
+        int chamberLava = 0, conduitUpperLava = 0, summitConnectedCols = 0, bakedCount = 0, rindCount = 0;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                int x0 = cCx0 + (dx << 4), z0 = cCz0 + (dz << 4);
+                int[] floor = sampleChunkFloor(x0, z0);
+                DeepCavernsPlanner.ChunkPlan plan = DeepCavernsPlanner.evaluateChunkActions(testSeed, x0, z0, floor, -64);
+                if (plan == null) continue;
+                for (int lz = 0; lz < 16; lz++) {
+                    int wz = z0 + lz;
+                    for (int lx = 0; lx < 16; lx++) {
+                        int wx = x0 + lx;
+                        int sTop = floor[(lz << 4) | lx];
+                        boolean lavaLakeCol = WaterFill.lavaTop(wx, wz) != WaterFill.NONE;
+                        if (lavaLakeCol && sTop - 1 >= plan.minY && sTop - 1 <= plan.maxY
+                                && plan.actionAt(lx, sTop - 1, lz) == DeepCavernsPlanner.ACT_LAVA) {
+                            summitConnectedCols++;
+                        }
+                        for (int y = plan.minY; y <= plan.maxY; y++) {
+                            byte act = plan.actionAt(lx, y, lz);
+                            if (act == DeepCavernsPlanner.ACT_BAKED_ROCK) bakedCount++;
+                            if (act == DeepCavernsPlanner.ACT_MAGMA_RIND) rindCount++;
+                            if (act == DeepCavernsPlanner.ACT_LAVA) {
+                                if (y >= -58 && y <= -18) chamberLava++;
+                                if (y > 0) conduitUpperLava++;
+                                if (!lavaLakeCol) {
+                                    assertTrue(y <= sTop - DeepCavernsPlanner.SURFACE_SHIELD,
+                                        "非岩浆湖柱通道熔岩严禁突破地表护层 @(" + wx + "," + y + "," + wz + ")");
+                                }
+                                if (y > -54) {
+                                    assertTrue(plan.actionAt(lx, Math.min(plan.maxY, y + 1), lz) != DeepCavernsPlanner.ACT_AIR,
+                                        "岩浆通道/岩浆房上方严禁直接相邻洞穴空气");
+                                    assertTrue(plan.actionAt(lx, Math.max(plan.minY, y - 1), lz) != DeepCavernsPlanner.ACT_AIR,
+                                        "岩浆通道/岩浆房下方严禁直接相邻洞穴空气");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(chamberLava > 500, "活火山中心应存在深部岩浆房, 实测体积=" + chamberLava);
+        assertTrue(conduitUpperLava > 100, "活火山应存在向山顶上升的垂向岩浆通道, 实测上段体积=" + conduitUpperLava);
+        assertTrue(summitConnectedCols > 0, "垂向岩浆通道须至少有一列直通山顶火山口岩浆湖底部");
+        assertTrue(bakedCount > 100 && rindCount > 50, "岩浆系统外围应生成烘烤玄武岩/黑石与岩浆块内衬");
+
+        int flankAir = 0;
+        for (int stepAngle = 0; stepAngle < 8 && flankAir == 0; stepAngle++) {
+            double ang = stepAngle * Math.PI * 0.25;
+            int fx = ((int) Math.round(foundCone[0] + 0.55 * foundCone[2] * Math.cos(ang))) & ~15;
+            int fz = ((int) Math.round(foundCone[1] + 0.55 * foundCone[2] * Math.sin(ang))) & ~15;
+            int[] floor = sampleChunkFloor(fx, fz);
+            DeepCavernsPlanner.ChunkPlan fPlan = DeepCavernsPlanner.evaluateChunkActions(testSeed, fx, fz, floor, -64);
+            if (fPlan != null) {
+                for (byte a : fPlan.actions) {
+                    if (a == DeepCavernsPlanner.ACT_AIR) flankAir++;
+                }
+            }
+        }
+        assertTrue(flankAir > 0, "活火山中下坡 (0.55×底半径) 应恢复正常洞穴生成");
+
+        // 3. 活跃地热破火山口：极深封闭岩浆库 + 浅中层恢复洞穴 + 屏蔽盆底深暗之域
+        double[] foundCaldera = null;
+        searchCaldera:
+        for (int z = -32000; z <= 32000; z += 1000) {
+            for (int x = -32000; x <= 32000; x += 1000) {
+                for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
+                    if (MacroTerrain.isActiveThermalCaldera(vo)) {
+                        foundCaldera = vo;
+                        break searchCaldera;
+                    }
+                }
+            }
+        }
+        assertNotNull(foundCaldera, "seed 2115 应存在至少一座活跃地热破火山口");
+        int calCx0 = ((int) Math.round(foundCaldera[0])) & ~15;
+        int calCz0 = ((int) Math.round(foundCaldera[1])) & ~15;
+        int calDeepLava = 0, calMidAir = 0, calBaked = 0;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                int x0 = calCx0 + (dx << 4), z0 = calCz0 + (dz << 4);
+                int[] floor = sampleChunkFloor(x0, z0);
+                DeepCavernsPlanner.ChunkPlan plan = DeepCavernsPlanner.evaluateChunkActions(testSeed, x0, z0, floor, -64);
+                if (plan == null) continue;
+                for (int lz = 0; lz < 16; lz++) {
+                    int wz = z0 + lz;
+                    for (int lx = 0; lx < 16; lx++) {
+                        int wx = x0 + lx;
+                        if (MacroTerrain.inActiveCalderaMagma(wx, wz)) {
+                            int[] spec = MacroClimate.caveSpecForHeight(wx, wz, MacroErosion.finalHeight(wx, wz));
+                            assertEquals(Integer.MIN_VALUE, spec[2], "活跃破火山口深部岩浆库区域应屏蔽 deep_dark");
+                            assertFalse(MacroClimate.caveCandidateNoHydro(wx, wz, false, false, true),
+                                "caveCandidateNoHydro(deep_dark) 与 caveSpecForHeight 保持一致");
+                        }
+                        for (int y = plan.minY; y <= plan.maxY; y++) {
+                            byte act = plan.actionAt(lx, y, lz);
+                            if (act == DeepCavernsPlanner.ACT_LAVA && y <= -36) calDeepLava++;
+                            if (act == DeepCavernsPlanner.ACT_BAKED_ROCK) calBaked++;
+                            if (act == DeepCavernsPlanner.ACT_AIR && y > -26) calMidAir++;
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(calDeepLava > 500, "活跃破火山口盆底极深处应生成封闭深部岩浆库, 实测=" + calDeepLava);
+        assertTrue(calBaked > 100, "活跃破火山口深部岩浆库顶部应有烘烤衬层");
+        assertTrue(calMidAir > 100, "活跃破火山口盆底中浅层 (y > -26) 应恢复正常洞穴生成, 实测=" + calMidAir);
     }
 }

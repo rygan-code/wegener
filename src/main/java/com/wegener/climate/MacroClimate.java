@@ -400,10 +400,11 @@ public final class MacroClimate {
     /** 100% 无水文地下洞穴群系候选预筛，供 {@code findClosest} 洞穴群系搜索使用。 */
     public static boolean caveCandidateNoHydro(double x, double z, boolean wantLush, boolean wantDrip, boolean wantDeep) {
         double hM = MacroTerrain.height(x, z);
-        if (hM < 10.0 || MacroTerrain.activeVolcanoWithin(x, z, 220.0)) return false;
+        if (hM < 10.0 || MacroTerrain.inActiveVolcanoCore(x, z)) return false;
         double[] g = com.wegener.terrain.Relief.geology(x, z);
         long s = seed();
         if (wantDeep && hM >= 45.0 && (g[12] >= 0.35 || g[0] >= 25.0)
+                && !MacroTerrain.inActiveCalderaMagma(x, z)
                 && com.wegener.terrain.Relief.fbmPublic(s ^ 0xDEE9D4L, x, z, 1400, 2, 0.5) > 0.25) {
             return true;
         }
@@ -786,7 +787,7 @@ public final class MacroClimate {
 
     public static int[] caveSpecForHeight(double x, double z, double hSurf) {
         long s = seed();
-        if (hSurf < 58.0 || MacroTerrain.activeVolcanoWithin(x, z, 220.0)) {
+        if (hSurf < 58.0 || MacroTerrain.inActiveVolcanoCore(x, z)) {
             return new int[] {0, Integer.MIN_VALUE, Integer.MIN_VALUE};
         }
         int caveMaxQ = Math.floorDiv((int) Math.floor(hSurf) - 20, 4);
@@ -795,6 +796,7 @@ public final class MacroClimate {
 
         int deepMaxQ = Integer.MIN_VALUE;
         if (hSurf >= 96.0 && (basement >= 0.35 || mtn >= 25.0)
+                && !MacroTerrain.inActiveCalderaMagma(x, z)
                 && com.wegener.terrain.Relief.fbmPublic(s ^ 0xDEE9D4L, x, z, 1400, 2, 0.5) > 0.25) {
             deepMaxQ = -1;   // y <= -1（深板岩厚陆壳/山根下方，距地表 >=97 格）
         }
