@@ -46,7 +46,8 @@ public final class SeedAndHydroDeterminismTest {
             t.mineralOverhaulInvariants();
             t.phaseBOverhaulAndRiverBankInvariants();
             t.steepRiverLevelingAndWaterfallCoherence();
-            System.out.println("确定性/并发/洞穴/地貌/成矿单测 16/16 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系 / 海陆成矿分轨与三级矿省 / PhaseA-B河岸内嵌与冲积扇-洞穴-暗河规避 / 陡河横断齐平与瀑布口连通) [PASS]");
+            t.slopedBankIncisionAndHeadwatersInvariants();
+            System.out.println("确定性/并发/洞穴/地貌/成矿单测 17/17 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系 / 海陆成矿分轨与三级矿省 / PhaseA-B河岸内嵌与冲积扇-洞穴-暗河规避 / 陡河横断齐平与瀑布口连通 / 坡段下切与发源地体系-喀斯特伏流不变量) [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -1311,5 +1312,573 @@ public final class SeedAndHydroDeterminismTest {
             assertEquals(ws0[i], WaterFill.top(detPts[i][0], detPts[i][1]),
                 "重绑种子后 WaterFill.top 须一致 idx=" + i);
         }
+    }
+
+    @Test
+    void slopedBankIncisionAndHeadwatersInvariants() throws Exception {
+        final int SEA = 63;
+        final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        final int[][] nb6 = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, 1, 0}};
+
+        // 1) 平原无垫岸回退 + 陡坡凸岸垫高显著下降（<= 45）+ 三大问题点位全流场 0 漏水
+        for (long seed : new long[]{2115L, -900948403471812074L}) {
+            bindAll(seed);
+            int flatRaised = 0, stepBerms = 0, chunksChecked = 0;
+            final int R = 16, W = 16 + 2 * R;
+            for (int cz = -160; cz <= 160 && chunksChecked < 120; cz += 13) {
+                for (int cx = -160; cx <= 160 && chunksChecked < 120; cx += 13) {
+                    int x0 = cx << 4, z0 = cz << 4;
+                    if (WaterFill.top(x0 + 8, z0 + 8) < SEA
+                            && WaterFill.top(x0 + 2, z0 + 2) < SEA
+                            && WaterFill.top(x0 + 13, z0 + 13) < SEA) continue;
+                    chunksChecked++;
+                    int[][] wt = new int[W][W], of = new int[W][W];
+                    for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
+                        int x = x0 + i - R, z = z0 + j - R;
+                        int t = WaterFill.top(x, z);
+                        int f = (int) Math.ceil(MacroErosion.finalHeight(x, z));
+                        if (t == WaterFill.NONE && f <= SEA - 1) t = SEA - 1;
+                        wt[j][i] = t;
+                        of[j][i] = f;
+                    }
+                    boolean hasStep = false;
+                    for (int j = 0; j < W && !hasStep; j++) for (int i = 0; i < W; i++) {
+                        int t = wt[j][i];
+                        if (t < SEA - 1) continue;
+                        if ((i > 0 && wt[j][i - 1] > t && wt[j][i - 1] >= SEA)
+                                || (i + 1 < W && wt[j][i + 1] > t && wt[j][i + 1] >= SEA)
+                                || (j > 0 && wt[j - 1][i] > t && wt[j - 1][i] >= SEA)
+                                || (j + 1 < W && wt[j + 1][i] > t && wt[j + 1][i] >= SEA)) {
+                            hasStep = true;
+                            break;
+                        }
+                    }
+                    int[][] wtProm = new int[W][W];
+                    for (int j = 0; j < W; j++) System.arraycopy(wt[j], 0, wtProm[j], 0, W);
+                    if (hasStep) testPromoteInf(W, wtProm, of);
+                    int[][] eff = testComputeEff(W, wtProm, hasStep, dirs4);
+                    for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                        int i = lx + R, j = lz + R;
+                        if (wt[j][i] != WaterFill.NONE) continue;
+                        int need = Integer.MIN_VALUE;
+                        for (int[] d : dirs4) need = Math.max(need, eff[j + d[1]][i + d[0]]);
+                        int from = of[j][i];
+                        if (need < SEA || need < from) continue;
+                        if (!hasStep) {
+                            flatRaised++;
+                        } else {
+                            int minDryNbTop = Integer.MAX_VALUE;
+                            for (int[] d : dirs4) {
+                                int ni = i + d[0], nj = j + d[1];
+                                if (wt[nj][ni] == WaterFill.NONE) minDryNbTop = Math.min(minDryNbTop, of[nj][ni] - 1);
+                            }
+                            if (minDryNbTop < need) stepBerms++;
+                        }
+                    }
+                }
+            }
+            assertEquals(0, flatRaised, "平原无落差区块不得出现垫岸抬高 seed=" + seed);
+            assertTrue(stepBerms <= 45, "坡段外凸垫岸应控制在 <=45 (较 473 基线下降 >=85%), actual=" + stepBerms + " seed=" + seed);
+        }
+
+        bindAll(-900948403471812074L);
+        int[][] leakSites = {{16, 20, -44, -40}, {36, 40, -42, -39}, {-5, -1, -68, -65}};
+        for (int[] s : leakSites) {
+            int leaks = testSimulatePostFlowLeaks(s[0], s[1], s[2], s[3], dirs4);
+            assertEquals(0, leaks, "陡河与瀑布点位流场扩散不得漏水 chunks=" + java.util.Arrays.toString(s));
+        }
+
+        // 2) MacroHydro 源头汇入支流连通率 >= 90% (seed 2115, 17x17 格)
+        bindAll(2115L);
+        java.lang.reflect.Method mCellPieces = MacroHydro.class.getDeclaredMethod(
+            "cellPieces", Class.forName("com.wegener.hydro.MacroHydro$State"), int.class, int.class);
+        mCellPieces.setAccessible(true);
+        java.lang.reflect.Field fHydroSt = MacroHydro.class.getDeclaredField("STATE");
+        fHydroSt.setAccessible(true);
+        Object hSt = fHydroSt.get(null);
+        Class<?> pieceCls = Class.forName("com.wegener.hydro.MacroHydro$Piece");
+        java.lang.reflect.Field fP0x = pieceCls.getDeclaredField("p0x"), fP0z = pieceCls.getDeclaredField("p0z");
+        java.lang.reflect.Field fP1x = pieceCls.getDeclaredField("p1x"), fP1z = pieceCls.getDeclaredField("p1z");
+        java.lang.reflect.Field fWash = pieceCls.getDeclaredField("wash");
+        fP0x.setAccessible(true); fP0z.setAccessible(true);
+        fP1x.setAccessible(true); fP1z.setAccessible(true);
+        fWash.setAccessible(true);
+        java.lang.reflect.Method mUnwarp = MacroHydro.class.getDeclaredMethod(
+            "unwarp", Class.forName("com.wegener.hydro.MacroHydro$State"), double.class, double.class);
+        mUnwarp.setAccessible(true);
+
+        int hwTotal = 0, hwConn = 0;
+        for (int cz = -8; cz <= 8; cz++) for (int cx = -8; cx <= 8; cx++) {
+            Object[] pcs = (Object[]) mCellPieces.invoke(null, hSt, cx, cz);
+            for (Object pc : pcs) {
+                if (fWash.getBoolean(pc)) continue;
+                double p0x = fP0x.getDouble(pc), p0z = fP0z.getDouble(pc);
+                double p1x = fP1x.getDouble(pc), p1z = fP1z.getDouble(pc);
+                if (Math.hypot(p0x - p1x, p0z - p1z) > 1e-3) continue;
+                hwTotal++;
+                double[] rw = (double[]) mUnwarp.invoke(null, hSt, p0x, p0z);
+                boolean hit = false;
+                for (int dz = -24; dz <= 24 && !hit; dz += 4) for (int dx = -24; dx <= 24 && !hit; dx += 4) {
+                    if (com.wegener.erosion.Drainage.creekSignedEdgeDistance(rw[0] + dx, rw[1] + dz) <= 4.0) hit = true;
+                }
+                if (hit) hwConn++;
+            }
+        }
+        assertTrue(hwTotal > 0 && hwConn * 10 >= hwTotal * 9,
+            "MacroHydro 独立源头 24 格内小溪连通率须 >= 90%: " + hwConn + "/" + hwTotal);
+
+        // 3) 非湖叶梢小溪前 145 格窄源长距渐宽且 4-连通不断流
+        Class<?> crkCls = Class.forName("com.wegener.erosion.Creeks");
+        java.lang.reflect.Method mCreeksOf = crkCls.getDeclaredMethod("creeksOf", int.class, int.class);
+        mCreeksOf.setAccessible(true);
+        Class<?> creekCls = Class.forName("com.wegener.erosion.Creeks$Creek");
+        java.lang.reflect.Field fSx = creekCls.getDeclaredField("sx"), fSz = creekCls.getDeclaredField("sz");
+        java.lang.reflect.Field fCum = creekCls.getDeclaredField("cum"), fFromLake = creekCls.getDeclaredField("fromLake");
+        java.lang.reflect.Field fJoinLv = creekCls.getDeclaredField("joinLv");
+        java.lang.reflect.Method mHalfW = creekCls.getDeclaredMethod("halfWidth", double.class);
+        java.lang.reflect.Method mTribCum = creekCls.getDeclaredMethod("tribCum");
+        fSx.setAccessible(true); fSz.setAccessible(true); fCum.setAccessible(true);
+        fFromLake.setAccessible(true); fJoinLv.setAccessible(true);
+        mHalfW.setAccessible(true); mTribCum.setAccessible(true);
+
+        int leafChecked = 0;
+        outerLeaf:
+        for (int cz = -5; cz <= 5; cz++) for (int cx = -5; cx <= 5; cx++) {
+            Object[] cs = (Object[]) mCreeksOf.invoke(null, cx, cz);
+            for (Object c : cs) {
+                if (fFromLake.getBoolean(c) || fJoinLv.getDouble(c) <= SEA + 0.5) continue;
+                double[] tc = (double[]) mTribCum.invoke(c);
+                if (tc[0] > 1.0) continue;
+                double[] cum = (double[]) fCum.get(c);
+                if (cum[cum.length - 1] < 170.0) continue;
+                double[] sx = (double[]) fSx.get(c), sz = (double[]) fSz.get(c);
+                if (MacroErosion.finalHeight(sx[sx.length - 1], sz[sz.length - 1]) < SEA - 0.5) continue;
+                double w0 = 2.0 * (Double) mHalfW.invoke(c, 0.0);
+                assertTrue(w0 <= 2.6, "非湖叶梢溪源宽度须从 ~1.8-2 格平滑起步: w0=" + w0);
+
+                java.util.Set<Long> wetCols = new java.util.HashSet<>();
+                java.util.List<int[]> wetStarts = null;
+                double prevX = sx[0], prevZ = sz[0], acc = 0.0;
+                for (int i = 0; i < sx.length - 1 && acc < 150.0; i++) {
+                    double seg = Math.hypot(sx[i + 1] - sx[i], sz[i + 1] - sz[i]);
+                    int sub = Math.max(1, (int) Math.ceil(seg * 2.0));
+                    for (int k = 0; k < sub && acc < 150.0; k++) {
+                        double t = (double) k / sub;
+                        double wx = sx[i] + (sx[i + 1] - sx[i]) * t, wz = sz[i] + (sz[i + 1] - sz[i]) * t;
+                        if (acc > 0 || i > 0 || k > 0) acc += Math.hypot(wx - prevX, wz - prevZ);
+                        prevX = wx; prevZ = wz;
+                        int bx = (int) Math.floor(wx), bz = (int) Math.floor(wz);
+                        for (int dz = -3; dz <= 3; dz++) for (int dx = -3; dx <= 3; dx++) {
+                            if (WaterFill.top(bx + dx, bz + dz) != WaterFill.NONE) {
+                                wetCols.add((((long) (bx + dx)) << 32) ^ ((bz + dz) & 0xFFFFFFFFL));
+                            }
+                        }
+                        if (wetStarts == null) {
+                            wetStarts = new java.util.ArrayList<>();
+                            for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) {
+                                if (WaterFill.top(bx + dx, bz + dz) != WaterFill.NONE) wetStarts.add(new int[]{bx + dx, bz + dz});
+                            }
+                        }
+                    }
+                }
+                assertTrue(wetStarts != null && !wetStarts.isEmpty(), "叶梢溪源 2 格内须有起步真水");
+                java.util.Set<Long> vis = new java.util.HashSet<>();
+                java.util.ArrayDeque<long[]> bfsQ = new java.util.ArrayDeque<>();
+                for (int[] sp : wetStarts) {
+                    long key = (((long) sp[0]) << 32) ^ (sp[1] & 0xFFFFFFFFL);
+                    if (vis.add(key)) bfsQ.add(new long[]{sp[0], sp[1]});
+                }
+                while (!bfsQ.isEmpty()) {
+                    long[] p = bfsQ.poll();
+                    for (int[] d : dirs4) {
+                        int nx = (int) p[0] + d[0], nz = (int) p[1] + d[1];
+                        long nk = (((long) nx) << 32) ^ (nz & 0xFFFFFFFFL);
+                        if (wetCols.contains(nk) && vis.add(nk)) bfsQ.add(new long[]{nx, nz});
+                    }
+                }
+                int exB = (int) Math.floor(prevX), ezB = (int) Math.floor(prevZ);
+                boolean reached145 = false;
+                for (int dz = -4; dz <= 4 && !reached145; dz++) for (int dx = -4; dx <= 4; dx++) {
+                    if (vis.contains((((long) (exB + dx)) << 32) ^ ((ezB + dz) & 0xFFFFFFFFL))) {
+                        reached145 = true;
+                        break;
+                    }
+                }
+                assertTrue(reached145, "145 格展宽段前段须保持 4-连通不断流 start=(" + sx[0] + "," + sz[0] + ")");
+                if (++leafChecked >= 14) break outerLeaf;
+            }
+        }
+        assertTrue(leafChecked >= 10, "应检出足够叶梢小溪样本: leafChecked=" + leafChecked);
+
+        // 4 & 5) 五类发源地全可达 + 喀斯特深层伏流 3D 体素零封水渗漏/顶板厚度 >=3/深连通/位确定性
+        boolean[] seenKinds = new boolean[6];
+        int karstAudited = 0, karstDeep = 0;
+        for (long seed : new long[]{2115L, 42L}) {
+            bindAll(seed);
+            int seedKarst = 0;
+            for (int tz = -10000; tz <= 8500; tz += 2500) {
+                for (int tx = -10000; tx <= 8500; tx += 2500) {
+                    var list = com.wegener.erosion.Drainage.headwatersNear(tx, tz, tx + 1500, tz + 1500, 0.0);
+                    for (double[] hw : list) {
+                        int k = (int) Math.round(hw[5]);
+                        if (k >= 1 && k <= 5) seenKinds[k] = true;
+                        if (k == com.wegener.erosion.Drainage.HEAD_KARST_CAVE && seedKarst < 2 && karstAudited < 4) {
+                            boolean dc = DeepCavernsPlanner.hasDeepConnectedKarstResurgence(seed, hw[0], hw[1], hw[2], hw[3], hw[4], -64);
+                            if (dc || seedKarst >= 1) {
+                                seedKarst++;
+                                karstAudited++;
+                                if (dc) karstDeep++;
+                                auditKarstResurgence3D(seed, hw, nb6);
+                            }
+                        }
+                    }
+                    if (seenKinds[1] && seenKinds[2] && seenKinds[3] && seenKinds[4] && seenKinds[5]
+                            && karstAudited >= 3 && karstDeep >= 1 && seedKarst >= 2) break;
+                }
+            }
+        }
+        for (int k = 1; k <= 5; k++) {
+            assertTrue(seenKinds[k], "五类小溪发源地须全部可达，缺失 kind=" + k);
+        }
+        assertTrue(karstAudited >= 2 && karstDeep >= 1,
+            "喀斯特伏流溶洞须能发现并接入深层暗河: audited=" + karstAudited + ", deep=" + karstDeep);
+    }
+
+    private static void auditKarstResurgence3D(long seed, double[] hw, int[][] nb6) {
+        double hx = hw[0], hz = hw[1], ux = -hw[2], uz = -hw[3];
+        int waterY = (int) Math.ceil(hw[4]) - 1;
+        int minCX = Math.floorDiv((int) Math.floor(hx) - 64, 16), maxCX = Math.floorDiv((int) Math.floor(hx) + 64, 16);
+        int minCZ = Math.floorDiv((int) Math.floor(hz) - 64, 16), maxCZ = Math.floorDiv((int) Math.floor(hz) + 64, 16);
+        int X0 = minCX << 4, Z0 = minCZ << 4;
+        int NX = (maxCX - minCX + 1) << 4, NZ = (maxCZ - minCZ + 1) << 4;
+        int minY = -60, maxY = waterY + 32, NY = maxY - minY + 1;
+        int[][] sFloor = new int[NZ][NX];
+        byte[][][] vox = new byte[NZ][NX][NY];
+        for (int z = 0; z < NZ; z++) for (int x = 0; x < NX; x++) {
+            int wx = X0 + x, wz = Z0 + z;
+            double fh = MacroErosion.finalHeight(wx, wz);
+            int sf = (int) Math.floor(fh), ts = (int) Math.ceil(fh) - 1;
+            sFloor[z][x] = sf;
+            int wt = WaterFill.top(wx, wz);
+            for (int yi = 0; yi < NY; yi++) {
+                int y = minY + yi;
+                if (y <= ts) vox[z][x][yi] = 1;
+                else if (wt != WaterFill.NONE && y <= wt) vox[z][x][yi] = 2;
+            }
+        }
+        for (int cz = minCZ; cz <= maxCZ; cz++) for (int cx = minCX; cx <= maxCX; cx++) {
+            int x0 = cx << 4, z0 = cz << 4;
+            int[] chunkSF = new int[256];
+            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                chunkSF[(lz << 4) | lx] = sFloor[(z0 + lz) - Z0][(x0 + lx) - X0];
+            }
+            DeepCavernsPlanner.ChunkPlan mainP = DeepCavernsPlanner.evaluateChunkActions(seed, x0, z0, chunkSF, -64);
+            DeepCavernsPlanner.ChunkPlan resP = DeepCavernsPlanner.evaluateKarstResurgences(seed, x0, z0, chunkSF, -64);
+            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                int gx = (x0 + lx) - X0, gz = (z0 + lz) - Z0;
+                for (int yi = 0; yi < NY; yi++) {
+                    int y = minY + yi;
+                    if (mainP != null) {
+                        byte a = mainP.actionAt(lx, y, lz);
+                        if (a == DeepCavernsPlanner.ACT_AIR) vox[gz][gx][yi] = 0;
+                        else if (a == DeepCavernsPlanner.ACT_WATER) vox[gz][gx][yi] = 2;
+                        else if ((a == DeepCavernsPlanner.ACT_SEAL || a == DeepCavernsPlanner.ACT_KARST_SEAL) && vox[gz][gx][yi] == 0) vox[gz][gx][yi] = 1;
+                    }
+                    if (resP != null) {
+                        byte r = resP.actionAt(lx, y, lz);
+                        if (r == DeepCavernsPlanner.ACT_KARST_SEAL || r == DeepCavernsPlanner.ACT_KARST_WALL) vox[gz][gx][yi] = 1;
+                        else if (r == DeepCavernsPlanner.ACT_WATER) vox[gz][gx][yi] = 3;
+                        else if (r == DeepCavernsPlanner.ACT_AIR) vox[gz][gx][yi] = 4;
+                    }
+                }
+            }
+            if (resP != null) {
+                DeepCavernsPlanner.clearState();
+                DeepCavernsPlanner.ChunkPlan resP2 = DeepCavernsPlanner.evaluateKarstResurgences(seed, x0, z0, chunkSF, -64);
+                assertNotNull(resP2, "clearState 后喀斯特重算计划不应为空");
+                assertArrayEquals(resP.actions, resP2.actions, "clearState 后喀斯特伏流动作须逐字节一致");
+            }
+        }
+        for (int gz = 1; gz < NZ - 1; gz++) for (int gx = 1; gx < NX - 1; gx++) {
+            double sAlong = (X0 + gx - hx) * ux + (Z0 + gz - hz) * uz;
+            for (int yi = 1; yi < NY - 1; yi++) {
+                int y = minY + yi;
+                if (vox[gz][gx][yi] == 3 && y <= waterY) {
+                    for (int k = 0; k < 5; k++) {
+                        byte nb = vox[gz + nb6[k][2]][gx + nb6[k][0]][yi + nb6[k][1]];
+                        assertFalse(nb == 0 || nb == 4, "喀斯特伏流潭水体素不得邻接空气 (渗漏): y=" + y);
+                    }
+                }
+                if (vox[gz][gx][yi] == 4 && sAlong >= 4.0) {
+                    assertTrue(sFloor[gz][gx] >= y + 3, "喀斯特溶道洞内顶板厚度须 >= 3 格");
+                }
+            }
+        }
+    }
+
+    private static void testPromoteInf(int W, int[][] wtProm, int[][] of) {
+        for (int pass = 0; pass < W; pass++) {
+            boolean ch = false;
+            for (int j = 1; j < W - 1; j++) for (int i = 1; i < W - 1; i++) {
+                int cur = wtProm[j][i];
+                if (cur < 62) continue;
+                int nh = cur + 1;
+                if (nh < 63) continue;
+                int sup = 0;
+                if (wtProm[j][i - 1] >= nh && of[j][i - 1] <= nh) sup++;
+                if (wtProm[j][i + 1] >= nh && of[j][i + 1] <= nh) sup++;
+                if (wtProm[j - 1][i] >= nh && of[j - 1][i] <= nh) sup++;
+                if (wtProm[j + 1][i] >= nh && of[j + 1][i] <= nh) sup++;
+                if (sup >= 2) { wtProm[j][i] = nh; ch = true; }
+            }
+            if (!ch) break;
+        }
+    }
+
+    private static int[][] testComputeEff(int W, int[][] wtProm, boolean hasStep, int[][] dirs4) {
+        int[][] eff = new int[W][W];
+        for (int j = 0; j < W; j++) System.arraycopy(wtProm[j], 0, eff[j], 0, W);
+        if (!hasStep) return eff;
+        int[] sx = new int[W * W], sz = new int[W * W];
+        byte[][] sd = new byte[W][W];
+        int h = 0, tail = 0;
+        for (int j = 1; j < W - 1; j++) for (int i = 1; i < W - 1; i++) {
+            int w = wtProm[j][i];
+            if (w < 62) continue;
+            for (int[] d : dirs4) {
+                int wn = wtProm[j + d[1]][i + d[0]];
+                if (wn >= w + 1 && wn >= 63) {
+                    eff[j][i] = w + 1; sd[j][i] = 1; sx[tail] = i; sz[tail] = j; tail++; break;
+                }
+            }
+        }
+        while (h < tail) {
+            int ci = sx[h], cj = sz[h]; h++;
+            int st = sd[cj][ci];
+            if (st >= 8) continue;
+            int w0 = wtProm[cj][ci];
+            for (int[] d : dirs4) {
+                int ni = ci + d[0], nj = cj + d[1];
+                if (ni >= 0 && ni < W && nj >= 0 && nj < W && sd[nj][ni] == 0 && wtProm[nj][ni] == w0) {
+                    sd[nj][ni] = (byte) (st + 1); eff[nj][ni] = w0 + 1; sx[tail] = ni; sz[tail] = nj; tail++;
+                }
+            }
+        }
+        return eff;
+    }
+
+    private static boolean testDryFallCand(int x, int z) {
+        double fh = MacroErosion.finalHeight(x, z);
+        if (MacroHydro.isFallLipColumn(x, z, fh)) return true;
+        if (com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < -1e-6 && fh > 61.98) {
+            double sw = com.wegener.erosion.Drainage.surfaceWaterForBed(x, z, fh);
+            return Double.isNaN(sw) || (int) Math.floor(sw) < (int) Math.ceil(fh);
+        }
+        return false;
+    }
+
+    private static boolean testAnalyticalOutlet(int W, int ci, int cj, int x, int z, int cFrom, int compUpperW) {
+        int outX = ci == 1 ? -1 : (ci == W - 2 ? 1 : 0);
+        int outZ = cj == 1 ? -1 : (cj == W - 2 ? 1 : 0);
+        if (outX == 0 && outZ == 0) return false;
+        int perpX = outX == 0 ? 1 : 0, perpZ = outZ == 0 ? 1 : 0;
+        final int[] dists = {4, 8, 12, 16, 24};
+        final int[] lat = {0, -6, 6};
+        for (int ds : dists) for (int lo : lat) {
+            int px = x + outX * ds + perpX * lo, pz = z + outZ * ds + perpZ * lo;
+            int wl = WaterFill.top(px, pz);
+            if (wl != WaterFill.NONE && wl >= 62 && wl <= cFrom && wl <= compUpperW - 2) return true;
+            if (MacroErosion.finalHeight(px, pz) < 63.0) return true;
+        }
+        return false;
+    }
+
+    private static int testSimulatePostFlowLeaks(int cxMin, int cxMax, int czMin, int czMax, int[][] dirs4) {
+        final int SEA = 63;
+        int GX0 = (cxMin << 4) - 16, GX1 = ((cxMax + 1) << 4) + 15;
+        int GZ0 = (czMin << 4) - 16, GZ1 = ((czMax + 1) << 4) + 15;
+        int SX0 = cxMin << 4, SX1 = (cxMax << 4) + 15, SZ0 = czMin << 4, SZ1 = (czMax << 4) + 15;
+        int GNX = GX1 - GX0 + 1, GNZ = GZ1 - GZ0 + 1;
+        int minTS = Integer.MAX_VALUE, maxTop = Integer.MIN_VALUE;
+        int[][] preTS = new int[GNZ][GNX], wfArr = new int[GNZ][GNX];
+        boolean[][] fallCandArr = new boolean[GNZ][GNX];
+        for (int z = GZ0; z <= GZ1; z++) for (int x = GX0; x <= GX1; x++) {
+            int gx = x - GX0, gz = z - GZ0;
+            int ts = (int) Math.ceil(MacroErosion.finalHeight(x, z)) - 1;
+            int wt = WaterFill.top(x, z);
+            preTS[gz][gx] = ts; wfArr[gz][gx] = wt; fallCandArr[gz][gx] = testDryFallCand(x, z);
+            if (ts < minTS) minTS = ts;
+            int top = Math.max(ts, wt == WaterFill.NONE ? ts : wt);
+            if (top > maxTop) maxTop = top;
+        }
+        int YMIN = Math.max(-50, Math.min(SEA - 4, minTS - 2)), YMAX = Math.min(350, maxTop + 6);
+        int NY = YMAX - YMIN + 1;
+        byte[][][] blk = new byte[GNZ][GNX][NY];
+        for (int gz = 0; gz < GNZ; gz++) for (int gx = 0; gx < GNX; gx++) {
+            int ts = preTS[gz][gx], wt = wfArr[gz][gx];
+            for (int y = YMIN; y <= YMAX; y++) {
+                if (y <= ts) blk[gz][gx][y - YMIN] = 1;
+                else if (wt != WaterFill.NONE && y <= wt) blk[gz][gx][y - YMIN] = 2;
+                else if (y <= SEA - 1) blk[gz][gx][y - YMIN] = 2;
+            }
+        }
+        boolean[][] isFallGlobal = new boolean[GNZ][GNX];
+        for (int czChunk = czMin; czChunk <= czMax; czChunk++) for (int cxChunk = cxMin; cxChunk <= cxMax; cxChunk++) {
+            int x0 = cxChunk << 4, z0 = czChunk << 4;
+            final int R = 16, W = 16 + 2 * R;
+            int[][] wt = new int[W][W], of = new int[W][W], cascadeTop = new int[W][W];
+            for (int[] row : cascadeTop) java.util.Arrays.fill(row, Integer.MIN_VALUE);
+            for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
+                int gx = (x0 + i - R) - GX0, gz = (z0 + j - R) - GZ0;
+                int ts = YMIN - 1, srcTop = Integer.MIN_VALUE;
+                for (int y = YMAX; y >= YMIN; y--) {
+                    byte b = blk[gz][gx][y - YMIN];
+                    if (b == 1 && ts == YMIN - 1) ts = y;
+                    if (b == 2 && srcTop == Integer.MIN_VALUE) srcTop = y;
+                }
+                of[j][i] = ts + 1; wt[j][i] = srcTop >= of[j][i] ? srcTop : Integer.MIN_VALUE;
+            }
+            boolean hasStep = false;
+            for (int j = 0; j < W && !hasStep; j++) for (int i = 0; i < W; i++) {
+                int t = wt[j][i];
+                if (t < SEA - 1) continue;
+                if ((i > 0 && wt[j][i - 1] > t && wt[j][i - 1] >= SEA)
+                        || (i + 1 < W && wt[j][i + 1] > t && wt[j][i + 1] >= SEA)
+                        || (j > 0 && wt[j - 1][i] > t && wt[j - 1][i] >= SEA)
+                        || (j + 1 < W && wt[j + 1][i] > t && wt[j + 1][i] >= SEA)) { hasStep = true; break; }
+            }
+            int[][] wtProm = new int[W][W];
+            for (int j = 0; j < W; j++) System.arraycopy(wt[j], 0, wtProm[j], 0, W);
+            if (hasStep) testPromoteInf(W, wtProm, of);
+            int[][] eff = testComputeEff(W, wtProm, hasStep, dirs4);
+            boolean[][] isFallCol = new boolean[W][W], visited = new boolean[W][W];
+            int[] compI = new int[W * W], compJ = new int[W * W];
+            for (int j = 1; j <= W - 2; j++) for (int i = 1; i <= W - 2; i++) {
+                if (wt[j][i] != Integer.MIN_VALUE || visited[j][i]) continue;
+                int from = of[j][i], adjU = Integer.MIN_VALUE;
+                for (int[] d : dirs4) { int wn = wtProm[j + d[1]][i + d[0]]; if (wn >= SEA && wn >= from && wn > adjU) adjU = wn; }
+                if (adjU == Integer.MIN_VALUE || !fallCandArr[(z0 + j - R) - GZ0][(x0 + i - R) - GX0]) continue;
+                int head = 0, tail = 0, compUpperW = adjU;
+                visited[j][i] = true; compI[tail] = i; compJ[tail] = j; tail++;
+                boolean exp = true;
+                while (exp) {
+                    exp = false; head = 0;
+                    while (head < tail) {
+                        int ci = compI[head], cj = compJ[head]; head++; int cFrom = of[cj][ci];
+                        for (int[] d : dirs4) {
+                            int ni = ci + d[0], nj = cj + d[1];
+                            if (ni < 1 || ni > W - 2 || nj < 1 || nj > W - 2) continue;
+                            if (wt[nj][ni] != Integer.MIN_VALUE) {
+                                int wn = wtProm[nj][ni];
+                                if (wn >= SEA && wn >= cFrom && wn > compUpperW) { compUpperW = wn; exp = true; }
+                                continue;
+                            }
+                            if (visited[nj][ni] || of[nj][ni] > compUpperW || !fallCandArr[(z0 + nj - R) - GZ0][(x0 + ni - R) - GX0]) continue;
+                            visited[nj][ni] = true; compI[tail] = ni; compJ[tail] = nj; tail++;
+                        }
+                    }
+                }
+                boolean hasOutlet = false;
+                for (int k = 0; k < tail && !hasOutlet; k++) {
+                    int ci = compI[k], cj = compJ[k], cFrom = of[cj][ci];
+                    for (int jj = Math.max(0, cj - 10); jj <= Math.min(W - 1, cj + 10) && !hasOutlet; jj++)
+                        for (int ii = Math.max(0, ci - 10); ii <= Math.min(W - 1, ci + 10); ii++) {
+                            int wl = wt[jj][ii];
+                            if (wl != Integer.MIN_VALUE && wl >= SEA - 1 && wl <= cFrom && wl <= compUpperW - 2) { hasOutlet = true; break; }
+                        }
+                    if (!hasOutlet && (ci == 1 || ci == W - 2 || cj == 1 || cj == W - 2) && cFrom <= compUpperW - 2) {
+                        if (testAnalyticalOutlet(W, ci, cj, x0 + ci - R, z0 + cj - R, cFrom, compUpperW)) hasOutlet = true;
+                    }
+                }
+                if (hasOutlet) for (int k = 0; k < tail; k++) isFallCol[compJ[k]][compI[k]] = true;
+            }
+            for (int j = 1; j <= W - 2; j++) for (int i = 1; i <= W - 2; i++) {
+                int nbMaxW = Integer.MIN_VALUE;
+                for (int[] d : dirs4) nbMaxW = Math.max(nbMaxW, wtProm[j + d[1]][i + d[0]]);
+                int t = wtProm[j][i];
+                if (t == Integer.MIN_VALUE) { if (isFallCol[j][i] && nbMaxW >= SEA && nbMaxW >= of[j][i]) cascadeTop[j][i] = nbMaxW; continue; }
+                if (t < SEA - 1) continue;
+                int x = x0 + i - R, z = z0 + j - R;
+                if (nbMaxW >= t + 2 && (t >= SEA || com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < -1e-6 || MacroHydro.isRiverWetColumn(x, z))) {
+                    cascadeTop[j][i] = nbMaxW;
+                }
+            }
+            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                int i = lx + R, j = lz + R, x = x0 + lx, z = z0 + lz, gx = x - GX0, gz = z - GZ0;
+                if (isFallCol[j][i]) isFallGlobal[gz][gx] = true;
+                int t = wt[j][i];
+                if (t >= SEA - 1) {
+                    int nbMaxW = Integer.MIN_VALUE;
+                    for (int[] d : dirs4) nbMaxW = Math.max(nbMaxW, wt[j + d[1]][i + d[0]]);
+                    if (nbMaxW >= t + 2 && (t >= SEA || com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < -1e-6 || MacroHydro.isRiverWetColumn(x, z))) {
+                        for (int y = t + 1; y <= Math.min(nbMaxW, YMAX); y++) if (blk[gz][gx][y - YMIN] == 0) blk[gz][gx][y - YMIN] = 3;
+                    }
+                    continue;
+                }
+                int need = Math.max(Math.max(eff[j][i - 1], eff[j][i + 1]), Math.max(eff[j - 1][i], eff[j + 1][i]));
+                int from = of[j][i];
+                boolean fallChannel = isFallCol[j][i];
+                if (!fallChannel) {
+                    for (int[] d : dirs4) {
+                        int ni = i + d[0], nj = j + d[1];
+                        if (isFallCol[nj][ni] && of[nj][ni] > need) need = of[nj][ni];
+                        if (cascadeTop[nj][ni] > need) need = cascadeTop[nj][ni];
+                    }
+                }
+                if (need < SEA || need < from) continue;
+                int nbMaxW = Integer.MIN_VALUE;
+                for (int[] d : dirs4) nbMaxW = Math.max(nbMaxW, wt[j + d[1]][i + d[0]]);
+                if (fallChannel) {
+                    if (nbMaxW >= from) for (int y = from; y <= Math.min(nbMaxW, YMAX); y++) if (blk[gz][gx][y - YMIN] == 0) blk[gz][gx][y - YMIN] = 3;
+                    continue;
+                }
+                for (int y = from; y <= Math.min(need, YMAX); y++) if (blk[gz][gx][y - YMIN] == 0) blk[gz][gx][y - YMIN] = 1;
+            }
+        }
+        int[][][] fluidLv = new int[GNZ][GNX][NY];
+        boolean[][][] isSource = new boolean[GNZ][GNX][NY];
+        java.util.ArrayDeque<int[]> q = new java.util.ArrayDeque<>();
+        for (int z = SZ0; z <= SZ1; z++) for (int x = SX0; x <= SX1; x++) {
+            int gx = x - GX0, gz = z - GZ0;
+            for (int y = YMIN; y <= YMAX; y++) {
+                byte b = blk[gz][gx][y - YMIN];
+                if (b == 2) { fluidLv[gz][gx][y - YMIN] = 8; isSource[gz][gx][y - YMIN] = true; q.add(new int[]{gx, gz, y - YMIN}); }
+                else if (b == 3) { fluidLv[gz][gx][y - YMIN] = 8; q.add(new int[]{gx, gz, y - YMIN}); }
+            }
+        }
+        int steps = 0;
+        while (!q.isEmpty() && steps++ < 400_000) {
+            int[] cur = q.poll();
+            int gx = cur[0], gz = cur[1], yi = cur[2], lv = fluidLv[gz][gx][yi];
+            int x = GX0 + gx, z = GZ0 + gz;
+            if (x <= SX0 + 1 || x >= SX1 - 1 || z <= SZ0 + 1 || z >= SZ1 - 1) continue;
+            if (!isSource[gz][gx][yi] && yi > 0 && (blk[gz][gx][yi - 1] == 1 || isSource[gz][gx][yi - 1])) {
+                int adjSrc = 0;
+                for (int[] d : dirs4) if (isSource[gz + d[1]][gx + d[0]][yi]) adjSrc++;
+                if (adjSrc >= 2) { isSource[gz][gx][yi] = true; fluidLv[gz][gx][yi] = 8; lv = 8; }
+            }
+            boolean canFallDown = yi > 0 && blk[gz][gx][yi - 1] != 1 && !isSource[gz][gx][yi - 1];
+            if (yi > 0 && blk[gz][gx][yi - 1] != 1 && fluidLv[gz][gx][yi - 1] < 8) {
+                fluidLv[gz][gx][yi - 1] = 8; q.add(new int[]{gx, gz, yi - 1});
+            }
+            if (yi > 0 && !canFallDown && lv > 1) {
+                int nextLv = lv - 1;
+                for (int[] d : dirs4) {
+                    int nx = gx + d[0], nz = gz + d[1];
+                    if (blk[nz][nx][yi] != 1 && fluidLv[nz][nx][yi] < nextLv) {
+                        fluidLv[nz][nx][yi] = nextLv; q.add(new int[]{nx, nz, yi});
+                    }
+                }
+            }
+        }
+        int leaks = 0;
+        for (int z = SZ0 + 4; z <= SZ1 - 4; z++) for (int x = SX0 + 4; x <= SX1 - 4; x++) {
+            int gx = x - GX0, gz = z - GZ0;
+            if (wfArr[gz][gx] != WaterFill.NONE || preTS[gz][gx] < SEA - 1 || isFallGlobal[gz][gx]) continue;
+            for (int yi = NY - 1; yi >= 0; yi--) {
+                if (fluidLv[gz][gx][yi] > 0) { leaks++; break; }
+            }
+        }
+        return leaks;
     }
 }

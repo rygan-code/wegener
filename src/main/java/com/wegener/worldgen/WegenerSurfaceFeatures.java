@@ -52,6 +52,7 @@ public final class WegenerSurfaceFeatures {
         midOceanHydrothermalVents(chunk, x0, z0, bp, floorH, minFloor);
         alluvialAndDeltaSurface(chunk, x0, z0, bp, floorH, maxFloor);
         biomeHardBorderFeather(chunk, x0, z0, bp, floorH, maxFloor);
+        headwaterSurface(chunk, x0, z0, bp, floorH, maxFloor);
     }
 
     /** {@code applyBiomeDecoration} 末尾执行的生物微装饰与热液烟囱气泡柱激活（严格局限本区块内）。 */
@@ -60,6 +61,7 @@ public final class WegenerSurfaceFeatures {
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
         decorateHamada(chunk, x0, z0, bp);
         decorateCoralAtoll(chunk, x0, z0, bp);
+        decorateHeadwaters(chunk, x0, z0, bp);
         activateHydrothermalBubbles(level, chunk, x0, z0, bp);
     }
 
@@ -1170,6 +1172,302 @@ public final class WegenerSurfaceFeatures {
                 }
             }
         }
+    }
+
+    private static double[] nearestStyledHeadwater(java.util.List<double[]> heads, int x, int z) {
+        double[] best = null;
+        double bestD2 = 1e18;
+        for (int i = 0; i < heads.size(); i++) {
+            double[] hw = heads.get(i);
+            int kind = (int) hw[5];
+            if (kind < Drainage.HEAD_KARST_CAVE || kind > Drainage.HEAD_MARSH) continue;
+            double dx = x - hw[0], dz = z - hw[1];
+            double d2 = dx * dx + dz * dz;
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                best = hw;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Phase 1.4：溪流发源地地质与湿地表层（岩溶伏流钙华、冰川冰舌/冰碛、泉眼卵石苔石、渗水湿地泥炭沼泽）。
+     * 采用 12–16 格连续 {@code fbm} 斑块而非逐格椒盐噪声，并按高度护栏跳过洞顶高脊表层。
+     */
+    private static void headwaterSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
+                                         int[][] floorH, int maxFloor) {
+        if (maxFloor < 64) return;
+        var heads = Drainage.headwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 14.0);
+        if (heads.isEmpty()) return;
+
+        boolean anyStyled = false;
+        for (int i = 0; i < heads.size(); i++) {
+            int k = (int) heads.get(i)[5];
+            if (k >= Drainage.HEAD_KARST_CAVE && k <= Drainage.HEAD_MARSH) {
+                anyStyled = true;
+                break;
+            }
+        }
+        if (!anyStyled) return;
+
+        long seed = MacroClimate.seed();
+        for (int lz = 0; lz < 16; lz++) {
+            int z = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int x = x0 + lx;
+                int y0 = floorH[lz][lx];
+                if (y0 < 64) continue;
+
+                double[] hw = nearestStyledHeadwater(heads, x, z);
+                if (hw == null) continue;
+                int kind = (int) hw[5];
+                double poolR = hw[6];
+                double rx = x - hw[0], rz = z - hw[1];
+                double d = Math.hypot(rx, rz);
+                double limitR = (kind == Drainage.HEAD_MARSH) ? poolR + 6.5 : poolR + 5.5;
+                if (d > limitR) continue;
+
+                double lv0 = hw[4];
+                int yCeil = (int) Math.ceil(lv0);
+                int maxApronY = (kind == Drainage.HEAD_KARST_CAVE) ? yCeil + 6
+                    : (kind == Drainage.HEAD_MARSH) ? yCeil + 3 : yCeil + 5;
+                if (y0 > maxApronY) continue;
+
+                bp.set(x, y0, z);
+                BlockState cur = chunk.getBlockState(bp);
+                if (cur.isAir() || cur.is(Blocks.BEDROCK) || !cur.getFluidState().isEmpty()) continue;
+                Block cb = cur.getBlock();
+
+                boolean isWet = WaterFill.top(x, z) != WaterFill.NONE;
+                double dx0 = hw[2], dz0 = hw[3];
+                double uBack = -(rx * dx0 + rz * dz0);
+                double p1 = Relief.fbmPublic(seed ^ 0x4EAD01L, x, z, 12.0, 2, 0.5);
+                double p2 = Relief.fbmPublic(seed ^ 0x4EAD02L, x, z, 16.0, 2, 0.5);
+
+                Block paint = null;
+                if (kind == Drainage.HEAD_KARST_CAVE) {
+                    if (isWet || d <= poolR + 1.0) {
+                        paint = (p1 > 0.05) ? Blocks.CALCITE
+                            : (p2 > 0.25 ? Blocks.MOSSY_COBBLESTONE : Blocks.STONE);
+                        bp.set(x, y0 - 1, z);
+                        Block sub = chunk.getBlockState(bp).getBlock();
+                        if (sub == Blocks.DIRT || sub == Blocks.GRASS_BLOCK || sub == Blocks.SAND || sub == Blocks.GRAVEL) {
+                            chunk.setBlockState(bp, Blocks.STONE.defaultBlockState(), false);
+                        }
+                        bp.set(x, y0, z);
+                    } else if (d <= poolR + 2.4 && p1 > -0.25) {
+                        paint = (p1 > -0.05) ? Blocks.CALCITE : Blocks.DRIPSTONE_BLOCK;
+                    } else if (d <= poolR + 5.0 && p2 > 0.10
+                            && (cb == Blocks.GRASS_BLOCK || cb == Blocks.DIRT || cb == Blocks.STONE || cb == Blocks.GRAVEL)) {
+                        paint = (p1 > 0.20) ? Blocks.MOSSY_COBBLESTONE : Blocks.GRAVEL;
+                    }
+                } else if (kind == Drainage.HEAD_GLACIAL) {
+                    if (isWet || d <= poolR + 0.8) {
+                        paint = (p1 > 0.20) ? Blocks.STONE : Blocks.GRAVEL;
+                    } else if (uBack >= 0.3 && d <= poolR + 3.2 && p1 > -0.22) {
+                        paint = (p2 > 0.25 && uBack > 1.4) ? Blocks.BLUE_ICE : Blocks.PACKED_ICE;
+                    } else if (d <= poolR + 5.0 && p2 > -0.08
+                            && (cb == Blocks.GRASS_BLOCK || cb == Blocks.DIRT || cb == Blocks.SNOW_BLOCK || cb == Blocks.STONE || cb == Blocks.GRAVEL)) {
+                        paint = (p1 > 0.22) ? Blocks.COBBLESTONE : Blocks.GRAVEL;
+                    }
+                } else if (kind == Drainage.HEAD_SPRING) {
+                    if (isWet || d <= poolR + 0.5) {
+                        paint = (p1 > 0.15) ? Blocks.GRAVEL
+                            : (p2 > 0.18 ? Blocks.MOSSY_COBBLESTONE : Blocks.SAND);
+                    } else if (d <= poolR + 2.2 && (p1 + p2) > -0.05
+                            && (cb == Blocks.GRASS_BLOCK || cb == Blocks.DIRT || cb == Blocks.STONE || cb == Blocks.GRAVEL || cb == Blocks.SAND)) {
+                        paint = (p1 > 0.10) ? Blocks.MOSSY_COBBLESTONE
+                            : (p2 > 0.18 ? Blocks.GRAVEL : Blocks.MOSS_BLOCK);
+                    }
+                } else if (kind == Drainage.HEAD_MARSH) {
+                    if (isWet) {
+                        paint = (p1 > 0.25) ? Blocks.CLAY
+                            : (p2 > -0.22 ? Blocks.MUD : Blocks.SAND);
+                    } else if (y0 <= yCeil + 2 && d <= poolR + 5.8
+                            && (cb == Blocks.GRASS_BLOCK || cb == Blocks.DIRT || cb == Blocks.SAND || cb == Blocks.COARSE_DIRT)) {
+                        if (p1 > 0.12 || d <= poolR + 1.2) {
+                            paint = Blocks.MUD;
+                        } else if (p2 > 0.12) {
+                            paint = Blocks.MOSS_BLOCK;
+                        } else if (p1 > -0.18) {
+                            paint = Blocks.COARSE_DIRT;
+                        }
+                    }
+                }
+
+                if (paint != null && paint != cb) {
+                    chunk.setBlockState(bp, paint.defaultBlockState(), false);
+                }
+            }
+        }
+    }
+
+    /**
+     * Phase 1.4：发源地微装饰（仅局限当前区块 [1..14]×[1..14]，绝不写入水列或挡住岩溶洞口）。
+     */
+    private static void decorateHeadwaters(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
+        var heads = Drainage.headwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 14.0);
+        if (heads.isEmpty()) return;
+
+        long seed = MacroClimate.seed();
+        for (int lz = 1; lz < 15; lz++) {
+            int z = z0 + lz;
+            for (int lx = 1; lx < 15; lx++) {
+                int x = x0 + lx;
+                if (WaterFill.top(x, z) != WaterFill.NONE) continue;
+
+                double[] hw = nearestStyledHeadwater(heads, x, z);
+                if (hw == null) continue;
+                int kind = (int) hw[5];
+                double poolR = hw[6];
+                double rx = x - hw[0], rz = z - hw[1];
+                double d = Math.hypot(rx, rz);
+                if (d > poolR + 5.8) continue;
+
+                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                int yCeil = (int) Math.ceil(hw[4]);
+                if (y0 < 64 || y0 > yCeil + 5) continue;
+
+                bp.set(x, y0 + 1, z);
+                if (!chunk.getBlockState(bp).isAir()) continue;
+                bp.set(x, y0, z);
+                BlockState baseSt = chunk.getBlockState(bp);
+                if (baseSt.isAir() || !baseSt.getFluidState().isEmpty() || baseSt.is(Blocks.BEDROCK)) continue;
+                Block base = baseSt.getBlock();
+
+                double dx0 = hw[2], dz0 = hw[3];
+                double uBack = -(rx * dx0 + rz * dz0);
+                double vSide = Math.abs(rx * (-dz0) + rz * dx0);
+                if (kind == Drainage.HEAD_KARST_CAVE && uBack > -1.5 && vSide < 3.5) continue;
+
+                double r1 = colHash01(seed, x, z, 0x4EAD11L);
+                double r2 = colHash01(seed, x, z, 0x4EAD12L);
+
+                if (kind == Drainage.HEAD_KARST_CAVE) {
+                    if (d >= poolR + 0.8 && d <= poolR + 5.2 && y0 <= yCeil + 4 && r1 < 0.048
+                            && noAdjacentWater(chunk, bp, x, z, y0)) {
+                        Block b = r2 < 0.45 ? Blocks.CALCITE : (r2 < 0.80 ? Blocks.MOSSY_COBBLESTONE : Blocks.DRIPSTONE_BLOCK);
+                        chunk.setBlockState(bp.set(x, y0 + 1, z), b.defaultBlockState(), false);
+                        if (r2 < 0.30 && chunk.getBlockState(bp.set(x, y0 + 2, z)).isAir()) {
+                            chunk.setBlockState(bp, Blocks.MOSS_CARPET.defaultBlockState(), false);
+                        }
+                    } else if (r1 < 0.13 && isHeadSoilOrMoss(base)) {
+                        chunk.setBlockState(bp.set(x, y0 + 1, z),
+                            r2 < 0.55 ? Blocks.FERN.defaultBlockState() : Blocks.MOSS_CARPET.defaultBlockState(), false);
+                    }
+                } else if (kind == Drainage.HEAD_GLACIAL) {
+                    if (uBack >= 0.8 && d <= poolR + 4.4 && (base == Blocks.PACKED_ICE || base == Blocks.BLUE_ICE) && r1 < 0.055) {
+                        chunk.setBlockState(bp.set(x, y0 + 1, z),
+                            (r2 < 0.35 ? Blocks.BLUE_ICE : Blocks.PACKED_ICE).defaultBlockState(), false);
+                    } else if (d >= poolR + 0.9 && !(uBack >= 0.8 && vSide < 1.5) && r1 < 0.042
+                            && noAdjacentWater(chunk, bp, x, z, y0)) {
+                        Block b = r2 < 0.5 ? Blocks.ANDESITE : Blocks.MOSSY_COBBLESTONE;
+                        chunk.setBlockState(bp.set(x, y0 + 1, z), b.defaultBlockState(), false);
+                    }
+                } else if (kind == Drainage.HEAD_SPRING) {
+                    if (d >= poolR + 0.6 && d <= poolR + 4.8 && y0 <= yCeil + 4 && r1 < 0.062
+                            && noAdjacentWater(chunk, bp, x, z, y0)) {
+                        Block b = r2 < 0.55 ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE;
+                        chunk.setBlockState(bp.set(x, y0 + 1, z), b.defaultBlockState(), false);
+                        if (r2 < 0.45 && chunk.getBlockState(bp.set(x, y0 + 2, z)).isAir()) {
+                            chunk.setBlockState(bp, Blocks.MOSS_CARPET.defaultBlockState(), false);
+                        }
+                    } else if (r1 < 0.16 && isHeadSoilOrMoss(base)) {
+                        if (r2 < 0.24 && chunk.getBlockState(bp.set(x, y0 + 2, z)).isAir()) {
+                            chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.LARGE_FERN.defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.DoublePlantBlock.HALF, DoubleBlockHalf.LOWER), false);
+                            chunk.setBlockState(bp.set(x, y0 + 2, z), Blocks.LARGE_FERN.defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.DoublePlantBlock.HALF, DoubleBlockHalf.UPPER), false);
+                        } else {
+                            chunk.setBlockState(bp.set(x, y0 + 1, z),
+                                (r2 < 0.72 ? Blocks.FERN : Blocks.MOSS_CARPET).defaultBlockState(), false);
+                        }
+                    }
+                } else if (kind == Drainage.HEAD_MARSH) {
+                    if (y0 > yCeil + 2) continue;
+                    // 水边芦苇（SUAGR_CANE 需要下层同高 y0 四邻有真水且基座为合法土/泥/沙）
+                    if (hasSameLevelWaterNeighbor(chunk, bp, x, z, y0) && isReedBase(base) && r1 < 0.24) {
+                        int ch = r2 < 0.45 ? 2 : 3;
+                        boolean clear = true;
+                        for (int dy = 1; dy <= ch; dy++) {
+                            if (!chunk.getBlockState(bp.set(x, y0 + dy, z)).isAir()) {
+                                clear = false;
+                                break;
+                            }
+                        }
+                        if (clear) {
+                            for (int dy = 1; dy <= ch; dy++) {
+                                chunk.setBlockState(bp.set(x, y0 + dy, z), Blocks.SUGAR_CANE.defaultBlockState(), false);
+                            }
+                            continue;
+                        }
+                    }
+                    // 湿地倒木（安全局限 lx,lz in [2..13] 内，三格同高无水方才放置）
+                    if (lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13 && d >= poolR + 0.5 && d <= poolR + 4.5
+                            && r1 < 0.014 && tryPlaceFallenMarshLog(chunk, bp, x0, z0, x, z, y0, seed, r2)) {
+                        continue;
+                    }
+                    if (r1 < 0.15 && isHeadSoilOrMoss(base)) {
+                        Block veg = r2 < 0.45 ? Blocks.FERN : (r2 < 0.75 ? Blocks.SHORT_GRASS : Blocks.MOSS_CARPET);
+                        chunk.setBlockState(bp.set(x, y0 + 1, z), veg.defaultBlockState(), false);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean noAdjacentWater(ChunkAccess chunk, BlockPos.MutableBlockPos bp, int x, int z, int y0) {
+        return WaterFill.top(x + 1, z) == WaterFill.NONE
+            && WaterFill.top(x - 1, z) == WaterFill.NONE
+            && WaterFill.top(x, z + 1) == WaterFill.NONE
+            && WaterFill.top(x, z - 1) == WaterFill.NONE;
+    }
+
+    private static boolean hasSameLevelWaterNeighbor(ChunkAccess chunk, BlockPos.MutableBlockPos bp, int x, int z, int y0) {
+        return (WaterFill.top(x + 1, z) >= y0 && chunk.getBlockState(bp.set(x + 1, y0, z)).is(Blocks.WATER))
+            || (WaterFill.top(x - 1, z) >= y0 && chunk.getBlockState(bp.set(x - 1, y0, z)).is(Blocks.WATER))
+            || (WaterFill.top(x, z + 1) >= y0 && chunk.getBlockState(bp.set(x, y0, z + 1)).is(Blocks.WATER))
+            || (WaterFill.top(x, z - 1) >= y0 && chunk.getBlockState(bp.set(x, y0, z - 1)).is(Blocks.WATER));
+    }
+
+    private static boolean isHeadSoilOrMoss(Block b) {
+        return b == Blocks.GRASS_BLOCK || b == Blocks.DIRT || b == Blocks.COARSE_DIRT
+            || b == Blocks.MUD || b == Blocks.MOSS_BLOCK || b == Blocks.PODZOL;
+    }
+
+    private static boolean isReedBase(Block b) {
+        return b == Blocks.GRASS_BLOCK || b == Blocks.DIRT || b == Blocks.COARSE_DIRT
+            || b == Blocks.MUD || b == Blocks.MOSS_BLOCK || b == Blocks.SAND || b == Blocks.RED_SAND;
+    }
+
+    private static boolean tryPlaceFallenMarshLog(ChunkAccess chunk, BlockPos.MutableBlockPos bp,
+                                                  int x0, int z0, int x, int z, int y0, long seed, double r2) {
+        boolean xAxis = r2 < 0.5;
+        int dx = xAxis ? 1 : 0, dz = xAxis ? 0 : 1;
+        for (int k = -1; k <= 1; k++) {
+            int nx = x + k * dx, nz = z + k * dz;
+            int nlx = nx - x0, nlz = nz - z0;
+            if (nlx < 1 || nlx > 14 || nlz < 1 || nlz > 14) return false;
+            if (WaterFill.top(nx, nz) != WaterFill.NONE) return false;
+            if (chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, nlx, nlz) != y0) return false;
+            Block nb = chunk.getBlockState(bp.set(nx, y0, nz)).getBlock();
+            if (!isHeadSoilOrMoss(nb)) return false;
+            if (!chunk.getBlockState(bp.set(nx, y0 + 1, nz)).isAir()) return false;
+            if (!chunk.getBlockState(bp.set(nx, y0 + 2, nz)).isAir()) return false;
+        }
+        Block logBlock = MacroClimate.temperature(x, z) < 10.0 ? Blocks.SPRUCE_LOG : Blocks.OAK_LOG;
+        Direction.Axis axis = xAxis ? Direction.Axis.X : Direction.Axis.Z;
+        BlockState logSt = logBlock.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS, axis);
+        for (int k = -1; k <= 1; k++) {
+            int nx = x + k * dx, nz = z + k * dz;
+            chunk.setBlockState(bp.set(nx, y0 + 1, nz), logSt, false);
+            if (colHash01(seed, nx, nz, 0x4EAD51L) < 0.65) {
+                chunk.setBlockState(bp.set(nx, y0 + 2, nz), Blocks.MOSS_CARPET.defaultBlockState(), false);
+            }
+        }
+        return true;
     }
 
     private static double sstep01(double t) {

@@ -111,7 +111,8 @@ public final class WaterMask {
                 if (c[0] != Double.MAX_VALUE && !Double.isNaN(c[2])) {
                     double w = MacroErosion.sstep(22, 10, c[0] - c[1]);
                     if (w > 0) {
-                        double lim = Math.min(0, c[2] + 0.35 - h);
+                        double sInc = c.length > 5 ? c[5] : 0.0;
+                        double lim = Math.min(0, c[2] + 0.35 + 1.50 * sInc - h);
                         if (r < lim) r = r + (lim - r) * w;
                     }
                 }

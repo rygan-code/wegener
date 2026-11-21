@@ -9,6 +9,18 @@ import com.wegener.hydro.MacroHydro;
 public final class Drainage {
     private Drainage() {}
 
+    public static final int HEAD_RILL = 0;
+    public static final int HEAD_LAKE = 1;
+    public static final int HEAD_KARST_CAVE = 2;
+    public static final int HEAD_GLACIAL = 3;
+    public static final int HEAD_SPRING = 4;
+    public static final int HEAD_MARSH = 5;
+
+    /** 查询与 [minX..maxX, minZ..maxZ] 外扩 margin 格窗口重叠的小溪源头元数据 {hx, hz, dx0, dz0, lv0, kind, poolR}。 */
+    public static java.util.List<double[]> headwatersNear(double minX, double minZ, double maxX, double maxZ, double margin) {
+        return Creeks.headwatersNear(minX, minZ, maxX, maxZ, margin);
+    }
+
     /** 水道（河或溪）水面；不在水道里 → NaN。河优先（溪汇入河的那段由河的水面覆盖）。 */
     public static double channelWater(double x, double z) {
         double wl = MacroHydro.waterLevel(x, z);

@@ -141,6 +141,105 @@ public final class DeepCaverns {
                 }
             }
         }
+        carveKarstResurgences(seed, chunk, surfFloor, minBuildY);
+    }
+
+    /** 雕刻喀斯特深层贯通伏流溶洞：石封涌水潭 + 伴生干燥溶道斜通深层暗河，并在拱顶生成钟乳石柱与发光地衣。 */
+    private static void carveKarstResurgences(long seed, ChunkAccess chunk, int[] surfFloor, int minBuildY) {
+        int x0 = chunk.getPos().getMinBlockX();
+        int z0 = chunk.getPos().getMinBlockZ();
+        DeepCavernsPlanner.ChunkPlan resPlan = DeepCavernsPlanner.evaluateKarstResurgences(seed, x0, z0, surfFloor, minBuildY);
+        if (resPlan == null || resPlan.ySpan == 0) return;
+
+        BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
+        BlockState caveAir = Blocks.CAVE_AIR.defaultBlockState();
+        BlockState water = Blocks.WATER.defaultBlockState();
+        BlockState stone = Blocks.STONE.defaultBlockState();
+        BlockState deepslate = Blocks.DEEPSLATE.defaultBlockState();
+        BlockState calcite = Blocks.CALCITE.defaultBlockState();
+        BlockState dripstoneBlock = Blocks.DRIPSTONE_BLOCK.defaultBlockState();
+
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = x0 + lx;
+                int colIdx = (lz << 4) | lx;
+                int baseOff = colIdx * resPlan.ySpan;
+                for (int iy = 0; iy < resPlan.ySpan; iy++) {
+                    byte act = resPlan.actions[baseOff + iy];
+                    if (act == DeepCavernsPlanner.ACT_KEEP) continue;
+                    int y = resPlan.minY + iy;
+                    bp.set(wx, y, wz);
+                    BlockState cur = chunk.getBlockState(bp);
+                    if (cur.is(Blocks.BEDROCK)) continue;
+                    double n = com.wegener.terrain.Relief.fbmPublic(seed ^ 0xCA471L, wx, wz + y * 0.7, 9.0, 2, 0.5);
+                    if (act == DeepCavernsPlanner.ACT_KARST_SEAL) {
+                        if (cur.isAir() || !cur.getFluidState().isEmpty() || !cur.blocksMotion()) {
+                            BlockState seal = y < 0 ? deepslate : (n > 0.25 ? calcite : stone);
+                            chunk.setBlockState(bp, seal, false);
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_KARST_WALL) {
+                        if (cur.isAir() || !cur.getFluidState().isEmpty() || cur.is(Blocks.STONE) || cur.is(Blocks.DEEPSLATE)) {
+                            BlockState wall = n > 0.18 ? calcite : (n < -0.18 ? dripstoneBlock : stone);
+                            chunk.setBlockState(bp, wall, false);
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_WATER) {
+                        if (!cur.equals(water)) {
+                            chunk.setBlockState(bp, water, false);
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_AIR) {
+                        if (!cur.isAir() && cur.getFluidState().isEmpty()) {
+                            chunk.setBlockState(bp, caveAir, false);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 在高度充足（净空 >= 4）的伏流溶洞与伴生溶道拱顶垂挂钟乳石簇，并在潮湿洞壁附着少量发光地衣
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = x0 + lx;
+                int colIdx = (lz << 4) | lx;
+                int baseOff = colIdx * resPlan.ySpan;
+                double clus = com.wegener.terrain.Relief.fbmPublic(seed ^ 0xD419L, wx, wz, 7.0, 2, 0.5);
+                for (int iy = resPlan.ySpan - 2; iy >= 4; iy--) {
+                    if (resPlan.actions[baseOff + iy] != DeepCavernsPlanner.ACT_AIR) continue;
+                    int ceilY = resPlan.minY + iy;
+                    if (resPlan.actions[baseOff + iy + 1] == DeepCavernsPlanner.ACT_AIR) continue;
+                    bp.set(wx, ceilY + 1, wz);
+                    BlockState roofSt = chunk.getBlockState(bp);
+                    if (!roofSt.blocksMotion() || roofSt.isAir()) continue;
+                    int airRun = 0;
+                    for (int dy = 0; dy <= 7 && iy - dy >= 0; dy++) {
+                        bp.set(wx, ceilY - dy, wz);
+                        if (!chunk.getBlockState(bp).isAir()) break;
+                        airRun++;
+                    }
+                    if (airRun >= 4 && clus > 0.18 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD419) < 0.36) {
+                        int len = (airRun >= 6 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD41A) < 0.45) ? 3
+                            : (DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD41B) < 0.6 ? 2 : 1);
+                        for (int k = 0; k < len; k++) {
+                            var thick = (k == len - 1) ? net.minecraft.world.level.block.state.properties.DripstoneThickness.TIP
+                                : (k == len - 2) ? net.minecraft.world.level.block.state.properties.DripstoneThickness.FRUSTUM
+                                : net.minecraft.world.level.block.state.properties.DripstoneThickness.BASE;
+                            bp.set(wx, ceilY - k, wz);
+                            chunk.setBlockState(bp, Blocks.POINTED_DRIPSTONE.defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.PointedDripstoneBlock.TIP_DIRECTION, Direction.DOWN)
+                                .setValue(net.minecraft.world.level.block.PointedDripstoneBlock.THICKNESS, thick)
+                                .setValue(net.minecraft.world.level.block.PointedDripstoneBlock.WATERLOGGED, false), false);
+                        }
+                    } else if (airRun >= 2 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0x610A) < 0.08) {
+                        bp.set(wx, ceilY, wz);
+                        if (chunk.getBlockState(bp).isAir()) {
+                            chunk.setBlockState(bp, Blocks.GLOW_LICHEN.defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.MultifaceBlock.getFaceProperty(Direction.UP), true), false);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private static boolean hasChunkNeighborFluid(ChunkAccess chunk, int lx, int y, int lz,
