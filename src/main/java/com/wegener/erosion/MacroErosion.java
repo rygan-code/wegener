@@ -449,15 +449,18 @@ public final class MacroErosion {
             : (wind[1] > 0 ? "偏南风" : "偏北风");
 
         java.util.List<String> ores = new java.util.ArrayList<>();
-        if (com.wegener.terrain.Geology.provinceScore("kimberlite", x, z) >= 0.32) ores.add("金伯利岩钻石");
-        else if (com.wegener.terrain.Geology.provinceScore("craton", x, z) >= 0.42) ores.add("深层钻石/金/铁");
-        if (com.wegener.terrain.Geology.provinceScore("collision_suture", x, z) >= 0.30) ores.add("缝合带绿宝石");
-        if (com.wegener.terrain.Geology.provinceScore("volcanic", x, z) >= 0.34) ores.add("火山铜/金矿");
-        if (com.wegener.terrain.Geology.provinceScore("hydrothermal_deep", x, z) >= 0.32) ores.add("深热液红石");
-        if (com.wegener.terrain.Geology.provinceScore("carbonate_contact", x, z) >= 0.16) ores.add("夕卡岩青金石");
-        if (com.wegener.terrain.Geology.provinceScore("sedimentary", x, z) >= 0.38) ores.add("沉积煤/铁矿");
-        if (com.wegener.terrain.Geology.provinceScore("peat_shallow", x, z) >= 0.42) ores.add("浅泥炭煤");
-        if (com.wegener.terrain.Geology.provinceScore("continental_bg", x, z) >= 0.50) ores.add("陆壳背景铁/铜");
+        if (com.wegener.terrain.Geology.provinceScore("kimberlite", x, z) >= 0.62) ores.add("金伯利岩钻石");
+        else if (com.wegener.terrain.Geology.provinceScore("craton", x, z) >= 0.42) ores.add("克拉通深层钻石/金/条带铁");
+        if (com.wegener.terrain.Geology.provinceScore("collision_suture", x, z) >= 0.26) ores.add("缝合带绿宝石");
+        if (com.wegener.terrain.Geology.provinceScore("volcanic", x, z) >= 0.32) ores.add("火山斑岩铜/金矿");
+        if (com.wegener.terrain.Geology.provinceScore("orogenic_copper", x, z) >= 0.20) ores.add("造山带热液铜");
+        if (com.wegener.terrain.Geology.provinceScore("ridge_vms", x, z) >= 0.32) ores.add("洋脊/岛弧VMS铜金红石");
+        else if (com.wegener.terrain.Geology.provinceScore("hydrothermal_active", x, z) >= 0.20) ores.add("活跃热液红石/紫水晶");
+        if (com.wegener.terrain.Geology.provinceScore("carbonate_contact", x, z) >= 0.14) ores.add("夕卡岩青金石");
+        else if (com.wegener.terrain.Geology.provinceScore("carbonate", x, z) >= 0.28) ores.add("灰岩青金石");
+        if (com.wegener.terrain.Geology.provinceScore("sedimentary", x, z) >= 0.36) ores.add("沉积盆地煤/铁矿");
+        if (com.wegener.terrain.Geology.provinceScore("peat_shallow", x, z) >= 0.36) ores.add("浅泥炭煤");
+        if (com.wegener.terrain.Geology.provinceScore("continental_bg", x, z) >= 0.50) ores.add("陆壳背景基础矿");
 
         java.util.List<String> features = new java.util.ArrayList<>();
         if (com.wegener.terrain.macro.MacroTerrain.inActiveVolcanoCore(x, z)) features.add("活火山岩浆通道核心");

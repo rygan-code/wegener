@@ -1,0 +1,17 @@
+{
+  "feature": "wegener:ore_iron_bif_motherlode",
+  "placement": [
+    { "type": "minecraft:rarity_filter", "chance": 3 },
+    { "type": "minecraft:in_square" },
+    {
+      "type": "minecraft:height_range",
+      "height": {
+        "type": "minecraft:uniform",
+        "min_inclusive": { "absolute": -56 },
+        "max_inclusive": { "absolute": 16 }
+      }
+    },
+    { "type": "wegener:geology_filter", "province": "craton", "min_score": 0.48 },
+    { "type": "minecraft:biome" }
+  ]
+}

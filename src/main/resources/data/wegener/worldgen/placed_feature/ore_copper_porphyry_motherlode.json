@@ -1,0 +1,17 @@
+{
+  "feature": "wegener:ore_copper_porphyry_motherlode",
+  "placement": [
+    { "type": "minecraft:rarity_filter", "chance": 2 },
+    { "type": "minecraft:in_square" },
+    {
+      "type": "minecraft:height_range",
+      "height": {
+        "type": "minecraft:trapezoid",
+        "min_inclusive": { "absolute": -24 },
+        "max_inclusive": { "absolute": 128 }
+      }
+    },
+    { "type": "wegener:geology_filter", "province": "volcanic", "min_score": 0.40 },
+    { "type": "minecraft:biome" }
+  ]
+}

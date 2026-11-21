@@ -211,14 +211,28 @@ public final class Geology {
             case "sedimentary" -> g[SED];
             case "peat_shallow" -> (Relief.macroHeightApprox(x, z) >= 63.0 ? 1.0 : 0.0)
                 * Math.max(g[SED] * 0.85,
-                    Relief.sstep(0.42, 0.72, rg[6])
+                    Relief.sstep(0.34, 0.64, rg[6])
                     * (1.0 - Relief.sstep(25.0, 70.0, rg[0])));
-            case "craton" -> Math.max(g[BASEMENT] * (0.45 + 0.55 * rg[1]), rg[1]);
+            case "craton" -> Relief.sstep(0.56, 0.72, rg[8])
+                * Math.max(rg[1], 0.72 * g[BASEMENT] * Relief.sstep(0.20, 0.60, rg[1]));
             case "kimberlite" -> rg[1] * g[BASEMENT] * Relief.sstep(0.75, 0.92, rg[8]);
             case "collision_suture" -> Math.max(g[SUTURE], g[FOLDBELT] * Relief.sstep(35.0, 95.0, rg[0]));
+            case "orogenic_copper" -> Relief.sstep(0.56, 0.72, rg[8])
+                * Math.max(g[FOLDBELT], Math.max(g[SUTURE] * 0.90, g[VOLC] * 0.50));
             case "carbonate" -> g[CARBONATE];
             case "carbonate_contact" -> g[CARBONATE]
                 * Math.max(0.28, 0.35 + 0.65 * Math.max(g[VOLC], Math.max(g[FOLDBELT], g[SUTURE])));
+            case "ridge_vms" -> {
+                if (rg[8] >= 0.62 || rg[9] > 420.0) yield 0.0;
+                double[] tg = com.wegener.terrain.macro.MacroTerrain.geology(x, z);
+                int kind = (int) Math.round(tg[8]);
+                double ridge = kind == 2 ? (1.0 - Relief.sstep(80.0, 380.0, tg[7])) : 0.0;
+                double arc = tg[16] > 0.0 ? 0.85 : (tg[9] > 0.0 ? 0.70 : 0.0);
+                yield Math.max(ridge, arc) * (1.0 - Relief.sstep(0.48, 0.62, rg[8]));
+            }
+            case "hydrothermal_active" -> Math.max(
+                Math.max(g[VOLC], Math.max(Relief.sstep(2.0, 12.0, rg[7]), g[SUTURE] * 0.85)),
+                provinceScore("ridge_vms", x, z));
             case "hydrothermal_deep" -> Math.max(g[VOLC],
                 Math.max(Relief.sstep(2.0, 12.0, rg[7]), Math.max(g[SUTURE] * 0.8, 1.0 - Relief.sstep(0.52, 0.72, rg[8]))));
             case "continental_bg" -> rg[8] >= 0.56 ? 1.0 : 0.0;

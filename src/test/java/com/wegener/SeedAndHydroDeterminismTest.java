@@ -43,7 +43,8 @@ public final class SeedAndHydroDeterminismTest {
             t.realisticLandformsAndExplorationInvariants();
             t.phase1HydroAndGeomorphologyInvariants();
             t.phase2UndergroundGeologyInvariants();
-            System.out.println("确定性/并发/洞穴/地貌单测 13/13 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系) [PASS]");
+            t.mineralOverhaulInvariants();
+            System.out.println("确定性/并发/洞穴/地貌/成矿单测 14/14 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系 / 海陆成矿分轨与三级矿省) [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -1033,5 +1034,56 @@ public final class SeedAndHydroDeterminismTest {
             if (act == DeepCavernsPlanner.ACT_AIR) air++;
         }
         return air;
+    }
+
+    void mineralOverhaulInvariants() {
+        long[] seeds = {2115L, 7L};
+        int land = 0, landCraton = 0, landHydro = 0, landOrogCu = 0;
+        int ocean = 0, oceanRidgeVms = 0, abyssal = 0, abyssalHydro = 0;
+        for (long seed : seeds) {
+            com.wegener.terrain.macro.MacroTerrain.bindSeed(seed);
+            com.wegener.climate.MacroClimate.bindSeed(seed);
+            com.wegener.hydro.MacroHydro.bindSeed(seed);
+            com.wegener.erosion.MacroErosion.bindSeed(seed);
+            for (int z = -12000; z <= 12000; z += 240) {
+                for (int x = -12000; x <= 12000; x += 240) {
+                    double hE = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+                    double[] rg = com.wegener.terrain.Relief.geology(x, z);
+                    double crat = com.wegener.terrain.Geology.provinceScore("craton", x, z);
+                    double rvms = com.wegener.terrain.Geology.provinceScore("ridge_vms", x, z);
+                    double hyAct = com.wegener.terrain.Geology.provinceScore("hydrothermal_active", x, z);
+                    if (rg[8] < 0.50) {
+                        assertTrue(crat < 0.01, "洋壳区 craton 须接近 0: (" + x + "," + z + ")=" + crat);
+                    }
+                    if (hE >= 63.0) {
+                        land++;
+                        if (rg[8] >= 0.62) {
+                            assertTrue(rvms == 0.0, "大陆内部地壳 ridge_vms 须为 0: (" + x + "," + z + ")=" + rvms);
+                        }
+                        if (crat >= 0.42) landCraton++;
+                        if (hyAct >= 0.20) landHydro++;
+                        if (com.wegener.terrain.Geology.provinceScore("orogenic_copper", x, z) >= 0.20) landOrogCu++;
+                    } else if (hE < 50.0) {
+                        ocean++;
+                        if (rvms >= 0.32) oceanRidgeVms++;
+                        if (rg[8] < 0.45 && rg[9] > 600.0) {
+                            abyssal++;
+                            if (hyAct >= 0.20) abyssalHydro++;
+                        }
+                    }
+                }
+            }
+        }
+        double cratFrac = (double) landCraton / Math.max(1, land);
+        assertTrue(cratFrac >= 0.20 && cratFrac <= 0.60,
+            "陆地克拉通(>=0.42)占比须落在 [20%, 60%]: " + String.format("%.2f%%", 100.0 * cratFrac));
+        assertTrue(landHydro * 100 > land * 5,
+            "陆地活跃热液带(>=0.20)须>5%: " + landHydro + "/" + land);
+        assertTrue(landOrogCu * 100 > land * 2,
+            "造山带次级铜矿省(>=0.20)须>2%: " + landOrogCu + "/" + land);
+        assertTrue(oceanRidgeVms * 200 > ocean,
+            "海洋洋脊/岛弧 VMS(>=0.32)须>0.5%: " + oceanRidgeVms + "/" + ocean);
+        assertTrue(abyssalHydro * 20 < abyssal,
+            "冷深海平原活跃热液占比须<5%: " + abyssalHydro + "/" + abyssal);
     }
 }

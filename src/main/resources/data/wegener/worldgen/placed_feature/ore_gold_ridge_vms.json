@@ -1,0 +1,17 @@
+{
+  "feature": "minecraft:ore_gold",
+  "placement": [
+    { "type": "minecraft:count", "count": 10 },
+    { "type": "minecraft:in_square" },
+    {
+      "type": "minecraft:height_range",
+      "height": {
+        "type": "minecraft:uniform",
+        "min_inclusive": { "absolute": -56 },
+        "max_inclusive": { "absolute": 24 }
+      }
+    },
+    { "type": "wegener:geology_filter", "province": "ridge_vms", "min_score": 0.32 },
+    { "type": "minecraft:biome" }
+  ]
+}
