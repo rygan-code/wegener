@@ -418,20 +418,15 @@ public final class MacroClimate {
         double hM = MacroTerrain.height(x, z);
         if (hM < 10.0 || MacroTerrain.inActiveVolcanoCore(x, z)) return false;
         double[] g = com.wegener.terrain.Relief.geology(x, z);
-        long s = seed();
-        if (wantDeep && hM >= 45.0 && (g[12] >= 0.35 || g[0] >= 25.0)
+        if (wantDeep && hM >= 55.0
                 && !MacroTerrain.inActiveCalderaMagma(x, z)
-                && com.wegener.terrain.Relief.fbmPublic(s ^ 0xDEE9D4L, x, z, 1400, 2, 0.5) > 0.25) {
+                && ((g[12] >= 0.65 && g[1] >= 0.58) || g[0] >= 44.0)) {
             return true;
         }
-        if (wantDrip) {
-            double nDrip = com.wegener.terrain.Relief.fbmPublic(s ^ 0xCA7E2L, x, z, 900, 2, 0.5);
-            if ((g[15] >= 0.38 && nDrip > -0.08) || (g[15] >= 0.26 && nDrip > 0.12)) {
-                return true;
-            }
+        if (wantDrip && g[15] >= 0.28 && g[6] >= 0.10) {
+            return true;
         }
-        return wantLush && hM >= 20.0 && g[6] >= 0.46 && g[5] >= 3.0
-            && com.wegener.terrain.Relief.fbmPublic(s ^ 0xCA7E1L, x, z, 900, 2, 0.5) > 0.10;
+        return wantLush && hM >= 20.0 && g[6] >= 0.54 && g[5] >= 6.0;
     }
 
     /**
@@ -802,7 +797,6 @@ public final class MacroClimate {
     }
 
     public static int[] caveSpecForHeight(double x, double z, double hSurf) {
-        long s = seed();
         if (hSurf < 58.0 || MacroTerrain.inActiveVolcanoCore(x, z)) {
             return new int[] {0, Integer.MIN_VALUE, Integer.MIN_VALUE};
         }
@@ -811,21 +805,19 @@ public final class MacroClimate {
         double mtn = g[0], temp = g[5], precip = g[6], basement = g[12], carb = g[15];
 
         int deepMaxQ = Integer.MIN_VALUE;
-        if (hSurf >= 96.0 && (basement >= 0.35 || mtn >= 25.0)
+        if (hSurf >= 126.0
                 && !MacroTerrain.inActiveCalderaMagma(x, z)
-                && com.wegener.terrain.Relief.fbmPublic(s ^ 0xDEE9D4L, x, z, 1400, 2, 0.5) > 0.25) {
-            deepMaxQ = -1;   // y <= -1（深板岩厚陆壳/山根下方，距地表 >=97 格）
+                && ((basement >= 0.72 && g[1] >= 0.65) || mtn >= 52.0)) {
+            deepMaxQ = -1;   // y <= -1（厚结晶克拉通/造山带深根下方，距地表 >=127 格）
         }
 
         int caveKind = 0;
-        double nDrip = com.wegener.terrain.Relief.fbmPublic(s ^ 0xCA7E2L, x, z, 900, 2, 0.5);
-        if (carb >= 0.38 && nDrip > -0.08) {
-            caveKind = 2;    // 溶洞：优先成熟碳酸盐喀斯特区（岩溶洞穴与石柱石钟乳同源）
-        } else if (hSurf >= 63.0 && precip >= 0.46 && temp >= 3.0
-                && com.wegener.terrain.Relief.fbmPublic(s ^ 0xCA7E1L, x, z, 900, 2, 0.5) > 0.10) {
-            caveKind = 1;    // 繁茂洞穴：湿润带中浅层地下（WegenerBiomeSource 再限定 qy >= -4 即 y >= -16）
-        } else if (carb >= 0.26 && nDrip > 0.12) {
-            caveKind = 2;    // 溶洞：半干旱/次级碳酸盐灰岩区
+        if (carb >= 0.36 && precip >= 0.14) {
+            caveKind = 2;    // 溶洞：成熟碳酸盐喀斯特区（须有足够渗流水源）
+        } else if (hSurf >= 63.0 && precip >= 0.54 && temp >= 6.0) {
+            caveKind = 1;    // 繁茂洞穴：湿暖高补给渗透带中浅层地下
+        } else if (carb >= 0.28 && precip >= 0.10 && hSurf >= 72.0) {
+            caveKind = 2;    // 溶洞：半干旱高地/次级碳酸盐灰岩区
         }
         return new int[] {caveKind, caveMaxQ, deepMaxQ};
     }

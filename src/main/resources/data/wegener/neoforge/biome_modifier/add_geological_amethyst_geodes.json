@@ -1,0 +1,8 @@
+{
+  "type": "neoforge:add_features",
+  "biomes": "#wegener:all_overworld",
+  "features": [
+    "wegener:amethyst_geode_hydrothermal"
+  ],
+  "step": "local_modifications"
+}

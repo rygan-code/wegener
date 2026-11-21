@@ -42,7 +42,8 @@ public final class SeedAndHydroDeterminismTest {
             t.volcanoFlankCavesAndMagmaConduitInvariants();
             t.realisticLandformsAndExplorationInvariants();
             t.phase1HydroAndGeomorphologyInvariants();
-            System.out.println("确定性/并发/洞穴/地貌单测 12/12 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联) [PASS]");
+            t.phase2UndergroundGeologyInvariants();
+            System.out.println("确定性/并发/洞穴/地貌单测 13/13 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系) [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -946,5 +947,91 @@ public final class SeedAndHydroDeterminismTest {
         double psPlus = com.wegener.climate.MacroClimate.poleSignZ(eq + 500.0);
         assertTrue(psMinus * psPlus < 0.0 && Math.abs(psMinus) > 0.5 && Math.abs(psPlus) > 0.5,
             "poleSignZ 跨赤道须清晰反号: minus=" + psMinus + ", plus=" + psPlus);
+    }
+
+    void phase2UndergroundGeologyInvariants() {
+        long[] seeds = {2115L, 7L};
+        int land = 0, deep = 0, drip = 0, lush = 0, hydroLand = 0;
+        int karstChunks = 0, shieldChunks = 0;
+        long karstAir = 0, shieldAir = 0;
+
+        for (long seed : seeds) {
+            com.wegener.terrain.macro.MacroTerrain.bindSeed(seed);
+            com.wegener.climate.MacroClimate.bindSeed(seed);
+            com.wegener.hydro.MacroHydro.bindSeed(seed);
+            com.wegener.erosion.MacroErosion.bindSeed(seed);
+
+            int kLocal = 0, sLocal = 0;
+            for (int z = -12000; z <= 12000; z += 240) {
+                for (int x = -12000; x <= 12000; x += 240) {
+                    double hE = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+                    if (hE < 63.0) continue;
+                    land++;
+                    if (com.wegener.terrain.Geology.provinceScore("hydrothermal_deep", x, z) >= 0.34) {
+                        hydroLand++;
+                    }
+                    int[] sp = com.wegener.climate.MacroClimate.caveSpecForHeight(x, z, hE);
+                    if (sp[2] >= -1) {
+                        deep++;
+                        assertTrue(com.wegener.climate.MacroClimate.caveCandidateNoHydro(x, z, false, false, true),
+                            "caveCandidateNoHydro 不得漏掉 deep_dark: (" + x + "," + z + ")");
+                    }
+                    if (sp[0] == 2) {
+                        drip++;
+                        assertTrue(com.wegener.climate.MacroClimate.caveCandidateNoHydro(x, z, false, true, false),
+                            "caveCandidateNoHydro 不得漏掉 dripstone_caves: (" + x + "," + z + ")");
+                    } else if (sp[0] == 1) {
+                        lush++;
+                        assertTrue(com.wegener.climate.MacroClimate.caveCandidateNoHydro(x, z, true, false, false),
+                            "caveCandidateNoHydro 不得漏掉 lush_caves: (" + x + "," + z + ")");
+                    }
+
+                    if (hE >= 75.0 && !com.wegener.terrain.macro.MacroTerrain.inActiveVolcanoCore(x, z)) {
+                        double[] g = com.wegener.terrain.Geology.at(x, z);
+                        if (g[com.wegener.terrain.Geology.CARBONATE] >= 0.50 && kLocal < 4) {
+                            karstAir += chunkAirCount(seed, x & ~15, z & ~15);
+                            karstChunks++;
+                            kLocal++;
+                        } else if (g[com.wegener.terrain.Geology.BASEMENT] >= 0.70
+                                && g[com.wegener.terrain.Geology.CARBONATE] < 0.15
+                                && g[com.wegener.terrain.Geology.U] < 45.0
+                                && g[com.wegener.terrain.Geology.SUTURE] < 0.15
+                                && sLocal < 4) {
+                            shieldAir += chunkAirCount(seed, x & ~15, z & ~15);
+                            shieldChunks++;
+                            sLocal++;
+                        }
+                    }
+                }
+            }
+        }
+
+        assertTrue(land > 500, "陆地样本过少: " + land);
+        assertTrue(deep * 100 > land && drip * 100 > land && lush * 100 > land,
+            String.format("三类地下洞穴群系陆地占比均须>1%%: deep=%d, drip=%d, lush=%d / %d", deep, drip, lush, land));
+        assertTrue(hydroLand * 100 > land,
+            "hydrothermal_deep>=0.34 陆地占比须>1%%: " + hydroLand + "/" + land);
+        assertTrue(karstChunks >= 4 && shieldChunks >= 4,
+            "喀斯特与盾地区块样本不足: k=" + karstChunks + ", s=" + shieldChunks);
+        double kMean = (double) karstAir / karstChunks;
+        double sMean = (double) shieldAir / shieldChunks;
+        assertTrue(sMean > 0.0 && sMean < kMean,
+            String.format("稳定结晶盾地空腔须稀疏于碳酸盐喀斯特: shield=%.1f vs karst=%.1f", sMean, kMean));
+    }
+
+    private static long chunkAirCount(long seed, int x0, int z0) {
+        int[] surf = new int[256];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                surf[(lz << 4) | lx] = (int) Math.floor(com.wegener.erosion.MacroErosion.finalHeight(x0 + lx, z0 + lz));
+            }
+        }
+        DeepCavernsPlanner.ChunkPlan p = DeepCavernsPlanner.evaluateChunkActions(seed, x0, z0, surf, -64);
+        if (p == null) return 0L;
+        long air = 0L;
+        for (byte act : p.actions) {
+            if (act == DeepCavernsPlanner.ACT_AIR) air++;
+        }
+        return air;
     }
 }

@@ -44,7 +44,9 @@ public abstract class PlacedFeatureMixin {
         ResourceLocation.withDefaultNamespace("ore_emerald"),
         ResourceLocation.withDefaultNamespace("lake_lava_surface"),
         ResourceLocation.withDefaultNamespace("spring_lava"),
-        ResourceLocation.withDefaultNamespace("spring_lava_frozen")
+        ResourceLocation.withDefaultNamespace("spring_lava_frozen"),
+        ResourceLocation.withDefaultNamespace("spring_water"),
+        ResourceLocation.withDefaultNamespace("amethyst_geode")
     );
 
     @Inject(method = "placeWithBiomeCheck", at = @At("HEAD"), cancellable = true)

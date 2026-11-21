@@ -124,6 +124,8 @@ public final class DeepCavernsPlanner {
         double[][] carbGrid = new double[5][5];
         double[][] sedGrid = new double[5][5];
         double[][] upliftGrid = new double[5][5];
+        double[][] basementGrid = new double[5][5];
+        double[][] tectGrid = new double[5][5];
         double[][] deepGrid = new double[5][5];
         double[][] caveMaskGrid = new double[5][5];
         double[][] surfHGrid = new double[7][7];
@@ -158,13 +160,15 @@ public final class DeepCavernsPlanner {
                 boolean activeVolc = MacroTerrain.inActiveVolcanoCore(wx, wz);
                 double carb = sstep(0.28, 0.60, g[Geology.CARBONATE]);
                 double uplift = sstep(42.0, 95.0, g[Geology.U]);
+                double[] rg = Relief.geology(wx, wz);
+                double tectDrive = Math.max(uplift, Math.max(sstep(1.4, 5.0, rg[7]), sstep(0.22, 0.58, g[Geology.SUTURE])));
 
                 double rWarpX = wx + 26.0 * grad2(seed ^ 0x41F1L, wx / 110.0, wz / 110.0);
                 double rWarpZ = wz + 26.0 * grad2(seed ^ 0x41F2L, wx / 110.0, wz / 110.0);
                 kRivVal[hx][hz] = grad2(seed ^ 0x41F3L, rWarpX / 170.0, rWarpZ / 170.0);
 
-                // 构造裂隙（7×7 halo 保证跨区块边界梯度连续）
-                double fGate = sstep(0.32, 0.68, uplift) * sstep(0.15, 0.48, grad2(seed ^ 0xF1558L, wx / 210.0, wz / 210.0) + 0.12);
+                // 构造裂隙（7×7 halo 保证跨区块边界梯度连续，耦合造山抬升 + 裂谷张裂 + 缝合带剪切）
+                double fGate = sstep(0.30, 0.66, tectDrive) * sstep(0.15, 0.48, grad2(seed ^ 0xF1558L, wx / 210.0, wz / 210.0) + 0.12);
                 if (fGate > 0.01) {
                     double fwX = wx + 20.0 * grad2(seed ^ 0xF1551L, wx / 85.0, wz / 85.0);
                     double fwZ = wz + 20.0 * grad2(seed ^ 0xF1552L, wx / 85.0, wz / 85.0);
@@ -193,11 +197,12 @@ public final class DeepCavernsPlanner {
                 carbGrid[ix][iz] = carb;
                 sedGrid[ix][iz] = sstep(0.20, 0.65, g[Geology.SED]);
                 upliftGrid[ix][iz] = uplift;
+                basementGrid[ix][iz] = sstep(0.35, 0.78, g[Geology.BASEMENT]);
+                tectGrid[ix][iz] = tectDrive;
                 double cMask = activeVolc ? 0.0 : sstep(55.0, 66.0, surfH);
                 caveMaskGrid[ix][iz] = cMask;
                 if (cMask > maxCaveMask) maxCaveMask = cMask;
 
-                double[] rg = Relief.geology(wx, wz);
                 boolean isHot = activeVolc || g[Geology.VOLC] >= 0.25 || rg[7] >= 2.0 || rg[8] < 0.62;
                 hotGrid[ix][iz] = isHot ? 1.0 : 0.0;
                 deepGrid[ix][iz] = MacroClimate.caveSpecForHeight(wx, wz, surfH)[2] >= -1 ? 1.0 : 0.0;
@@ -388,6 +393,8 @@ public final class DeepCavernsPlanner {
 
                 double carb = bilerp(carbGrid, ix, iz, tx, tz);
                 double sed = bilerp(sedGrid, ix, iz, tx, tz);
+                double basement = bilerp(basementGrid, ix, iz, tx, tz);
+                double tect = bilerp(tectGrid, ix, iz, tx, tz);
                 double deep = bilerp(deepGrid, ix, iz, tx, tz);
                 double hot = bilerp(hotGrid, ix, iz, tx, tz);
                 double pBase = bilerp(pillarGrid, ix, iz, tx, tz);
@@ -457,9 +464,11 @@ public final class DeepCavernsPlanner {
                 }
 
                 double carbThr = 0.66 - 0.01 * carb;
-                double nonCarbThr = 0.59 - 0.04 * sed;
-                double spagLimit = caveMask * 0.0102 * (1.0 + 0.08 * carb);
-                double noodLimit = caveMask * 0.0046 * (1.0 + 0.04 * carb);
+                double sedThr = 0.64 - 0.05 * sed;
+                double shieldCalm = basement * (1.0 - Math.max(carb, tect));
+                double lithScale = 1.0 - 0.46 * shieldCalm;
+                double spagLimit = caveMask * 0.0102 * (1.0 + 0.10 * carb) * lithScale;
+                double noodLimit = caveMask * 0.0046 * (1.0 + 0.06 * carb) * lithScale;
 
                 int colLoopTop = colHasAq ? loopTopY : Math.min(loopTopY, colPortalCeil);
                 int baseOff = colIdx * plan.ySpan;
@@ -595,8 +604,8 @@ public final class DeepCavernsPlanner {
                     boolean isNood = noodSq < noodLimit * mouthBoost;
 
                     boolean isCarbCheese = (carb > 0.15 || (deep > 0.3 && y < -10)) && ch > carbThr;
-                    boolean isRockCheese = !inPortalMouth && y < 24 && ch > nonCarbThr;
-                    boolean isCheese = (isCarbCheese || isRockCheese) && !inPortalMouth;
+                    boolean isSedCheese = !inPortalMouth && sed > 0.36 && y >= -12 && y <= 24 && ch > sedThr;
+                    boolean isCheese = (isCarbCheese || isSedCheese) && !inPortalMouth;
 
                     boolean isFissure = !inPortalMouth && fGate > 0.25 && fDist < 1.8 * fGate
                         && y >= fBot && y <= fTop && y < colDryCeil - 2;
