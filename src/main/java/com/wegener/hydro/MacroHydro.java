@@ -250,6 +250,9 @@ public final class MacroHydro {
         double seaRamp = sstep01((ch.level - SEA - 0.5) / 2.5);
         double fpRise = Math.max(0.95 * seaRamp, FP_RISE * ch.relief);   // 内陆平原河自然浅嵌 ~0.95 格；入海段保持与海齐平
         double sh = ch.shoal(st);
+        if (!Double.isNaN(ch.vlevel) && ch.vlevel > ch.level + 1.5) {
+            sh *= 1.0 - sstep01((ch.vlevel - ch.level - 1.5) / 2.5);
+        }
         double base = ch.vlevel + fpRise;
         // 若平滑中线水位低于局部水面（如瀑布口上方或弯道上游），紧邻河槽的岸高不得被拉低到水面以下而掏漏河岸
         double edge = ch.level + fpRise * (1.0 - 0.45 * sh);
@@ -281,34 +284,38 @@ public final class MacroHydro {
         double fpW = clampFloorHalfWidth(floorHalfWidth(ch), valleyW, cut);
         double bw = (BEACH_W + BEACH_WQ * ww) * sh;
         double dOut = ch.dist - ww - bankW;
+        double valH;
+        if (ch.vdist <= fpW || cut <= 0) {
+            valH = base;
+        } else {
+            double vt = Math.min(1, (ch.vdist - fpW) / Math.max(1e-6, valleyW - fpW));
+            double k = canyon(ch, cut);
+            double smooth = cut * vt * vt * (3 - 2 * vt);                 // 普通谷坡：S 形
+            double steep = cut * vt;                                       // 深切：直坡（陡 V）
+            // 干旱峡谷：再按绝对高程分台阶（崖-台由水平岩层定，台阶沿等高线走）。只给干旱的——湿润区陡坡河段的河面沿程降得快，
+            // 等高线斜切谷壁成密集斜纹；真实的层状峡谷也基本在干旱区
+            double kt = ch.arid * sstep01((cut - 12) / 12);
+            if (kt > 0) {
+                double hl = base + steep;
+                double fl = Math.floor(hl / TERRACE_H);
+                double terr = TERRACE_H * (fl + sstep01((hl / TERRACE_H - fl - 0.5) / 0.5)) - base;
+                terr = Math.max(0, Math.min(cut, terr));
+                terr = terr + (cut - terr) * sstep01((vt - 0.85) / 0.15);      // 谷缘收口到原地形
+                steep = steep + (terr - steep) * kt;
+            }
+            valH = base + smooth + (steep - smooth) * k;
+        }
         double fp;
-        if (edge <= base && base - edge <= fpRise + 0.5) {
+        if (ch.vdist <= fpW && edge <= base && base - edge <= fpRise + 0.5) {
             fp = bw > 1e-6 ? Math.min(base, edge + (base - edge) * dOut / bw) : base;
         } else {
-            // 瀑布冲刷潭（base >> edge）或瀑布口上方（edge > base）：在槽边与谷底之间平滑坡接并确保在 vdist == fpW 处 C0 汇合 base，消除 60 格垂直石槽崖或掏空河岸
-            double innerV = Math.max(0.0, fpW - 6.0);
-            double ramp = Math.max(bw, Math.min(20.0, Math.max(6.0, fpW - ch.belt - ww - bankW)));
-            double u = Math.max(sstep01(dOut / ramp), sstep01((ch.vdist - innerV) / Math.max(1.0, fpW - innerV)));
-            fp = edge + (base - edge) * u;
+            // 瀑布冲刷潭（base >> edge）或横向顺平坡岸（vdist 越过 fpW）：自 edge 平滑斜接 valH，杜绝 dist == ww+bankW 处竖直断崖
+            double ramp = Math.max(bw, Math.min(20.0, Math.max(8.0, Math.abs(valH - edge) * 0.8)));
+            double outerV = Math.max(fpW, valleyW - 6.0);
+            double u = Math.max(sstep01(dOut / ramp), sstep01((ch.vdist - outerV) / Math.max(1.0, valleyW - outerV)));
+            fp = edge + (valH - edge) * u;
         }
-        if (ch.vdist <= fpW) return Math.min(h1, fp);
-        if (cut <= 0) return Math.min(h1, fp);
-        double vt = Math.min(1, (ch.vdist - fpW) / Math.max(1e-6, valleyW - fpW));
-        double k = canyon(ch, cut);
-        double smooth = cut * vt * vt * (3 - 2 * vt);                 // 普通谷坡：S 形
-        double steep = cut * vt;                                       // 深切：直坡（陡 V）
-        // 干旱峡谷：再按绝对高程分台阶（崖-台由水平岩层定，台阶沿等高线走）。只给干旱的——湿润区陡坡河段的河面沿程降得快，
-        // 等高线斜切谷壁成密集斜纹；真实的层状峡谷也基本在干旱区
-        double kt = ch.arid * sstep01((cut - 12) / 12);
-        if (kt > 0) {
-            double hl = base + steep;
-            double fl = Math.floor(hl / TERRACE_H);
-            double terr = TERRACE_H * (fl + sstep01((hl / TERRACE_H - fl - 0.5) / 0.5)) - base;
-            terr = Math.max(0, Math.min(cut, terr));
-            terr = terr + (cut - terr) * sstep01((vt - 0.85) / 0.15);      // 谷缘收口到原地形
-            steep = steep + (terr - steep) * kt;
-        }
-        return Math.min(h1, base + smooth + (steep - smooth) * k);
+        return Math.min(h1, fp);
     }
 
     /**
@@ -320,6 +327,10 @@ public final class MacroHydro {
 
     static double braid(State st, Channel ch, double ww) {
         if (ch.wash || ch.fj > 0.05 || ch.fallSteep >= 1.0 || ww <= 5.5 || ch.level <= SEA + 8) return 0;
+        double slopeFade = 1.0 - sstep01((ch.segSlope - 0.018) / 0.022);
+        double tilt = Double.isFinite(ch.rawLevel) ? Math.max(0.0, ch.rawLevel - ch.level) : 0.0;
+        double tiltFade = 1.0 - sstep01((tilt - 0.20) / 0.60);
+        if (slopeFade <= 0.0 || tiltFade <= 0.0) return 0;
         double[] cq = CARVE_Q.get();
         double[] gl = com.wegener.terrain.Relief.geology(cq[0], cq[1]);
         double sup = Math.max(0, gl[10] - 15) * gl[11];   // 0129 改由地质产沙（抬升 × 可蚀性）驱动
@@ -328,9 +339,10 @@ public final class MacroHydro {
             double[] gu = com.wegener.terrain.Relief.geology(up[0], up[1]);
             sup = Math.max(sup, 0.8 * Math.max(0, gu[10] - 15) * gu[11]);
         }
-        // 高山深切峡谷段与瀑布跌水冲刷潭无宽沙洲（只在非陡峭峡谷段按产沙供源强度起辫）
+        // 高山深切峡谷段与瀑布跌水冲刷潭无宽沙洲（只在非陡峭峡谷段按产沙供源强度起辫；陡斜段与倾坡段收起砂砾洲防断流）
         return sstep01((sup - 6) / 14) * (1 - sstep01((ch.relief - 0.75) / 0.1))
-             * sstep01((ww - 5.5) / 2.5) * sstep01((ch.level - SEA - 8) / 8) * (1.0 - ch.fallSteep);
+             * sstep01((ww - 5.5) / 2.5) * sstep01((ch.level - SEA - 8) / 8) * (1.0 - ch.fallSteep)
+             * slopeFade * tiltFade;
     }
 
     /** 峡湾（冰川 U 谷）：0080g 原剖面——宽平谷底 + 陡立谷壁。
@@ -346,19 +358,22 @@ public final class MacroHydro {
         double fpW = vw * 2.2;
         double minFloor = FJORD_MIN_FLOOR + (20.0 - FJORD_MIN_FLOOR) * sstep01((lv - (SEA + 36)) / 20.0);
         fpW = Math.min(valleyW - 8, ch.belt + Math.max(fpW + FJORD_FLOOR * Math.max(0, valleyW - ch.belt - fpW), minFloor));
+        double valH;
         if (ch.vdist <= fpW) {
-            double edge = ch.level;
-            if (Math.abs(edge - lv) <= 1e-6) return Math.min(h1, edge);
-            double innerV = Math.max(0.0, fpW - 8.0);
-            double dOut = Math.max(0.0, ch.dist - ww);
-            double ramp = Math.max(8.0, Math.min(10.0, Math.max(8.0, fpW - ch.belt - ww)));
-            double blend = Math.max(sstep01(dOut / ramp), sstep01((ch.vdist - innerV) / Math.max(1.0, fpW - innerV)));
-            return Math.min(h1, edge + (lv - edge) * blend);
+            valH = lv;
+        } else {
+            double vt = Math.max(0, Math.min(1, (ch.vdist - fpW) / Math.max(1e-6, valleyW - fpW)));
+            double vt2 = vt * vt, omv = 1 - vt;
+            double u = vt2 / (vt2 + 0.14 * omv * omv);
+            valH = lv + (h1 - lv) * u;
         }
-        double vt = Math.max(0, Math.min(1, (ch.vdist - fpW) / Math.max(1e-6, valleyW - fpW)));
-        double vt2 = vt * vt, omv = 1 - vt;
-        double u = vt2 / (vt2 + 0.14 * omv * omv);
-        return Math.min(h1, lv + (h1 - lv) * u);
+        double edge = ch.level;
+        if (Math.abs(edge - valH) <= 1e-6) return Math.min(h1, valH);
+        double dOut = Math.max(0.0, ch.dist - ww);
+        double ramp = Math.max(8.0, Math.min(20.0, Math.abs(valH - edge) * 0.8));
+        double outerV = Math.max(fpW, valleyW - 6.0);
+        double blend = Math.max(sstep01(dOut / ramp), sstep01((ch.vdist - outerV) / Math.max(1.0, valleyW - outerV)));
+        return Math.min(h1, edge + (valH - edge) * blend);
     }
 
     /** 0080m 峡谷度（0 宽缓河谷 … 1 峡谷）：干旱且切深 > ~12，或任何地方切深 > ~25。真实峡谷多出在干旱抬升区（硬岩、少植被、谷坡不退）。 */
@@ -593,6 +608,7 @@ public final class MacroHydro {
         double vlevel;   // 0080n：平滑中线上对应位置的水位（谷底/谷坡用）
         double relief = 1;   // 0080t：起伏系数 = 1 − 低平度（平原 ~0.1 … 山区 ~0.9）——岸高 / 泛滥平原 / 河面余量按它缩放
         double fallSteep; // 瀑布跌水/冲刷潭段抑制掩码（0..1），避免在陡落水帘与潭中堆出干沙洲
+        double segSlope;  // 本河段沿程水面纵坡（用于抑制陡斜山区河道起砂砾干洲）
         double endFade = 1.0; // 入海段过 tMouth+fanLen 后渐隐系数（1 → 0），消除末端硬截断陡崖
         double norm;     // 0080i：dist / 谷半宽（<1 = 在本段河谷内）——选段按它排，与查询窗无关
         double rawLevel = Double.NaN;   // 0080k 探针：逐列封顶前的水位
@@ -692,7 +708,7 @@ public final class MacroHydro {
         final boolean offshore;
         final double wMax, dMax, vMaxBound, wetReach0, arid, bMinX, bMaxX, bMinZ, bMaxZ;
         final double qMinX, qMaxX, qMinZ, qMaxZ;
-        final double fallDrop, fallT, poolDepthMax, poolWidthMax;
+        final double fallDrop, fallT, poolDepthMax, poolWidthMax, segSlope;
         final boolean canFjord;
         Piece(State st, double p0x, double p0z, double p1x, double p1z, double p2x, double p2z, double l0, double l1, double l2,
               double q0, double q1, double q2, boolean wash, HCell c, double est, int taper, double[] jn, boolean straitPiece) {
@@ -789,6 +805,8 @@ public final class MacroHydro {
             this.fallT = fT;
             this.poolDepthMax = pDep;
             this.poolWidthMax = pWid;
+            this.segSlope = (Double.isFinite(l0) && Double.isFinite(l2))
+                ? Math.abs(l0 - l2) / Math.max(1.0, this.pl.arcLen) : 0.0;
             double qMax = Math.max(0, Math.max(q0, Math.max(q1, q2)) + jnSum(jn));
             double estBound = !Double.isNaN(tm) ? Math.max(est, EST_SEA) : est;
             this.wMax = Discharge.halfWidth(qMax) * (1 + estBound) * WIDTH_VAR + pWid;
@@ -809,6 +827,79 @@ public final class MacroHydro {
             this.bMaxX = Math.max(pl.maxX, this.qMaxX);
             this.bMinZ = Math.min(pl.minZ, this.qMinZ);
             this.bMaxZ = Math.max(pl.maxZ, this.qMaxZ);
+        }
+
+        private static final int CROSS_STRIDE = 4;
+        private volatile double[] crossMinH;
+
+        double crossMinAt(State st, int bi, double bu) {
+            double[] arr = this.crossMinH;
+            int n = pl.xs.length;
+            if (arr == null) {
+                int m = n <= 1 ? 1 : ((n - 1) + CROSS_STRIDE - 1) / CROSS_STRIDE + 1;
+                arr = new double[m];
+                double dT = !Double.isNaN(tMouth) ? Math.min(0.5, 200.0 / Math.max(1.0, pl.arcLen)) : 0.0;
+                double tfPool = fallDrop > 0.0 ? Math.min(0.95, fallT + 0.06) : 0.0;
+                for (int s = 0; s < m; s++) {
+                    int idx = Math.min(n - 1, s * CROSS_STRIDE);
+                    double[] r = unwarp(st, pl.xs[idx], pl.zs[idx]);
+                    double rx = r[0], rz = r[1];
+                    double tx, tz;
+                    if (idx == 0) {
+                        tx = p1x - p0x;
+                        tz = p1z - p0z;
+                        if (Math.hypot(tx, tz) < 1e-6) {
+                            tx = p2x - p0x;
+                            tz = p2z - p0z;
+                        }
+                    } else if (idx == n - 1) {
+                        tx = p2x - p1x;
+                        tz = p2z - p1z;
+                        if (Math.hypot(tx, tz) < 1e-6) {
+                            tx = p2x - p0x;
+                            tz = p2z - p0z;
+                        }
+                    } else {
+                        tx = pl.xs[idx + 1] - pl.xs[idx - 1];
+                        tz = pl.zs[idx + 1] - pl.zs[idx - 1];
+                    }
+                    double tl = Math.hypot(tx, tz);
+                    double nx = tl > 1e-9 ? -tz / tl : 0.0;
+                    double nz = tl > 1e-9 ? tx / tl : 1.0;
+                    double tk = pl.ts[idx];
+                    double qk = Math.max(0.0, qAt(tk, q0, q1, q2, jn));
+                    double fwk = !Double.isNaN(tMouth)
+                        ? 1.0 + EST_SEA * sstep01((tk - (tMouth - dT)) / dT)
+                        : 1.0 + est * tk * tk;
+                    double poolWk = 0.0;
+                    if (fallDrop > 0.0) {
+                        double dp = (tk - tfPool) / 0.045;
+                        if (dp > -1.0 && dp < 1.0) {
+                            poolWk = poolWidthMax * Math.sqrt(Math.max(0.0, 1.0 - dp * dp));
+                        }
+                    }
+                    double wk = Math.max(Discharge.HW0, Discharge.halfWidth(qk) * fwk * 1.20) + poolWk + 2.0;
+                    double minH = MacroTerrain.height(rx, rz);
+                    minH = Math.min(minH, MacroTerrain.height(rx + 0.5 * wk * nx, rz + 0.5 * wk * nz));
+                    minH = Math.min(minH, MacroTerrain.height(rx - 0.5 * wk * nx, rz - 0.5 * wk * nz));
+                    minH = Math.min(minH, MacroTerrain.height(rx + wk * nx, rz + wk * nz));
+                    minH = Math.min(minH, MacroTerrain.height(rx - wk * nx, rz - wk * nz));
+                    arr[s] = minH;
+                }
+                this.crossMinH = arr;
+            }
+            int m = arr.length;
+            if (m <= 1) return arr[0];
+            double vpos = bi + bu;
+            int lastBase = (m - 2) * CROSS_STRIDE;
+            if (vpos >= lastBase) {
+                double denom = Math.max(1.0, (n - 1) - lastBase);
+                double u = Math.max(0.0, Math.min(1.0, (vpos - lastBase) / denom));
+                return arr[m - 2] + (arr[m - 1] - arr[m - 2]) * u;
+            }
+            int s = Math.max(0, (int) (vpos / CROSS_STRIDE));
+            double u = Math.max(0.0, Math.min(1.0, (vpos - s * CROSS_STRIDE) / CROSS_STRIDE));
+            return arr[s] + (arr[s + 1] - arr[s]) * u;
         }
     }
 
@@ -1202,13 +1293,14 @@ public final class MacroHydro {
         }
         ch.vwidth = w0V * fwV * 1.15;   // 谷底与峡湾宽度按平滑基宽定，不随局部瀑布潭 poolWidV 外鼓跳变
         ch.vlevel = vlvRaw;
+        ch.segSlope = pc.segSlope;
         ch.depth = Discharge.depth(q);
         ch.level = lv;
         ch.arid = pc.arid;
         double seaRamp0 = sstep01((h1q - SEA - 1.0) / 3.0);
         double cap0 = Math.max(h1q - Math.max(0.95 * seaRamp0, 0.2 + 0.8 * ch.relief), SEA);
-        double lvSnap0 = seaSnap(!Double.isNaN(lv) && lv > cap0 ? cap0 : lv);
-        double vlvSnap0 = Double.isNaN(ch.vlevel) ? lvSnap0 : seaSnap(Math.min(ch.vlevel, cap0));
+        double lvPoint0 = seaSnap(!Double.isNaN(lv) && lv > cap0 ? cap0 : lv);
+        double vlvSnap0 = Double.isNaN(ch.vlevel) ? lvPoint0 : seaSnap(Math.min(ch.vlevel, cap0));
         double wub = Math.max(w0 * fw * bendW * 1.15 + poolWid, ch.vwidth);
         double fpWMax = pl.amax + Math.max(1.0, wub) + BANK_W * 4 + FP_W * wub;
         double cut0 = Math.max(0, h1q - vlvSnap0 - FP_RISE * ch.relief);
@@ -1216,13 +1308,27 @@ public final class MacroHydro {
         double slp0 = V_SLOPE + (V_SLOPE_CANYON - V_SLOPE) * kCan0;
         double vBound = Math.min(VALLEY_MAX, fpWMax + Math.max(2, Math.max(cut0 / slp0, PLAIN_RUN * sstep01(cut0 / 1.5))));
         if (pc.canFjord) {
-            vBound = Math.max(vBound, pl.amax + Math.max(wub + wub * 2.2 + Math.max(ch.depth / 0.649, Math.max(0, h1q - lvSnap0) / 0.6), FJORD_MIN_HALF));
+            double lvMinBound = Math.max(SEA, lvPoint0 - 12.0);
+            vBound = Math.max(vBound, pl.amax + Math.max(wub + wub * 2.2 + Math.max(ch.depth / 0.649, Math.max(0, h1q - lvMinBound) / 0.6), FJORD_MIN_HALF));
         }
         if (Math.min(d, vd) / vBound >= thr) return best;
         double varW = 1 + 0.3 * Math.max(-0.5, Math.min(0.5, com.wegener.terrain.Relief.fbmPublic(st.seed ^ 0x81D7L, cpx, cpz, 120, 2, 0.5)));
         // 0112 河源收窄：流量 2→10 宽度 0.45→1 倍——原河一出现（q≈4）就 6 格多宽、上游无渐细，看着像断流（用户 (4192,11503)）
         // 0123 去掉河源收窄（0112 headW）：统一定律下河源 q≈4 本就 ~8.5 格、与最大的小溪连续
         ch.width = Math.max(Discharge.HW0, w0 * fw * bendW * varW) + poolWid;
+        double capEff = cap0;
+        double bankEdge = Math.max(1.0, ch.width) + 1.5;
+        if (!coarse && !wash && d <= bankEdge + 8.0) {
+            double hCross = pc.crossMinAt(st, bi, bu);
+            double seaRampC = sstep01((hCross - SEA - 1.0) / 3.0);
+            double capC = Math.max(hCross - Math.max(0.95 * seaRampC, 0.2 + 0.8 * ch.relief), SEA);
+            capC = Math.max(capC, cap0 - 12.0);
+            if (capC < capEff) {
+                double fade = 1.0 - sstep01((d - bankEdge) / 8.0);
+                capEff = cap0 + (capC - cap0) * fade;
+            }
+        }
+        double lvSnap0 = seaSnap(!Double.isNaN(lv) && lv > capEff ? capEff : lv);
         if (longPool > 0.0) {
             double uTrans = d / Math.max(1.0, ch.width);
             if (uTrans < 1.0) {
@@ -1961,6 +2067,16 @@ public final class MacroHydro {
     public static boolean isRiverWetColumn(double x, double z) {
         for (Channel c = channelAt(state(), x, z); c != null; c = c.second) {
             if (!c.wash && c.dist < Math.max(1.0, c.width)) return true;
+        }
+        return false;
+    }
+
+    /** 0135 瀑布口判定（遍历重叠河段以捕获多河汇流处的次近悬河槽）。 */
+    public static boolean isFallLipColumn(double x, double z, double bed) {
+        if (bed <= 62.5) return false;
+        for (Channel c = channelAt(state(), x, z); c != null; c = c.second) {
+            if (c.wash || c.dist > Math.max(1.0, c.width)) continue;
+            if (c.level > 63.5 && c.level - bed > c.depth + 3.0) return true;
         }
         return false;
     }

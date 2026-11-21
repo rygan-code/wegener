@@ -129,6 +129,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             if (top[j][i] != WaterFill.NONE) any = true;
         }
         if (!any) return;   // 本区块无河湖水
+        long seed = com.wegener.climate.MacroClimate.seed();
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx, z = z0 + lz;
@@ -140,15 +141,15 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     if (st.isAir()) chunk.setBlockState(bp, (lava[lz + M][lx + M] ? net.minecraft.world.level.block.Blocks.LAVA
                         : net.minecraft.world.level.block.Blocks.WATER).defaultBlockState(), false);
                     else {
-                        // 0084 河湖床：地表规则在灌水之前铺（床当时是干的 → 草方块），水底留着草。按列哈希换成沙砾/沙/黏土
-                        //（用户"河流两岸都有一个凹陷"——实为浅河谷泛滥平原，但水底草方块让河看着像草地凹下去一块）
+                        // 0084/0135 河湖床：地表规则在灌水之前铺，水底按连续多尺度 fbm 沙/砾石/黏土滩斑块替换，消除 1×1 列哈希杂斑
                         if (y < t && !lava[lz + M][lx + M] && (st.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
                                 || st.is(net.minecraft.world.level.block.Blocks.PODZOL) || st.is(net.minecraft.world.level.block.Blocks.MYCELIUM)
                                 || st.is(net.minecraft.world.level.block.Blocks.SNOW_BLOCK))) {
-                            long hsh = (x * 0x9E3779B97F4A7C15L) ^ (z * 0xC2B2AE3D27D4EB4FL);
-                            int k = (int) ((hsh >>> 33) % 10);
-                            chunk.setBlockState(bp, (k < 5 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                                : k < 8 ? net.minecraft.world.level.block.Blocks.SAND : net.minecraft.world.level.block.Blocks.CLAY).defaultBlockState(), false);
+                            double bn = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xBED1L, x, z, 20.0, 2, 0.5);
+                            var bedBlk = bn < 0.44 ? net.minecraft.world.level.block.Blocks.SAND
+                                : bn < 0.86 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                                : net.minecraft.world.level.block.Blocks.CLAY;
+                            chunk.setBlockState(bp, bedBlk.defaultBlockState(), false);
                         }
                         break;   // 遇实体（河床/岸）停止
                     }
@@ -198,7 +199,11 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         }
                     }
                 }
-                boolean pointBar = pSand > 0.0 && (pSand >= 0.99 || colHash01(seed, x, z, 0x5A2DL) < pSand);
+                boolean pointBar = false;
+                if (pSand > 0.0) {
+                    double edgeN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5A2EL, x, z, 12.0, 2, 0.5);
+                    pointBar = pSand >= 0.85 || (pSand + 0.28 * (edgeN - 0.5) >= 0.48);
+                }
                 boolean oxMarsh = false;
                 if (!bar && !pointBar && com.wegener.hydro.MacroHydro.valleyNorm(x, z) < 1.35) {
                     oxMarsh = com.wegener.erosion.MacroErosion.oxbowBiomeHint(x, z) == 2;
@@ -212,12 +217,12 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     barBlock = net.minecraft.world.level.block.Blocks.SAND.defaultBlockState();
                 } else {
                     double tLoc = com.wegener.climate.MacroClimate.temperature(x, z);
-                    double rOx = colHash01(seed, x, z, 0x0B0C1L);
+                    double mOx = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x0B0C1L, x, z, 16.0, 2, 0.5);
                     barBlock = (tLoc < 2.0
-                        ? (rOx < 0.5 ? net.minecraft.world.level.block.Blocks.GRAVEL : net.minecraft.world.level.block.Blocks.COARSE_DIRT)
-                        : (rOx < 0.50 ? net.minecraft.world.level.block.Blocks.MUD
-                            : rOx < 0.80 ? net.minecraft.world.level.block.Blocks.CLAY
-                            : net.minecraft.world.level.block.Blocks.SAND)).defaultBlockState();
+                        ? (mOx < 0.55 ? net.minecraft.world.level.block.Blocks.GRAVEL : net.minecraft.world.level.block.Blocks.COARSE_DIRT)
+                        : (mOx < 0.58 ? net.minecraft.world.level.block.Blocks.MUD
+                            : mOx < 0.86 ? net.minecraft.world.level.block.Blocks.CLAY
+                            : net.minecraft.world.level.block.Blocks.COARSE_DIRT)).defaultBlockState();
                 }
                 for (int y = (int) Math.ceil(h0) + 3, yEnd = (int) Math.floor(h0) - 3; y >= yEnd; y--) {
                     bp.set(x, y, z);
@@ -271,7 +276,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (tLoc < -2.0) continue;
                 double edgeDist = 24.0 * bi[0] - bi[2];
                 double pFeather = edgeDist > 2.2 ? 1.0 : sstep01(edgeDist / 2.2);
-                if (pFeather < 1.0 && colHash01(seed, x, z, 0xBEAC9L) >= pFeather) continue;
+                if (pFeather < 1.0) {
+                    double fN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xBEAC9L, x, z, 11.0, 2, 0.5);
+                    if (pFeather + 0.30 * (fN - 0.5) < 0.50) continue;
+                }
                 chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.SAND.defaultBlockState(), false);
             }
         }
@@ -405,7 +413,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
     private static net.minecraft.world.level.block.state.BlockState reefBlock(
             long seed, int x, int y, int z, boolean topFace, boolean volc, boolean carb, double temp) {
-        double r = colHash01(seed ^ (y * 0x9E37L), x, z, 0x2EEFB1L);
+        double r = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x2EEFB1L, x + y * 0.5, z - y * 0.5, 10.0, 2, 0.5);
         if (!volc && temp >= 2.0 && y <= 63 && r < 0.44) {
             return net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE.defaultBlockState();
         }
@@ -420,8 +428,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 : net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA).defaultBlockState();
         }
         return (r < 0.38 ? net.minecraft.world.level.block.Blocks.ANDESITE
-            : r < 0.72 ? net.minecraft.world.level.block.Blocks.STONE
-            : net.minecraft.world.level.block.Blocks.COBBLESTONE).defaultBlockState();
+            : r < 0.76 ? net.minecraft.world.level.block.Blocks.STONE
+            : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
     }
 
     /**
@@ -502,7 +510,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
     private static net.minecraft.world.level.block.state.BlockState karstNotchBlock(
             long seed, int x, int y, int z, boolean wetLine) {
-        double r = colHash01(seed ^ (y * 0x9E37L), x, z, 0xCA4588L);
+        double r = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xCA4588L, x + y * 0.5, z, 10.0, 2, 0.5);
         if (wetLine && r < 0.32) return net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE.defaultBlockState();
         if (r < 0.56) return net.minecraft.world.level.block.Blocks.CALCITE.defaultBlockState();
         if (r < 0.78) return net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
@@ -522,6 +530,16 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         return (h >>> 11) * (1.0 / (1L << 53));
     }
 
+    private static double cachedFH(double[][] fhPad, int x0, int z0, int lx, int lz) {
+        int i = lx + 1, j = lz + 1;
+        double v = fhPad[j][i];
+        if (Double.isNaN(v)) {
+            v = com.wegener.erosion.MacroErosion.finalHeight(x0 + lx, z0 + lz);
+            fhPad[j][i] = v;
+        }
+        return v;
+    }
+
     /**
      * 0131 陡坎岩面与碎石裙裸露：构造陡坎/峡谷壁等陡坡剥离表土（草皮/泥土/沙），按地质岩性与斑块噪声裸露岩石地层与碎石；
      * 后续 {@link #applyBiomeDecoration} 自然不在岩石上刷植被，实现崖面破碎林冠/植被间隙，平坦/海洋区块零额外求解开销。
@@ -530,6 +548,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                                            net.minecraft.core.BlockPos.MutableBlockPos bp,
                                            int[][] h, int minH, int maxH) {
         if (maxH < 64 || maxH - minH <= 2) return;
+        double[][] fhPad = new double[18][18];
+        for (double[] row : fhPad) java.util.Arrays.fill(row, Double.NaN);
         long seed = com.wegener.climate.MacroClimate.seed();
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
@@ -537,14 +557,38 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (y0 < 64) continue;
                 int x = x0 + lx, z = z0 + lz;
                 if (WaterFill.top(x, z) != WaterFill.NONE) continue;
-                int ym = lx > 0 ? h[lz][lx - 1] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x - 1, z)) - 1;
-                int yp = lx < 15 ? h[lz][lx + 1] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x + 1, z)) - 1;
-                int zm = lz > 0 ? h[lz - 1][lx] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x, z - 1)) - 1;
-                int zp = lz < 15 ? h[lz + 1][lx] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x, z + 1)) - 1;
+                int ym = lx > 0 ? h[lz][lx - 1] : (int) Math.ceil(cachedFH(fhPad, x0, z0, lx - 1, lz)) - 1;
+                int yp = lx < 15 ? h[lz][lx + 1] : (int) Math.ceil(cachedFH(fhPad, x0, z0, lx + 1, lz)) - 1;
+                int zm = lz > 0 ? h[lz - 1][lx] : (int) Math.ceil(cachedFH(fhPad, x0, z0, lx, lz - 1)) - 1;
+                int zp = lz < 15 ? h[lz + 1][lx] : (int) Math.ceil(cachedFH(fhPad, x0, z0, lx, lz + 1)) - 1;
                 int dMax = Math.max(Math.max(Math.abs(y0 - ym), Math.abs(y0 - yp)),
                                     Math.max(Math.abs(y0 - zm), Math.abs(y0 - zp)));
-                double grad = 0.5 * Math.hypot(yp - ym, zp - zm);
-                double slope = Math.max(grad, dMax);
+                if (dMax == 0 && maxH - minH < 10) continue;
+                double slope = 0.0;
+                if (dMax > 0) {
+                    double hXm = cachedFH(fhPad, x0, z0, lx - 1, lz);
+                    double hXp = cachedFH(fhPad, x0, z0, lx + 1, lz);
+                    double hZm = cachedFH(fhPad, x0, z0, lx, lz - 1);
+                    double hZp = cachedFH(fhPad, x0, z0, lx, lz + 1);
+                    double cGrad = 0.5 * Math.hypot(hXp - hXm, hZp - hZm);
+                    slope = dMax >= 3 ? Math.max(cGrad, dMax * 0.75) : cGrad;
+                }
+                if (maxH - minH >= 10 && slope < 1.55) {
+                    int ym2 = lx >= 2 ? h[lz][lx - 2] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x - 2, z)) - 1;
+                    int yp2 = lx <= 13 ? h[lz][lx + 2] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x + 2, z)) - 1;
+                    int zm2 = lz >= 2 ? h[lz - 2][lx] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x, z - 2)) - 1;
+                    int zp2 = lz <= 13 ? h[lz + 2][lx] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x, z + 2)) - 1;
+                    int dxA = y0 - ym2, dxB = yp2 - y0;
+                    int dzA = y0 - zm2, dzB = zp2 - y0;
+                    boolean monoX = (dxA > 0 && dxB > 0 && Math.min(dxA, dxB) >= 2)
+                        || (dxA < 0 && dxB < 0 && Math.min(-dxA, -dxB) >= 2);
+                    boolean monoZ = (dzA > 0 && dzB > 0 && Math.min(dzA, dzB) >= 2)
+                        || (dzA < 0 && dzB < 0 && Math.min(-dzA, -dzB) >= 2);
+                    if (monoX || monoZ) {
+                        double spanGrad = 0.25 * Math.hypot(monoX ? (yp2 - ym2) : 0.0, monoZ ? (zp2 - zm2) : 0.0);
+                        if (spanGrad > slope) slope = spanGrad;
+                    }
+                }
                 if (slope < 0.68) continue;
                 double[] g = com.wegener.terrain.Geology.at(x, z);
                 boolean warmHumidCarb = g[com.wegener.terrain.Geology.VOLC] < 0.35
@@ -561,7 +605,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         && com.wegener.terrain.Relief.aridErgFactor(x, z) > 0.42) {
                     continue;
                 }
-                double patch = 0.5 + 0.35 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x510EL, x, z, 24, 2, 0.5);
+                double patch = 0.5 + 0.32 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x510EL, x, z, 28, 2, 0.5);
                 if (!warmHumidCarb && slope < 2.2 && slope + 0.65 * patch < 1.55) continue;
                 boolean steepRock = warmHumidCarb
                     ? (slope >= 1.25 || (slope + 0.55 * patch >= 1.42))
@@ -595,38 +639,40 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
     private static net.minecraft.world.level.block.state.BlockState slopeRockBlock(
             long seed, int x, int y, int z, double[] g, boolean steepRock, double patch) {
-        long hh = (seed ^ (x * 0x9E3779B97F4A7C15L)) ^ (y * 0xBF58476D1CE4E5B9L) ^ (z * 0x94D049BB133111EBL);
-        int roll = (int) ((hh >>> 32) & 15);
         boolean volc = g[com.wegener.terrain.Geology.VOLC] >= 0.35;
         boolean carbonate = !volc && g[com.wegener.terrain.Geology.CARBONATE] >= 0.35;
         boolean sedOrArid = g[com.wegener.terrain.Geology.SED] >= 0.45 || g[com.wegener.terrain.Geology.ARID] >= 0.55;
         if (!steepRock) {
-            if (volc) return (roll < 5 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                : roll < 11 ? net.minecraft.world.level.block.Blocks.TUFF
-                : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
-            if (carbonate) return (roll < 5 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                : roll < 11 ? net.minecraft.world.level.block.Blocks.CALCITE
-                : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
-            if (sedOrArid) return (roll < 6 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                : roll < 12 ? net.minecraft.world.level.block.Blocks.SANDSTONE
-                : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
-            return (roll < 6 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                : roll < 11 ? net.minecraft.world.level.block.Blocks.COBBLESTONE
-                : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
+            double rockN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x510FL, x, z, 18.0, 2, 0.5);
+            if (volc) return (rockN < 0.48 ? net.minecraft.world.level.block.Blocks.TUFF
+                : rockN < 0.82 ? net.minecraft.world.level.block.Blocks.BASALT
+                : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
+            if (carbonate) return (rockN < 0.52 ? net.minecraft.world.level.block.Blocks.STONE
+                : rockN < 0.84 ? net.minecraft.world.level.block.Blocks.CALCITE
+                : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
+            if (sedOrArid) return (rockN < 0.52 ? net.minecraft.world.level.block.Blocks.SANDSTONE
+                : rockN < 0.82 ? net.minecraft.world.level.block.Blocks.TERRACOTTA
+                : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
+            return (rockN < 0.54 ? net.minecraft.world.level.block.Blocks.STONE
+                : rockN < 0.84 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
         }
-        int band = Math.floorMod(y + (int) Math.round(patch * 4.0), 5);
-        if (volc) return (band == 0 ? net.minecraft.world.level.block.Blocks.TUFF
-            : band <= 2 ? net.minecraft.world.level.block.Blocks.BASALT
+        if (carbonate || sedOrArid) {
+            int band = Math.floorMod(Math.floorDiv(y + (int) Math.round(patch * 8.0), 6), 4);
+            if (carbonate) return (band == 0 ? net.minecraft.world.level.block.Blocks.CALCITE
+                : band == 1 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
+                : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
+            return (band == 0 ? net.minecraft.world.level.block.Blocks.SANDSTONE
+                : band == 2 ? net.minecraft.world.level.block.Blocks.TERRACOTTA
+                : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
+        }
+        double bodyN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5110L, x + 0.25 * y, z - 0.25 * y, 26.0, 2, 0.5);
+        if (volc) return (bodyN < 0.28 ? net.minecraft.world.level.block.Blocks.TUFF
+            : bodyN < 0.72 ? net.minecraft.world.level.block.Blocks.BASALT
             : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
-        if (carbonate) return (band <= 2 ? net.minecraft.world.level.block.Blocks.CALCITE
-            : band == 3 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
-            : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
-        if (sedOrArid) return (band == 0 ? net.minecraft.world.level.block.Blocks.SANDSTONE
-            : band == 3 ? net.minecraft.world.level.block.Blocks.TERRACOTTA
-            : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
-        return (band == 0 ? net.minecraft.world.level.block.Blocks.ANDESITE
-            : band == 4 ? net.minecraft.world.level.block.Blocks.COBBLESTONE
-            : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
+        return (bodyN < 0.56 ? net.minecraft.world.level.block.Blocks.STONE
+            : bodyN < 0.88 ? net.minecraft.world.level.block.Blocks.ANDESITE
+            : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
     }
 
     /** 桌山/方山/孤峰表层涂装：干旱红层方山、湿热特普伊桌山、温湿岱崮台地分带铺设岩层陡壁、帽岩平顶与麓坡碎石。 */
@@ -675,7 +721,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     bp.set(x, y0, z);
                     var st0 = chunk.getBlockState(bp);
                     if (!st0.isAir() && st0.getFluidState().isEmpty() && isTableReplaceable(st0.getBlock(), true)) {
-                        double rh = colHash01(seed, x, z, 0xCA90C1L);
+                        double rh = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xCA90C1L, x, z, 20.0, 2, 0.5);
                         var topSt = tableSummitBlock(rh, d, aridMesa, tepui);
                         chunk.setBlockState(bp, topSt, false);
                         if (y0 > 64) {
@@ -691,18 +737,16 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     }
                 } else if (d >= -34.0) {
                     double pScree = 0.76 * w * sstep01((d + 34.0) / Math.max(2.0, 34.0 - hw - 1.5));
-                    if (colHash01(seed, x, z, 0x7A105L) < pScree) {
+                    double sEdge = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7A105L, x, z, 16.0, 2, 0.5);
+                    if (sEdge < pScree) {
                         bp.set(x, y0, z);
                         var st0 = chunk.getBlockState(bp);
                         if (!st0.isAir() && st0.getFluidState().isEmpty() && isExposeSoil(st0.getBlock(), false)) {
-                            double rS = colHash01(seed, x, z, 0x7A106L);
                             var scree = aridMesa
-                                ? (rS < 0.42 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                                    : rS < 0.76 ? net.minecraft.world.level.block.Blocks.SANDSTONE
-                                    : net.minecraft.world.level.block.Blocks.COARSE_DIRT)
-                                : (rS < 0.42 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                                    : rS < 0.76 ? net.minecraft.world.level.block.Blocks.COBBLESTONE
-                                    : net.minecraft.world.level.block.Blocks.COARSE_DIRT);
+                                ? (sEdge < pScree * 0.55 ? net.minecraft.world.level.block.Blocks.SANDSTONE
+                                    : net.minecraft.world.level.block.Blocks.GRAVEL)
+                                : (sEdge < pScree * 0.55 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                                    : net.minecraft.world.level.block.Blocks.GRAVEL);
                             chunk.setBlockState(bp, scree.defaultBlockState(), false);
                         }
                     }
@@ -722,8 +766,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
     private static net.minecraft.world.level.block.state.BlockState tableCliffBlock(
             long seed, int x, int yStrat, int z, boolean aridMesa, boolean tepui) {
+        int yBand = Math.floorDiv(yStrat, 2);
         if (aridMesa) {
-            int band = Math.floorMod(yStrat, 6);
+            int band = Math.floorMod(yBand, 6);
             return (switch (band) {
                 case 0 -> net.minecraft.world.level.block.Blocks.TERRACOTTA;
                 case 1 -> net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE;
@@ -734,15 +779,15 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             }).defaultBlockState();
         }
         if (tepui) {
-            if (colHash01(seed ^ (yStrat * 0x9E37L), x, z, 0x7E901L) < 0.25) {
+            if (com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7E901L, x, z, 14.0, 2, 0.5) > 0.35) {
                 return net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE.defaultBlockState();
             }
-            int band = Math.floorMod(yStrat, 4);
+            int band = Math.floorMod(yBand, 4);
             return (band == 0 ? net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE
                 : band <= 2 ? net.minecraft.world.level.block.Blocks.SANDSTONE
                 : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
         }
-        int band = Math.floorMod(yStrat, 4);
+        int band = Math.floorMod(yBand, 4);
         return (band == 0 ? net.minecraft.world.level.block.Blocks.CALCITE
             : band == 2 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
             : band == 3 ? net.minecraft.world.level.block.Blocks.DRIPSTONE_BLOCK
@@ -752,34 +797,25 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     private static net.minecraft.world.level.block.state.BlockState tableSummitBlock(
             double r, double d, boolean aridMesa, boolean tepui) {
         if (aridMesa) {
-            return (r < 0.24 ? net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE
-                : r < 0.42 ? net.minecraft.world.level.block.Blocks.SANDSTONE
-                : r < 0.58 ? net.minecraft.world.level.block.Blocks.TERRACOTTA
-                : r < 0.70 ? net.minecraft.world.level.block.Blocks.BROWN_TERRACOTTA
-                : r < 0.82 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                : r < 0.90 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                : r < 0.96 ? net.minecraft.world.level.block.Blocks.RED_SAND
-                : net.minecraft.world.level.block.Blocks.SAND).defaultBlockState();
+            return (r < 0.32 ? net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE
+                : r < 0.62 ? net.minecraft.world.level.block.Blocks.SANDSTONE
+                : r < 0.86 ? net.minecraft.world.level.block.Blocks.TERRACOTTA
+                : net.minecraft.world.level.block.Blocks.RED_SAND).defaultBlockState();
         }
         if (tepui) {
-            return (r < 0.28 ? net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE
-                : r < 0.44 ? net.minecraft.world.level.block.Blocks.SANDSTONE
-                : r < 0.54 ? net.minecraft.world.level.block.Blocks.STONE
-                : r < 0.84 ? net.minecraft.world.level.block.Blocks.MOSS_BLOCK
-                : r < 0.93 ? net.minecraft.world.level.block.Blocks.PODZOL
-                : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
+            return (r < 0.30 ? net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE
+                : r < 0.54 ? net.minecraft.world.level.block.Blocks.SANDSTONE
+                : r < 0.86 ? net.minecraft.world.level.block.Blocks.MOSS_BLOCK
+                : net.minecraft.world.level.block.Blocks.PODZOL).defaultBlockState();
         }
         if (d < 7.0) {
-            return (r < 0.34 ? net.minecraft.world.level.block.Blocks.STONE
-                : r < 0.50 ? net.minecraft.world.level.block.Blocks.CALCITE
-                : r < 0.62 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
+            return (r < 0.50 ? net.minecraft.world.level.block.Blocks.STONE
+                : r < 0.80 ? net.minecraft.world.level.block.Blocks.CALCITE
+                : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
         }
-        return (r < 0.48 ? net.minecraft.world.level.block.Blocks.GRASS_BLOCK
-            : r < 0.76 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-            : r < 0.84 ? net.minecraft.world.level.block.Blocks.STONE
-            : r < 0.90 ? net.minecraft.world.level.block.Blocks.CALCITE
-            : net.minecraft.world.level.block.Blocks.MOSS_BLOCK).defaultBlockState();
+        return (r < 0.58 ? net.minecraft.world.level.block.Blocks.GRASS_BLOCK
+            : r < 0.82 ? net.minecraft.world.level.block.Blocks.MOSS_BLOCK
+            : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
     }
 
     private static void dryBeds(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
@@ -787,14 +823,16 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         double p00 = com.wegener.climate.MacroClimate.precipitation(x0, z0), p10 = com.wegener.climate.MacroClimate.precipitation(x0 + 16, z0);
         double p01 = com.wegener.climate.MacroClimate.precipitation(x0, z0 + 16), p11 = com.wegener.climate.MacroClimate.precipitation(x0 + 16, z0 + 16);
         if (Math.min(Math.min(p00, p10), Math.min(p01, p11)) >= 0.28) return;
+        long seed = com.wegener.climate.MacroClimate.seed();
         final int[][] AX = {{10, 0}, {0, 10}, {7, 7}, {7, -7}};
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx, z = z0 + lz;
-                long hsh = (x * 0x9E3779B97F4A7C15L) ^ (z * 0xC2B2AE3D27D4EB4FL);
                 double u = lx / 16.0, v = lz / 16.0;
                 double pp = (p00 * (1 - u) + p10 * u) * (1 - v) + (p01 * (1 - u) + p11 * u) * v;
-                if (pp >= 0.22 + 0.04 * (((hsh >>> 40) & 0xFF) / 255.0)) continue;
+                if (pp >= 0.26) continue;
+                double dryN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xD27BDL, x, z, 18.0, 2, 0.5);
+                if (pp >= 0.22 + 0.04 * dryN) continue;
                 if (WaterFill.top(x, z) != WaterFill.NONE) continue;
                 double h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
                 if (h0 < 64) continue;
@@ -821,9 +859,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     || st.is(net.minecraft.world.level.block.Blocks.COARSE_DIRT) || st.is(net.minecraft.world.level.block.Blocks.PODZOL);
                 boolean sand = st.is(net.minecraft.world.level.block.Blocks.SAND) || st.is(net.minecraft.world.level.block.Blocks.RED_SAND);
                 if (!soil && !sand) continue;
-                int k = (int) ((hsh >>> 33) % 10);
-                var nb = sand ? (k < 6 ? net.minecraft.world.level.block.Blocks.GRAVEL : st.getBlock())
-                              : (k < 6 ? net.minecraft.world.level.block.Blocks.GRAVEL : net.minecraft.world.level.block.Blocks.SAND);
+                var nb = sand ? (dryN < 0.56 ? net.minecraft.world.level.block.Blocks.GRAVEL : st.getBlock())
+                              : (dryN < 0.56 ? net.minecraft.world.level.block.Blocks.GRAVEL : net.minecraft.world.level.block.Blocks.SAND);
                 chunk.setBlockState(bp, nb.defaultBlockState(), false);
             }
         }
@@ -1088,7 +1125,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
 
         long seed = com.wegener.climate.MacroClimate.seed();
-        final double POLY_CELL = 11.0;
+        final double POLY_CELL = 14.0;
 
         // 1. 静水冻胀丘冰核、热融湖边泥炭缘、Voronoi 多边形冻胀分选土石环、永冻冰楔与地衣
         for (int lz = 0; lz < 16; lz++) {
@@ -1126,7 +1163,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         }
                     }
                     if (pingo[2] > 0.5 && pingo[0] < 0.36) {
-                        double rs = colHash01(seed, x, z, 0x91A61L);
+                        double rs = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x91A61L, x, z, 12.0, 2, 0.5);
                         chunk.setBlockState(bp.set(x, y0, z),
                             (rs < 0.42 ? net.minecraft.world.level.block.Blocks.GRAVEL
                                 : rs < 0.75 ? net.minecraft.world.level.block.Blocks.MUD
@@ -1138,11 +1175,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 double rho = com.wegener.erosion.MacroErosion.pondRho(x, z);
                 if (!onStoneRim && tLoc < 0.0 && rho >= 1.0 && rho <= 1.45) {
                     double rw = sstep01((1.45 - rho) / 0.45);
-                    double rh = colHash01(seed, x, z, 0x7E201L);
+                    double rh = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7E201L, x, z, 14.0, 2, 0.5);
                     if (rh < 0.78 * rw) {
-                        var rimSt = (rh < 0.25 ? net.minecraft.world.level.block.Blocks.MUD
-                            : rh < 0.50 ? net.minecraft.world.level.block.Blocks.PODZOL
-                            : rh < 0.72 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
+                        var rimSt = (rh < 0.28 ? net.minecraft.world.level.block.Blocks.MUD
+                            : rh < 0.56 ? net.minecraft.world.level.block.Blocks.PODZOL
                             : net.minecraft.world.level.block.Blocks.MOSS_BLOCK).defaultBlockState();
                         chunk.setBlockState(bp.set(x, y0, z), rimSt, false);
                         if (tLoc < -7.0 && rh < 0.16 * rw && y0 >= 65) {
@@ -1155,61 +1191,61 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     }
                 }
 
-                if ((zone == com.wegener.climate.ClimateZone.PERIGLACIAL_BARRENS || tLoc < -5.0) && slope < 1.35) {
-                    double wx = x + 1.8 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x90171L, x, z, 18.0, 2, 0.5);
-                    double wz = z + 1.8 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x90172L, x, z, 18.0, 2, 0.5);
-                    double uSlope = slope >= 0.35 ? 0.35 * sstep01((slope - 0.35) / 0.80) : 0.0;
-                    double sxU = slope > 1e-4 ? gx / slope : 1.0, szU = slope > 1e-4 ? gz / slope : 0.0;
-                    long cx0 = (long) Math.floor(wx / POLY_CELL), cz0 = (long) Math.floor(wz / POLY_CELL);
-                    double d1 = 1e9, d2 = 1e9;
-                    for (long oz = cz0 - 1; oz <= cz0 + 1; oz++) {
-                        for (long ox = cx0 - 1; ox <= cx0 + 1; ox++) {
-                            double px = (ox + 0.18 + 0.64 * colHash01(seed, ox, oz, 0x90173L)) * POLY_CELL;
-                            double pz = (oz + 0.18 + 0.64 * colHash01(seed, ox, oz, 0x90174L)) * POLY_CELL;
-                            double dx = wx - px, dz = wz - pz;
-                            if (uSlope > 0.0) {
-                                double proj = dx * sxU + dz * szU;
-                                dx -= uSlope * proj * sxU;
-                                dz -= uSlope * proj * szU;
+                if (zone == com.wegener.climate.ClimateZone.PERIGLACIAL_BARRENS || tLoc < -5.0) {
+                    if (slope < 0.55) {
+                        double wx = x + 1.8 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x90171L, x, z, 18.0, 2, 0.5);
+                        double wz = z + 1.8 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x90172L, x, z, 18.0, 2, 0.5);
+                        double uSlope = slope >= 0.35 ? 0.35 * sstep01((slope - 0.35) / 0.80) : 0.0;
+                        double sxU = slope > 1e-4 ? gx / slope : 1.0, szU = slope > 1e-4 ? gz / slope : 0.0;
+                        long cx0 = (long) Math.floor(wx / POLY_CELL), cz0 = (long) Math.floor(wz / POLY_CELL);
+                        double d1 = 1e9, d2 = 1e9;
+                        for (long oz = cz0 - 1; oz <= cz0 + 1; oz++) {
+                            for (long ox = cx0 - 1; ox <= cx0 + 1; ox++) {
+                                double px = (ox + 0.18 + 0.64 * colHash01(seed, ox, oz, 0x90173L)) * POLY_CELL;
+                                double pz = (oz + 0.18 + 0.64 * colHash01(seed, ox, oz, 0x90174L)) * POLY_CELL;
+                                double dx = wx - px, dz = wz - pz;
+                                if (uSlope > 0.0) {
+                                    double proj = dx * sxU + dz * szU;
+                                    dx -= uSlope * proj * sxU;
+                                    dz -= uSlope * proj * szU;
+                                }
+                                double dSq = dx * dx + dz * dz;
+                                if (dSq < d1) { d2 = d1; d1 = dSq; } else if (dSq < d2) { d2 = dSq; }
                             }
-                            double dSq = dx * dx + dz * dz;
-                            if (dSq < d1) { d2 = d1; d1 = dSq; } else if (dSq < d2) { d2 = dSq; }
                         }
-                    }
-                    double edge = (Math.sqrt(d2) - Math.sqrt(d1)) / POLY_CELL;
-                    if (edge < 0.16) {
-                        onStoneRim = true;
-                        double rm = 0.5 + 0.45 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x90175L, x, z, 9.0, 2, 0.5);
-                        var rimB = zone == com.wegener.climate.ClimateZone.PERIGLACIAL_BARRENS
-                            ? (rm < 0.35 ? net.minecraft.world.level.block.Blocks.ANDESITE
-                                : rm < 0.68 ? net.minecraft.world.level.block.Blocks.TUFF
-                                : net.minecraft.world.level.block.Blocks.GRAVEL)
-                            : (rm < 0.34 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                                : rm < 0.68 ? net.minecraft.world.level.block.Blocks.ANDESITE
-                                : net.minecraft.world.level.block.Blocks.TUFF);
-                        bp.set(x, y0, z);
-                        if (isExposeSoil(chunk.getBlockState(bp).getBlock(), false)
-                                || chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.STONE)) {
-                            chunk.setBlockState(bp, rimB.defaultBlockState(), false);
-                        }
-                        if (edge < 0.14 && tLoc < -4.0 && y0 >= 65) {
-                            int wedgeDepth = (edge < 0.09 && tLoc < -7.5) ? 3 : 2;
-                            for (int dy = 2; dy <= wedgeDepth; dy++) {
-                                bp.set(x, y0 - dy, z);
-                                var sub = chunk.getBlockState(bp);
-                                if (!sub.isAir() && sub.getFluidState().isEmpty() && !sub.is(net.minecraft.world.level.block.Blocks.BEDROCK)) {
-                                    chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.PACKED_ICE.defaultBlockState(), false);
+                        double edge = (Math.sqrt(d2) - Math.sqrt(d1)) / POLY_CELL;
+                        if (edge < 0.125) {
+                            onStoneRim = true;
+                            double rm = 0.5 + 0.45 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x90175L, x, z, 22.0, 2, 0.5);
+                            var rimB = zone == com.wegener.climate.ClimateZone.PERIGLACIAL_BARRENS
+                                ? (rm < 0.55 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                                    : net.minecraft.world.level.block.Blocks.TUFF)
+                                : (rm < 0.50 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                                    : net.minecraft.world.level.block.Blocks.COARSE_DIRT);
+                            bp.set(x, y0, z);
+                            if (isExposeSoil(chunk.getBlockState(bp).getBlock(), false)
+                                    || chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.STONE)) {
+                                chunk.setBlockState(bp, rimB.defaultBlockState(), false);
+                            }
+                            if (edge < 0.11 && tLoc < -4.0 && y0 >= 65) {
+                                int wedgeDepth = (edge < 0.08 && tLoc < -7.5) ? 3 : 2;
+                                for (int dy = 2; dy <= wedgeDepth; dy++) {
+                                    bp.set(x, y0 - dy, z);
+                                    var sub = chunk.getBlockState(bp);
+                                    if (!sub.isAir() && sub.getFluidState().isEmpty() && !sub.is(net.minecraft.world.level.block.Blocks.BEDROCK)) {
+                                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.PACKED_ICE.defaultBlockState(), false);
+                                    }
                                 }
                             }
                         }
-                    } else if (zone == com.wegener.climate.ClimateZone.PERIGLACIAL_BARRENS && slope < 0.70
+                    }
+                    if (!onStoneRim && zone == com.wegener.climate.ClimateZone.PERIGLACIAL_BARRENS && slope < 0.65
                             && chunk.getBlockState(bp.set(x, y0, z)).is(net.minecraft.world.level.block.Blocks.STONE)) {
-                        double rc = colHash01(seed, x, z, 0x90176L);
-                        if (rc < 0.35) {
+                        double pn = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x90176L, x, z, 24.0, 2, 0.5);
+                        if (pn > 0.64) {
                             chunk.setBlockState(bp.set(x, y0, z),
-                                (rc < 0.20 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                                    : rc < 0.30 ? net.minecraft.world.level.block.Blocks.GRAVEL
-                                    : net.minecraft.world.level.block.Blocks.MUD).defaultBlockState(), false);
+                                (pn < 0.80 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                                    : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState(), false);
                         }
                     }
                 }
@@ -1219,7 +1255,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (!onStoneRim && (zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA || zone == com.wegener.climate.ClimateZone.TUNDRA)
                         && y0 >= 64 && isExposeSoil(st0.getBlock(), false)) {
                     double mossN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7055L, x, z, 24.0, 2, 0.5);
-                    if (concaveCol > 0.15 || mossN > 0.64) {
+                    if (concaveCol >= 0.65 || mossN > 0.64) {
                         chunk.setBlockState(bp.set(x, y0, z), net.minecraft.world.level.block.Blocks.MOSS_BLOCK.defaultBlockState(), false);
                     }
                 }
@@ -1346,9 +1382,12 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
                 int ym = hPad[lz + 1][lx], yp = hPad[lz + 1][lx + 2];
                 int zm = hPad[lz][lx + 1], zp = hPad[lz + 2][lx + 1];
-                double gx = 0.5 * (yp - ym), gz = 0.5 * (zp - zm);
+                double gx = ((hPad[lz][lx + 2] + 2.0 * yp + hPad[lz + 2][lx + 2])
+                           - (hPad[lz][lx] + 2.0 * ym + hPad[lz + 2][lx])) * 0.125;
+                double gz = ((hPad[lz + 2][lx] + 2.0 * zp + hPad[lz + 2][lx + 2])
+                           - (hPad[lz][lx] + 2.0 * zm + hPad[lz][lx + 2])) * 0.125;
                 double slope = Math.hypot(gx, gz);
-                double concave = Math.max(0.0, 0.25 * (ym + yp + zm + zp) - y0);
+                double concave = Math.max(0.0, 0.25 * (ym + yp + zm + zp) - y0 - 0.35);
                 double[] wind = com.wegener.climate.MacroClimate.windUpwindPublic(z);
                 double lee = Math.max(0.0, -(gx * wind[0] + gz * wind[1]));
 
@@ -1557,8 +1596,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
         if (globalMaxWetY < WaterFill.SEA) return false;
 
-        // 0080t：窗口外扩 R=8 格（原 1 格）——落差处高处的水流下后在下游溪面上铺开（原版流体最远 7 格），要按它预判垫岸
-        final int R = 8 + margin, W = 16 + 2 * R;
+        // 0080t/0135：窗口外扩 R=16 格（利用 3×3 已加载区块完整边界 [-16..31]）——覆住跌水横向铺开、斜坡河无穷水连锁晋升与宽瀑布整条跌槽
+        final int R = 16, W = 16 + 2 * R;
         net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
         int[][] wt = new int[W][W];   // 真实水面（最高含水/顶冰方块的 y），无水 MIN
         int[][] of = new int[W][W];   // 实心顶之上第一格（topSolid + 1）
@@ -1625,46 +1664,29 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             if (t != Integer.MIN_VALUE && t >= WaterFill.SEA) any = true;
         }
         if (!any) return false;   // 四邻范围内没有海平面以上的水 → 不可能有台阶或溢流
-        // 0080t 预判跌水铺开：水列 7 格内有高它一格以上的水 → 高处的水跌下后在本列水面上铺一层（原版流动水），有效水面 +1。
-        // 去掉跌水坎后（见 ②）实测：上游水越过落差在下游溪面上铺开、从两侧漫到与水面同高的岸上（小溪窗悬空水 0 → 19）
-        int[][] eff = new int[W][W];
-        int[] splX = new int[W * W], splZ = new int[W * W];
-        byte[][] splDist = new byte[W][W];
-        int splHead = 0, splTail = 0;
+
         final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
-            int t = wt[j][i];
-            eff[j][i] = t;
-            // 海平面高度（62）的水列也要算：入海前最后一段溪水在 y62，上游 y63 的水跌下来照样漫岸
-            if (t == Integer.MIN_VALUE || t < WaterFill.SEA - 1) continue;
-            if (i < 1 || j < 1 || i >= W - 1 || j >= W - 1) continue;
-            for (int[] d : dirs4) {
-                int wn = wt[j + d[1]][i + d[0]];
-                if (wn >= t + 1 && wn >= WaterFill.SEA) {
-                    eff[j][i] = t + 1;
-                    splDist[j][i] = 1;
-                    splX[splTail] = i; splZ[splTail] = j; splTail++;
+        boolean hasStep = false;
+        int[][] wtProm = new int[W][W];
+        for (int j = 0; j < W; j++) System.arraycopy(wt[j], 0, wtProm[j], 0, W);
+        for (int j = 0; j < W && !hasStep; j++) {
+            for (int i = 0; i < W; i++) {
+                int t = wt[j][i];
+                if (t < WaterFill.SEA - 1) continue;
+                if ((i > 0 && wt[j][i - 1] > t && wt[j][i - 1] >= WaterFill.SEA)
+                        || (i + 1 < W && wt[j][i + 1] > t && wt[j][i + 1] >= WaterFill.SEA)
+                        || (j > 0 && wt[j - 1][i] > t && wt[j - 1][i] >= WaterFill.SEA)
+                        || (j + 1 < W && wt[j + 1][i] > t && wt[j + 1][i] >= WaterFill.SEA)) {
+                    hasStep = true;
                     break;
                 }
             }
         }
-        // 高水位跌入/紧邻低水面时，原版流体可在下层水面上横向铺开至多 7 格（y = t + 1）：
-        // 统一沿连通的同高水面传播至多 7 格（step 1..8）的 +1 岸防，既包住全部跌水铺开范围，又不跨干脊抬无关远岸。
-        while (splHead < splTail) {
-            int ci = splX[splHead], cj = splZ[splHead]; splHead++;
-            int step = splDist[cj][ci];
-            if (step >= 8) continue;
-            int t0 = wt[cj][ci];
-            for (int[] d : dirs4) {
-                int ni = ci + d[0], nj = cj + d[1];
-                if (ni < 0 || ni >= W || nj < 0 || nj >= W) continue;
-                if (splDist[nj][ni] == 0 && wt[nj][ni] == t0) {
-                    splDist[nj][ni] = (byte) (step + 1);
-                    eff[nj][ni] = t0 + 1;
-                    splX[splTail] = ni; splZ[splTail] = nj; splTail++;
-                }
-            }
+        if (hasStep) {
+            promoteInfiniteWaterSources(W, wtProm, of, hasTopIce);
         }
+        int[][] eff = computeEffectiveWater(W, wtProm, hasStep);
+
         // ① 托底：本区块水列里，水面以下被洞穴掏空的空气用河床材料填实（否则河水悬空、向洞里漏）
         if (margin == 0) {
             for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
@@ -1687,53 +1709,22 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 }
             }
         }
-        // 预先识别"真正在河/溪槽内部且有下游水域承接的干跌坎"：只有这类槽内通道开放下泄，槽外干坡一律筑岸挡水
-        boolean[][] isFallCol = new boolean[W][W];
-        int iLo = Math.max(1, R - margin - 1), iHi = Math.min(W - 2, R + 16 + margin + 1);
-        for (int j = iLo; j <= iHi; j++) for (int i = iLo; i <= iHi; i++) {
-            if (wt[j][i] != Integer.MIN_VALUE) continue;
-            int need0 = Math.max(Math.max(eff[j][i - 1], eff[j][i + 1]), Math.max(eff[j - 1][i], eff[j + 1][i]));
-            int from = of[j][i];
-            if (need0 < WaterFill.SEA || need0 < from) continue;
-            int nbMaxW = Integer.MIN_VALUE;
-            for (int[] d : dirs4) {
-                int wn = wt[j + d[1]][i + d[0]];
-                if (wn > nbMaxW) nbMaxW = wn;
-            }
-            if (nbMaxW < from) continue;
-            int x = x0 + i - R, z = z0 + j - R;
-            boolean fallLip = isFallLip(x, z);
-            boolean inUndercutCreek = false;
-            if (!fallLip && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < -1e-6) {
-                double bed = com.wegener.erosion.MacroErosion.finalHeight(x, z);
-                if (bed > WaterFill.SEA - 1.02) {
-                    double sw = com.wegener.erosion.Drainage.surfaceWaterForBed(x, z, bed);
-                    inUndercutCreek = Double.isNaN(sw) || (int) Math.floor(sw) < (int) Math.ceil(bed);
-                }
-            }
-            if (!fallLip && !inUndercutCreek) continue;
-            // 只在周围确实存在更低可衔接水域时才视为槽内跌水（防止侧谷侵蚀或高悬末端向无水干坡溃流）
-            boolean hasLowerWater = false;
-            int sr = Math.min(8, Math.min(Math.min(i, W - 1 - i), Math.min(j, W - 1 - j)));
-            lowerSearch:
-            for (int dj = -sr; dj <= sr; dj++) {
-                for (int di = -sr; di <= sr; di++) {
-                    int wl = wt[j + dj][i + di];
-                    if (wl != Integer.MIN_VALUE && wl >= WaterFill.SEA - 1 && wl <= from && wl <= nbMaxW - 2) {
-                        hasLowerWater = true; break lowerSearch;
-                    }
-                }
-            }
-            if (hasLowerWater) isFallCol[j][i] = true;
-        }
+        // 预先按整片连通跌水口泛洪识别"真正在河/溪槽内部且连通下游水域的干跌坎"：整条瀑布口统一开放下泄，槽外干坡筑岸挡水
+        boolean[][] isFallCol = computeFallCols(x0, z0, R, W, wt, wtProm, of);
         for (int j = 1; j <= W - 2; j++) for (int i = 1; i <= W - 2; i++) {
-            int t = wt[j][i];
-            if (hasTopIce[j][i] || t < WaterFill.SEA - 1) continue;
             int nbMaxW = Integer.MIN_VALUE;
             for (int[] d : dirs4) {
-                int wn = wt[j + d[1]][i + d[0]];
+                int wn = wtProm[j + d[1]][i + d[0]];
                 if (wn > nbMaxW) nbMaxW = wn;
             }
+            int t = wtProm[j][i];
+            if (t == Integer.MIN_VALUE) {
+                if (isFallCol[j][i] && nbMaxW >= WaterFill.SEA && nbMaxW >= of[j][i]) {
+                    cascadeTop[j][i] = nbMaxW;
+                }
+                continue;
+            }
+            if (hasTopIce[j][i] || t < WaterFill.SEA - 1) continue;
             int x = x0 + i - R, z = z0 + j - R;
             if (nbMaxW >= t + 2 && (t >= WaterFill.SEA
                     || com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < -1e-6
@@ -1891,13 +1882,215 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         return true;
     }
 
-    /** 0113 瀑布口判定（与 WaterFill 最终地面深度守卫同口径；避开海平面以下海底）。 */
+    /** 沿四邻迭代模拟原版双水源"无限水"逐格抬升（仅在含跌水/陡斜水阶的窗口内运行；平坦河网直接跳过）。 */
+    private static void promoteInfiniteWaterSources(int W, int[][] wtProm, int[][] of, boolean[][] hasTopIce) {
+        for (int pass = 0; pass < W; pass++) {
+            boolean changed = false;
+            for (int j = 1; j < W - 1; j++) {
+                for (int i = 1; i < W - 1; i++) {
+                    int cur = wtProm[j][i];
+                    if (cur < WaterFill.SEA - 1 || hasTopIce[j][i]) continue;
+                    int nextH = cur + 1;
+                    if (nextH < WaterFill.SEA) continue;
+                    int sup = 0;
+                    if (wtProm[j][i - 1] >= nextH && of[j][i - 1] <= nextH) sup++;
+                    if (wtProm[j][i + 1] >= nextH && of[j][i + 1] <= nextH) sup++;
+                    if (wtProm[j - 1][i] >= nextH && of[j - 1][i] <= nextH) sup++;
+                    if (wtProm[j + 1][i] >= nextH && of[j + 1][i] <= nextH) sup++;
+                    if (sup >= 2) {
+                        wtProm[j][i] = nextH;
+                        changed = true;
+                    }
+                }
+            }
+            if (!changed) break;
+        }
+    }
+
+    /** 基于无限水稳态水面预判跌下水在同高下游水面横向铺开 7 格的 +1 有效堤顶需求。 */
+    private static int[][] computeEffectiveWater(int W, int[][] wtProm, boolean hasStep) {
+        int[][] eff = new int[W][W];
+        for (int j = 0; j < W; j++) System.arraycopy(wtProm[j], 0, eff[j], 0, W);
+        if (!hasStep) return eff;
+        final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        int[] splX = new int[W * W], splZ = new int[W * W];
+        byte[][] splDist = new byte[W][W];
+        int splHead = 0, splTail = 0;
+        for (int j = 1; j < W - 1; j++) {
+            for (int i = 1; i < W - 1; i++) {
+                int t = wtProm[j][i];
+                if (t < WaterFill.SEA - 1) continue;
+                for (int[] d : dirs4) {
+                    int wn = wtProm[j + d[1]][i + d[0]];
+                    if (wn >= t + 1 && wn >= WaterFill.SEA) {
+                        eff[j][i] = t + 1;
+                        splDist[j][i] = 1;
+                        splX[splTail] = i;
+                        splZ[splTail] = j;
+                        splTail++;
+                        break;
+                    }
+                }
+            }
+        }
+        while (splHead < splTail) {
+            int ci = splX[splHead], cj = splZ[splHead];
+            splHead++;
+            int step = splDist[cj][ci];
+            if (step >= 8) continue;
+            int t0 = wtProm[cj][ci];
+            for (int[] d : dirs4) {
+                int ni = ci + d[0], nj = cj + d[1];
+                if (ni < 0 || ni >= W || nj < 0 || nj >= W) continue;
+                if (splDist[nj][ni] == 0 && wtProm[nj][ni] == t0) {
+                    splDist[nj][ni] = (byte) (step + 1);
+                    eff[nj][ni] = t0 + 1;
+                    splX[splTail] = ni;
+                    splZ[splTail] = nj;
+                    splTail++;
+                }
+            }
+        }
+        return eff;
+    }
+
+    private static boolean isDryFallCandidate(int x, int z) {
+        if (isFallLip(x, z)) return true;
+        if (com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < -1e-6) {
+            double bed = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+            if (bed > WaterFill.SEA - 1.02) {
+                double sw = com.wegener.erosion.Drainage.surfaceWaterForBed(x, z, bed);
+                return Double.isNaN(sw) || (int) Math.floor(sw) < (int) Math.ceil(bed);
+            }
+        }
+        return false;
+    }
+
+    private static boolean isFallCandCached(byte[][] fallCand, int x0, int z0, int R, int i, int j) {
+        byte v = fallCand[j][i];
+        if (v == 0) {
+            v = isDryFallCandidate(x0 + i - R, z0 + j - R) ? (byte) 2 : (byte) 1;
+            fallCand[j][i] = v;
+        }
+        return v == 2;
+    }
+
+    private static boolean hasAnalyticalDownstreamOutlet(int W, int ci, int cj, int x, int z, int cFrom, int compUpperW) {
+        int outX = ci == 1 ? -1 : (ci == W - 2 ? 1 : 0);
+        int outZ = cj == 1 ? -1 : (cj == W - 2 ? 1 : 0);
+        if (outX == 0 && outZ == 0) return false;
+        int perpX = outX == 0 ? 1 : 0;
+        int perpZ = outZ == 0 ? 1 : 0;
+        final int[] dists = {4, 8, 12, 16, 24};
+        final int[] lat = {0, -6, 6};
+        for (int ds : dists) {
+            for (int lo : lat) {
+                int px = x + outX * ds + perpX * lo;
+                int pz = z + outZ * ds + perpZ * lo;
+                int wl = WaterFill.top(px, pz);
+                if (wl != WaterFill.NONE && wl >= WaterFill.SEA - 1 && wl <= cFrom && wl <= compUpperW - 2) return true;
+                if (com.wegener.erosion.MacroErosion.finalHeight(px, pz) < WaterFill.SEA) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 按连通域泛洪整片瀑布跌槽：只要连通域任一端接通下游低水或海，即整幅开放下泄（杜绝瀑布口半开半堵）。 */
+    private static boolean[][] computeFallCols(int x0, int z0, int R, int W, int[][] wt, int[][] wtProm, int[][] of) {
+        boolean[][] isFallCol = new boolean[W][W];
+        byte[][] fallCand = new byte[W][W];
+        boolean[][] visited = null;
+        int[] compI = null, compJ = null;
+        final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (int j = 1; j <= W - 2; j++) {
+            for (int i = 1; i <= W - 2; i++) {
+                if (wt[j][i] != Integer.MIN_VALUE) continue;
+                if (visited != null && visited[j][i]) continue;
+                int from = of[j][i];
+                int adjUpper = Integer.MIN_VALUE;
+                for (int[] d : dirs4) {
+                    int wn = wtProm[j + d[1]][i + d[0]];
+                    if (wn >= WaterFill.SEA && wn >= from && wn > adjUpper) adjUpper = wn;
+                }
+                if (adjUpper == Integer.MIN_VALUE) continue;
+                if (!isFallCandCached(fallCand, x0, z0, R, i, j)) continue;
+
+                if (visited == null) {
+                    visited = new boolean[W][W];
+                    compI = new int[W * W];
+                    compJ = new int[W * W];
+                }
+                int head = 0, tail = 0;
+                int compUpperW = adjUpper;
+                visited[j][i] = true;
+                compI[tail] = i;
+                compJ[tail] = j;
+                tail++;
+
+                boolean upperExpanded = true;
+                while (upperExpanded) {
+                    upperExpanded = false;
+                    head = 0;
+                    while (head < tail) {
+                        int ci = compI[head], cj = compJ[head];
+                        head++;
+                        int cFrom = of[cj][ci];
+                        for (int[] d : dirs4) {
+                            int ni = ci + d[0], nj = cj + d[1];
+                            if (ni < 1 || ni > W - 2 || nj < 1 || nj > W - 2) continue;
+                            if (wt[nj][ni] != Integer.MIN_VALUE) {
+                                int wn = wtProm[nj][ni];
+                                if (wn >= WaterFill.SEA && wn >= cFrom && wn > compUpperW) {
+                                    compUpperW = wn;
+                                    upperExpanded = true;
+                                }
+                                continue;
+                            }
+                            if (visited[nj][ni] || of[nj][ni] > compUpperW) continue;
+                            if (!isFallCandCached(fallCand, x0, z0, R, ni, nj)) continue;
+                            visited[nj][ni] = true;
+                            compI[tail] = ni;
+                            compJ[tail] = nj;
+                            tail++;
+                        }
+                    }
+                }
+
+                boolean hasOutlet = false;
+                for (int k = 0; k < tail && !hasOutlet; k++) {
+                    int ci = compI[k], cj = compJ[k];
+                    int cFrom = of[cj][ci];
+                    int sr = 10;
+                    int jMin = Math.max(0, cj - sr), jMax = Math.min(W - 1, cj + sr);
+                    int iMin = Math.max(0, ci - sr), iMax = Math.min(W - 1, ci + sr);
+                    for (int jj = jMin; jj <= jMax && !hasOutlet; jj++) {
+                        for (int ii = iMin; ii <= iMax; ii++) {
+                            int wl = wt[jj][ii];
+                            if (wl != Integer.MIN_VALUE && wl >= WaterFill.SEA - 1 && wl <= cFrom && wl <= compUpperW - 2) {
+                                hasOutlet = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!hasOutlet && (ci == 1 || ci == W - 2 || cj == 1 || cj == W - 2) && cFrom <= compUpperW - 2) {
+                        if (hasAnalyticalDownstreamOutlet(W, ci, cj, x0 + ci - R, z0 + cj - R, cFrom, compUpperW)) {
+                            hasOutlet = true;
+                        }
+                    }
+                }
+                if (hasOutlet) {
+                    for (int k = 0; k < tail; k++) {
+                        isFallCol[compJ[k]][compI[k]] = true;
+                    }
+                }
+            }
+        }
+        return isFallCol;
+    }
+
+    /** 0113/0135 瀑布口判定（与 WaterFill/MacroHydro 最终地面深度守卫同口径，覆盖重叠多河槽；避开海平面以下海底）。 */
     static boolean isFallLip(int x, int z) {
-        double[] pr = com.wegener.hydro.MacroHydro.channelProfile(x, z);
-        if (pr == null || pr[4] > 0.5 || pr[0] > Math.max(1.0, pr[1])) return false;
-        if (pr[2] <= WaterFill.SEA + 0.5) return false;
-        double bed = com.wegener.erosion.MacroErosion.finalHeight(x, z);
-        return bed > WaterFill.SEA - 0.5 && pr[2] - bed > pr[3] + 3;
+        return com.wegener.hydro.MacroHydro.isFallLipColumn(x, z, com.wegener.erosion.MacroErosion.finalHeight(x, z));
     }
 
     /** W1（决策0029 §三）：ChunkMap 在构造时先建 RandomState 再调 createState，先于任何区块生成；

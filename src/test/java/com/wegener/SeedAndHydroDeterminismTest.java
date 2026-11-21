@@ -45,7 +45,8 @@ public final class SeedAndHydroDeterminismTest {
             t.phase2UndergroundGeologyInvariants();
             t.mineralOverhaulInvariants();
             t.phaseBOverhaulAndRiverBankInvariants();
-            System.out.println("确定性/并发/洞穴/地貌/成矿单测 15/15 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系 / 海陆成矿分轨与三级矿省 / PhaseA-B河岸内嵌与冲积扇-洞穴-暗河规避) [PASS]");
+            t.steepRiverLevelingAndWaterfallCoherence();
+            System.out.println("确定性/并发/洞穴/地貌/成矿单测 16/16 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系 / 海陆成矿分轨与三级矿省 / PhaseA-B河岸内嵌与冲积扇-洞穴-暗河规避 / 陡河横断齐平与瀑布口连通) [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -1222,5 +1223,93 @@ public final class SeedAndHydroDeterminismTest {
         assertEquals(Double.doubleToLongBits(fanHit[0]), Double.doubleToLongBits(fanRebind[0]));
         assertEquals(Double.doubleToLongBits(fanHit[1]), Double.doubleToLongBits(fanRebind[1]));
         assertTrue(com.wegener.worldgen.DeepCavernsPlanner.isKarstUndergroundRiverNear(seed, krX, krZ, 20.0));
+    }
+
+    @Test
+    void steepRiverLevelingAndWaterfallCoherence() {
+        final long seed = -900948403471812074L;
+        bindAll(seed);
+
+        assertTrue(WaterFill.top(282, -674) != WaterFill.NONE,
+            "陡坡河谷沙洲抑断后 (282,-674) 须保持常年过水");
+
+        int wetInChan = 0, dryInChan = 0;
+        for (int z = -690; z <= -640; z++) {
+            for (int x = 260; x <= 320; x++) {
+                double[] pr = MacroHydro.channelProfile(x, z);
+                if (pr != null && pr[4] <= 0.5 && pr[0] <= pr[1]) {
+                    if (WaterFill.top(x, z) == WaterFill.NONE) dryInChan++;
+                    else wetInChan++;
+                }
+            }
+        }
+        assertEquals(0, dryInChan, "斜坡主河槽内不得残留露出水面的干沙洲断点");
+        assertTrue(wetInChan > 500, "主河过水列数须充足: " + wetInChan);
+
+        int wet291 = 0, minW291 = Integer.MAX_VALUE, maxW291 = Integer.MIN_VALUE;
+        for (int z = -675; z <= -655; z++) {
+            int w = WaterFill.top(291, z);
+            if (w != WaterFill.NONE) {
+                wet291++;
+                minW291 = Math.min(minW291, w);
+                maxW291 = Math.max(maxW291, w);
+            }
+        }
+        assertTrue(wet291 >= 6 && (maxW291 - minW291) <= 1,
+            "x=291 横断面河面须齐平(<=1 格高差): wet=" + wet291 + " range=[" + minW291 + "," + maxW291 + "]");
+
+        int wet602 = 0, minW602 = Integer.MAX_VALUE, maxW602 = Integer.MIN_VALUE, prevW602 = WaterFill.NONE, steep602 = 0;
+        for (int z = -646; z <= -620; z++) {
+            int w = WaterFill.top(602, z);
+            if (w != WaterFill.NONE) {
+                wet602++;
+                minW602 = Math.min(minW602, w);
+                maxW602 = Math.max(maxW602, w);
+                if (prevW602 != WaterFill.NONE && Math.abs(w - prevW602) >= 2) steep602++;
+            }
+            prevW602 = w;
+        }
+        assertTrue(wet602 >= 12 && (maxW602 - minW602) <= 2 && steep602 == 0,
+            "x=602 弯道横断面河面须收敛齐平(<=2 格总高差且相邻 <=1): wet=" + wet602 + " range=[" + minW602 + "," + maxW602 + "] steep=" + steep602);
+
+        int steepSteps = 0;
+        for (int z = -675; z <= -655; z++) {
+            for (int x = 280; x <= 300; x++) {
+                int w0 = WaterFill.top(x, z);
+                if (w0 == WaterFill.NONE) continue;
+                int wx = WaterFill.top(x + 1, z);
+                int wz = WaterFill.top(x, z + 1);
+                if (wx != WaterFill.NONE && Math.abs(w0 - wx) >= 2) steepSteps++;
+                if (wz != WaterFill.NONE && Math.abs(w0 - wz) >= 2) steepSteps++;
+            }
+        }
+        assertEquals(0, steepSteps, "斜坡主河 [280..300,-675..-655] 相邻湿列高差不得 >=2 格");
+
+        int creekFallCols = 0;
+        for (int z = -1072; z <= -1048; z++) {
+            for (int x = -24; x <= 0; x++) {
+                double fh = MacroErosion.finalHeight(x, z);
+                if (fh > 62.0 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < -1e-6
+                        && WaterFill.top(x, z) == WaterFill.NONE) {
+                    creekFallCols++;
+                }
+            }
+        }
+        assertTrue(creekFallCols >= 8, "山地小溪真瀑布跌坎列须保留连续下泄通道: creekFallCols=" + creekFallCols);
+
+        int[][] detPts = {{282, -674}, {291, -662}, {602, -638}, {-12, -1060}, {-1815, -3289}};
+        double[] hs0 = new double[detPts.length];
+        int[] ws0 = new int[detPts.length];
+        for (int i = 0; i < detPts.length; i++) {
+            hs0[i] = MacroErosion.finalHeight(detPts[i][0], detPts[i][1]);
+            ws0[i] = WaterFill.top(detPts[i][0], detPts[i][1]);
+        }
+        bindAll(seed);
+        for (int i = 0; i < detPts.length; i++) {
+            assertBitEqual(hs0[i], MacroErosion.finalHeight(detPts[i][0], detPts[i][1]),
+                "重绑种子后 finalHeight 须逐位一致 idx=" + i);
+            assertEquals(ws0[i], WaterFill.top(detPts[i][0], detPts[i][1]),
+                "重绑种子后 WaterFill.top 须一致 idx=" + i);
+        }
     }
 }

@@ -705,13 +705,12 @@ public final class WegenerSurfaceFeatures {
 
                 if (ci != null && ci[1] > 0.25) {
                     // 成片冰碛岩带（高山页岩/安山岩/凝灰岩，缓凹洼地覆薄雪）
-                    double t = 0.5 + 0.34 * Relief.fbmPublic(seed ^ 0x61A31L, x, z, 14.0, 2, 0.5)
-                        + 0.16 * Relief.fbmPublic(seed ^ 0x61A39L, x, z, 6.0, 2, 0.5)
-                        + (colHash01(seed, x, z, 0x61A3AL) - 0.5) * 0.06;
+                    double t = 0.5 + 0.34 * Relief.fbmPublic(seed ^ 0x61A31L, x, z, 20.0, 2, 0.5)
+                        + 0.16 * Relief.fbmPublic(seed ^ 0x61A39L, x, z, 9.0, 2, 0.5);
                     Block till = t < 0.30 ? Blocks.STONE
-                        : t < 0.58 ? Blocks.ANDESITE
-                        : t < 0.80 ? Blocks.TUFF
-                        : t < 0.93 ? Blocks.GRAVEL : Blocks.COBBLESTONE;
+                        : t < 0.60 ? Blocks.ANDESITE
+                        : t < 0.82 ? Blocks.TUFF
+                        : Blocks.GRAVEL;
                     chunk.setBlockState(bp, till.defaultBlockState(), false);
                     if (slope < 0.55 && tLoc < -6.5
                             && Relief.fbmPublic(seed ^ 0x61A3BL, x, z, 16.0, 2, 0.5) > 0.15) {
@@ -988,23 +987,22 @@ public final class WegenerSurfaceFeatures {
                 double[] fi = MacroErosion.alluvialFanInfo(x, z);
                 if (fi != null && fi[0] < 0.85 && y0 >= 64) {
                     double u = fi[0];
-                    double r = colHash01(seed, x, z, 0xA11F5L);
-                    double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xA11F4L, x, z, 18.0, 2, 0.5);
+                    double n1 = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xA11F4L, x, z, 22.0, 2, 0.5);
+                    double n2 = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xA11F5L, x, z, 13.0, 2, 0.5);
+                    double m = 0.72 * n1 + 0.28 * n2;
                     if (u < 0.35) {
-                        if (r < 0.14 && n > 0.52) {
-                            chunk.setBlockState(bp, Blocks.COBBLESTONE.defaultBlockState(), false);
-                        } else if (r < 0.54) {
+                        if (m < 0.44) {
                             chunk.setBlockState(bp, Blocks.GRAVEL.defaultBlockState(), false);
-                        } else if (r < 0.72) {
+                        } else if (m < 0.68) {
                             chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
                         }
                     } else {
                         double w = 1.0 - sstep01((u - 0.35) / 0.50);
-                        if (r < 0.30 * w) {
+                        if (m < 0.34 * w) {
                             chunk.setBlockState(bp, Blocks.GRAVEL.defaultBlockState(), false);
-                        } else if (r < 0.56 * w) {
+                        } else if (m < 0.58 * w) {
                             chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
-                        } else if (MacroClimate.precipitation(x, z) < 0.35 && r < 0.68 * w) {
+                        } else if (MacroClimate.precipitation(x, z) < 0.35 && m < 0.72 * w) {
                             chunk.setBlockState(bp, Blocks.SAND.defaultBlockState(), false);
                         }
                     }
@@ -1015,20 +1013,20 @@ public final class WegenerSurfaceFeatures {
                 if (du < 1.05 && y0 >= 62 && y0 <= 66) {
                     boolean nearWay = MacroErosion.inDeltaWaterwayBuffer(x, z, 4.5)
                         || MacroHydro.channelDist(x, z) <= 14.0;
-                    double r = colHash01(seed, x, z, 0xDE175L);
+                    double dn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xDE175L, x, z, 18.0, 2, 0.5);
                     double w = 1.0 - sstep01((du - 0.15) / 0.90);
                     if (nearWay && y0 <= 64) {
-                        if (r < 0.18) {
+                        if (dn < 0.22) {
                             chunk.setBlockState(bp, Blocks.CLAY.defaultBlockState(), false);
-                        } else if (r < 0.60) {
+                        } else if (dn < 0.62) {
                             chunk.setBlockState(bp, Blocks.MUD.defaultBlockState(), false);
-                        } else if (r < 0.76) {
+                        } else if (dn < 0.78) {
                             chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
                         }
                     } else if (y0 <= 65 && w > 0.15) {
-                        if (r < 0.28 * w) {
+                        if (dn < 0.32 * w) {
                             chunk.setBlockState(bp, Blocks.MUD.defaultBlockState(), false);
-                        } else if (r < 0.45 * w) {
+                        } else if (dn < 0.50 * w) {
                             chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
                         }
                     }
@@ -1106,6 +1104,8 @@ public final class WegenerSurfaceFeatures {
                 if (localFloorSlope(floorH, lx, lz, y0) > 2) continue;
                 int x = x0 + lx;
                 if (WaterFill.top(x, z) != WaterFill.NONE) continue;
+                if (MacroHydro.valleyNorm(x, z) < 1.35 || Drainage.creekSignedEdgeDistance(x, z) < 6.0) continue;
+                if (y0 <= 68 && MacroClimate.coastalBeachInfo(x, z)[0] > 0.05) continue;
 
                 int bestD2 = 99;
                 byte nearFam = 0;
@@ -1127,9 +1127,8 @@ public final class WegenerSurfaceFeatures {
                 if (nearFam == 0) continue;
 
                 double d = Math.sqrt(bestD2);
-                double w = 0.52 * (1.0 - sstep01((d - 0.8) / 3.8));
-                double jitter = 0.14 * Relief.fbmPublic(seed ^ 0xF3A70L, x, z, 9.0, 2, 0.5);
-                double roll = colHash01(seed, x, z, 0xF3A71L) + jitter;
+                double w = 0.62 * (1.0 - sstep01((d - 0.8) / 3.8));
+                double roll = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xF3A71L, x, z, 14.0, 2, 0.5);
                 if (roll >= w) continue;
 
                 bp.set(x, y0, z);
