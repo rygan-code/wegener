@@ -109,9 +109,9 @@ public final class WaterMask {
             if (r < 0) {
                 double[] c = Creeks.at(x, z);
                 if (c[0] != Double.MAX_VALUE && !Double.isNaN(c[2])) {
-                    double w = MacroErosion.sstep(40, 25, c[0] - c[1]);
+                    double w = MacroErosion.sstep(22, 10, c[0] - c[1]);
                     if (w > 0) {
-                        double lim = Math.min(0, c[2] + 1.0 - h);
+                        double lim = Math.min(0, c[2] + 0.35 - h);
                         if (r < lim) r = r + (lim - r) * w;
                     }
                 }

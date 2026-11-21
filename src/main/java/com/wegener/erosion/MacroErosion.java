@@ -65,6 +65,36 @@ public final class MacroErosion {
     }
 
     private static final int COL_CACHE_MAX = 96_000;
+    private static final double[] TALUS_DX = {BASE, -BASE, 0.0, 0.0};
+    private static final double[] TALUS_DZ = {0.0, 0.0, BASE, -BASE};
+
+    private static final class WorkMemo {
+        long gen = -1;
+        final long[] fhQx = new long[1024], fhQz = new long[1024];
+        final double[] fhV = new double[1024];
+        final boolean[] fhOk = new boolean[1024];
+        final long[] bfQx = new long[1024], bfQz = new long[1024];
+        final double[] bfV = new double[1024];
+        final boolean[] bfOk = new boolean[1024];
+        final double[] rp3 = new double[3];
+    }
+    private static final ThreadLocal<WorkMemo> WMEMO = ThreadLocal.withInitial(WorkMemo::new);
+
+    private static WorkMemo workMemo(State st) {
+        WorkMemo m = WMEMO.get();
+        if (m.gen != st.epoch) {
+            java.util.Arrays.fill(m.fhOk, false);
+            java.util.Arrays.fill(m.bfOk, false);
+            m.gen = st.epoch;
+        }
+        return m;
+    }
+
+    private static int memoSlot1024(long qx, long qz) {
+        long h = qx * 0x9E3779B97F4A7C15L ^ qz * 0xBF58476D1CE4E5B9L;
+        return (int) ((h >>> 32) ^ (h >>> 48)) & 1023;
+    }
+
     private static volatile State STATE = new State(com.wegener.util.SeedEpoch.erosion());
 
     /** 当前侵蚀状态纪元号（供密度函数线程缓存失效判定）。 */
@@ -110,19 +140,27 @@ public final class MacroErosion {
     public static double finalHeight(double x, double z) {
         State st = STATE;
         long qx = (long) Math.floor(x * 4.0), qz = (long) Math.floor(z * 4.0);
+        WorkMemo wm = workMemo(st);
+        int slot = memoSlot1024(qx, qz);
+        if (wm.fhOk[slot] && wm.fhQx[slot] == qx && wm.fhQz[slot] == qz) return wm.fhV[slot];
         long k = com.wegener.util.HashKeys.of(qx, qz);   // 0.25 格网统一取样点：跨线程/跨调用同桶位完全序无关
         double[] cached = st.cols.get(k);
-        if (cached != null) return cached[0];
-        double sx = qx * 0.25, sz = qz * 0.25;
-        double result = preTarnHeight(sx, sz);
-        result = CoralAtolls.apply(sx, sz, result);
-        result = SaltPlayas.carve(sx, sz, result);
-        result = GlacialCirques.carve(sx, sz, result);
-        result = KarstTarns.carve(sx, sz, result);
-        // 0087 最终地形软上限 450（用户指示）：宏观面已在 400 起软钳，起伏层/峰群在其后叠加，实测种子 42 到 458
-        if (result > TOP_SOFT) result = TOP_SOFT + (TOP_MAX - TOP_SOFT) * Math.tanh((result - TOP_SOFT) / (TOP_MAX - TOP_SOFT));
-        if (st.cols.size() > COL_CACHE_MAX) st.cols.clear();
-        st.cols.put(k, new double[]{result});
+        double result;
+        if (cached != null) {
+            result = cached[0];
+        } else {
+            double sx = qx * 0.25, sz = qz * 0.25;
+            result = preTarnHeight(sx, sz);
+            result = CoralAtolls.apply(sx, sz, result);
+            result = SaltPlayas.carve(sx, sz, result);
+            result = GlacialCirques.carve(sx, sz, result);
+            result = KarstTarns.carve(sx, sz, result);
+            // 0087 最终地形软上限 450（用户指示）：宏观面已在 400 起软钳，起伏层/峰群在其后叠加，实测种子 42 到 458
+            if (result > TOP_SOFT) result = TOP_SOFT + (TOP_MAX - TOP_SOFT) * Math.tanh((result - TOP_SOFT) / (TOP_MAX - TOP_SOFT));
+            if (st.cols.size() > COL_CACHE_MAX) st.cols.clear();
+            st.cols.put(k, new double[]{result});
+        }
+        wm.fhQx[slot] = qx; wm.fhQz[slot] = qz; wm.fhV[slot] = result; wm.fhOk[slot] = true;
         return result;
     }
 
@@ -150,13 +188,15 @@ public final class MacroErosion {
             }
         }
         if (fc <= 0) return h + dk;
-        double[] rp = com.wegener.terrain.Relief.parts(x, z, h);
-        if (rp[0] == 0 && rp[1] == 0 && rp[2] == 0) return h + dk;
+        double[] rp = workMemo(STATE).rp3;
+        com.wegener.terrain.Relief.partsInto(x, z, h, rp);
+        double rp0 = rp[0], rp1 = rp[1], rp2 = rp[2];
+        if (rp0 == 0 && rp1 == 0 && rp2 == 0) return h + dk;
         // 0083 谷—岭：离最近水道（河谷边缘 / 溪槽边）越远越高，1 − e^(−d/70) 饱和到谷—岭幅度——水道是谷底、分水岭是山脊；随机起伏降到六成作细节
         // 距离只用溪/干沟（按外扩包围盒算，封顶 DRAIN_MAX，距离场连续）。0084：原也用"到河谷边缘的距离"——河段只在谷内（归一距离 &lt;1）查得到，
         // 谷外即"无河段"，距离从 0 跳到封顶，谷—岭高度在谷边缘跳变（出生点南 (1670,1821) 一格 20 格的墙，叠了断层崖）。河谷本有刻出的谷坡
-        double dmin = rp[2] == 0 ? 0 : Creeks.edgeDistance(x, z, DRAIN_MAX);
-        double r = 0.6 * rp[0] + rp[1] + rp[2] * (1 - Math.exp(-dmin / DRAIN_L));
+        double dmin = rp2 == 0 ? 0 : Creeks.edgeDistance(x, z, DRAIN_MAX);
+        double r = 0.6 * rp0 + rp1 + rp2 * (1 - Math.exp(-dmin / DRAIN_L));
         // 高山峰顶正起伏按顶部净空柔和收敛（谷底负下切与 ≤360 中低山地完全保留，不在 440+ 顶上再硬叠 +45 格再被 tanh 压扁）
         if (r > 0 && h > 360) {
             double wTop = sstep(360, 410, h);
@@ -338,12 +378,20 @@ public final class MacroErosion {
     static double baseFinal(double x, double z) {
         State st = STATE;
         long qx = (long) Math.floor(x * 4.0), qz = (long) Math.floor(z * 4.0);
+        WorkMemo wm = workMemo(st);
+        int slot = memoSlot1024(qx, qz);
+        if (wm.bfOk[slot] && wm.bfQx[slot] == qx && wm.bfQz[slot] == qz) return wm.bfV[slot];
         long k = com.wegener.util.HashKeys.of(qx, qz);
         double[] cached = st.bcols.get(k);
-        if (cached != null) return cached[0];
-        double result = compute(st, qx * 0.25, qz * 0.25);
-        if (st.bcols.size() > COL_CACHE_MAX) st.bcols.clear();
-        st.bcols.put(k, new double[]{result});
+        double result;
+        if (cached != null) {
+            result = cached[0];
+        } else {
+            result = compute(st, qx * 0.25, qz * 0.25);
+            if (st.bcols.size() > COL_CACHE_MAX) st.bcols.clear();
+            st.bcols.put(k, new double[]{result});
+        }
+        wm.bfQx[slot] = qx; wm.bfQz[slot] = qz; wm.bfV[slot] = result; wm.bfOk[slot] = true;
         return result;
     }
 
@@ -523,12 +571,11 @@ public final class MacroErosion {
         // 改为按河谷几何连续减弱：河谷内（≤0.6 倍谷宽）不做、0.6–1.0 倍谷宽渐变、谷外照常
         double vwt = MacroHydro.valleyWeight(x, z);
         if (vwt >= 1) return Math.min(h, mouthCap(st, x, z, h));
-        double[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         // 0065：撤第二轮迭代（0062b 的递归轮）——邻域网是密度热路径大头（116µs/列）；talus裙门禁下限 30% 余量重标定
         // 0066：原 `round<1` 单圈 + 恒真三元的写法已摊平（另一半是死分支）
         double lift = 0;
-        for (double[] d : dirs) {
-            double hn = talusRef(st, x + d[0] * BASE, z + d[1] * BASE);
+        for (int i = 0; i < 4; i++) {
+            double hn = talusRef(st, x + TALUS_DX[i], z + TALUS_DZ[i]);
             double maxDrop = hn - BASE * TALUS_SLOPE;
             if (h < maxDrop && hn > h) {
                 lift = Math.max(lift, Math.min(Math.min(maxDrop - h, hn - h), TALUS_MAX_LIFT));

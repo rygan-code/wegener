@@ -89,16 +89,30 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         var pos = chunk.getPos();
         net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
-        steepSlopeExposure(chunk, x0, z0, bp);
-        tablelandSurface(chunk, x0, z0, bp);
-        dryBeds(chunk, x0, z0, bp);
-        hotSprings(chunk, x0, z0, bp);
-        travertine(chunk, x0, z0, bp);   // 0098
+        int[][] floorH = new int[16][16];
+        int minFloor = Integer.MAX_VALUE, maxFloor = Integer.MIN_VALUE;
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                floorH[lz][lx] = y;
+                if (y < minFloor) minFloor = y;
+                if (y > maxFloor) maxFloor = y;
+            }
+        }
+        if (maxFloor >= 64) {
+            steepSlopeExposure(chunk, x0, z0, bp, floorH, minFloor, maxFloor);
+            tablelandSurface(chunk, x0, z0, bp, floorH, maxFloor);
+            dryBeds(chunk, x0, z0, bp);
+            hotSprings(chunk, x0, z0, bp);
+            travertine(chunk, x0, z0, bp);   // 0098
+        }
         braidBars(chunk, x0, z0, bp);    // 0105 辫状砾石滩 + 月牙点坝 + 牛轭沼泽淤泥
-        coastalReefs(chunk, x0, z0, bp); // 海岸潮间带礁石簇 + 岬角海蚀立柱 + 沙滩边缘羽化
-        marineKarstNotches(chunk, x0, z0, bp);   // 温暖湿润碳酸盐潮间带溶蚀海蚀凹槽与灰岩露头
-        tundraPeriglacialSurface(chunk, x0, z0, bp);   // 冻原风积雪斑、冰核冻胀丘、多边形冻土、冰川漂砾与地衣
-        WegenerSurfaceFeatures.applyAll(chunk, x0, z0, bp);
+        coastalReefs(chunk, x0, z0, bp, floorH, minFloor, maxFloor); // 海岸潮间带礁石簇 + 岬角海蚀立柱 + 沙滩边缘羽化
+        marineKarstNotches(chunk, x0, z0, bp, floorH, maxFloor);   // 温暖湿润碳酸盐潮间带溶蚀海蚀凹槽与灰岩露头
+        if (maxFloor >= 63) {
+            tundraPeriglacialSurface(chunk, x0, z0, bp, floorH, maxFloor);   // 冻原风积雪斑、冰核冻胀丘、多边形冻土、冰川漂砾与地衣
+        }
+        WegenerSurfaceFeatures.applyAll(chunk, x0, z0, bp, floorH, minFloor, maxFloor);
         int yMax = level.getMaxBuildHeight() - 2, yMin = level.getMinBuildHeight();
         // 0080h：本区块水顶一次算完再灌（水文粗格状态有记忆，先后调用可差 1 格）；
         // 防悬空水的垫岸挪到装饰阶段按四邻区块的真实方块做，见 raiseBanks
@@ -228,7 +242,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
     /** 海岸沙滩单格边缘羽化 + 潮间带矮礁石簇（1–4 格）与沙滩岬角端海蚀立柱（5–9 格，按地质岩性配石+水际苔石）。 */
     private static void coastalReefs(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
-                                     net.minecraft.core.BlockPos.MutableBlockPos bp) {
+                                     net.minecraft.core.BlockPos.MutableBlockPos bp,
+                                     int[][] floorH, int minFloor, int maxFloor) {
+        if (minFloor > 78 || maxFloor < 45) return;
         double hC = MacroTerrain.height(x0 + 8.0, z0 + 8.0);
         double h00 = MacroTerrain.height(x0, z0), h10 = MacroTerrain.height(x0 + 15.0, z0);
         double h01 = MacroTerrain.height(x0, z0 + 15.0), h11 = MacroTerrain.height(x0 + 15.0, z0 + 15.0);
@@ -241,7 +257,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx, z = z0 + lz;
-                int yTop = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                int yTop = floorH[lz][lx];
                 if (yTop < 62 || yTop > 68) continue;
                 bp.set(x, yTop, z);
                 if (!chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)) continue;
@@ -368,6 +384,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         if (!cur.isAir() && cur.getFluidState().isEmpty() && y > yFloor) continue;
                         chunk.setBlockState(bp, reefBlock(seed, x, y, z, y == rockTop, volc, carb, temp), false);
                     }
+                    int rlx = x - x0, rlz = z - z0;
+                    if (rockTop > floorH[rlz][rlx]) floorH[rlz][rlx] = rockTop;
                 }
             }
         }
@@ -411,25 +429,15 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
      * 仅在温暖湿润、非内陆海且非火山区的碳酸盐灰岩海岸崖脚（yFloor >= 65 紧邻 y=62 海水）刻出 1 格波浪底蚀凹槽，并铺陈方解石/灰岩/滴水石露头。
      */
     private static void marineKarstNotches(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
-                                           net.minecraft.core.BlockPos.MutableBlockPos bp) {
+                                           net.minecraft.core.BlockPos.MutableBlockPos bp,
+                                           int[][] h, int maxFloor) {
+        if (maxFloor < 65) return;
         double h00 = MacroTerrain.height(x0, z0), h10 = MacroTerrain.height(x0 + 15.0, z0);
         double h01 = MacroTerrain.height(x0, z0 + 15.0), h11 = MacroTerrain.height(x0 + 15.0, z0 + 15.0);
         double hC = MacroTerrain.height(x0 + 8.0, z0 + 8.0);
         double minH = Math.min(hC, Math.min(Math.min(h00, h10), Math.min(h01, h11)));
         double maxH = Math.max(hC, Math.max(Math.max(h00, h10), Math.max(h01, h11)));
         if (minH > 80.0 || maxH < 58.0) return;
-
-        int[][] h = new int[16][16];
-        int hi = Integer.MIN_VALUE, lo = Integer.MAX_VALUE;
-        for (int lz = 0; lz < 16; lz++) {
-            for (int lx = 0; lx < 16; lx++) {
-                int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                h[lz][lx] = y;
-                if (y > hi) hi = y;
-                if (y < lo) lo = y;
-            }
-        }
-        if (hi < 65) return;
 
         long seed = com.wegener.climate.MacroClimate.seed();
         final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
@@ -519,17 +527,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
      * 后续 {@link #applyBiomeDecoration} 自然不在岩石上刷植被，实现崖面破碎林冠/植被间隙，平坦/海洋区块零额外求解开销。
      */
     private static void steepSlopeExposure(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
-                                           net.minecraft.core.BlockPos.MutableBlockPos bp) {
-        int[][] h = new int[16][16];
-        int minH = Integer.MAX_VALUE, maxH = Integer.MIN_VALUE;
-        for (int lz = 0; lz < 16; lz++) {
-            for (int lx = 0; lx < 16; lx++) {
-                int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                h[lz][lx] = y;
-                if (y < minH) minH = y;
-                if (y > maxH) maxH = y;
-            }
-        }
+                                           net.minecraft.core.BlockPos.MutableBlockPos bp,
+                                           int[][] h, int minH, int maxH) {
         if (maxH < 64 || maxH - minH <= 2) return;
         long seed = com.wegener.climate.MacroClimate.seed();
         for (int lz = 0; lz < 16; lz++) {
@@ -632,7 +631,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
     /** 桌山/方山/孤峰表层涂装：干旱红层方山、湿热特普伊桌山、温湿岱崮台地分带铺设岩层陡壁、帽岩平顶与麓坡碎石。 */
     private static void tablelandSurface(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
-                                         net.minecraft.core.BlockPos.MutableBlockPos bp) {
+                                         net.minecraft.core.BlockPos.MutableBlockPos bp,
+                                         int[][] h, int maxH) {
+        if (maxH < 64) return;
         if (com.wegener.terrain.Relief.tablelandGate(x0 + 8, z0 + 8) <= 0.08
                 && com.wegener.terrain.Relief.tablelandGate(x0, z0) <= 0.08
                 && com.wegener.terrain.Relief.tablelandGate(x0 + 15, z0) <= 0.08
@@ -640,17 +641,6 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 && com.wegener.terrain.Relief.tablelandGate(x0 + 15, z0 + 15) <= 0.08) {
             return;
         }
-        int[][] h = new int[16][16];
-        int minH = Integer.MAX_VALUE, maxH = Integer.MIN_VALUE;
-        for (int lz = 0; lz < 16; lz++) {
-            for (int lx = 0; lx < 16; lx++) {
-                int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                h[lz][lx] = y;
-                if (y < minH) minH = y;
-                if (y > maxH) maxH = y;
-            }
-        }
-        if (maxH < 64) return;
         long seed = com.wegener.climate.MacroClimate.seed();
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
@@ -1044,11 +1034,13 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     public void applyBiomeDecoration(net.minecraft.world.level.WorldGenLevel level,
                                      net.minecraft.world.level.chunk.ChunkAccess chunk,
                                      net.minecraft.world.level.StructureManager structureManager) {
-        raiseBanks(level, chunk, 0);   // 跌水坎 + 垫岸
+        boolean hadWet = raiseBanks(level, chunk, 0);   // 跌水坎 + 垫岸
         super.applyBiomeDecoration(level, chunk, structureManager);
         tundraKrummholz(level, chunk, new net.minecraft.core.BlockPos.MutableBlockPos());
         WegenerSurfaceFeatures.postDecoration(level, chunk, new net.minecraft.core.BlockPos.MutableBlockPos());
-        raiseBanks(level, chunk, 2);   // 0131 装饰后补垫：forest_rock 等地物把浅水列替成干石后，补齐四邻新露出的 1 格岸阶
+        if (hadWet) {
+            raiseBanks(level, chunk, 2);   // 0131 装饰后补垫：forest_rock 等地物把浅水列替成干石后，补齐四邻新露出的 1 格岸阶
+        }
     }
 
     private static boolean isTundraZone(com.wegener.climate.ClimateZone z) {
@@ -1068,8 +1060,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
     /** 冻原三带与冰缘寒漠表面后处理：冻胀丘冰核/热融坑疤、永久冻土冰楔、多边形冻胀环、热融湖苔原岸、冰川漂砾与地衣、风积雪斑。 */
     private static void tundraPeriglacialSurface(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
-                                                 net.minecraft.core.BlockPos.MutableBlockPos bp) {
-        if (chunkOutsideTundraRange(x0, z0)) return;
+                                                 net.minecraft.core.BlockPos.MutableBlockPos bp,
+                                                 int[][] h, int maxH) {
+        if (maxH < 63 || chunkOutsideTundraRange(x0, z0)) return;
         var qZone = new com.wegener.climate.ClimateZone[4][4];
         boolean hasTundra = false;
         for (int qz = 0; qz < 4; qz++) {
@@ -1081,18 +1074,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
         if (!hasTundra) return;
 
-        int[][] h = new int[16][16];
         int[][] hPad = new int[18][18];
-        int maxH = Integer.MIN_VALUE;
         for (int lz = 0; lz < 16; lz++) {
-            for (int lx = 0; lx < 16; lx++) {
-                int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                h[lz][lx] = y;
-                hPad[lz + 1][lx + 1] = y;
-                if (y > maxH) maxH = y;
-            }
+            System.arraycopy(h[lz], 0, hPad[lz + 1], 1, 16);
         }
-        if (maxH < 63) return;
         for (int k = -1; k <= 16; k++) {
             hPad[0][k + 1] = (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x0 + k, z0 - 1)) - 1;
             hPad[17][k + 1] = (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x0 + k, z0 + 16)) - 1;
@@ -1541,7 +1526,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
      */
     private static final int SCAN = 64;   // 找悬空河水的向上搜索范围
 
-    private static void raiseBanks(net.minecraft.world.level.WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk, int margin) {
+    private static boolean raiseBanks(net.minecraft.world.level.WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk, int margin) {
         var pos = chunk.getPos();
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
         int yMax = level.getMaxBuildHeight() - 2;
@@ -1570,13 +1555,13 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (cMax > globalMaxWetY) globalMaxWetY = cMax;
             }
         }
-        if (globalMaxWetY < WaterFill.SEA) return;
+        if (globalMaxWetY < WaterFill.SEA) return false;
 
         // 0080t：窗口外扩 R=8 格（原 1 格）——落差处高处的水流下后在下游溪面上铺开（原版流体最远 7 格），要按它预判垫岸
         final int R = 8 + margin, W = 16 + 2 * R;
         net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
         int[][] wt = new int[W][W];   // 真实水面（最高含水/顶冰方块的 y），无水 MIN
-        int[][] of = new int[W][W];   // 实心顶之上第一格
+        int[][] of = new int[W][W];   // 实心顶之上第一格（topSolid + 1）
         boolean[][] hasTopIce = new boolean[W][W];
         int[][] cascadeTop = new int[W][W];
         for (int[] row : cascadeTop) java.util.Arrays.fill(row, Integer.MIN_VALUE);
@@ -1586,9 +1571,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             int ci = (x >> 4) - pos.x + 1;
             int cj = (z >> 4) - pos.z + 1;
             var c = chunks[ci][cj];
-            // 水面 = 实心顶之上 SCAN 格内最高的含水/顶冰方块（WORLD_SURFACE_WG 高度图不随灌水 setBlockState(...,false) 更新，不能用；
-            // 先剥除雪层/粉末雪，防止风积雪被当成基岩床面）
-            int f = c.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, x, z);
+            // 水面 = 实心顶之上 SCAN 格内最高的含水/顶冰方块（ChunkAccess.getHeight 返回 topSolid，+1 得首个非实体格）
+            int f = c.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, x, z) + 1;
+            boolean strippedCover = false;
             while (f > minY) {
                 bp.set(x, f - 1, z);
                 var fb = c.getBlockState(bp);
@@ -1596,6 +1581,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         || fb.is(net.minecraft.world.level.block.Blocks.POWDER_SNOW)
                         || fb.is(net.minecraft.world.level.block.Blocks.ICE)
                         || fb.is(net.minecraft.tags.BlockTags.LEAVES)) {
+                    f--;
+                    strippedCover = true;
+                } else if (strippedCover && (fb.isAir() || !fb.getFluidState().isEmpty())) {
                     f--;
                 } else {
                     break;
@@ -1636,7 +1624,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             of[j][i] = f;
             if (t != Integer.MIN_VALUE && t >= WaterFill.SEA) any = true;
         }
-        if (!any) return;   // 四邻范围内没有海平面以上的水 → 不可能有台阶或溢流
+        if (!any) return false;   // 四邻范围内没有海平面以上的水 → 不可能有台阶或溢流
         // 0080t 预判跌水铺开：水列 7 格内有高它一格以上的水 → 高处的水跌下后在本列水面上铺一层（原版流动水），有效水面 +1。
         // 去掉跌水坎后（见 ②）实测：上游水越过落差在下游溪面上铺开、从两侧漫到与水面同高的岸上（小溪窗悬空水 0 → 19）
         int[][] eff = new int[W][W];
@@ -1844,20 +1832,36 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             for (int sy = from - 1; sy >= minSearchY; sy--) {
                 bp.set(x, sy, z);
                 var cand = inChunk ? chunk.getBlockState(bp) : level.getBlockState(bp);
-                if (cand.getFluidState().isEmpty() && !cand.isAir()
-                        && !cand.is(net.minecraft.tags.BlockTags.LEAVES)
-                        && !cand.is(net.minecraft.world.level.block.Blocks.SNOW)
-                        && !cand.is(net.minecraft.world.level.block.Blocks.POWDER_SNOW)
-                        && !cand.is(net.minecraft.world.level.block.Blocks.ICE)
-                        && !(cand.getBlock() instanceof net.minecraft.world.level.block.FallingBlock)
-                        && cand.isCollisionShapeFullBlock(level, bp)) {
-                    fill = cand;
-                    break;
+                if (!cand.getFluidState().isEmpty() || cand.isAir()
+                        || cand.is(net.minecraft.tags.BlockTags.LEAVES)
+                        || cand.is(net.minecraft.world.level.block.Blocks.SNOW)
+                        || cand.is(net.minecraft.world.level.block.Blocks.POWDER_SNOW)
+                        || cand.is(net.minecraft.world.level.block.Blocks.ICE)
+                        || !cand.isCollisionShapeFullBlock(level, bp)) {
+                    continue;
                 }
+                if (cand.getBlock() instanceof net.minecraft.world.level.block.FallingBlock) {
+                    if (sy != from - 1 || sy - 1 < minY) continue;
+                    bp.set(x, sy - 1, z);
+                    var sub = inChunk ? chunk.getBlockState(bp) : level.getBlockState(bp);
+                    if (sub.isAir() || !sub.blocksMotion()) continue;
+                }
+                fill = cand;
+                break;
+            }
+            if (fill.hasProperty(net.minecraft.world.level.block.SnowyDirtBlock.SNOWY)) {
+                fill = fill.setValue(net.minecraft.world.level.block.SnowyDirtBlock.SNOWY, false);
             }
             var underFill = fill.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
                 ? net.minecraft.world.level.block.Blocks.DIRT.defaultBlockState()
-                : fill;
+                : fill.is(net.minecraft.world.level.block.Blocks.SAND)
+                    ? net.minecraft.world.level.block.Blocks.SANDSTONE.defaultBlockState()
+                    : fill.is(net.minecraft.world.level.block.Blocks.RED_SAND)
+                        ? net.minecraft.world.level.block.Blocks.RED_SANDSTONE.defaultBlockState()
+                        : fill.is(net.minecraft.world.level.block.Blocks.GRAVEL)
+                            ? net.minecraft.world.level.block.Blocks.COBBLESTONE.defaultBlockState()
+                            : fill;
+            boolean placedAny = false;
             for (int y = from; y <= topFillY; y++) {
                 bp.set(x, y, z);
                 var st = inChunk ? chunk.getBlockState(bp) : level.getBlockState(bp);
@@ -1869,9 +1873,22 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     var place = (y == topFillY) ? fill : underFill;
                     if (inChunk) chunk.setBlockState(bp, place, false);
                     else level.setBlock(bp, place, 2);
+                    placedAny = true;
+                }
+            }
+            if (placedAny && from - 1 >= minY) {
+                bp.set(x, from - 1, z);
+                var belowSt = inChunk ? chunk.getBlockState(bp) : level.getBlockState(bp);
+                if (belowSt.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
+                        || belowSt.is(net.minecraft.world.level.block.Blocks.PODZOL)
+                        || belowSt.is(net.minecraft.world.level.block.Blocks.MYCELIUM)) {
+                    var dirt = net.minecraft.world.level.block.Blocks.DIRT.defaultBlockState();
+                    if (inChunk) chunk.setBlockState(bp, dirt, false);
+                    else level.setBlock(bp, dirt, 2);
                 }
             }
         }
+        return true;
     }
 
     /** 0113 瀑布口判定（与 WaterFill 最终地面深度守卫同口径；避开海平面以下海底）。 */

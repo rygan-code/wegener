@@ -178,9 +178,9 @@ final class Oxbows {
                     }
                     // 防外溢余弦平滑低堤：跳过连通故道的下游河口咽喉及母河湿槽，免筑死水口
                     boolean mouthThroat = stage == STAGE_CONNECTED && sp > 0.86;
-                    if (e <= LEVEE_W && cand < lv + 0.65 && !(mouthThroat && MacroHydro.isRiverWetColumn(x, z))) {
+                    if (e <= LEVEE_W && cand < lv + 0.25 && !(mouthThroat && MacroHydro.isRiverWetColumn(x, z))) {
                         double fade = 0.5 * (1.0 + Math.cos(Math.PI * e / LEVEE_W));
-                        double lift = (lv + 0.65 - cand) * fade;
+                        double lift = (lv + 0.25 - cand) * fade;
                         if (mouthThroat) lift *= 1.0 - sstep(0.86, 0.96, sp);
                         cand += Math.max(0.0, lift);
                     }

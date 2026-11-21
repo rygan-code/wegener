@@ -58,6 +58,7 @@ final class Ponds {
         final double[] amp, ph;
         final double[] rawQ;
         final int cellGx, cellGz, candIdx;
+        final double cosAng, sinAng;
         private volatile byte drainState;   // 0=未算, 1=无出流溪, 2=有出流溪
         private volatile byte inflowState;  // 0=未算, 1=无湖串入流, 2=有湖串入流
         Pond(State state, double[] q, double level, double depth) {
@@ -69,6 +70,7 @@ final class Ponds {
             this.rawQ = q;
             this.cellGx = gx; this.cellGz = gz; this.candIdx = idx;
             this.cx = q[I_X]; this.cz = q[I_Z]; this.r = q[I_R]; this.ex = q[I_EX]; this.ang = q[I_ANG];
+            this.cosAng = Math.cos(ang); this.sinAng = Math.sin(ang);
             this.amp = java.util.Arrays.copyOfRange(q, I_AMP, I_AMP + HARM);
             this.ph = java.util.Arrays.copyOfRange(q, I_PH, I_PH + HARM);
             this.level = level; this.depth = depth;
@@ -98,8 +100,7 @@ final class Ponds {
         /** 归一化半径 ρ（湖岸 = 1）。椭圆长轴沿 ang。 */
         double rho(double x, double z) {
             double dx = x - cx, dz = z - cz;
-            double c = Math.cos(ang), s = Math.sin(ang);
-            double u = (dx * c + dz * s) / ex, v = (-dx * s + dz * c) * ex;
+            double u = (dx * cosAng + dz * sinAng) / ex, v = (-dx * sinAng + dz * cosAng) * ex;
             double d = Math.hypot(u, v);
             if (d < 1e-9) return 0;
             return d / (r * shape(Math.atan2(v, u)));
@@ -115,8 +116,7 @@ final class Ponds {
         double[] point(double rho, double th) {
             double rr = rho * r * shape(th);
             double u = rr * Math.cos(th) * ex, v = rr * Math.sin(th) / ex;
-            double c = Math.cos(ang), s = Math.sin(ang);
-            return new double[]{cx + u * c - v * s, cz + u * s + v * c};
+            return new double[]{cx + u * cosAng - v * sinAng, cz + u * sinAng + v * cosAng};
         }
     }
 
@@ -138,16 +138,30 @@ final class Ponds {
     private static final double[] NO_ACC = new double[0];
     private static final byte[] NO_BYTE = new byte[0];
 
+    private static final double[] NO_R = new double[0];
+
     static final class RawCell {
         final double[][] q;
+        final double[] baseReach;
+        final double[] infReach;
         final Object[] eval;
         final double[] acc;
         final byte[] mok;
         final byte[] tgt;
         final double maxReach;       // max(reach(c) * (1 + 40 / r))，用于 ±2 环 near / reliefFactor 门控
         final double maxBaseReach;   // max(reach(c))，用于 ±2 环 overlapsBigger / nearRho 门控
-        RawCell(double[][] q, double maxReach, double maxBaseReach) {
-            this.q = q; this.maxReach = maxReach; this.maxBaseReach = maxBaseReach;
+        final double minBaseX, maxBaseX, minBaseZ, maxBaseZ;
+        final double minR16X, maxR16X, minR16Z, maxR16Z;
+        final double minInfX, maxInfX, minInfZ, maxInfZ;
+        RawCell(double[][] q, double[] baseReach, double[] infReach, double maxReach, double maxBaseReach,
+                double minBaseX, double maxBaseX, double minBaseZ, double maxBaseZ,
+                double minR16X, double maxR16X, double minR16Z, double maxR16Z,
+                double minInfX, double maxInfX, double minInfZ, double maxInfZ) {
+            this.q = q; this.baseReach = baseReach; this.infReach = infReach;
+            this.maxReach = maxReach; this.maxBaseReach = maxBaseReach;
+            this.minBaseX = minBaseX; this.maxBaseX = maxBaseX; this.minBaseZ = minBaseZ; this.maxBaseZ = maxBaseZ;
+            this.minR16X = minR16X; this.maxR16X = maxR16X; this.minR16Z = minR16Z; this.maxR16Z = maxR16Z;
+            this.minInfX = minInfX; this.maxInfX = maxInfX; this.minInfZ = minInfZ; this.maxInfZ = maxInfZ;
             int n = q.length;
             if (n == 0) {
                 this.eval = NO_EVAL;
@@ -232,13 +246,15 @@ final class Ponds {
                 RawCell rc = rawCell(st, ox, oz);
                 double[][] raw = rc.q;
                 if (raw.length == 0) continue;
+                if (x < rc.minInfX || x > rc.maxInfX || z < rc.minInfZ || z > rc.maxInfZ) continue;
                 if (outer && (rc.maxReach <= CELL || cdx > rc.maxReach || cdz > rc.maxReach)) continue;
                 Object[] ev = rc.eval;
+                double[] infR = rc.infReach;
                 for (int i = 0; i < raw.length; i++) {
                     Object o = ev[i];
                     if (o == REJECT) continue;
                     double[] q = raw[i];
-                    double reach = reach(q) * (1.0 + 40.0 / q[I_R]);
+                    double reach = infR[i];
                     if (outer && reach <= CELL) continue;
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     double rho;
@@ -283,13 +299,15 @@ final class Ponds {
                 RawCell rc = rawCell(st, ox, oz);
                 double[][] raw = rc.q;
                 if (raw.length == 0) continue;
+                if (x < rc.minInfX || x > rc.maxInfX || z < rc.minInfZ || z > rc.maxInfZ) continue;
                 if (outer && (rc.maxReach <= CELL || cdx > rc.maxReach || cdz > rc.maxReach)) continue;
                 Object[] ev = rc.eval;
+                double[] infR = rc.infReach;
                 for (int i = 0; i < raw.length; i++) {
                     Object o = ev[i];
                     if (o == REJECT) continue;
                     double[] q = raw[i];
-                    double maxReach = reach(q) * (1.0 + 40.0 / q[I_R]);
+                    double maxReach = infR[i];
                     if (outer && maxReach <= CELL) continue;
                     if (Math.abs(x - q[I_X]) > maxReach || Math.abs(z - q[I_Z]) > maxReach) continue;
                     double rho;
@@ -361,13 +379,15 @@ final class Ponds {
                 RawCell rc = rawCell(st, ox, oz);
                 double[][] raw = rc.q;
                 if (raw.length == 0) continue;
+                if (x < rc.minR16X || x > rc.maxR16X || z < rc.minR16Z || z > rc.maxR16Z) continue;
                 if (outer && (1.6 * rc.maxBaseReach <= CELL || cdx > 1.6 * rc.maxBaseReach || cdz > 1.6 * rc.maxBaseReach)) continue;
                 Object[] ev = rc.eval;
+                double[] baseR = rc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
                     Object o = ev[i];
                     if (o == REJECT) continue;
                     double[] q = raw[i];
-                    double reach = 1.6 * reach(q);
+                    double reach = 1.6 * baseR[i];
                     if (outer && reach <= CELL) continue;
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     double rho;
@@ -398,12 +418,14 @@ final class Ponds {
                 RawCell rc = rawCell(st, ox, oz);
                 double[][] raw = rc.q;
                 if (raw.length == 0) continue;
+                if (x < rc.minBaseX || x > rc.maxBaseX || z < rc.minBaseZ || z > rc.maxBaseZ) continue;
                 Object[] ev = rc.eval;
+                double[] baseR = rc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
                     Object o = ev[i];
                     if (o == REJECT) continue;
                     double[] q = raw[i];
-                    double reach = reach(q);
+                    double reach = baseR[i];
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     if (o != null) {
                         Pond p = (Pond) o;
@@ -434,10 +456,12 @@ final class Ponds {
                 int ox = gx + dx, oz = gz + dz;
                 RawCell rc = rawCell(st, ox, oz);
                 double[][] raw = rc.q;
+                if (raw.length == 0 || x < rc.minBaseX || x > rc.maxBaseX || z < rc.minBaseZ || z > rc.maxBaseZ) continue;
+                double[] baseR = rc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
                     double[] q = raw[i];
                     if (q[I_R] < 6) continue;
-                    double reach = reach(q);
+                    double reach = baseR[i];
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     if (src != null && Math.abs(q[I_X] - src[0]) < 1 && Math.abs(q[I_Z] - src[1]) < 1) continue;
                     // 先判几何（廉价），真进了湖再做成湖判定——成湖判定要沿湖岸一圈求高程，溪每走一步都对路过的候选算一遍会让冷启动 ×3
@@ -534,11 +558,13 @@ final class Ponds {
                 int ox = gx + dx, oz = gz + dz;
                 RawCell rc = rawCell(st, ox, oz);
                 double[][] raw = rc.q;
+                if (raw.length == 0 || x < rc.minBaseX || x > rc.maxBaseX || z < rc.minBaseZ || z > rc.maxBaseZ) continue;
+                double[] baseR = rc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
                     double[] q = raw[i];
                     if (q[I_R] < CHAIN_R_MIN) continue;
                     if (q[I_X] == srcX && q[I_Z] == srcZ) continue;
-                    double reach = reach(q);
+                    double reach = baseR[i];
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     if (rawRho(q, x, z) >= 0.9) continue;
                     if (chainTarget(st, rc, ox, oz, i)) return true;
@@ -602,6 +628,9 @@ final class Ponds {
         int n = (int) Math.floor(TRIES * dens + hash01(st.seed, gx, gz, 999));
         double cold = coldness(gx, gz);
         double maxReach = 0.0, maxBaseReach = 0.0;
+        double minBaseX = 1e300, maxBaseX = -1e300, minBaseZ = 1e300, maxBaseZ = -1e300;
+        double minR16X = 1e300, maxR16X = -1e300, minR16Z = 1e300, maxR16Z = -1e300;
+        double minInfX = 1e300, maxInfX = -1e300, minInfZ = 1e300, maxInfZ = -1e300;
         for (int i = 0; i < n; i++) {
             double r = radius(hash01(st.seed, gx, gz, 10 * i + 1));
             if (r < 0) continue;
@@ -616,8 +645,27 @@ final class Ponds {
             if (baseR > maxBaseReach) maxBaseReach = baseR;
             double infR = baseR * (1.0 + 40.0 / r);
             if (infR > maxReach) maxReach = infR;
+            double r16 = 1.6 * baseR;
+            minBaseX = Math.min(minBaseX, cx - baseR); maxBaseX = Math.max(maxBaseX, cx + baseR);
+            minBaseZ = Math.min(minBaseZ, cz - baseR); maxBaseZ = Math.max(maxBaseZ, cz + baseR);
+            minR16X = Math.min(minR16X, cx - r16); maxR16X = Math.max(maxR16X, cx + r16);
+            minR16Z = Math.min(minR16Z, cz - r16); maxR16Z = Math.max(maxR16Z, cz + r16);
+            minInfX = Math.min(minInfX, cx - infR); maxInfX = Math.max(maxInfX, cx + infR);
+            minInfZ = Math.min(minInfZ, cz - infR); maxInfZ = Math.max(maxInfZ, cz + infR);
         }
-        rc = new RawCell(out.toArray(new double[0][]), maxReach, maxBaseReach);
+        int sz = out.size();
+        double[] baseReachArr = sz == 0 ? NO_R : new double[sz];
+        double[] infReachArr = sz == 0 ? NO_R : new double[sz];
+        for (int i = 0; i < sz; i++) {
+            double[] q = out.get(i);
+            double b = reach(q);
+            baseReachArr[i] = b;
+            infReachArr[i] = b * (1.0 + 40.0 / q[I_R]);
+        }
+        rc = new RawCell(out.toArray(new double[0][]), baseReachArr, infReachArr, maxReach, maxBaseReach,
+                         minBaseX, maxBaseX, minBaseZ, maxBaseZ,
+                         minR16X, maxR16X, minR16Z, maxR16Z,
+                         minInfX, maxInfX, minInfZ, maxInfZ);
         if (st.raw.size() > 48_000) st.raw.clear();
         RawCell prev = st.raw.putIfAbsent(key, rc);
         return prev != null ? prev : rc;
@@ -735,14 +783,17 @@ final class Ponds {
                 RawCell rc = rawCell(st, ox, oz);
                 double[][] other = rc.q;
                 if (other.length == 0) continue;
+                if (q[I_X] + rq + 4.0 < rc.minBaseX || q[I_X] - rq - 4.0 > rc.maxBaseX
+                        || q[I_Z] + rq + 4.0 < rc.minBaseZ || q[I_Z] - rq - 4.0 > rc.maxBaseZ) continue;
                 if (outer && (rc.maxBaseReach + rq + 4.0 <= CELL || Math.hypot(cdx, cdz) >= rc.maxBaseReach + rq + 4.0)) continue;
                 boolean earlierCell = oz < gz || (oz == gz && ox < gx), same = ox == gx && oz == gz;
+                double[] baseR = rc.baseReach;
                 for (int j = 0; j < other.length; j++) {
                     if (same && j == i) continue;
                     double[] o = other[j];
                     boolean wins = o[I_R] > q[I_R] || (o[I_R] == q[I_R] && (earlierCell || (same && j < i)));
                     if (!wins) continue;
-                    if (Math.hypot(o[I_X] - q[I_X], o[I_Z] - q[I_Z]) < rq + reach(o) + 4) return true;
+                    if (Math.hypot(o[I_X] - q[I_X], o[I_Z] - q[I_Z]) < rq + baseR[j] + 4) return true;
                 }
             }
         }

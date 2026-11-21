@@ -158,9 +158,10 @@ public final class MacroHydro {
 
     private static double finalHeight(State st, double x, double z) {
         long qx = (long) Math.floor(x * 4.0), qz = (long) Math.floor(z * 4.0);
-        long k = com.wegener.util.HashKeys.of(qx, qz);   // 0065 0.25 格网统一取样列缓存
         CMemo m = cmemo(st);
-        if (m.hasLastFh && m.lastFhKey == k) return m.lastFh;
+        int slot = slot128(qx, qz);
+        if (m.fhOk[slot] && m.fhQx[slot] == qx && m.fhQz[slot] == qz) return m.fhV[slot];
+        long k = com.wegener.util.HashKeys.of(qx, qz);   // 0065 0.25 格网统一取样列缓存
         double[] cached = st.hcols.get(k);
         double r;
         if (cached != null) {
@@ -170,9 +171,7 @@ public final class MacroHydro {
             if (st.hcols.size() > HCOL_CACHE_MAX) st.hcols.clear();
             st.hcols.put(k, new double[]{r});
         }
-        m.lastFhKey = k;
-        m.lastFh = r;
-        m.hasLastFh = true;
+        m.fhQx[slot] = qx; m.fhQz[slot] = qz; m.fhV[slot] = r; m.fhOk[slot] = true;
         return r;
     }
 
@@ -203,7 +202,7 @@ public final class MacroHydro {
                     double ramp = Math.min(24.0, Math.max(8.0, 4.0 + drop * 1.8));
                     double wKeep = ch.endFade * sstep01((drop - 1.5) / 2.0) * (1.0 - sstep01((ch.dist - ww - 2.0) / ramp));
                     if (!o.wash) wKeep *= sstep01((o.dist - ow) / 4.0);
-                    double ref = ch.dist <= ww ? hCh : Math.min(hCh, ch.level + 1.5);
+                    double ref = ch.dist <= ww ? hCh : Math.min(hCh, ch.level + 0.9);
                     if (ref > ho) {
                         // 仅温和屏蔽 ≤1.5..5 格浅层护岸擦碰；若另一独立河谷深切远低于主河（≥5 格）须顺滑放手免造高架石堤，
                         // 但下游同河段在 p0 后方的干谷倒灌（o.behindWeight）不得掏穿瀑布上游自身湿槽而触发断流
@@ -248,11 +247,12 @@ public final class MacroHydro {
     private static double carveRiver(State st, Channel ch, double h1, double valleyW) {
         if (ch.vdist >= valleyW && ch.dist >= valleyW) return h1;
         double ww = Math.max(1.0, ch.width);
-        double fpRise = FP_RISE * ch.relief;   // 0080t：泛滥平原高出水面按起伏缩放——平原河与岸齐平
+        double seaRamp = sstep01((ch.level - SEA - 0.5) / 2.5);
+        double fpRise = Math.max(0.95 * seaRamp, FP_RISE * ch.relief);   // 内陆平原河自然浅嵌 ~0.95 格；入海段保持与海齐平
         double sh = ch.shoal(st);
         double base = ch.vlevel + fpRise;
         // 若平滑中线水位低于局部水面（如瀑布口上方或弯道上游），紧邻河槽的岸高不得被拉低到水面以下而掏漏河岸
-        double edge = ch.level + fpRise * (1 - sh);
+        double edge = ch.level + fpRise * (1.0 - 0.45 * sh);
         double bankW = BANK_W * (1 + 3 * sh);
         if (ch.dist <= ww) {
             double t = ch.dist / ww;
@@ -269,6 +269,10 @@ public final class MacroHydro {
         }
         if (ch.dist <= ww + bankW) {
             double u = (ch.dist - ww) / bankW;
+            if (!ch.wash) {
+                double bankLow = ch.level + 0.15 * seaRamp;
+                return Math.min(h1, bankLow + (edge - bankLow) * sstep01(u));
+            }
             return Math.min(h1, ch.level - 1 + (edge - ch.level + 1) * u);
         }
         // 0080n：谷底 = 整条蜿蜒带 + 河槽/岸/泛滥平原，按到平滑中线的距离量；河在平坦谷底里蜿蜒，谷坡不跟着每个弯走
@@ -626,9 +630,11 @@ public final class MacroHydro {
 
     static Channel channelAt(State st, double x, double z, double h1pre) {
         long qx = (long) Math.floor(x * 4.0), qz = (long) Math.floor(z * 4.0);
-        long k = com.wegener.util.HashKeys.of(qx, qz);
         CMemo m = cmemo(st);
-        if (m.hasLastCh && m.lastChKey == k) return m.lastCh instanceof Channel cc ? cc : null;
+        int slot = slot128(qx, qz);
+        Object mc = m.chV[slot];
+        if (mc != null && m.chQx[slot] == qx && m.chQz[slot] == qz) return mc instanceof Channel cc ? cc : null;
+        long k = com.wegener.util.HashKeys.of(qx, qz);
         Object cached = st.chcols.get(k);
         if (cached == null) {
             double sx = qx * 0.25, sz = qz * 0.25;
@@ -637,9 +643,7 @@ public final class MacroHydro {
             if (st.chcols.size() > CHCOL_CACHE_MAX) st.chcols.clear();
             st.chcols.put(k, cached);
         }
-        m.lastChKey = k;
-        m.lastCh = cached;
-        m.hasLastCh = true;
+        m.chQx[slot] = qx; m.chQz[slot] = qz; m.chV[slot] = cached;
         return cached instanceof Channel cc ? cc : null;
     }
 
@@ -1201,7 +1205,8 @@ public final class MacroHydro {
         ch.depth = Discharge.depth(q);
         ch.level = lv;
         ch.arid = pc.arid;
-        double cap0 = Math.max(h1q - (0.2 + 0.8 * ch.relief), SEA);
+        double seaRamp0 = sstep01((h1q - SEA - 1.0) / 3.0);
+        double cap0 = Math.max(h1q - Math.max(0.95 * seaRamp0, 0.2 + 0.8 * ch.relief), SEA);
         double lvSnap0 = seaSnap(!Double.isNaN(lv) && lv > cap0 ? cap0 : lv);
         double vlvSnap0 = Double.isNaN(ch.vlevel) ? lvSnap0 : seaSnap(Math.min(ch.vlevel, cap0));
         double wub = Math.max(w0 * fw * bendW * 1.15 + poolWid, ch.vwidth);
@@ -1577,8 +1582,8 @@ public final class MacroHydro {
      *  0080g：河面不得高于本列原地形——粗格插值的水位在细地形低洼处可高出地面 15 格以上，谷面只能挖不能填 → 离地水墙。
      *  有效河面 = min(粗格水位, max(原地形−1, 海平面))。0080i 起在这里逐段做（谷半宽依赖河面，排序前就要定）。 */
     private static Channel finish(Channel best, Channel ch, double h1q, double thr) {
-        // 0080t：河面低于本列原地形的余量按起伏缩放（平原 ~0.2 格 → 与岸齐平；山区 ~1 格）。用户"平原河流、小溪应该和河岸一样高"
-        double cap = Math.max(h1q - (0.2 + 0.8 * ch.relief), SEA);
+        double seaRamp = sstep01((h1q - SEA - 1.0) / 3.0);
+        double cap = Math.max(h1q - Math.max(0.95 * seaRamp, 0.2 + 0.8 * ch.relief), SEA);
         ch.rawLevel = ch.level;
         if (!Double.isNaN(ch.level) && ch.level > cap) ch.level = cap;
         ch.level = seaSnap(ch.level);
@@ -1900,9 +1905,8 @@ public final class MacroHydro {
             if (st.chcols.size() > CHCOL_CACHE_MAX) st.chcols.clear();
             st.chcols.put(k, cached);
             CMemo m = cmemo(st);
-            m.lastChKey = k;
-            m.lastCh = cached;
-            m.hasLastCh = true;
+            int slot = slot128(qx4, qz4);
+            m.chQx[slot] = qx4; m.chQz[slot] = qz4; m.chV[slot] = cached;
             return r;
         }
         if (!mayHitWetChannel(st, x, z, extraReach)) return null;
@@ -1912,10 +1916,24 @@ public final class MacroHydro {
     /** 0132 小溪汇入大河查询（带湿槽包围盒+折线预筛，非河槽附近免走 full channelAt）。 */
     public static double channelJoinLevel(double x, double z, double extraReach) {
         State st = state();
-        long k = com.wegener.util.HashKeys.of((long) Math.floor(x * 4.0), (long) Math.floor(z * 4.0));
-        Object cached = st.chcols.get(k);
-        if (cached instanceof NullMark) return Double.NaN;
-        Channel ch = cached instanceof Channel cc ? cc : channelAtIfWetHit(st, x, z, extraReach);
+        long qx4 = (long) Math.floor(x * 4.0), qz4 = (long) Math.floor(z * 4.0);
+        CMemo m = cmemo(st);
+        int slot = slot128(qx4, qz4);
+        Object mc = m.chV[slot];
+        Channel ch;
+        if (mc != null && m.chQx[slot] == qx4 && m.chQz[slot] == qz4) {
+            if (mc instanceof NullMark) return Double.NaN;
+            ch = (Channel) mc;
+        } else {
+            Object cached = st.chcols.get(com.wegener.util.HashKeys.of(qx4, qz4));
+            if (cached != null) {
+                m.chQx[slot] = qx4; m.chQz[slot] = qz4; m.chV[slot] = cached;
+                if (cached instanceof NullMark) return Double.NaN;
+                ch = (Channel) cached;
+            } else {
+                ch = channelAtIfWetHit(st, x, z, extraReach);
+            }
+        }
         for (Channel c = ch; c != null; c = c.second) {
             if (!c.wash && c.dist <= c.width + extraReach && !Double.isNaN(c.level)) return c.level;
         }
@@ -2142,7 +2160,8 @@ public final class MacroHydro {
             }
         }
         ch.arid = pc.arid;
-        double cap0 = Math.max(h1q - (0.2 + 0.8 * ch.relief), SEA);
+        double seaRamp0 = sstep01((h1q - SEA - 1.0) / 3.0);
+        double cap0 = Math.max(h1q - Math.max(0.95 * seaRamp0, 0.2 + 0.8 * ch.relief), SEA);
         double lvSnap0 = seaSnap(!Double.isNaN(lv) && lv > cap0 ? cap0 : lv);
         double vlvSnap0 = Double.isNaN(vlvRaw) ? lvSnap0 : seaSnap(Math.min(vlvRaw, cap0));
         double wub = Math.max(w0 * fw * bendW * 1.15 + poolWid, ch.vwidth);
@@ -2384,23 +2403,26 @@ public final class MacroHydro {
         long gen = -1;
         double wxIn = Double.NaN, wzIn = Double.NaN;
         final double[] wOut = new double[2];
-        long lastFhKey;
-        boolean hasLastFh;
-        double lastFh;
-        long lastChKey;
-        boolean hasLastCh;
-        Object lastCh;
+        final long[] fhQx = new long[128], fhQz = new long[128];
+        final double[] fhV = new double[128];
+        final boolean[] fhOk = new boolean[128];
+        final long[] chQx = new long[128], chQz = new long[128];
+        final Object[] chV = new Object[128];
     }
     private static final ThreadLocal<CMemo> CMEMO = ThreadLocal.withInitial(CMemo::new);
+
+    private static int slot128(long qx, long qz) {
+        long h = qx * 0x9E3779B97F4A7C15L ^ qz * 0xBF58476D1CE4E5B9L;
+        return (int) ((h >>> 32) ^ (h >>> 48)) & 127;
+    }
 
     private static CMemo cmemo(State st) {
         CMemo m = CMEMO.get();
         if (m.gen != st.epoch) {
             java.util.Arrays.fill(m.v, null);
+            java.util.Arrays.fill(m.fhOk, false);
+            java.util.Arrays.fill(m.chV, null);
             m.wxIn = Double.NaN;
-            m.hasLastFh = false;
-            m.hasLastCh = false;
-            m.lastCh = null;
             m.gen = st.epoch;
         }
         return m;
@@ -2916,9 +2938,9 @@ public final class MacroHydro {
         return findSpillingLakeNeighbor(st, cx, cz) >= 0;
     }
 
-    /** 0080t 岸高（水面低于沿线细地形最低处）按粗格起伏缩放：平原 ~0.1 倍（与岸齐平），山区 ~0.9 倍。 */
+    /** 岸高（水面低于沿线细地形最低处）：平原保留 0.80 基础浅嵌、山区最高 1.0 倍。 */
     static double bankHeight(int cx, int cz, double q) {
-        double relief = 1 - lowland(cellCenter(cx), cellCenter(cz));
+        double relief = 0.80 + 0.20 * (1.0 - lowland(cellCenter(cx), cellCenter(cz)));
         return (BANK0 + BANK_Q * Math.sqrt(Math.max(0, q))) * relief;
     }
 

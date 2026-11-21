@@ -303,7 +303,7 @@ final class Creeks {
         final ConcurrentHashMap<Long, SeedEntry[]> seeds = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> cols = new ConcurrentHashMap<>();   // 列结果 {dist, 半宽, 水位, 深, minS}，无溪 dist=+∞
         final ConcurrentHashMap<Long, Double> dirs = new ConcurrentHashMap<>();     // 0132 追踪廉价面 dirSurf 缓存
-        final ConcurrentHashMap<Long, double[][][]> gullies = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, GullyCell> gullies = new ConcurrentHashMap<>();
         State(long seed, long epoch) {
             this.seed = seed;
             this.epoch = epoch;
@@ -312,8 +312,73 @@ final class Creeks {
         }
     }
 
+    private static final class GullyCell {
+        final double[][][] lines;
+        final double minX, maxX, minZ, maxZ;
+        GullyCell(double[][][] lines, double minX, double maxX, double minZ, double maxZ) {
+            this.lines = lines;
+            this.minX = minX; this.maxX = maxX; this.minZ = minZ; this.maxZ = maxZ;
+        }
+    }
+
+    private static final class TileEd {
+        final int tx, tz;
+        final double maxD;
+        final int nG, nC;
+        final double[] gAx, gAz, gEx, gEz, gL2;
+        final Creek[] cObj;
+        final int[] cSeg;
+        final double[] cAx, cAz, cEx, cEz, cL2;
+        TileEd(int tx, int tz, double maxD,
+               double[] gAx, double[] gAz, double[] gEx, double[] gEz, double[] gL2,
+               Creek[] cObj, int[] cSeg, double[] cAx, double[] cAz, double[] cEx, double[] cEz, double[] cL2) {
+            this.tx = tx; this.tz = tz; this.maxD = maxD;
+            this.nG = gAx.length;
+            this.gAx = gAx; this.gAz = gAz; this.gEx = gEx; this.gEz = gEz; this.gL2 = gL2;
+            this.nC = cObj.length;
+            this.cObj = cObj; this.cSeg = cSeg;
+            this.cAx = cAx; this.cAz = cAz; this.cEx = cEx; this.cEz = cEz; this.cL2 = cL2;
+        }
+
+        double eval(double x, double z) {
+            if (nG == 0 && nC == 0) return maxD;
+            double edge = maxD;
+            double edge2 = edge * edge;
+            for (int i = 0; i < nG; i++) {
+                double ax = gAx[i], az = gAz[i], ex = gEx[i], ez = gEz[i], l2 = gL2[i];
+                double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
+                double px = ax + ex * t - x, pz = az + ez * t - z;
+                double d2 = px * px + pz * pz;
+                if (d2 < edge2) {
+                    edge = Math.sqrt(d2);
+                    edge2 = d2;
+                }
+            }
+            for (int i = 0; i < nC; i++) {
+                double ax = cAx[i], az = cAz[i], ex = cEx[i], ez = cEz[i], l2 = cL2[i];
+                double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
+                double px = ax + ex * t - x, pz = az + ez * t - z;
+                double d2 = px * px + pz * pz;
+                double lim = edge + EDGE_W_BOUND;
+                if (d2 >= lim * lim) continue;
+                Creek c = cObj[i];
+                int k = cSeg[i];
+                double d = Math.sqrt(d2) - c.halfWidth(c.sp[k] + (c.sp[k + 1] - c.sp[k]) * t);
+                if (d < edge) {
+                    edge = Math.max(0, d);
+                    if (edge <= 0) return 0;
+                }
+            }
+            return edge;
+        }
+    }
+
     private static final Creek[] NONE = new Creek[0];
     private static final SeedEntry[] NONE_SEEDS = new SeedEntry[0];
+    private static final double[] NO_D = new double[0];
+    private static final Creek[] NO_C = new Creek[0];
+    private static final int[] NO_I = new int[0];
+    private static final double TILE_R = Math.hypot(8.0, 8.0) + 1e-6;
     private static final int COL_CACHE_MAX = 96_000;
     private static final double EDGE_W_BOUND = 8.0;   // 0132 粗预筛安全半宽上界（实际 W_MAX=5.5）
     private static final java.util.concurrent.atomic.AtomicLong EPOCH = new java.util.concurrent.atomic.AtomicLong();
@@ -323,18 +388,21 @@ final class Creeks {
         final long[] ck = new long[64];
         final Creek[][] cv = new Creek[64][];
         final long[] gk = new long[64];
-        final double[][][][] gv = new double[64][][][];
+        final GullyCell[] gv = new GullyCell[64];
         final long[] dk = new long[256];
         final double[] dv = new double[256];
         final boolean[] dvValid = new boolean[256];
-        long lastAtKey;
-        boolean hasLastAt;
-        double[] lastAt;
-        int lastEdCx = Integer.MIN_VALUE, lastEdCz = Integer.MIN_VALUE;
-        double lastEdX, lastEdZ, lastEdVal;
+        final long[] atQx = new long[128], atQz = new long[128];
+        final double[][] atV = new double[128][];
+        final TileEd[] tiles = new TileEd[16];
         long gen = -1;
     }
     private static final ThreadLocal<CellMemo> CMEMO = ThreadLocal.withInitial(CellMemo::new);
+
+    private static int slot128(long qx, long qz) {
+        long h = qx * 0x9E3779B97F4A7C15L ^ qz * 0xBF58476D1CE4E5B9L;
+        return (int) ((h >>> 32) ^ (h >>> 48)) & 127;
+    }
 
     private static CellMemo cellMemo(State st) {
         CellMemo m = CMEMO.get();
@@ -342,9 +410,8 @@ final class Creeks {
             java.util.Arrays.fill(m.cv, null);
             java.util.Arrays.fill(m.gv, null);
             java.util.Arrays.fill(m.dvValid, false);
-            m.hasLastAt = false;
-            m.lastAt = null;
-            m.lastEdCx = Integer.MIN_VALUE;
+            java.util.Arrays.fill(m.atV, null);
+            java.util.Arrays.fill(m.tiles, null);
             m.gen = st.epoch;
         }
         return m;
@@ -390,7 +457,7 @@ final class Creeks {
         return Math.min(out, r[4]);
     }
 
-    static final double LEVEE_W = 2.5, LEVEE_H = 0.6;
+    static final double LEVEE_W = 2.5, LEVEE_H = 0.10;
 
     /** 溪水面，无溪 NaN（只在溪槽半宽内；0130 对齐 MacroHydro.waterLevel 的被更低河谷刻穿兜底）。 */
     static double water(double x, double z) {
@@ -434,22 +501,18 @@ final class Creeks {
 
     private static double[] at(State st, double x, double z) {
         long qx = (long) Math.floor(x * 4.0), qz = (long) Math.floor(z * 4.0);
-        long k = com.wegener.util.HashKeys.of(qx, qz);
         CellMemo m = cellMemo(st);
-        if (m.hasLastAt && m.lastAtKey == k) return m.lastAt;
-        double[] cached = st.cols.get(k);
-        if (cached != null) {
-            m.lastAtKey = k;
-            m.lastAt = cached;
-            m.hasLastAt = true;
-            return cached;
+        int slot = slot128(qx, qz);
+        double[] mv = m.atV[slot];
+        if (mv != null && m.atQx[slot] == qx && m.atQz[slot] == qz) return mv;
+        long k = com.wegener.util.HashKeys.of(qx, qz);
+        double[] r = st.cols.get(k);
+        if (r == null) {
+            r = atUncached(st, qx * 0.25, qz * 0.25);
+            if (st.cols.size() > COL_CACHE_MAX) st.cols.clear();
+            st.cols.put(k, r);
         }
-        double[] r = atUncached(st, qx * 0.25, qz * 0.25);
-        if (st.cols.size() > COL_CACHE_MAX) st.cols.clear();
-        st.cols.put(k, r);
-        m.lastAtKey = k;
-        m.lastAt = r;
-        m.hasLastAt = true;
+        m.atQx[slot] = qx; m.atQz[slot] = qz; m.atV[slot] = r;
         return r;
     }
 
@@ -468,6 +531,178 @@ final class Creeks {
             double[] r = at(st, x, z);
             return Math.min(maxD, Math.max(0.0, r[0] - r[1]));
         }
+        if (withGullies) {
+            int tx = Math.floorDiv((int) Math.floor(x), 16);
+            int tz = Math.floorDiv((int) Math.floor(z), 16);
+            CellMemo m = cellMemo(st);
+            int slot = (tx * 31 + tz) & 15;
+            TileEd tile = m.tiles[slot];
+            if (tile == null || tile.tx != tx || tile.tz != tz || tile.maxD != maxD) {
+                tile = buildTileEd(st, tx, tz, maxD);
+                m.tiles[slot] = tile;
+            }
+            return tile.eval(x, z);
+        }
+        return edgeDistanceDirect(st, x, z, maxD, false);
+    }
+
+    private static TileEd buildTileEd(State st, int tx, int tz, double maxD) {
+        double tx0 = tx * 16.0, tx1 = tx0 + 16.0;
+        double tz0 = tz * 16.0, tz1 = tz0 + 16.0;
+        double pcx = tx0 + 8.0, pcz = tz0 + 8.0;
+        int cx = Math.floorDiv(tx, 32), cz = Math.floorDiv(tz, 32);
+        int qx = (pcx - cx * CELL < CELL * 0.5) ? -1 : 1;
+        int qz = (pcz - cz * CELL < CELL * 0.5) ? -1 : 1;
+        double tileUpper = maxD;
+        List<double[][]> candG = null;
+        List<Creek> candC = null;
+        for (int ord = 0; ord < 9; ord++) {
+            int odx = switch (ord) { case 1, 3, 7 -> qx; case 4, 6, 8 -> -qx; default -> 0; };
+            int odz = switch (ord) { case 2, 3, 6 -> qz; case 5, 7, 8 -> -qz; default -> 0; };
+            int gx = cx + odx, gz = cz + odz;
+            double gReach = GULLY_STEPS * GULLY_STEP + tileUpper + TILE_R;
+            double gdx = Math.max(0.0, Math.max(gx * CELL - pcx, pcx - (gx + 1) * CELL));
+            double gdz = Math.max(0.0, Math.max(gz * CELL - pcz, pcz - (gz + 1) * CELL));
+            if (gdx * gdx + gdz * gdz <= gReach * gReach) {
+                GullyCell gc = gulliesCellOf(st, gx, gz);
+                if (gc.lines.length > 0) {
+                    double cbdx = Math.max(0.0, Math.max(gc.minX - tx1, tx0 - gc.maxX));
+                    double cbdz = Math.max(0.0, Math.max(gc.minZ - tz1, tz0 - gc.maxZ));
+                    if (cbdx * cbdx + cbdz * cbdz <= (tileUpper + 1e-4) * (tileUpper + 1e-4)) {
+                        for (double[][] g : gc.lines) {
+                            double bdx = Math.max(0.0, Math.max(g[2][0] - tx1, tx0 - g[2][1]));
+                            double bdz = Math.max(0.0, Math.max(g[2][2] - tz1, tz0 - g[2][3]));
+                            double upTol = tileUpper + 1e-4;
+                            if (bdx * bdx + bdz * bdz > upTol * upTol) continue;
+                            if (candG == null) candG = new ArrayList<>();
+                            candG.add(g);
+                            double[] xs = g[0], zs = g[1];
+                            double minC2 = Double.MAX_VALUE;
+                            for (int i = 0; i + 1 < xs.length; i++) {
+                                double ax = xs[i], az = zs[i], ex = xs[i + 1] - ax, ez = zs[i + 1] - az;
+                                double l2 = ex * ex + ez * ez;
+                                double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((pcx - ax) * ex + (pcz - az) * ez) / l2));
+                                double px = ax + ex * t - pcx, pz = az + ez * t - pcz;
+                                double d2 = px * px + pz * pz;
+                                if (d2 < minC2) minC2 = d2;
+                            }
+                            if (minC2 < Double.MAX_VALUE) {
+                                double bound = Math.sqrt(minC2) + TILE_R + 1e-4;
+                                if (bound < tileUpper) tileUpper = bound;
+                            }
+                        }
+                    }
+                }
+            }
+            double cPadCenter = tileUpper + TILE_R + EDGE_W_BOUND - MARGIN;
+            if (ord == 0 || canCellReach(st, gx, gz, pcx, pcz, cPadCenter)) {
+                for (Creek c : creeksOf(st, gx, gz)) {
+                    double cPadTile = tileUpper + EDGE_W_BOUND - MARGIN;
+                    if (tx1 < c.minX - cPadTile || tx0 > c.maxX + cPadTile || tz1 < c.minZ - cPadTile || tz0 > c.maxZ + cPadTile) continue;
+                    if (candC == null) candC = new ArrayList<>();
+                    candC.add(c);
+                    int ns = c.sx.length;
+                    double minC2 = Double.MAX_VALUE;
+                    for (int k = 0; k + 1 < ns; k++) {
+                        double ax = c.sx[k], az = c.sz[k], ex = c.sx[k + 1] - ax, ez = c.sz[k + 1] - az;
+                        double l2 = ex * ex + ez * ez;
+                        double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((pcx - ax) * ex + (pcz - az) * ez) / l2));
+                        double px = ax + ex * t - pcx, pz = az + ez * t - pcz;
+                        double d2 = px * px + pz * pz;
+                        if (d2 < minC2) minC2 = d2;
+                    }
+                    if (minC2 < Double.MAX_VALUE) {
+                        double bound = Math.sqrt(minC2) + TILE_R + 1e-4;
+                        if (bound < tileUpper) tileUpper = bound;
+                    }
+                }
+            }
+        }
+        int gCnt = 0;
+        double gTol2 = (tileUpper + 1e-4) * (tileUpper + 1e-4);
+        if (candG != null) {
+            for (double[][] g : candG) {
+                double bdx = Math.max(0.0, Math.max(g[2][0] - tx1, tx0 - g[2][1]));
+                double bdz = Math.max(0.0, Math.max(g[2][2] - tz1, tz0 - g[2][3]));
+                if (bdx * bdx + bdz * bdz > gTol2) continue;
+                double[] xs = g[0], zs = g[1];
+                for (int i = 0; i + 1 < xs.length; i++) {
+                    double x0 = xs[i], x1 = xs[i + 1], z0 = zs[i], z1 = zs[i + 1];
+                    double dx = Math.max(0.0, Math.max(Math.min(x0, x1) - tx1, tx0 - Math.max(x0, x1)));
+                    double dz = Math.max(0.0, Math.max(Math.min(z0, z1) - tz1, tz0 - Math.max(z0, z1)));
+                    if (dx * dx + dz * dz <= gTol2) gCnt++;
+                }
+            }
+        }
+        double[] gAx = gCnt == 0 ? NO_D : new double[gCnt];
+        double[] gAz = gCnt == 0 ? NO_D : new double[gCnt];
+        double[] gEx = gCnt == 0 ? NO_D : new double[gCnt];
+        double[] gEz = gCnt == 0 ? NO_D : new double[gCnt];
+        double[] gL2 = gCnt == 0 ? NO_D : new double[gCnt];
+        if (gCnt > 0) {
+            int gi = 0;
+            for (double[][] g : candG) {
+                double bdx = Math.max(0.0, Math.max(g[2][0] - tx1, tx0 - g[2][1]));
+                double bdz = Math.max(0.0, Math.max(g[2][2] - tz1, tz0 - g[2][3]));
+                if (bdx * bdx + bdz * bdz > gTol2) continue;
+                double[] xs = g[0], zs = g[1];
+                for (int i = 0; i + 1 < xs.length; i++) {
+                    double x0 = xs[i], x1 = xs[i + 1], z0 = zs[i], z1 = zs[i + 1];
+                    double dx = Math.max(0.0, Math.max(Math.min(x0, x1) - tx1, tx0 - Math.max(x0, x1)));
+                    double dz = Math.max(0.0, Math.max(Math.min(z0, z1) - tz1, tz0 - Math.max(z0, z1)));
+                    if (dx * dx + dz * dz <= gTol2) {
+                        double ex = x1 - x0, ez = z1 - z0;
+                        gAx[gi] = x0; gAz[gi] = z0; gEx[gi] = ex; gEz[gi] = ez; gL2[gi] = ex * ex + ez * ez;
+                        gi++;
+                    }
+                }
+            }
+        }
+        int cCnt = 0;
+        double cTol = tileUpper + EDGE_W_BOUND + 1e-4;
+        double cTol2 = cTol * cTol;
+        double cPadFinal = tileUpper + EDGE_W_BOUND - MARGIN + 1e-4;
+        if (candC != null) {
+            for (Creek c : candC) {
+                if (tx1 < c.minX - cPadFinal || tx0 > c.maxX + cPadFinal || tz1 < c.minZ - cPadFinal || tz0 > c.maxZ + cPadFinal) continue;
+                int ns = c.sx.length;
+                for (int k = 0; k + 1 < ns; k++) {
+                    double x0 = c.sx[k], x1 = c.sx[k + 1], z0 = c.sz[k], z1 = c.sz[k + 1];
+                    double dx = Math.max(0.0, Math.max(Math.min(x0, x1) - tx1, tx0 - Math.max(x0, x1)));
+                    double dz = Math.max(0.0, Math.max(Math.min(z0, z1) - tz1, tz0 - Math.max(z0, z1)));
+                    if (dx * dx + dz * dz <= cTol2) cCnt++;
+                }
+            }
+        }
+        Creek[] cObj = cCnt == 0 ? NO_C : new Creek[cCnt];
+        int[] cSeg = cCnt == 0 ? NO_I : new int[cCnt];
+        double[] cAx = cCnt == 0 ? NO_D : new double[cCnt];
+        double[] cAz = cCnt == 0 ? NO_D : new double[cCnt];
+        double[] cEx = cCnt == 0 ? NO_D : new double[cCnt];
+        double[] cEz = cCnt == 0 ? NO_D : new double[cCnt];
+        double[] cL2 = cCnt == 0 ? NO_D : new double[cCnt];
+        if (cCnt > 0) {
+            int ci = 0;
+            for (Creek c : candC) {
+                if (tx1 < c.minX - cPadFinal || tx0 > c.maxX + cPadFinal || tz1 < c.minZ - cPadFinal || tz0 > c.maxZ + cPadFinal) continue;
+                int ns = c.sx.length;
+                for (int k = 0; k + 1 < ns; k++) {
+                    double x0 = c.sx[k], x1 = c.sx[k + 1], z0 = c.sz[k], z1 = c.sz[k + 1];
+                    double dx = Math.max(0.0, Math.max(Math.min(x0, x1) - tx1, tx0 - Math.max(x0, x1)));
+                    double dz = Math.max(0.0, Math.max(Math.min(z0, z1) - tz1, tz0 - Math.max(z0, z1)));
+                    if (dx * dx + dz * dz <= cTol2) {
+                        double ex = x1 - x0, ez = z1 - z0;
+                        cObj[ci] = c; cSeg[ci] = k;
+                        cAx[ci] = x0; cAz[ci] = z0; cEx[ci] = ex; cEz[ci] = ez; cL2[ci] = ex * ex + ez * ez;
+                        ci++;
+                    }
+                }
+            }
+        }
+        return new TileEd(tx, tz, maxD, gAx, gAz, gEx, gEz, gL2, cObj, cSeg, cAx, cAz, cEx, cEz, cL2);
+    }
+
+    private static double edgeDistanceDirect(State st, double x, double z, double maxD, boolean withGullies) {
         long qx4 = (long) Math.floor(x * 4.0), qz4 = (long) Math.floor(z * 4.0);
         boolean exactQuant = (qx4 * 0.25 == x) && (qz4 * 0.25 == z);
         double[] cached = exactQuant ? st.cols.get(com.wegener.util.HashKeys.of(qx4, qz4)) : null;
@@ -478,10 +713,6 @@ final class Creeks {
         }
         boolean checkCreeks = cached == null || maxD > MARGIN - EDGE_W_BOUND;
         int cx = Math.floorDiv((int) Math.floor(x), CELL), cz = Math.floorDiv((int) Math.floor(z), CELL);
-        CellMemo em = withGullies ? cellMemo(st) : null;
-        if (em != null && em.lastEdCx == cx && em.lastEdCz == cz) {
-            edge = Math.min(edge, em.lastEdVal + Math.hypot(x - em.lastEdX, z - em.lastEdZ) + 1e-6);
-        }
         int qx = (x - cx * CELL < CELL * 0.5) ? -1 : 1;
         int qz = (z - cz * CELL < CELL * 0.5) ? -1 : 1;
         for (int ord = 0; ord < 9; ord++) {
@@ -492,22 +723,29 @@ final class Creeks {
                 double gReach = GULLY_STEPS * GULLY_STEP + edge;
                 double gdx = Math.max(0.0, Math.max(gx * CELL - x, x - (gx + 1) * CELL));
                 double gdz = Math.max(0.0, Math.max(gz * CELL - z, z - (gz + 1) * CELL));
-                if (withGullies && gdx * gdx + gdz * gdz <= gReach * gReach)
-                for (double[][] g : gulliesOf(st, gx, gz)) {   // 干沟（无水），宽 0
+                if (withGullies && gdx * gdx + gdz * gdz <= gReach * gReach) {
+                    GullyCell gc = gulliesCellOf(st, gx, gz);
                     double edge2 = edge * edge;
-                    double bdx = Math.max(0.0, Math.max(g[2][0] - x, x - g[2][1]));
-                    double bdz = Math.max(0.0, Math.max(g[2][2] - z, z - g[2][3]));
-                    if (bdx * bdx + bdz * bdz >= edge2) continue;
-                    double[] xs = g[0], zs = g[1];
-                    for (int i = 0; i + 1 < xs.length; i++) {
-                        double ax = xs[i], az = zs[i], ex = xs[i + 1] - ax, ez = zs[i + 1] - az;
-                        double l2 = ex * ex + ez * ez;
-                        double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
-                        double px = ax + ex * t - x, pz = az + ez * t - z;
-                        double d2 = px * px + pz * pz;
-                        if (d2 < edge2) {
-                            edge = Math.sqrt(d2);
-                            edge2 = d2;
+                    double cbdx = Math.max(0.0, Math.max(gc.minX - x, x - gc.maxX));
+                    double cbdz = Math.max(0.0, Math.max(gc.minZ - z, z - gc.maxZ));
+                    if (gc.lines.length > 0 && cbdx * cbdx + cbdz * cbdz < edge2) {
+                        for (double[][] g : gc.lines) {   // 干沟（无水），宽 0
+                            edge2 = edge * edge;
+                            double bdx = Math.max(0.0, Math.max(g[2][0] - x, x - g[2][1]));
+                            double bdz = Math.max(0.0, Math.max(g[2][2] - z, z - g[2][3]));
+                            if (bdx * bdx + bdz * bdz >= edge2) continue;
+                            double[] xs = g[0], zs = g[1];
+                            for (int i = 0; i + 1 < xs.length; i++) {
+                                double ax = xs[i], az = zs[i], ex = xs[i + 1] - ax, ez = zs[i + 1] - az;
+                                double l2 = ex * ex + ez * ez;
+                                double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
+                                double px = ax + ex * t - x, pz = az + ez * t - z;
+                                double d2 = px * px + pz * pz;
+                                if (d2 < edge2) {
+                                    edge = Math.sqrt(d2);
+                                    edge2 = d2;
+                                }
+                            }
                         }
                     }
                 }
@@ -526,22 +764,12 @@ final class Creeks {
                         double d = Math.sqrt(d2) - c.halfWidth(c.sp[k] + (c.sp[k + 1] - c.sp[k]) * t);
                         if (d < edge) {
                             edge = Math.max(0, d);
-                            if (edge <= 0) {
-                                if (em != null) {
-                                    em.lastEdCx = cx; em.lastEdCz = cz;
-                                    em.lastEdX = x; em.lastEdZ = z; em.lastEdVal = 0;
-                                }
-                                return 0;
-                            }
+                            if (edge <= 0) return 0;
                         }
                     }
                     cPad = edge + EDGE_W_BOUND - MARGIN;
                 }
             }
-        }
-        if (em != null && edge < maxD) {
-            em.lastEdCx = cx; em.lastEdCz = cz;
-            em.lastEdX = x; em.lastEdZ = z; em.lastEdVal = edge;
         }
         return edge;
     }
@@ -551,22 +779,27 @@ final class Creeks {
     static final double GULLY_PER_P = 22, GULLY_STEP = 20;   // 每格沟源 ≈ 22·降水（小溪 8·降水）；每步 20 格
     static final int GULLY_STEPS = 12;                      // 最长 240 格（< 1 格，查询窗 3×3）
     private static final double[][][] NO_GULLY = new double[0][][];
+    private static final GullyCell NO_GULLY_CELL = new GullyCell(NO_GULLY, 1e300, -1e300, 1e300, -1e300);
 
     /**
      * 粗格 (cx,cz) 的干沟：{xs, zs, 包围盒 {minX, maxX, minZ, maxZ}}。从格内随机沟源沿廉价面下坡追（同小溪的取向面），碰到河/溪/湖或停滞即止。
      * 只给谷—岭地形用（不灌水、不下刻）：现实里一级沟谷大多是季节性干沟，地形上照样是一条条汇聚的沟——小溪太稀，谷—岭只在少数溪旁成形。
      */
     static double[][][] gulliesOf(State st, int cx, int cz) {
+        return gulliesCellOf(st, cx, cz).lines;
+    }
+
+    private static GullyCell gulliesCellOf(State st, int cx, int cz) {
         CellMemo m = cellMemo(st);
         long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
         int slot = (cx * 31 + cz) & 63;
         if (m.gk[slot] == kk && m.gv[slot] != null) return m.gv[slot];
         long k = com.wegener.util.HashKeys.of(cx, cz);
-        double[][][] g = st.gullies.get(k);
+        GullyCell g = st.gullies.get(k);
         if (g == null) {
             g = buildGullies(st, cx, cz);
             if (st.gullies.size() > 48_000) st.gullies.clear();
-            double[][][] prev = st.gullies.putIfAbsent(k, g);
+            GullyCell prev = st.gullies.putIfAbsent(k, g);
             if (prev != null) g = prev;
         }
         m.gk[slot] = kk;
@@ -574,13 +807,14 @@ final class Creeks {
         return g;
     }
 
-    private static double[][][] buildGullies(State st, int cx, int cz) {
+    private static GullyCell buildGullies(State st, int cx, int cz) {
         double ccx = cx * CELL + CELL / 2.0, ccz = cz * CELL + CELL / 2.0;
-        if (MacroHydro.isSeaOrLakeCell(ccx, ccz)) return NO_GULLY;
+        if (MacroHydro.isSeaOrLakeCell(ccx, ccz)) return NO_GULLY_CELL;
         double p = MacroHydro.cellRunoffP(cx, cz);   // 0086 山地产流
         int n = (int) Math.floor(GULLY_PER_P * Math.max(0.08, p) + hash01(st.seed, cx, cz, 9001));
         List<double[][]> out = new ArrayList<>();
         double[] xs = new double[GULLY_STEPS + 1], zs = new double[GULLY_STEPS + 1];
+        double cMinX = 1e300, cMaxX = -1e300, cMinZ = 1e300, cMaxZ = -1e300;
         for (int i = 0; i < n; i++) {
             double x = cx * CELL + hash01(st.seed, cx, cz, 9003 + 2 * i) * CELL;
             double z = cz * CELL + hash01(st.seed, cx, cz, 9004 + 2 * i) * CELL;
@@ -601,9 +835,11 @@ final class Creeks {
             m = gx2.length;
             double mnx = Double.MAX_VALUE, mxx = -Double.MAX_VALUE, mnz = Double.MAX_VALUE, mxz = -Double.MAX_VALUE;
             for (int j = 0; j < m; j++) { mnx = Math.min(mnx, gx2[j]); mxx = Math.max(mxx, gx2[j]); mnz = Math.min(mnz, gz2[j]); mxz = Math.max(mxz, gz2[j]); }
+            cMinX = Math.min(cMinX, mnx); cMaxX = Math.max(cMaxX, mxx);
+            cMinZ = Math.min(cMinZ, mnz); cMaxZ = Math.max(cMaxZ, mxz);
             out.add(new double[][] {gx2, gz2, {mnx, mxx, mnz, mxz}});
         }
-        return out.toArray(NO_GULLY);
+        return out.isEmpty() ? NO_GULLY_CELL : new GullyCell(out.toArray(NO_GULLY), cMinX, cMaxX, cMinZ, cMaxZ);
     }
 
     /** 0132 预筛单元 (cx,cz) 的所有潜在溪源条目，免建不可达远邻格。 */

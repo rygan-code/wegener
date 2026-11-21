@@ -58,12 +58,21 @@ public final class Relief {
      * 随机起伏降为细节。用户"水系的形成还是不够真实"：原地形起伏是与水流无关的噪声，河谷是事后挖进去的。
      */
     public static double[] parts(double x, double z, double h1) {
-        return parts(x, z, h1, true);
+        double[] out3 = new double[3];
+        partsInto(x, z, h1, true, out3);
+        return out3;
+    }
+
+    /** 与 {@link #parts} 同口径，写入调用方复用的 {@code out3[3]} 以免热路径分配。 */
+    public static void partsInto(double x, double z, double h1, double[] out3) {
+        partsInto(x, z, h1, true, out3);
     }
 
     /** 与 {@link #parts} 同口径但不触发 {@code inselbergs} 水体探针，供 {@code Ponds} 选址预估 {@code withRelief} 拔高而不成环。 */
     public static double[] staticParts(double x, double z, double h1) {
-        return parts(x, z, h1, false);
+        double[] out3 = new double[3];
+        partsInto(x, z, h1, false, out3);
+        return out3;
     }
 
     /** 100% 无水文/侵蚀状态依赖的起伏分项，供群系定位候选粗筛使用。 */
@@ -184,9 +193,12 @@ public final class Relief {
         return fc * flat * ((1.0 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - ARID_RELIEF_DAMP * arid) + inc);
     }
 
-    private static double[] parts(double x, double z, double h1, boolean probeInselbergs) {
+    private static void partsInto(double x, double z, double h1, boolean probeInselbergs, double[] out3) {
         double fc = com.wegener.erosion.WaterMask.coastFade(h1);   // 海岸低地渐隐（0115 近水掩膜）
-        if (fc <= 0) return new double[3];
+        if (fc <= 0) {
+            out3[0] = 0; out3[1] = 0; out3[2] = 0;
+            return;
+        }
         Memo rm = MEMO.get();
         double[] g = probeInselbergs ? rm.gParts : rm.gStaticParts;
         geoInto(x, z, g);
@@ -237,7 +249,9 @@ public final class Relief {
         // b = 0.5：硬岩也会被切（K 只到 0.1–0.2，纯 U·K 让干旱地盾与山地谷—岭几乎消失：对原项拟合 R² 0.63–0.72，b = 0.5 时 0.81–0.87、减 U0 后相关 0.92–0.96）。干旱由 K 承担，不再乘外层 (1 − 0.5·干旱)
         double inc = DRAIN_UK * Math.max(0, g[10] - DRAIN_U0) * (DRAIN_KB + g[11]);
         double drain = flat * ((1.0 * (aBase + aHill) + aKnob + 0.5 * aMtn) * (1 - ARID_RELIEF_DAMP * arid) + inc);   // 0127 1.6→1.0
-        return new double[] {fc * (meso + knob + crag + micro + undul), fc * cliffs, fc * drain};
+        out3[0] = fc * (meso + knob + crag + micro + undul);
+        out3[1] = fc * cliffs;
+        out3[2] = fc * drain;
     }
 
     /**
