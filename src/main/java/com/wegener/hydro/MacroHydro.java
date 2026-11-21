@@ -205,8 +205,11 @@ public final class MacroHydro {
                     if (!o.wash) wKeep *= sstep01((o.dist - ow) / 4.0);
                     double ref = ch.dist <= ww ? hCh : Math.min(hCh, ch.level + 1.5);
                     if (ref > ho) {
-                        // 仅温和屏蔽 ≤1.5..5 格浅层护岸擦碰；若次近河谷深切远低于主河（≥5 格），必须顺滑放手，严禁跨深谷垫出几十格高的高架石堤
-                        wKeep *= 1.0 - sstep01((ref - ho - 1.5) / 3.5);
+                        // 仅温和屏蔽 ≤1.5..5 格浅层护岸擦碰；若另一独立河谷深切远低于主河（≥5 格）须顺滑放手免造高架石堤，
+                        // 但下游同河段在 p0 后方的干谷倒灌（o.behindWeight）不得掏穿瀑布上游自身湿槽而触发断流
+                        double release = 1.0 - sstep01((ref - ho - 1.5) / 3.5);
+                        double behindProtect = o.behindWeight * sstep01((o.dist - ow - 8.0) / 16.0);
+                        wKeep *= release + (1.0 - release) * behindProtect;
                         ho += (ref - ho) * wKeep;
                     }
                 }
@@ -340,11 +343,11 @@ public final class MacroHydro {
         double minFloor = FJORD_MIN_FLOOR + (20.0 - FJORD_MIN_FLOOR) * sstep01((lv - (SEA + 36)) / 20.0);
         fpW = Math.min(valleyW - 8, ch.belt + Math.max(fpW + FJORD_FLOOR * Math.max(0, valleyW - ch.belt - fpW), minFloor));
         if (ch.vdist <= fpW) {
-            double edge = Math.max(lv, ch.level);
-            if (edge <= lv + 1e-6) return Math.min(h1, edge);
+            double edge = ch.level;
+            if (Math.abs(edge - lv) <= 1e-6) return Math.min(h1, edge);
             double innerV = Math.max(0.0, fpW - 8.0);
-            double dOut = Math.max(0.0, ch.dist - vw - 1.0);
-            double ramp = Math.max(8.0, Math.min(24.0, Math.max(8.0, fpW - ch.belt - vw)));
+            double dOut = Math.max(0.0, ch.dist - ww);
+            double ramp = Math.max(8.0, Math.min(10.0, Math.max(8.0, fpW - ch.belt - ww)));
             double blend = Math.max(sstep01(dOut / ramp), sstep01((ch.vdist - innerV) / Math.max(1.0, fpW - innerV)));
             return Math.min(h1, edge + (lv - edge) * blend);
         }
@@ -597,6 +600,7 @@ public final class MacroHydro {
         double fj;       // 0062：峡湾度（寒带近海 U 谷）；0080o 起 0..1 连续
         double upX, upZ; // 0129：上游段首坐标（辫状河读上游地质产沙）
         boolean wash;    // 0064：干河床（刻床不灌水）
+        double behindWeight; // 起点 p0 上游后退倒灌权重（0..1，防瀑布下游干谷反掏上游湿槽）
         Channel second;  // 0080g：次近河段（谷面取两者较低 → 两河谷交界处不跳）
         double shoal() {
             return shoal(state());
@@ -1075,13 +1079,14 @@ public final class MacroHydro {
         double d = Math.sqrt(out[0]), bu = out[1];
         double[] xs = pl.xs, zs = pl.zs;
         int n = xs.length;
-        // 起步折线段独立的上游退后加距：不嵌套在 tv<=1e-6 内，且以柔和系数收拢避免下游向后掏空同时不压成陡墙
+        // 起步折线段独立的上游退后加距：按干旱峡谷权重连续调节纵向收敛速率 kBack = 2.5 - 1.1*arid，防下游低段跨瀑布口倒灌掏穿上游河床且不切陡墙
+        double kBack = 2.5 - 1.1 * pc.arid;
         if (bi == 0 && bu <= 1e-6 && n >= 2) {
             double px0 = xs[1] - xs[0], pz0 = zs[1] - zs[0];
             double pl0 = Math.hypot(px0, pz0);
             if (pl0 > 1e-6) {
                 double backD = ((xs[0] - wx) * px0 + (zs[0] - wz) * pz0) / pl0;
-                if (backD > 0) d = Math.hypot(d, 0.9 * backD);
+                if (backD > 0) d = Math.hypot(d, kBack * backD);
             }
         }
         double vDenom = vMaxBound + pl.amax;
@@ -1093,13 +1098,17 @@ public final class MacroHydro {
         }
         closestOnQuad(wx, wz, p0x, p0z, p1x, p1z, p2x, p2z, out);
         double vd = out[0], tv = out[1];
-        // 禁止河段自起点 p0 向后方（上游）无界放射宽阔谷底/海口碗坑：越过 p0 起步切线往上游退时纵向上坡按 3.5× 收敛，避免下游低段向后掏空高处上游支流谷
+        double behindWeight = 0.0;
+        // 禁止河段自起点 p0 向后方（上游）无界放射宽阔谷底/海口碗坑：越过 p0 起步切线往上游退时按 kBack 纵向上坡收敛
         if (tv <= 1e-6) {
             double tx0 = p1x - p0x, tz0 = p1z - p0z, tl0 = Math.hypot(tx0, tz0);
             if (tl0 < 1e-6) { tx0 = p2x - p0x; tz0 = p2z - p0z; tl0 = Math.hypot(tx0, tz0); }
             if (tl0 > 1e-6) {
                 double back = ((p0x - wx) * tx0 + (p0z - wz) * tz0) / tl0;
-                if (back > 0) vd = Math.hypot(vd, 0.9 * back);
+                if (back > 0) {
+                    vd = Math.hypot(vd, kBack * back);
+                    behindWeight = sstep01((back - 6.0) / 16.0);
+                }
             }
         }
         if (Math.min(d, vd) / vDenom >= thr) return best;
@@ -1122,6 +1131,7 @@ public final class MacroHydro {
         ch.belt = pl.amax;
         ch.upX = p0x;
         ch.upZ = p0z;
+        ch.behindWeight = behindWeight;
         if (wash) {
             // 0064 干河床：窄浅刻床，无水
             ch.wash = true;

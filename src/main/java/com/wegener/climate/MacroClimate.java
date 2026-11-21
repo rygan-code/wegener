@@ -123,6 +123,12 @@ public final class MacroClimate {
         return s != null ? s.phase : 0.0;
     }
 
+    /** 给定世界 z 处朝向极地的 z 方向符号（+1 为 +z 指向极地，-1 为 -z 指向极地）。 */
+    public static double poleSignZ(double z) {
+        double tz = Math.floorMod((long) Math.floor(z + latPhase()), (long) LAT_PERIOD);
+        return tz > LAT_PERIOD * 0.5 ? 1.0 : -1.0;
+    }
+
     /** 离 z=0 最近的赤道 z（门禁/探针按纬度反推窗口用，D5）。 */
     public static double equatorZ() {
         double ph = latPhase();
@@ -927,12 +933,34 @@ public final class MacroClimate {
         return 20.75;
     }
 
-    /** 公开海岸沙滩特征 {沙滩强度 0..1, 岸线噪声 n, 离海渐近距离 dSea}，供海岸礁石与岬角立柱选址。 */
+    /** 地质/地形耦合的海岸滩石指数：低值=海湾/被动陆缘/河口砂滩，高值=岬角/活动陆缘/基岩石岸。 */
+    private static double coastalShoreIndex(long s, double x, double z) {
+        double seaSum = 0.0;
+        for (int k = 0; k < 8; k++) {
+            double a = k * (Math.PI * 0.25);
+            double h48 = MacroTerrain.heightMacro(x + 48.0 * Math.cos(a), z + 48.0 * Math.sin(a));
+            seaSum += sstep(66.0, 60.0, h48);
+        }
+        double seaFrac = seaSum * 0.125;
+        double[] rg = com.wegener.terrain.Relief.geology(x, z);
+        double activeMargin = 1.0 - sstep(900.0, 2400.0, rg[9]);
+        double lithRock = 0.22 * rg[12] - 0.20 * rg[2];
+        double riverSupply = 0.0;
+        double du = com.wegener.erosion.MacroErosion.deltaU(x, z);
+        if (du < 2.4) {
+            riverSupply = 0.42 * (1.0 - sstep(0.9, 2.4, du));
+        } else if (com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) < 120.0) {
+            riverSupply = 0.16;
+        }
+        double org = 0.24 * valueNoise(s ^ 0xBEAC4L, x, z, 180) + 0.10 * valueNoise(s ^ 0xBEAC5L, x, z, 52);
+        return (seaFrac - 0.58) * 1.15 + 0.32 * (activeMargin - 0.25) + lithRock - riverSupply + org - 0.12;
+    }
+
+    /** 公开海岸沙滩特征 {沙滩强度 0..1, 岸线指数 n, 离海渐近距离 dSea}，供海岸礁石与岬角立柱选址。 */
     public static double[] coastalBeachInfo(double x, double z) {
         double dSea = approxSeaDistance(x, z);
         if (dSea > SHORE_REACH) return new double[]{0.0, 1.0, dSea};
-        long s = seed();
-        double n = valueNoise(s ^ 0xBEAC4L, x, z, 180) + 0.32 * valueNoise(s ^ 0xBEAC5L, x, z, 52);
+        double n = coastalShoreIndex(seed(), x, z);
         if (n >= 0.08) return new double[]{0.0, n, dSea};
         double ha = com.wegener.erosion.MacroErosion.finalHeight(x, z);
         double slope = 0;
@@ -956,8 +984,8 @@ public final class MacroClimate {
             slope = Math.max(slope, Math.abs(com.wegener.erosion.MacroErosion.finalHeight(x + dx, z + dz) - ha));
         }
         long s = seed();
-        double n = valueNoise(s ^ 0xBEAC4L, x, z, 180) + 0.32 * valueNoise(s ^ 0xBEAC5L, x, z, 52);
         if (slope > 2.0) return ClimateZone.STONY_SHORE;
+        double n = coastalShoreIndex(s, x, z);
         double stonyInt = sstep(0.46, 0.78, n);
         if (stonyInt > 0.02 && dSea <= 4.0 + 18.0 * stonyInt && ha < 63.0 + 5.2 * stonyInt) {
             return ClimateZone.STONY_SHORE;

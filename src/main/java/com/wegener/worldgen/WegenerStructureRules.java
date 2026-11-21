@@ -224,6 +224,44 @@ public final class WegenerStructureRules {
             }
             return Optional.of(stub);
         }
+        if (structure instanceof StrongholdStructure) {
+            if (MacroTerrain.inActiveVolcanoCore(sx, sz, 24.0)
+                    || MacroTerrain.inActiveCalderaMagma(sx, sz)) {
+                return Optional.empty();
+            }
+            return Optional.of(stub);
+        }
+        if (structure instanceof ShipwreckStructure || structure instanceof OceanRuinStructure) {
+            if (MacroErosion.finalHeight(sx, sz) < 16.0
+                    || MacroTerrain.inActiveVolcanoCore(sx, sz, 48.0)) {
+                return Optional.empty();
+            }
+            return Optional.of(stub);
+        }
+        if (structure instanceof OceanMonumentStructure) {
+            double[] tg = MacroTerrain.geology(sx, sz);
+            if (MacroErosion.finalHeight(sx, sz) < -28.0
+                    || MacroTerrain.inActiveVolcanoCore(sx, sz, 64.0)
+                    || ((int) Math.round(tg[8]) == 2 && tg[7] < 220.0)) {
+                return Optional.empty();
+            }
+            return Optional.of(stub);
+        }
+        if (structure instanceof RuinedPortalStructure) {
+            double hSurfP = MacroErosion.finalHeight(sx, sz);
+            if (hSurfP < 42.0
+                    || MacroTerrain.inActiveVolcanoCore(sx, sz, 28.0)
+                    || MacroTerrain.inActiveCalderaMagma(sx, sz)) {
+                return Optional.empty();
+            }
+            boolean tectonicHot = Geology.provinceScore("hydrothermal_deep", sx, sz) >= 0.20
+                || Geology.provinceScore("collision_suture", sx, sz) >= 0.25
+                || Geology.at(sx, sz)[Geology.U] >= 26.0;
+            if (!tectonicHot && suppHash01(MacroClimate.seed(), sx >> 4, sz >> 4) >= 0.15) {
+                return Optional.empty();
+            }
+            return Optional.of(stub);
+        }
         if (structure instanceof IglooStructure && MacroClimate.temperature(sx, sz) > -3.5) {
             return Optional.empty();
         }

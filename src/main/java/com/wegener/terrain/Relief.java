@@ -408,7 +408,9 @@ public final class Relief {
     static final double ESC_W1_AMP = 0.15, ESC_W1_WL = 1200, ESC_W2_AMP = 0.08, ESC_W2_WL = 150, ESC_W3_AMP = 0.025, ESC_W3_WL = 35;
 
     private static double tablelandDissection(double x, double z) {
-        return sstep(1.62, 2.85, com.wegener.erosion.A3Dissection.depth(x, z));
+        double a3 = com.wegener.erosion.A3Dissection.depth(x, z);
+        double b = Geology.at(x, z)[Geology.B];
+        return sstep(0.85, 2.15, a3) * sstep(0.0075, 0.0185, b);
     }
 
     /** 64 格节点缓存的桌山/方山地质与地形门控（含 A3 下切门控，防低洼无水盆地乱起突兀台地）。 */
@@ -944,15 +946,23 @@ public final class Relief {
     }
 
     private static double aridErgFactorWithGeo(long s, double x, double z, double[] g) {
-        double patch = 0.5 + 0.5 * fbm(s ^ 0xD04E0L, x, z, 640.0, 2, 0.5);
+        double h0 = geoAt(x, z, 28);
+        double hAvg = 0.25 * (geoAt(x + 384.0, z, 28) + geoAt(x - 384.0, z, 28)
+            + geoAt(x, z + 384.0, 28) + geoAt(x, z - 384.0, 28));
+        double basinW = sstep(-12.0, 12.0, hAvg - h0);
+        double[] wind = MacroClimate.windUpwindPublic(z);
+        double hUp = geoAt(x + 384.0 * wind[0], z + 384.0 * wind[1], 28);
+        double leeW = sstep(-10.0, 12.0, hUp - h0);
         double sed = Math.max(0.0, Math.min(1.0, g[2]));
         double crat = Math.max(0.0, Math.min(1.0, g[1]));
-        double sedBias = 0.62 * sed + 0.28 * (1.0 - crat);
-        return 0.72 * patch + 0.28 * sedBias + 0.04;
+        double lowU = 1.0 - sstep(10.0, 36.0, g[10]);
+        double lithW = 0.50 * sed + 0.30 * (1.0 - crat) + 0.20 * lowU;
+        double patch = 0.5 + 0.5 * fbm(s ^ 0xD04E0L, x, z, 640.0, 2, 0.5);
+        return 0.78 * (0.44 * lithW + 0.32 * basinW + 0.24 * leeW) + 0.22 * patch;
     }
 
     /**
-     * 风向非对称沙丘起伏（迎风缓坡 + 背风陡滑落面，高 ~4–10 格，固定 x 轴波长 + 域扭曲防止远坐标混叠）。
+     * 撒哈拉式流畅大沙丘起伏（迎风缓弧 + 背风利落滑落面，λ80 长弧沙垄 + 交错沙列包络，固定波长防远坐标混叠）。
      */
     static double duneRelief(long s, double x, double z, double[] g, double h1, double badW, double tableW) {
         if (h1 < 65.5 || g[5] < 8.0 || g[6] >= 0.24 || g[0] >= 32.0 || badW >= 0.05 || tableW >= 0.05) {
@@ -964,12 +974,13 @@ public final class Relief {
         double dryW = sstep(0.24, 0.10, g[6]) * sstep(8.0, 14.0, g[5]) * (1.0 - sstep(18.0, 32.0, g[0]));
         if (dryW <= 0.01) return 0.0;
         double badFade = 1.0 - sstep(0.0, 0.05, badW);
-        double xWarp = x + 18.0 * fbm(s ^ 0xD04E1L, x, z, 110.0, 2, 0.5);
-        double phase = (xWarp / 52.0) * (2.0 * Math.PI);
+        double xWarp = x + 30.0 * fbm(s ^ 0xD04E1L, x, z, 190.0, 2, 0.5)
+                         + 10.0 * fbm(s ^ 0xD04E3L, x, z, 72.0, 2, 0.5);
+        double phase = (xWarp / 80.0) * (2.0 * Math.PI);
         double wxU = MacroClimate.windUpwindPublic(z)[0];
-        double wave = Math.sin(phase) + 0.35 * wxU * Math.sin(2.0 * phase) + 0.12 * Math.sin(3.0 * phase);
-        double crestMod = 0.55 + 0.45 * (0.5 + 0.5 * fbm(s ^ 0xD04E2L, x, z, 140.0, 2, 0.5));
-        return 3.8 * ergW * dryW * badFade * crestMod * wave;
+        double wave = Math.sin(phase) + 0.28 * wxU * Math.sin(2.0 * phase) + 0.06 * Math.sin(3.0 * phase);
+        double trainEnv = 0.45 + 0.55 * sstep(-0.55, 0.65, fbm(s ^ 0xD04E2L, x * 0.65, z * 1.15, 220.0, 2, 0.5));
+        return 4.4 * ergW * dryW * badFade * trainEnv * wave;
     }
 
     /** {山体包络, 克拉通, 沉积, 丘陵省, 盆岭, 年均气温, 降水, 裂谷深, 地壳值, 离板界距离（封顶 1e5）, 0125 U, K, 0129 BASEMENT, SOFT, ARID, 阶段1 碳酸盐 CARBONATE}，双线性插值。 */
@@ -1098,20 +1109,14 @@ public final class Relief {
             double t = m.tp[0], p = m.tp[1];
             double[] q = Geology.fromGeology(g, p, t);   // 0125 U、K + 0129 BASEMENT、SOFT、ARID
             double tablePreW = 0.0;
-            if (hNode > 75.0 && q[Geology.U] > 6.0 && mtn < 65.0 && t > 4.0) {
+            if (hNode > 78.0 && q[Geology.U] > 10.0 && mtn < 65.0 && t > 4.0) {
                 double wArid = q[Geology.SED] * sstep(0.75, 0.95, q[Geology.ARID])
-                    * sstep(6.0, 13.0, t) * sstep(75.0, 94.0, hNode) * sstep(6.0, 18.0, q[Geology.U]);
-                if (wArid > 0.01) {
-                    wArid *= sstep(-0.28, 0.12, fbm(s ^ 0x3E50L, x, z, 2200, 2, 0.5));
-                }
+                    * sstep(6.0, 13.0, t) * sstep(78.0, 98.0, hNode) * sstep(10.0, 24.0, q[Geology.U]);
                 double capLith = Math.max(q[Geology.SED], Math.max(q[Geology.CARBONATE],
                     0.55 * crat * (1.0 - 0.60 * q[Geology.BASEMENT])));
-                double wHumid = sstep(0.35, 0.72, crat) * sstep(0.25, 0.65, capLith)
-                    * (1.0 - sstep(0.58, 0.82, q[Geology.ARID])) * sstep(5.0, 13.0, t)
-                    * sstep(100.0, 128.0, hNode) * sstep(16.0, 38.0, q[Geology.U]);
-                if (wHumid > 0.01) {
-                    wHumid *= sstep(-0.10, 0.28, fbm(s ^ 0x3E51L, x, z, 2400, 2, 0.5));
-                }
+                double wHumid = sstep(0.42, 0.76, crat) * sstep(0.30, 0.68, capLith)
+                    * (1.0 - sstep(0.55, 0.80, q[Geology.ARID])) * sstep(5.0, 13.0, t)
+                    * sstep(106.0, 134.0, hNode) * sstep(22.0, 44.0, q[Geology.U]);
                 tablePreW = Math.max(wArid, wHumid)
                           * (1.0 - sstep(25.0, 65.0, mtn))
                           * (1.0 - sstep(0.18, 0.55, q[Geology.FOLDBELT]));

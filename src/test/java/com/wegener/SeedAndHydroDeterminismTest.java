@@ -41,7 +41,8 @@ public final class SeedAndHydroDeterminismTest {
             t.noHydroLocateCandidateMatchesFrozenPeaksAndDesertWithoutTouchingHydro();
             t.volcanoFlankCavesAndMagmaConduitInvariants();
             t.realisticLandformsAndExplorationInvariants();
-            System.out.println("确定性/并发/洞穴/地貌单测 11/11 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量) [PASS]");
+            t.phase1HydroAndGeomorphologyInvariants();
+            System.out.println("确定性/并发/洞穴/地貌单测 12/12 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联) [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -893,5 +894,57 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(java.util.Arrays.equals(cMask.minY, cMask2.minY)
                 && java.util.Arrays.equals(cMask.maxY, cMask2.maxY),
             "古城溶洞掩膜复算须逐位一致");
+    }
+
+    void phase1HydroAndGeomorphologyInvariants() {
+        // 1. -7789680968236627662 @ (-4731, 5410) 瀑布上游连续有水且水面单调不增
+        long wfSeed = -7789680968236627662L;
+        com.wegener.terrain.macro.MacroTerrain.bindSeed(wfSeed);
+        com.wegener.climate.MacroClimate.bindSeed(wfSeed);
+        com.wegener.hydro.MacroHydro.bindSeed(wfSeed);
+        com.wegener.erosion.MacroErosion.bindSeed(wfSeed);
+        int[][] riverPts = {{-4763, 5402}, {-4747, 5406}, {-4731, 5410}, {-4715, 5414}, {-4699, 5418}};
+        int prevTop = Integer.MAX_VALUE;
+        for (int[] pt : riverPts) {
+            double wl = com.wegener.hydro.MacroHydro.waterLevel(pt[0], pt[1]);
+            int top = com.wegener.worldgen.WaterFill.top(pt[0], pt[1]);
+            assertTrue(!Double.isNaN(wl) && top != com.wegener.worldgen.WaterFill.NONE,
+                "瀑布上游干流水位与充水顶面必须有效: (" + pt[0] + "," + pt[1] + ")");
+            assertTrue(top <= prevTop, "顺流向充水顶面必须单调不增: " + top + " > " + prevTop);
+            prevTop = top;
+        }
+
+        // 2. 种子 2115：沙海/砾漠分异 + 远坐标沙丘稳定 + A3/B 桌山分布 + 极向翻转
+        long s2 = 2115L;
+        com.wegener.terrain.macro.MacroTerrain.bindSeed(s2);
+        com.wegener.climate.MacroClimate.bindSeed(s2);
+        com.wegener.hydro.MacroHydro.bindSeed(s2);
+        com.wegener.erosion.MacroErosion.bindSeed(s2);
+
+        int ergCnt = 0, hamadaCnt = 0, tblCnt = 0;
+        for (int z = -12000; z <= 12000; z += 240) {
+            for (int x = -12000; x <= 12000; x += 240) {
+                double hE = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+                if (hE <= 63.0) continue;
+                if (com.wegener.terrain.Relief.tablelandGate(x, z) > 0.15) tblCnt++;
+                double erg = com.wegener.terrain.Relief.aridErgFactor(x, z);
+                if (erg >= 0.48) ergCnt++;
+                else if (erg >= 0.0 && erg <= 0.45) hamadaCnt++;
+            }
+        }
+        assertTrue(ergCnt > 5 && hamadaCnt > 5,
+            "地质耦合干旱带须同时包含沙海与砾漠: erg=" + ergCnt + ", hamada=" + hamadaCnt);
+        assertTrue(tblCnt >= 3, "地质+A3 耦合桌山方山须有稳定覆盖: tbl=" + tblCnt);
+
+        double hFar0 = com.wegener.erosion.MacroErosion.finalHeight(2_000_000.0, 2_000_000.0);
+        double hFar1 = com.wegener.erosion.MacroErosion.finalHeight(2_000_001.0, 2_000_000.0);
+        assertTrue(Double.isFinite(hFar0) && Double.isFinite(hFar1) && Math.abs(hFar1 - hFar0) < 8.0,
+            "远坐标地形高度须有限且连续: dh=" + Math.abs(hFar1 - hFar0));
+
+        double eq = com.wegener.climate.MacroClimate.equatorZ();
+        double psMinus = com.wegener.climate.MacroClimate.poleSignZ(eq - 500.0);
+        double psPlus = com.wegener.climate.MacroClimate.poleSignZ(eq + 500.0);
+        assertTrue(psMinus * psPlus < 0.0 && Math.abs(psMinus) > 0.5 && Math.abs(psPlus) > 0.5,
+            "poleSignZ 跨赤道须清晰反号: minus=" + psMinus + ", plus=" + psPlus);
     }
 }

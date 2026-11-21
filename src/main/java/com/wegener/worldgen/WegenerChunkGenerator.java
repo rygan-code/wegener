@@ -554,6 +554,14 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     && com.wegener.climate.MacroClimate.temperature(x, z) >= 6.0
                     && com.wegener.climate.MacroClimate.precipitation(x, z) >= 0.34;
                 if (!warmHumidCarb && slope < 1.15) continue;
+                bp.set(x, y0, z);
+                var topCur = chunk.getBlockState(bp).getBlock();
+                if (!warmHumidCarb && slope < 2.2
+                        && (topCur == net.minecraft.world.level.block.Blocks.SAND
+                            || topCur == net.minecraft.world.level.block.Blocks.RED_SAND)
+                        && com.wegener.terrain.Relief.aridErgFactor(x, z) > 0.42) {
+                    continue;
+                }
                 double patch = 0.5 + 0.35 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x510EL, x, z, 24, 2, 0.5);
                 if (!warmHumidCarb && slope < 2.2 && slope + 0.65 * patch < 1.55) continue;
                 boolean steepRock = warmHumidCarb
@@ -800,13 +808,16 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (WaterFill.top(x, z) != WaterFill.NONE) continue;
                 double h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
                 if (h0 < 64) continue;
-                boolean bed = false;
+                boolean isWash = false;
                 double[] pr = com.wegener.hydro.MacroHydro.channelProfile(x, z);
-                if (pr != null && pr[4] > 0.5 && pr[0] <= pr[1] + 1) bed = true;
-                for (int k = 0; k < 4 && !bed; k++) {
-                    double ha = com.wegener.erosion.MacroErosion.finalHeight(x + AX[k][0], z + AX[k][1]);
-                    double hb = com.wegener.erosion.MacroErosion.finalHeight(x - AX[k][0], z - AX[k][1]);
-                    if (Math.min(ha, hb) - h0 >= 2.5) bed = true;
+                if (pr != null && pr[4] > 0.5 && pr[0] <= pr[1] + 1) isWash = true;
+                boolean bed = isWash;
+                if (!bed && com.wegener.terrain.Relief.aridErgFactor(x, z) <= 0.42) {
+                    for (int k = 0; k < 4 && !bed; k++) {
+                        double ha = com.wegener.erosion.MacroErosion.finalHeight(x + AX[k][0], z + AX[k][1]);
+                        double hb = com.wegener.erosion.MacroErosion.finalHeight(x - AX[k][0], z - AX[k][1]);
+                        if (Math.min(ha, hb) - h0 >= 2.5) bed = true;
+                    }
                 }
                 if (!bed) continue;
                 // 自地形面上方往下扫到首个非空气方块（不依赖 WG 高度图——首版用 OCEAN_FLOOR_WG，实测干谷窗一格都没换）

@@ -42,6 +42,7 @@ public final class WegenerSurfaceFeatures {
     public static void applyAll(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
         saltPlayaSurface(chunk, x0, z0, bp);
         aridHamadaSurface(chunk, x0, z0, bp);
+        aridErgSurface(chunk, x0, z0, bp);
         coralAtollSurface(chunk, x0, z0, bp);
         alpineGlacierSurface(chunk, x0, z0, bp);
         midOceanHydrothermalVents(chunk, x0, z0, bp);
@@ -263,6 +264,70 @@ public final class WegenerSurfaceFeatures {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /** 撒哈拉式沙海表层净化：90%+ 保持纯净连贯沙面，仅在极少数平坦丘间风蚀硬底平滑露出同色系磨砂砂岩。 */
+    private static void aridErgSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
+        double pMin = Math.min(MacroClimate.precipitation(x0 + 8.0, z0 + 8.0),
+            Math.min(Math.min(MacroClimate.precipitation(x0, z0), MacroClimate.precipitation(x0 + 15.0, z0)),
+                     Math.min(MacroClimate.precipitation(x0, z0 + 15.0), MacroClimate.precipitation(x0 + 15.0, z0 + 15.0))));
+        double tMax = Math.max(MacroClimate.temperature(x0 + 8.0, z0 + 8.0),
+            Math.max(Math.max(MacroClimate.temperature(x0, z0), MacroClimate.temperature(x0 + 15.0, z0)),
+                     Math.max(MacroClimate.temperature(x0, z0 + 15.0), MacroClimate.temperature(x0 + 15.0, z0 + 15.0))));
+        if (pMin >= 0.24 || tMax < 8.0) return;
+
+        long seed = MacroClimate.seed();
+        for (int lz = 0; lz < 16; lz++) {
+            int z = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int x = x0 + lx;
+                double erg = Relief.aridErgFactor(x, z);
+                if (erg < 0.48) continue;
+                if (WaterFill.top(x, z) != WaterFill.NONE
+                        || MacroHydro.valleyNorm(x, z) < 1.25
+                        || Drainage.creekSignedEdgeDistance(x, z) < 4.0) continue;
+                if (MacroErosion.saltPlayaInfo(x, z) != null) continue;
+                if (Relief.badlands(x, z) > 0.35 || Relief.tablelandGate(x, z) > 0.15) continue;
+
+                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                if (y0 <= 65) continue;
+                bp.set(x, y0, z);
+                Block b = chunk.getBlockState(bp).getBlock();
+                boolean isSand = b == Blocks.SAND || b == Blocks.RED_SAND;
+                boolean isDriftRock = b == Blocks.SANDSTONE || b == Blocks.RED_SANDSTONE
+                    || b == Blocks.GRAVEL || b == Blocks.COARSE_DIRT || b == Blocks.TERRACOTTA;
+                if (!isSand && !isDriftRock) continue;
+
+                boolean isRed = b == Blocks.RED_SAND || b == Blocks.RED_SANDSTONE;
+                Block pureSand = isRed ? Blocks.RED_SAND : Blocks.SAND;
+                if (!isSand) {
+                    chunk.setBlockState(bp, pureSand.defaultBlockState(), false);
+                }
+
+                double floorPatch = Relief.fbmPublic(seed ^ 0xE26A1L, x, z, 34.0, 2, 0.5);
+                if (floorPatch <= 0.30) continue;
+
+                double hC = MacroErosion.finalHeight(x, z);
+                double hxP = MacroErosion.finalHeight(x + 1.0, z);
+                double hxM = MacroErosion.finalHeight(x - 1.0, z);
+                double hzP = MacroErosion.finalHeight(x, z + 1.0);
+                double hzM = MacroErosion.finalHeight(x, z - 1.0);
+                double localSlope = 0.5 * Math.hypot(hxP - hxM, hzP - hzM);
+                if (localSlope >= 0.35) continue;
+
+                double hRing = 0.25 * (MacroErosion.finalHeight(x + 6.0, z) + MacroErosion.finalHeight(x - 6.0, z)
+                    + MacroErosion.finalHeight(x, z + 6.0) + MacroErosion.finalHeight(x, z - 6.0));
+                if (hRing - hC < 1.8) continue;
+
+                Block hardPan = isRed ? Blocks.SMOOTH_RED_SANDSTONE : Blocks.SMOOTH_SANDSTONE;
+                chunk.setBlockState(bp, hardPan.defaultBlockState(), false);
+                bp.set(x, y0 - 1, z);
+                Block sub = chunk.getBlockState(bp).getBlock();
+                if (sub == Blocks.SAND || sub == Blocks.RED_SAND) {
+                    chunk.setBlockState(bp, (isRed ? Blocks.RED_SANDSTONE : Blocks.SANDSTONE).defaultBlockState(), false);
                 }
             }
         }

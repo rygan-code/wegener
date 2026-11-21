@@ -18,7 +18,7 @@ public final class GlacialCirques {
     private static final double PAD = 54.0;
     private static final double R_MIN = 28.0, R_MAX = 40.0;
     private static final double LOBE = 1.15;   // R_MAX * LOBE = 46.0 < PAD(54)，绝不跨格
-    private static final double P_KEEP = 0.72;
+    private static final double P_KEEP = 0.92;
     private static final int RIM_N = 24;
     private static final int CACHE_MAX = 48_000;
     private static final Object REJECT = new Object();
@@ -176,8 +176,17 @@ public final class GlacialCirques {
         double gxSlope = hxM - hxP;   // 下坡指向
         double gzSlope = hzM - hzP;
         double gLen = Math.hypot(gxSlope, gzSlope);
-        double downX = gLen > 1e-4 ? gxSlope / gLen : 1.0;
-        double downZ = gLen > 1e-4 ? gzSlope / gLen : 0.0;
+        if (gLen < 1.8) return null;
+        double downX = gxSlope / gLen;
+        double downZ = gzSlope / gLen;
+
+        // 朝极阴坡（少日照融雪）+ 背风积雪（下风坡雪窝）物理定向：决定冰斗选址与深度
+        double poleSign = MacroClimate.poleSignZ(cz);
+        double shade = downZ * poleSign;
+        double[] windUp = MacroClimate.windUpwindPublic(cz);
+        double lee = -(downX * windUp[0] + downZ * windUp[1]);
+        double aspectW = 0.55 * sstep(-0.35, 0.65, shade) + 0.45 * sstep(-0.35, 0.65, lee);
+        if (aspectW < 0.18 || hash01(s, gx, gz, 12) >= 0.48 + 0.52 * aspectW) return null;
 
         double ang = 2.0 * Math.PI * hash01(s, gx, gz, 4);
         double a1 = 0.04 + 0.05 * hash01(s, gx, gz, 5);
@@ -215,7 +224,7 @@ public final class GlacialCirques {
         if (rimMax - rimMin > 22.0) return null;
         if (Double.isInfinite(downLipH)) downLipH = rimMin;
 
-        double bowlDepth = 10.0 + 5.5 * hash01(s, gx, gz, 9);
+        double bowlDepth = (10.0 + 5.5 * hash01(s, gx, gz, 9)) * (0.80 + 0.28 * aspectW);
         double bowlFloor = downLipH - bowlDepth;
         if (bowlFloor < 146.0) return null;
         double moraineAmp = 3.5 + 2.3 * hash01(s, gx, gz, 10);
