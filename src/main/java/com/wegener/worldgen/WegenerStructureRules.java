@@ -20,6 +20,8 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.world.level.levelgen.GenerationStep;
@@ -30,8 +32,10 @@ import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilde
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 import net.minecraft.world.level.levelgen.structure.structures.BuriedTreasureStructure;
+import net.minecraft.world.level.levelgen.structure.structures.DesertPyramidStructure;
 import net.minecraft.world.level.levelgen.structure.structures.IglooStructure;
 import net.minecraft.world.level.levelgen.structure.structures.JigsawStructure;
+import net.minecraft.world.level.levelgen.structure.structures.JungleTempleStructure;
 import net.minecraft.world.level.levelgen.structure.structures.MineshaftStructure;
 import net.minecraft.world.level.levelgen.structure.structures.NetherFossilStructure;
 import net.minecraft.world.level.levelgen.structure.structures.OceanMonumentStructure;
@@ -40,6 +44,7 @@ import net.minecraft.world.level.levelgen.structure.structures.RuinedPortalStruc
 import net.minecraft.world.level.levelgen.structure.structures.ShipwreckStructure;
 import net.minecraft.world.level.levelgen.structure.structures.StrongholdStructure;
 import net.minecraft.world.level.levelgen.structure.structures.SwampHutStructure;
+import net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionStructure;
 
 /**
  * 模块 5：村庄临水强吸附 + 干燥内陆 75% 抑制 + 地表结构合理性与 Jigsaw 外围件剪枝。
@@ -216,17 +221,46 @@ public final class WegenerStructureRules {
         BlockPos pos = stub.position();
         int sx = pos.getX();
         int sz = pos.getZ();
+        ResourceLocation key = context.registryAccess().registryOrThrow(Registries.STRUCTURE).getKey(structure);
+        String id = key != null ? key.toString() : "";
+
+        if ("minecraft:trail_ruins".equals(id)) {
+            double hTrail = MacroErosion.finalHeight(sx, sz);
+            if (hTrail < 63.0
+                    || !Double.isNaN(Drainage.surfaceWaterForBed(sx, sz, hTrail))
+                    || MacroHydro.isRiverWetColumn(sx, sz)
+                    || MacroTerrain.activeVolcanoWithin(sx, sz, 220.0)
+                    || MacroTerrain.inActiveVolcanoCore(sx, sz, 36.0)
+                    || MacroTerrain.inActiveCalderaMagma(sx, sz)) {
+                return Optional.empty();
+            }
+            boolean favored = MacroHydro.riverEdgeDistance(sx, sz) <= 96.0
+                    || Drainage.creekEdgeDistance(sx, sz) <= 64.0
+                    || MacroErosion.alluvialFanInfo(sx, sz) != null
+                    || MacroErosion.deltaU(sx, sz) <= 1.25;
+            if (!favored && suppHash01(context.seed() ^ 0x72A11L, sx >> 4, sz >> 4) >= 0.35) {
+                return Optional.empty();
+            }
+            return Optional.of(stub);
+        }
         if (structure instanceof MineshaftStructure) {
             if (MacroErosion.finalHeight(sx, sz) < 58.0
-                    || MacroTerrain.inActiveVolcanoCore(sx, sz, 16.0)
+                    || MacroTerrain.inActiveVolcanoCore(sx, sz, 36.0)
                     || MacroTerrain.inActiveCalderaMagma(sx, sz)) {
                 return Optional.empty();
             }
             return Optional.of(stub);
         }
-        if (structure instanceof StrongholdStructure) {
-            if (MacroTerrain.inActiveVolcanoCore(sx, sz, 24.0)
+        if (structure instanceof StrongholdStructure
+                || "minecraft:ancient_city".equals(id)
+                || "minecraft:trial_chambers".equals(id)
+                || structure.step() == GenerationStep.Decoration.UNDERGROUND_STRUCTURES) {
+            if (MacroTerrain.inActiveVolcanoCore(sx, sz, 36.0)
                     || MacroTerrain.inActiveCalderaMagma(sx, sz)) {
+                return Optional.empty();
+            }
+            if ("minecraft:trial_chambers".equals(id)
+                    && DeepCavernsPlanner.isKarstUndergroundRiverNear(context.seed(), sx, sz, 20.0)) {
                 return Optional.empty();
             }
             return Optional.of(stub);
@@ -283,10 +317,53 @@ public final class WegenerStructureRules {
             return Optional.empty();
         }
 
+        if ("minecraft:pillager_outpost".equals(id)) {
+            boolean favored = hSurf >= 78.0 || localHeightSpan(sx, sz, 24) >= 5.0;
+            if (!favored && suppHash01(context.seed() ^ 0x0079057L, sx >> 4, sz >> 4) >= 0.35) {
+                return Optional.empty();
+            }
+        }
+        if (structure instanceof WoodlandMansionStructure) {
+            return validateFullFootprint(stub, 16.0);
+        }
+        if (structure instanceof DesertPyramidStructure || structure instanceof JungleTempleStructure) {
+            return validateFullFootprint(stub, 12.0);
+        }
         if (structure instanceof JigsawStructure && pos.getY() >= 58) {
             return pruneJigsawPieces(stub, hSurf);
         }
         return Optional.of(stub);
+    }
+
+    private static Optional<Structure.GenerationStub> validateFullFootprint(Structure.GenerationStub stub, double maxSpan) {
+        StructurePiecesBuilder builder = stub.getPiecesBuilder();
+        BoundingBox bb = builder.getBoundingBox();
+        int minX = bb.minX(), maxX = bb.maxX(), minZ = bb.minZ(), maxZ = bb.maxZ();
+        if (minX <= maxX && minZ <= maxZ) {
+            int midX = (minX + maxX) >> 1;
+            int midZ = (minZ + maxZ) >> 1;
+            int[][] pts = {
+                {minX, minZ}, {maxX, minZ}, {minX, maxZ}, {maxX, maxZ},
+                {midX, minZ}, {midX, maxZ}, {minX, midZ}, {maxX, midZ}, {midX, midZ}
+            };
+            double minH = Double.MAX_VALUE, maxH = -Double.MAX_VALUE;
+            for (int[] p : pts) {
+                double h = MacroErosion.finalHeight(p[0], p[1]);
+                if (h < 62.5
+                        || !Double.isNaN(Drainage.surfaceWaterForBed(p[0], p[1], h))
+                        || MacroHydro.isRiverWetColumn(p[0], p[1])
+                        || MacroTerrain.inActiveVolcanoCore(p[0], p[1], 36.0)
+                        || MacroTerrain.inActiveCalderaMagma(p[0], p[1])) {
+                    return Optional.empty();
+                }
+                if (h < minH) minH = h;
+                if (h > maxH) maxH = h;
+            }
+            if (maxH - minH > maxSpan) {
+                return Optional.empty();
+            }
+        }
+        return Optional.of(new Structure.GenerationStub(stub.position(), Either.right(builder)));
     }
 
     public static boolean isSurfaceOnlyStructure(Structure structure, Structure.GenerationStub stub) {

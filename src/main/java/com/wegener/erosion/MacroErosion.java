@@ -704,6 +704,30 @@ public final class MacroErosion {
         return Math.hypot(al / (1.25 * fr), ac / (0.9 * fr)) / lobe;
     }
 
+    /** 返回覆盖 {@code (x, z)} 处最近的非三角洲冲积扇 {@code {u, apexLevel, rFan}}（{@code u = d / rFan < 1.20}），否则 {@code null}。 */
+    public static double[] alluvialFanInfo(double x, double z) {
+        State st = STATE;
+        int cx = (int) Math.floor(x / 512.0), cz = (int) Math.floor(z / 512.0);
+        double[][] deps = depCellsNear(st, cx, cz);
+        if (deps.length == 0) return null;
+        double bestU = 1.20;
+        double bestApex = 0.0;
+        double bestR = 0.0;
+        boolean found = false;
+        for (double[] dc : deps) {
+            if (!Double.isNaN(dc[5])) continue;
+            double rFan = Math.max(1.0, dc[3]);
+            double u = Math.hypot(x - dc[0], z - dc[1]) / rFan;
+            if (u < bestU) {
+                bestU = u;
+                bestApex = dc[4];
+                bestR = dc[3];
+                found = true;
+            }
+        }
+        return found ? new double[]{bestU, bestApex, bestR} : null;
+    }
+
     /** 0080y 列所在三角洲扇的最小 u（无扇 = +∞）——群系用（三角洲平原判湿地）。 */
     public static double deltaU(double x, double z) {
         double best = Double.POSITIVE_INFINITY;

@@ -49,8 +49,12 @@ public final class DeepCaverns {
         BlockState stone = Blocks.STONE.defaultBlockState();
         BlockState deepslate = Blocks.DEEPSLATE.defaultBlockState();
         BlockState calcite = Blocks.CALCITE.defaultBlockState();
+        BlockState dripstoneBlock = Blocks.DRIPSTONE_BLOCK.defaultBlockState();
         BlockState smoothBasalt = Blocks.SMOOTH_BASALT.defaultBlockState();
+        BlockState basalt = Blocks.BASALT.defaultBlockState();
         BlockState blackstone = Blocks.BLACKSTONE.defaultBlockState();
+        BlockState tuff = Blocks.TUFF.defaultBlockState();
+        BlockState cobbledDeepslate = Blocks.COBBLED_DEEPSLATE.defaultBlockState();
         BlockState magmaBlock = Blocks.MAGMA_BLOCK.defaultBlockState();
 
         for (int lz = 0; lz < 16; lz++) {
@@ -102,6 +106,25 @@ public final class DeepCaverns {
                             double n = com.wegener.terrain.Relief.fbmPublic(seed ^ 0x9A6AL, wx, wz + y * 1.7, 7.5, 2, 0.5);
                             BlockState rind = n > 0.04 ? magmaBlock : blackstone;
                             chunk.setBlockState(bp, rind, false);
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_LAVA_TUBE_WALL) {
+                        if (cur.is(Blocks.STONE) || cur.is(Blocks.DEEPSLATE)) {
+                            double r = DeepCavernsPlanner.hash01(seed, wx, y, wz, 0x70B7);
+                            chunk.setBlockState(bp, r < 0.45 ? smoothBasalt : (r < 0.78 ? basalt : blackstone), false);
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_KARST_WALL) {
+                        if (cur.is(Blocks.STONE) || cur.is(Blocks.DEEPSLATE)) {
+                            double r = DeepCavernsPlanner.hash01(seed, wx, y, wz, 0xCA47);
+                            if (r < 0.60) {
+                                chunk.setBlockState(bp, r < 0.39 ? calcite : dripstoneBlock, false);
+                            }
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_FISSURE_WALL) {
+                        if (cur.is(Blocks.STONE) || cur.is(Blocks.DEEPSLATE)) {
+                            double r = DeepCavernsPlanner.hash01(seed, wx, y, wz, 0xF157);
+                            if (r < 0.55) {
+                                chunk.setBlockState(bp, r < 0.28 ? tuff : (r < 0.44 ? cobbledDeepslate : basalt), false);
+                            }
                         }
                     } else if (act == DeepCavernsPlanner.ACT_AIR) {
                         if (cur.isAir() || !cur.getFluidState().isEmpty()) continue;

@@ -24,6 +24,9 @@ public final class DeepCavernsPlanner {
     public static final byte ACT_KARST_SEAL = 5;
     public static final byte ACT_BAKED_ROCK = 6;
     public static final byte ACT_MAGMA_RIND = 7;
+    public static final byte ACT_LAVA_TUBE_WALL = 8;
+    public static final byte ACT_KARST_WALL = 9;
+    public static final byte ACT_FISSURE_WALL = 10;
 
     public static final int SURFACE_SHIELD = 12;
     private static final int MIN_Y = -59;
@@ -235,26 +238,26 @@ public final class DeepCavernsPlanner {
                 // 稀疏斜向天然洞口（高山陡崖 + 低地/丘陵缓崖，严避所有水体与盐滩/冰斗）
                 if (!activeVolc && surfH >= 70.0) {
                     double pNoise = grad2(seed ^ 0x9077A1L, wx / 72.0, wz / 72.0);
-                    if (pNoise > 0.34) {
+                    if (pNoise > 0.30) {
                         double hxP = MacroErosion.finalHeight(wx + 8.0, wz);
                         double hxM = MacroErosion.finalHeight(wx - 8.0, wz);
                         double hzP = MacroErosion.finalHeight(wx, wz + 8.0);
                         double hzM = MacroErosion.finalHeight(wx, wz - 8.0);
                         double cliffDrop = Math.max(Math.abs(hxP - hxM), Math.abs(hzP - hzM)) * 0.5;
                         double minCliffN = Math.min(Math.min(hxP, hxM), Math.min(hzP, hzM));
-                        boolean passSlope = cliffDrop >= 4.2 || (cliffDrop >= 2.2 && pNoise > 0.44);
+                        boolean passSlope = cliffDrop >= 0.9;
                         if (passSlope && minCliffN >= 67.0
                                 && WaterFill.top(wx, wz) == WaterFill.NONE
                                 && Double.isNaN(MacroHydro.lakeWaterLevel(wx, wz))
                                 && Double.isNaN(MacroHydro.nearDryLakeLevel(wx, wz))
-                                && MacroHydro.riverEdgeDistance(wx, wz) > 40.0
-                                && Drainage.creekSignedEdgeDistance(wx, wz) >= 24.0
+                                && MacroHydro.riverEdgeDistance(wx, wz) > 22.0
+                                && Drainage.creekSignedEdgeDistance(wx, wz) >= 16.0
                                 && MacroErosion.saltPlayaInfo(wx, wz) == null
                                 && MacroErosion.glacialCirqueInfo(wx, wz) == null) {
                             double affinity = 0.72 + 0.28 * carb;
-                            double slopeW = cliffDrop >= 4.2
-                                ? sstep(0.34, 0.56, pNoise) * sstep(4.2, 7.5, cliffDrop)
-                                : 0.72 * sstep(0.44, 0.62, pNoise) * sstep(2.2, 4.2, cliffDrop);
+                            double slopeW = cliffDrop >= 3.0
+                                ? sstep(0.30, 0.54, pNoise) * sstep(3.0, 6.5, cliffDrop)
+                                : 0.72 * sstep(0.30, 0.56, pNoise) * sstep(0.4, 2.8, cliffDrop);
                             portalGrid[ix][iz] = slopeW * affinity;
                         }
                     }
@@ -613,7 +616,23 @@ public final class DeepCavernsPlanner {
                         && (tDist / 4.8) * (tDist / 4.8) + ((y - tY) / 3.8) * ((y - tY) / 3.8) < 1.0;
                     boolean isShaft = !inPortalMouth && isInShaft(shafts, wx, y, wz);
 
-                    if (!isSpag && !isNood && !isCheese && !isFissure && !isTube && !isShaft) continue;
+                    if (!isSpag && !isNood && !isCheese && !isFissure && !isTube && !isShaft) {
+                        if (!inPortalMouth && y <= colDryCeil && y > hardMinY + 2
+                                && plan.actions[baseOff + (y - hardMinY)] == ACT_KEEP) {
+                            double qTube = (tMask > 0.25 && y < colDryCeil - 5)
+                                ? (tDist / 4.8) * (tDist / 4.8) + ((y - tY) / 3.8) * ((y - tY) / 3.8)
+                                : 99.0;
+                            if (qTube >= 1.0 && qTube < 1.48) {
+                                plan.actions[baseOff + (y - hardMinY)] = ACT_LAVA_TUBE_WALL;
+                            } else if (carb > 0.30 && ch > carbThr - 0.08 && ch <= carbThr) {
+                                plan.actions[baseOff + (y - hardMinY)] = ACT_KARST_WALL;
+                            } else if (fGate > 0.01 && y >= fBot && y <= fTop && y < colDryCeil - 2
+                                    && fDist >= 1.8 * fGate && fDist < 1.8 * fGate + 1.45) {
+                                plan.actions[baseOff + (y - hardMinY)] = ACT_FISSURE_WALL;
+                            }
+                        }
+                        continue;
+                    }
 
                     // 碳酸盐溶洞钟乳/石笋连接柱
                     if (isCarbCheese && carb > 0.25 && ch > 0.56 && pBase + 0.14 * Math.cos(y * 0.18) > 0.48
@@ -780,6 +799,31 @@ public final class DeepCavernsPlanner {
         }
     }
 
+    /** 判定 {@code (x, z)} 周围 {@code margin} 格内是否存在喀斯特暗河走廊，供地下结构避让。 */
+    public static boolean isKarstUndergroundRiverNear(long seed, double x, double z, double margin) {
+        double[] g = Geology.at(x, z);
+        double[] rg = Relief.geology(x, z);
+        if (MacroTerrain.inActiveVolcanoCore(x, z) || g[Geology.VOLC] >= 0.25 || rg[7] >= 2.0 || rg[8] < 0.62) {
+            return false;
+        }
+        double surfH = MacroErosion.finalHeight(x, z);
+        double precip = MacroClimate.precipitation(x, z);
+        double kHydro = sstep(0.28, 0.44, g[Geology.CARBONATE]) * sstep(0.28, 0.42, precip) * sstep(72.0, 78.0, surfH);
+        if (kHydro < 0.30) return false;
+        double kRivDist = sstep(-0.08, 0.22, grad2(seed ^ 0x41F4L, x / 260.0, z / 260.0) + 0.16);
+        double f0 = karstRiverNoise(seed, x, z);
+        double gx = (karstRiverNoise(seed, x + 2.0, z) - karstRiverNoise(seed, x - 2.0, z)) / 4.0;
+        double gz = (karstRiverNoise(seed, x, z + 2.0) - karstRiverNoise(seed, x, z - 2.0)) / 4.0;
+        double dRiv = Math.abs(f0) / Math.max(0.0045, Math.hypot(gx, gz)) + (1.0 - kRivDist) * 40.0;
+        return dRiv <= KARST_RIVER_SEAL_HW + margin;
+    }
+
+    private static double karstRiverNoise(long seed, double wx, double wz) {
+        double rWarpX = wx + 26.0 * grad2(seed ^ 0x41F1L, wx / 110.0, wz / 110.0);
+        double rWarpZ = wz + 26.0 * grad2(seed ^ 0x41F2L, wx / 110.0, wz / 110.0);
+        return grad2(seed ^ 0x41F3L, rWarpX / 170.0, rWarpZ / 170.0);
+    }
+
     private static double signedFieldDist(double[][] halo, int hx, int hz, double step, double minGrad) {
         double gx = (halo[hx + 1][hz] - halo[hx - 1][hz]) / (2.0 * step);
         double gz = (halo[hx][hz + 1] - halo[hx][hz - 1]) / (2.0 * step);
@@ -822,7 +866,7 @@ public final class DeepCavernsPlanner {
         final int cell = 224;
         int gx = Math.floorDiv(x0 + 8, cell);
         int gz = Math.floorDiv(z0 + 8, cell);
-        if (hash01(seed, gx, 0, gz, 0x51A41) >= 0.25) return null;
+        if (hash01(seed, gx, 0, gz, 0x51A41) >= 0.38) return null;
         double cx = gx * (double) cell + 24.0 + (cell - 48.0) * hash01(seed, gx, 0, gz, 0x51A42);
         double cz = gz * (double) cell + 24.0 + (cell - 48.0) * hash01(seed, gx, 0, gz, 0x51A43);
         double r = 3.6 + 1.8 * hash01(seed, gx, 0, gz, 0x51A44);
@@ -832,14 +876,14 @@ public final class DeepCavernsPlanner {
         if (MacroTerrain.inActiveVolcanoCore(cx, cz, 40.0)) return null;
         double[] g = Geology.at(cx, cz);
         double[] rg = Relief.geology(cx, cz);
-        if (g[Geology.CARBONATE] < 0.36 || g[Geology.VOLC] >= 0.25 || rg[7] >= 2.0 || rg[8] < 0.62) return null;
+        if (g[Geology.CARBONATE] < 0.32 || g[Geology.VOLC] >= 0.25 || rg[7] >= 2.0 || rg[8] < 0.62) return null;
         double h = MacroErosion.finalHeight(cx, cz);
         if (h < 74.0) return null;
         if (WaterFill.top((int) Math.floor(cx), (int) Math.floor(cz)) != WaterFill.NONE
                 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))
                 || !Double.isNaN(MacroHydro.nearDryLakeLevel(cx, cz))
-                || MacroHydro.riverEdgeDistance(cx, cz) <= 48.0
-                || Drainage.creekSignedEdgeDistance(cx, cz) < 28.0
+                || MacroHydro.riverEdgeDistance(cx, cz) <= 26.0
+                || Drainage.creekSignedEdgeDistance(cx, cz) < 18.0
                 || MacroErosion.hasKarstTarnWithin(cx, cz, 32.0)
                 || MacroErosion.saltPlayaInfo(cx, cz) != null
                 || MacroErosion.glacialCirqueInfo(cx, cz) != null) {

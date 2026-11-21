@@ -44,7 +44,8 @@ public final class SeedAndHydroDeterminismTest {
             t.phase1HydroAndGeomorphologyInvariants();
             t.phase2UndergroundGeologyInvariants();
             t.mineralOverhaulInvariants();
-            System.out.println("确定性/并发/洞穴/地貌/成矿单测 14/14 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系 / 海陆成矿分轨与三级矿省) [PASS]");
+            t.phaseBOverhaulAndRiverBankInvariants();
+            System.out.println("确定性/并发/洞穴/地貌/成矿单测 15/15 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系 / 海陆成矿分轨与三级矿省 / PhaseA-B河岸内嵌与冲积扇-洞穴-暗河规避) [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -1085,5 +1086,141 @@ public final class SeedAndHydroDeterminismTest {
             "海洋洋脊/岛弧 VMS(>=0.32)须>0.5%: " + oceanRidgeVms + "/" + ocean);
         assertTrue(abyssalHydro * 20 < abyssal,
             "冷深海平原活跃热液占比须<5%: " + abyssalHydro + "/" + abyssal);
+    }
+
+    void phaseBOverhaulAndRiverBankInvariants() {
+        long seed = 2115L;
+        bindAll(seed);
+
+        // 1. Phase A: 内陆平缓河流两岸无人工垫高埂，且近岸边坡平顺
+        int inlandRiv = 0, raisedRim = 0;
+        for (int z = -10000; z <= 10000 && inlandRiv < 30; z += 128) {
+            for (int x = -10000; x <= 10000 && inlandRiv < 30; x += 128) {
+                double[] pr = MacroHydro.channelProfile(x, z);
+                if (pr == null || pr[4] > 0.5 || pr[0] > 2.5 || pr[2] < 66.0) continue;
+                double w = pr[1], lv = pr[2];
+                double gx = MacroHydro.channelDist(x + 6, z) - MacroHydro.channelDist(x, z);
+                double gz = MacroHydro.channelDist(x, z + 6) - MacroHydro.channelDist(x, z);
+                double len = Math.hypot(gx, gz);
+                if (len < 1.0) continue;
+                double nx = gx / len, nz = gz / len;
+                inlandRiv++;
+                for (int sign : new int[]{1, -1}) {
+                    double hMid = MacroErosion.finalHeight(x + sign * nx * (w + 6.0), z + sign * nz * (w + 6.0));
+                    double hOuter = MacroErosion.finalHeight(x + sign * nx * (w + 28.0), z + sign * nz * (w + 28.0));
+                    if (hMid > hOuter + 1.5 && hMid > lv + 2.0) raisedRim++;
+                }
+            }
+        }
+        assertTrue(inlandRiv >= 10, "种子2115 应采样到足够内陆河流: " + inlandRiv);
+        assertEquals(0, raisedRim, "内陆河流两岸不应再出现垫高筑埂");
+
+        // 2. Phase B: 冲积扇公开查询确定性（允许区域内命中或重绑严格一致）
+        double[] fanHit = null;
+        int fanX = 0, fanZ = 0;
+        for (int z = -16384; z <= 16384 && fanHit == null; z += 256) {
+            for (int x = -16384; x <= 16384 && fanHit == null; x += 256) {
+                double[] fi = MacroErosion.alluvialFanInfo(x, z);
+                if (fi != null && fi[0] < 0.85) {
+                    fanHit = fi;
+                    fanX = x;
+                    fanZ = z;
+                }
+            }
+        }
+        assertNotNull(fanHit, "种子2115 宏观范围内应存在可识别的非三角洲冲积扇");
+        assertTrue(fanHit[0] >= 0.0 && fanHit[0] < 0.85 && fanHit[2] >= 120.0, "冲积扇归一化参数合法");
+
+        // 3. Phase B: 地质引导采样碳酸盐岩高地/火山高地/构造抬升带，验证喀斯特暗河走廊避让与三类洞壁动作
+        java.util.List<int[]> targetChunks = new java.util.ArrayList<>(12);
+        java.util.List<int[]> carbAnchors = new java.util.ArrayList<>(4);
+        int volcCnt = 0, tectCnt = 0;
+        for (int z = -12000; z <= 12000 && (carbAnchors.size() < 3 || volcCnt < 3 || tectCnt < 3); z += 240) {
+            for (int x = -12000; x <= 12000 && (carbAnchors.size() < 3 || volcCnt < 3 || tectCnt < 3); x += 240) {
+                double[] g = com.wegener.terrain.Geology.at(x, z);
+                if (carbAnchors.size() < 3
+                        && g[com.wegener.terrain.Geology.CARBONATE] >= 0.45
+                        && g[com.wegener.terrain.Geology.VOLC] < 0.25
+                        && MacroClimate.precipitation(x, z) >= 0.32
+                        && MacroErosion.finalHeight(x, z) >= 78.0) {
+                    carbAnchors.add(new int[]{x, z});
+                    targetChunks.add(new int[]{x & ~15, z & ~15});
+                } else if (volcCnt < 3
+                        && g[com.wegener.terrain.Geology.VOLC] >= 0.40
+                        && !MacroTerrain.inActiveVolcanoCore(x, z)
+                        && MacroErosion.finalHeight(x, z) >= 76.0) {
+                    volcCnt++;
+                    targetChunks.add(new int[]{x & ~15, z & ~15});
+                } else if (tectCnt < 3
+                        && g[com.wegener.terrain.Geology.U] >= 65.0
+                        && MacroErosion.finalHeight(x, z) >= 80.0) {
+                    tectCnt++;
+                    targetChunks.add(new int[]{x & ~15, z & ~15});
+                }
+            }
+        }
+        assertFalse(carbAnchors.isEmpty(), "种子2115 应采样到碳酸盐高地锚点");
+
+        int kRivTrue = 0, kRivFalse = 0;
+        double krX = 0.0, krZ = 0.0;
+        for (int[] anchor : carbAnchors) {
+            for (int dz = -128; dz <= 128; dz += 16) {
+                for (int dx = -128; dx <= 128; dx += 16) {
+                    double px = anchor[0] + dx, pz = anchor[1] + dz;
+                    if (com.wegener.worldgen.DeepCavernsPlanner.isKarstUndergroundRiverNear(seed, px, pz, 20.0)) {
+                        if (kRivTrue == 0) {
+                            krX = px;
+                            krZ = pz;
+                        }
+                        kRivTrue++;
+                    } else {
+                        kRivFalse++;
+                    }
+                }
+            }
+        }
+        assertTrue(kRivTrue > 0 && kRivFalse > 0,
+            "喀斯特暗河走廊避让判定须能区分暗河内外: true=" + kRivTrue + ", false=" + kRivFalse);
+
+        int wallTube = 0, wallKarst = 0, wallFiss = 0;
+        int[] surf = new int[256];
+        for (int[] c : targetChunks) {
+            int x0 = c[0], z0 = c[1];
+            for (int lz = 0; lz < 16; lz++) {
+                for (int lx = 0; lx < 16; lx++) {
+                    surf[(lz << 4) | lx] = (int) Math.floor(MacroErosion.finalHeight(x0 + lx, z0 + lz));
+                }
+            }
+            var plan = com.wegener.worldgen.DeepCavernsPlanner.evaluateChunkActions(seed, x0, z0, surf, -64);
+            if (plan == null) continue;
+            for (int lz = 0; lz < 16; lz++) {
+                for (int lx = 0; lx < 16; lx++) {
+                    int sTop = surf[(lz << 4) | lx];
+                    for (int iy = 0; iy < plan.ySpan; iy++) {
+                        byte act = plan.actions[((lz << 4) | lx) * plan.ySpan + iy];
+                        int y = plan.minY + iy;
+                        if (act == com.wegener.worldgen.DeepCavernsPlanner.ACT_LAVA_TUBE_WALL) {
+                            wallTube++;
+                            assertTrue(y > -62 && y <= sTop - com.wegener.worldgen.DeepCavernsPlanner.SURFACE_SHIELD);
+                        } else if (act == com.wegener.worldgen.DeepCavernsPlanner.ACT_KARST_WALL) {
+                            wallKarst++;
+                            assertTrue(y > -62 && y <= sTop - com.wegener.worldgen.DeepCavernsPlanner.SURFACE_SHIELD);
+                        } else if (act == com.wegener.worldgen.DeepCavernsPlanner.ACT_FISSURE_WALL) {
+                            wallFiss++;
+                            assertTrue(y > -62 && y <= sTop - com.wegener.worldgen.DeepCavernsPlanner.SURFACE_SHIELD);
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(wallTube + wallKarst + wallFiss > 0,
+            "地下特色洞壁动作须能稳定产出且严守表层护盾: tube=" + wallTube + ", karst=" + wallKarst + ", fiss=" + wallFiss);
+
+        bindAll(seed);
+        double[] fanRebind = MacroErosion.alluvialFanInfo(fanX, fanZ);
+        assertNotNull(fanRebind);
+        assertEquals(Double.doubleToLongBits(fanHit[0]), Double.doubleToLongBits(fanRebind[0]));
+        assertEquals(Double.doubleToLongBits(fanHit[1]), Double.doubleToLongBits(fanRebind[1]));
+        assertTrue(com.wegener.worldgen.DeepCavernsPlanner.isKarstUndergroundRiverNear(seed, krX, krZ, 20.0));
     }
 }

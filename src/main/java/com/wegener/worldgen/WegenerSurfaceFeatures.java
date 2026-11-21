@@ -18,6 +18,7 @@ import net.minecraft.world.level.block.BaseCoralPlantTypeBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.SeaPickleBlock;
 import net.minecraft.world.level.block.SnowLayerBlock;
+import net.minecraft.world.level.block.SnowyDirtBlock;
 import net.minecraft.world.level.block.TallSeagrassBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -49,6 +50,8 @@ public final class WegenerSurfaceFeatures {
         coralAtollSurface(chunk, x0, z0, bp, floorH, minFloor);
         alpineGlacierSurface(chunk, x0, z0, bp, floorH, maxFloor);
         midOceanHydrothermalVents(chunk, x0, z0, bp, floorH, minFloor);
+        alluvialAndDeltaSurface(chunk, x0, z0, bp, floorH, maxFloor);
+        biomeHardBorderFeather(chunk, x0, z0, bp, floorH, maxFloor);
     }
 
     /** {@code applyBiomeDecoration} 末尾执行的生物微装饰与热液烟囱气泡柱激活（严格局限本区块内）。 */
@@ -939,6 +942,231 @@ public final class WegenerSurfaceFeatures {
                             level.scheduleTick(new BlockPos(vx, y, vz), Blocks.MAGMA_BLOCK, 1);
                         }
                         break;
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isNaturalSoilOrSand(BlockState st) {
+        return st.is(Blocks.GRASS_BLOCK) || st.is(Blocks.DIRT) || st.is(Blocks.COARSE_DIRT)
+            || st.is(Blocks.ROOTED_DIRT) || st.is(Blocks.PODZOL) || st.is(Blocks.SAND)
+            || st.is(Blocks.RED_SAND) || st.is(Blocks.GRAVEL) || st.is(Blocks.MUD)
+            || st.is(Blocks.CLAY) || st.is(Blocks.MYCELIUM);
+    }
+
+    private static int localFloorSlope(int[][] floorH, int lx, int lz, int y0) {
+        int xL = floorH[lz][Math.max(0, lx - 1)];
+        int xR = floorH[lz][Math.min(15, lx + 1)];
+        int zD = floorH[Math.max(0, lz - 1)][lx];
+        int zU = floorH[Math.min(15, lz + 1)][lx];
+        return Math.max(Math.max(Math.abs(y0 - xL), Math.abs(y0 - xR)),
+                        Math.max(Math.abs(y0 - zD), Math.abs(y0 - zU)));
+    }
+
+    /** 冲积扇（扇顶粗砾→扇中卵石粗土）与三角洲泛滥平原（水道/低洼分选泥沙黏土）克制表层分选。 */
+    private static void alluvialAndDeltaSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
+                                                int[][] floorH, int maxFloor) {
+        if (maxFloor < 62) return;
+        double[] cFan = MacroErosion.alluvialFanInfo(x0 + 8.0, z0 + 8.0);
+        double cDu = MacroErosion.deltaU(x0 + 8.0, z0 + 8.0);
+        if (cFan == null && cDu > 1.45) return;
+
+        long seed = MacroClimate.seed();
+        for (int lz = 0; lz < 16; lz++) {
+            int z = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int y0 = floorH[lz][lx];
+                if (y0 < 62) continue;
+                int x = x0 + lx;
+                if (WaterFill.top(x, z) != WaterFill.NONE) continue;
+                if (localFloorSlope(floorH, lx, lz, y0) > 2) continue;
+                bp.set(x, y0, z);
+                BlockState cur = chunk.getBlockState(bp);
+                if (!isNaturalSoilOrSand(cur)) continue;
+
+                double[] fi = MacroErosion.alluvialFanInfo(x, z);
+                if (fi != null && fi[0] < 0.85 && y0 >= 64) {
+                    double u = fi[0];
+                    double r = colHash01(seed, x, z, 0xA11F5L);
+                    double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xA11F4L, x, z, 18.0, 2, 0.5);
+                    if (u < 0.35) {
+                        if (r < 0.14 && n > 0.52) {
+                            chunk.setBlockState(bp, Blocks.COBBLESTONE.defaultBlockState(), false);
+                        } else if (r < 0.54) {
+                            chunk.setBlockState(bp, Blocks.GRAVEL.defaultBlockState(), false);
+                        } else if (r < 0.72) {
+                            chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
+                        }
+                    } else {
+                        double w = 1.0 - sstep01((u - 0.35) / 0.50);
+                        if (r < 0.30 * w) {
+                            chunk.setBlockState(bp, Blocks.GRAVEL.defaultBlockState(), false);
+                        } else if (r < 0.56 * w) {
+                            chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
+                        } else if (MacroClimate.precipitation(x, z) < 0.35 && r < 0.68 * w) {
+                            chunk.setBlockState(bp, Blocks.SAND.defaultBlockState(), false);
+                        }
+                    }
+                    continue;
+                }
+
+                double du = MacroErosion.deltaU(x, z);
+                if (du < 1.05 && y0 >= 62 && y0 <= 66) {
+                    boolean nearWay = MacroErosion.inDeltaWaterwayBuffer(x, z, 4.5)
+                        || MacroHydro.channelDist(x, z) <= 14.0;
+                    double r = colHash01(seed, x, z, 0xDE175L);
+                    double w = 1.0 - sstep01((du - 0.15) / 0.90);
+                    if (nearWay && y0 <= 64) {
+                        if (r < 0.18) {
+                            chunk.setBlockState(bp, Blocks.CLAY.defaultBlockState(), false);
+                        } else if (r < 0.60) {
+                            chunk.setBlockState(bp, Blocks.MUD.defaultBlockState(), false);
+                        } else if (r < 0.76) {
+                            chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
+                        }
+                    } else if (y0 <= 65 && w > 0.15) {
+                        if (r < 0.28 * w) {
+                            chunk.setBlockState(bp, Blocks.MUD.defaultBlockState(), false);
+                        } else if (r < 0.45 * w) {
+                            chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isBadlandsBlock(BlockState st) {
+        return st.is(Blocks.RED_SAND) || st.is(Blocks.TERRACOTTA) || st.is(Blocks.WHITE_TERRACOTTA)
+            || st.is(Blocks.ORANGE_TERRACOTTA) || st.is(Blocks.YELLOW_TERRACOTTA)
+            || st.is(Blocks.BROWN_TERRACOTTA) || st.is(Blocks.RED_TERRACOTTA)
+            || st.is(Blocks.LIGHT_GRAY_TERRACOTTA);
+    }
+
+    /** Sand↔Grass、Badlands↔Grass/Sand、Snow↔Grass 的 3–5 格干燥缓坡边界轻度交错羽化（带极速同质区块早退）。 */
+    private static void biomeHardBorderFeather(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
+                                               int[][] floorH, int maxFloor) {
+        if (maxFloor < 64) return;
+        byte[][] fam = new byte[16][16]; // 1=GRASS, 2=SAND, 3=BADLANDS, 4=SNOW
+        int famMask = 0;
+        for (int lz = 0; lz < 16; lz++) {
+            int z = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int y0 = floorH[lz][lx];
+                if (y0 < 64) continue;
+                int x = x0 + lx;
+                bp.set(x, y0, z);
+                BlockState st = chunk.getBlockState(bp);
+                byte f = 0;
+                if (st.is(Blocks.SNOW_BLOCK) || st.is(Blocks.POWDER_SNOW)) {
+                    f = 4;
+                } else if (st.is(Blocks.SAND)) {
+                    f = 2;
+                } else if (isBadlandsBlock(st)) {
+                    f = 3;
+                } else if (st.is(Blocks.GRASS_BLOCK)) {
+                    bp.set(x, y0 + 1, z);
+                    BlockState up = chunk.getBlockState(bp);
+                    if (up.is(Blocks.SNOW)) {
+                        f = 4;
+                    } else if (up.isAir()) {
+                        f = 1;
+                    }
+                }
+                if (f != 0) {
+                    fam[lz][lx] = f;
+                    famMask |= (1 << f);
+                }
+            }
+        }
+        if (Integer.bitCount(famMask) < 2) return;
+        boolean pairGrassSand = (famMask & 6) == 6;
+        boolean pairGrassBad = (famMask & 10) == 10;
+        boolean pairSandBad = (famMask & 12) == 12;
+        boolean pairGrassSnow = (famMask & 18) == 18;
+        if (!pairGrassSand && !pairGrassBad && !pairSandBad && !pairGrassSnow) return;
+
+        long seed = MacroClimate.seed();
+        for (int lz = 0; lz < 16; lz++) {
+            int z = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                byte f = fam[lz][lx];
+                if (f == 0) continue;
+                int compMask = switch (f) {
+                    case 1 -> (1 << 2) | (1 << 3) | (1 << 4);
+                    case 2 -> (1 << 1) | (1 << 3);
+                    case 3 -> (1 << 1) | (1 << 2);
+                    case 4 -> (1 << 1);
+                    default -> 0;
+                };
+                if ((famMask & compMask) == 0) continue;
+
+                int y0 = floorH[lz][lx];
+                if (localFloorSlope(floorH, lx, lz, y0) > 2) continue;
+                int x = x0 + lx;
+                if (WaterFill.top(x, z) != WaterFill.NONE) continue;
+
+                int bestD2 = 99;
+                byte nearFam = 0;
+                int rMinX = Math.max(0, lx - 4), rMaxX = Math.min(15, lx + 4);
+                int rMinZ = Math.max(0, lz - 4), rMaxZ = Math.min(15, lz + 4);
+                for (int nz = rMinZ; nz <= rMaxZ; nz++) {
+                    int dz = nz - lz;
+                    for (int nx = rMinX; nx <= rMaxX; nx++) {
+                        byte nf = fam[nz][nx];
+                        if (nf == 0 || (compMask & (1 << nf)) == 0) continue;
+                        int dx = nx - lx;
+                        int d2 = dx * dx + dz * dz;
+                        if (d2 <= 20 && d2 < bestD2 && Math.abs(floorH[nz][nx] - y0) <= 2) {
+                            bestD2 = d2;
+                            nearFam = nf;
+                        }
+                    }
+                }
+                if (nearFam == 0) continue;
+
+                double d = Math.sqrt(bestD2);
+                double w = 0.52 * (1.0 - sstep01((d - 0.8) / 3.8));
+                double jitter = 0.14 * Relief.fbmPublic(seed ^ 0xF3A70L, x, z, 9.0, 2, 0.5);
+                double roll = colHash01(seed, x, z, 0xF3A71L) + jitter;
+                if (roll >= w) continue;
+
+                bp.set(x, y0, z);
+                BlockState cur = chunk.getBlockState(bp);
+                if (f == 2 && nearFam == 1) {
+                    chunk.setBlockState(bp, (roll < w * 0.55 ? Blocks.COARSE_DIRT : Blocks.GRASS_BLOCK).defaultBlockState(), false);
+                } else if (f == 1 && nearFam == 2) {
+                    chunk.setBlockState(bp, (roll < w * 0.45 ? Blocks.SAND : Blocks.COARSE_DIRT).defaultBlockState(), false);
+                } else if (f == 3 && (nearFam == 1 || nearFam == 2)) {
+                    Block repl = nearFam == 2
+                        ? (roll < w * 0.55 ? Blocks.SAND : Blocks.RED_SAND)
+                        : (roll < w * 0.55 ? Blocks.COARSE_DIRT : Blocks.RED_SAND);
+                    chunk.setBlockState(bp, repl.defaultBlockState(), false);
+                } else if ((f == 1 || f == 2) && nearFam == 3) {
+                    Block repl = f == 2 ? Blocks.RED_SAND : Blocks.COARSE_DIRT;
+                    chunk.setBlockState(bp, repl.defaultBlockState(), false);
+                } else if (f == 4 && nearFam == 1 && !cur.is(Blocks.POWDER_SNOW)) {
+                    if (cur.is(Blocks.SNOW_BLOCK)) {
+                        chunk.setBlockState(bp, Blocks.GRASS_BLOCK.defaultBlockState().setValue(SnowyDirtBlock.SNOWY, true), false);
+                        bp.set(x, y0 + 1, z);
+                        if (chunk.getBlockState(bp).isAir()) {
+                            chunk.setBlockState(bp, Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, 1), false);
+                        }
+                    } else if (cur.is(Blocks.GRASS_BLOCK)) {
+                        bp.set(x, y0 + 1, z);
+                        if (chunk.getBlockState(bp).is(Blocks.SNOW)) {
+                            chunk.setBlockState(bp, Blocks.AIR.defaultBlockState(), false);
+                            bp.set(x, y0, z);
+                            chunk.setBlockState(bp, Blocks.GRASS_BLOCK.defaultBlockState(), false);
+                        }
+                    }
+                } else if (f == 1 && nearFam == 4) {
+                    bp.set(x, y0 + 1, z);
+                    if (chunk.getBlockState(bp).isAir()) {
+                        chunk.setBlockState(bp, Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, 1), false);
+                        bp.set(x, y0, z);
+                        chunk.setBlockState(bp, Blocks.GRASS_BLOCK.defaultBlockState().setValue(SnowyDirtBlock.SNOWY, true), false);
                     }
                 }
             }
