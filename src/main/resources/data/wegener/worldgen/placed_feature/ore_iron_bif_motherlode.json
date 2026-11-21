@@ -1,7 +1,7 @@
 {
   "feature": "wegener:ore_iron_bif_motherlode",
   "placement": [
-    { "type": "minecraft:rarity_filter", "chance": 3 },
+    { "type": "minecraft:rarity_filter", "chance": 2 },
     { "type": "minecraft:in_square" },
     {
       "type": "minecraft:height_range",
