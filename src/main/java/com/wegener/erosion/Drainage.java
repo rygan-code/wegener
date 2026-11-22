@@ -18,7 +18,17 @@ public final class Drainage {
 
     /** 查询与 [minX..maxX, minZ..maxZ] 外扩 margin 格窗口重叠的小溪源头元数据 {hx, hz, dx0, dz0, lv0, kind, poolR}。 */
     public static java.util.List<double[]> headwatersNear(double minX, double minZ, double maxX, double maxZ, double margin) {
-        return Creeks.headwatersNear(minX, minZ, maxX, maxZ, margin);
+        return Creeks.headwatersNear(minX, minZ, maxX, maxZ, margin, Creeks.HEAD_FILTER_ALL);
+    }
+
+    /** 仅查询非湖泊发源且可能具地表湿地/岩溶/冰川/泉眼样式的溪源（跳过湖泊出口与普通支流细流）。 */
+    public static java.util.List<double[]> styledHeadwatersNear(double minX, double minZ, double maxX, double maxZ, double margin) {
+        return Creeks.headwatersNear(minX, minZ, maxX, maxZ, margin, Creeks.HEAD_FILTER_STYLED);
+    }
+
+    /** 仅查询碳酸盐喀斯特伏流溶洞溪源（预筛地质岩性，与全量扫描严格等价）。 */
+    public static java.util.List<double[]> karstHeadwatersNear(double minX, double minZ, double maxX, double maxZ, double margin) {
+        return Creeks.headwatersNear(minX, minZ, maxX, maxZ, margin, Creeks.HEAD_FILTER_KARST);
     }
 
     /** 水道（河或溪）水面；不在水道里 → NaN。河优先（溪汇入河的那段由河的水面覆盖）。 */

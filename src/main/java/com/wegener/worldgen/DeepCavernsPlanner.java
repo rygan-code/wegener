@@ -57,6 +57,7 @@ public final class DeepCavernsPlanner {
         final java.util.concurrent.ConcurrentHashMap<Long, double[]> karstCells = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.ConcurrentHashMap<Long, double[]> aquifers = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.ConcurrentHashMap<Long, ResurgenceSpec> resurgences = new java.util.concurrent.ConcurrentHashMap<>();
+        final java.util.concurrent.ConcurrentHashMap<Long, Object> resLocks = new java.util.concurrent.ConcurrentHashMap<>();
         State(long seed, long epoch) {
             this.seed = seed;
             this.epoch = epoch;
@@ -1287,7 +1288,7 @@ public final class DeepCavernsPlanner {
                      Math.max(Geology.at(x0, z0 + 15.0)[Geology.CARBONATE], Geology.at(x0 + 15.0, z0 + 15.0)[Geology.CARBONATE])));
         if (cMax < 0.20) return null;
 
-        java.util.List<double[]> heads = Drainage.headwatersNear(x0, z0, x0 + 15, z0 + 15, 128.0);
+        java.util.List<double[]> heads = Drainage.karstHeadwatersNear(x0, z0, x0 + 15, z0 + 15, 128.0);
         if (heads.isEmpty()) return null;
 
         State st = stateFor(seed);
@@ -1327,7 +1328,29 @@ public final class DeepCavernsPlanner {
         long qx = (long) Math.round(hx * 4.0), qz = (long) Math.round(hz * 4.0);
         long rk = com.wegener.util.HashKeys.of(qx, qz);
         ResurgenceSpec cached = st.resurgences.get(rk);
-        if (cached != null) return cached;
+        if (cached != null) return cached == NO_RESURGENCE ? null : cached;
+
+        Object lock = st.resLocks.computeIfAbsent(rk, __ -> new Object());
+        synchronized (lock) {
+            cached = st.resurgences.get(rk);
+            if (cached != null) {
+                st.resLocks.remove(rk, lock);
+                return cached == NO_RESURGENCE ? null : cached;
+            }
+            ResurgenceSpec sp = buildResurgenceSpec(st, seed, hx, hz, dx0, dz0, lv0, poolR, minBuildY);
+            if (st.resurgences.size() > 4096) st.resurgences.clear();
+            ResurgenceSpec prev = st.resurgences.putIfAbsent(rk, sp != null ? sp : NO_RESURGENCE);
+            ResurgenceSpec out = prev != null ? prev : sp;
+            st.resLocks.remove(rk, lock);
+            return out == NO_RESURGENCE ? null : out;
+        }
+    }
+
+    private static final ResurgenceSpec NO_RESURGENCE = new ResurgenceSpec(
+        0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null);
+
+    private static ResurgenceSpec buildResurgenceSpec(State st, long seed, double hx, double hz,
+                                                      double dx0, double dz0, double lv0, double poolR, int minBuildY) {
 
         double ux = -dx0, uz = -dz0;
         double ul = Math.hypot(ux, uz);
@@ -1479,12 +1502,9 @@ public final class DeepCavernsPlanner {
             bMaxY = Math.max(bMaxY, (int) Math.ceil(pys[k]) + 8);
         }
 
-        ResurgenceSpec sp = new ResurgenceSpec(hx, hz, ux, uz, nx, nz, phase, waterY, sideSign,
+        return new ResurgenceSpec(hx, hz, ux, uz, nx, nz, phase, waterY, sideSign,
             deepConnected, sMax, poolR, bMinX, bMaxX, bMinZ, bMaxZ, Math.max(hardMinY, bMinY), Math.min(MAX_CAVE_Y, bMaxY),
             pxs, pys, pzs);
-        if (st.resurgences.size() > 4096) st.resurgences.clear();
-        ResurgenceSpec prev = st.resurgences.putIfAbsent(rk, sp);
-        return prev != null ? prev : sp;
     }
 
     private static double[] validateKarstTarget(State st, long seed, double wx, double wz,

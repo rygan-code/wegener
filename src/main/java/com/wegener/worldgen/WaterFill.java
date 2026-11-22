@@ -48,4 +48,92 @@ public final class WaterFill {
     public static int airFrom(int x, int z) {
         return (int) Math.ceil(MacroErosion.finalHeight(x, z));
     }
+
+    /** 近水护岸参考水面：返回 {@code >= 63} 表示须受河/溪水际保护的参考水面，{@link #NONE} 表示非水际岸。 */
+    public static int waterBankReferenceLevel(int x, int z, int ym, int yp, int zm, int zp,
+                                              boolean adjWater, int adjWaterY) {
+        if (adjWater) return adjWaterY;
+        double rDist = MacroHydro.riverEdgeDistance(x, z);
+        double cDist = com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z);
+        if (rDist <= 4.0 || cDist <= 4.0) {
+            int refWaterY = Math.min(Math.min(ym, yp), Math.min(zm, zp));
+            if (rDist <= 4.0) {
+                double[] cp = MacroHydro.channelGeom(x, z);
+                if (cp != null && !Double.isNaN(cp[2])) {
+                    refWaterY = Math.max(refWaterY, (int) Math.ceil(cp[2]) - 1);
+                }
+            }
+            return refWaterY;
+        }
+        return NONE;
+    }
+
+    /** 纯 Java 单列陡坡露石决策：将湿邻水柱高度钳至水面并保护常规河/溪岸保留群系原生表层。 */
+    public static int[] evalSteepExposureDetail(
+            int x, int z, int y0,
+            int ym, int yp, int zm, int zp,
+            double hXm, double hXp, double hZm, double hZp,
+            int wXm, int wXp, int wZm, int wZp,
+            boolean hasSpan,
+            int ym2, int yp2, int zm2, int zp2,
+            int wXm2, int wXp2, int wZm2, int wZp2,
+            boolean isSurfaceAridSand) {
+        if (y0 < 64) return null;
+        boolean adjWater = false;
+        int adjWaterY = NONE;
+        if (wXm != NONE) { ym = Math.max(ym, wXm); hXm = Math.max(hXm, wXm + 1.0); adjWater = true; if (wXm > adjWaterY) adjWaterY = wXm; }
+        if (wXp != NONE) { yp = Math.max(yp, wXp); hXp = Math.max(hXp, wXp + 1.0); adjWater = true; if (wXp > adjWaterY) adjWaterY = wXp; }
+        if (wZm != NONE) { zm = Math.max(zm, wZm); hZm = Math.max(hZm, wZm + 1.0); adjWater = true; if (wZm > adjWaterY) adjWaterY = wZm; }
+        if (wZp != NONE) { zp = Math.max(zp, wZp); hZp = Math.max(hZp, wZp + 1.0); adjWater = true; if (wZp > adjWaterY) adjWaterY = wZp; }
+        int dMax = Math.max(Math.max(Math.abs(y0 - ym), Math.abs(y0 - yp)),
+                            Math.max(Math.abs(y0 - zm), Math.abs(y0 - zp)));
+        if (dMax == 0 && !hasSpan) return null;
+        double slope = dMax > 0 ? 0.5 * Math.hypot(hXp - hXm, hZp - hZm) : 0.0;
+        if (dMax >= 3) slope = Math.max(slope, dMax * 0.75);
+        if (hasSpan && slope < 1.55) {
+            if (wXm2 != NONE) ym2 = Math.max(ym2, wXm2);
+            if (wXp2 != NONE) yp2 = Math.max(yp2, wXp2);
+            if (wZm2 != NONE) zm2 = Math.max(zm2, wZm2);
+            if (wZp2 != NONE) zp2 = Math.max(zp2, wZp2);
+            int dxA = y0 - ym2, dxB = yp2 - y0;
+            int dzA = y0 - zm2, dzB = zp2 - y0;
+            boolean monoX = (dxA > 0 && dxB > 0 && Math.min(dxA, dxB) >= 2)
+                || (dxA < 0 && dxB < 0 && Math.min(-dxA, -dxB) >= 2);
+            boolean monoZ = (dzA > 0 && dzB > 0 && Math.min(dzA, dzB) >= 2)
+                || (dzA < 0 && dzB < 0 && Math.min(-dzA, -dzB) >= 2);
+            if (monoX || monoZ) {
+                double spanGrad = 0.25 * Math.hypot(monoX ? (yp2 - ym2) : 0.0, monoZ ? (zp2 - zm2) : 0.0);
+                if (spanGrad > slope) slope = spanGrad;
+            }
+        }
+        if (slope < 0.68) return null;
+        int refWaterY = waterBankReferenceLevel(x, z, ym, yp, zm, zp, adjWater, adjWaterY);
+        if (refWaterY != NONE) {
+            if (slope < 1.85 || dMax < 3 || y0 < refWaterY + 5) return null;
+        }
+        double[] g = com.wegener.terrain.Geology.at(x, z);
+        boolean warmHumidCarb = g[com.wegener.terrain.Geology.VOLC] < 0.35
+            && g[com.wegener.terrain.Geology.CARBONATE] >= 0.35
+            && slope < 2.2
+            && com.wegener.climate.MacroClimate.temperature(x, z) >= 6.0
+            && com.wegener.climate.MacroClimate.precipitation(x, z) >= 0.34;
+        if (!warmHumidCarb && slope < 1.15) return null;
+        if (!warmHumidCarb && slope < 2.2 && isSurfaceAridSand
+                && com.wegener.terrain.Relief.aridErgFactor(x, z) > 0.42) {
+            return null;
+        }
+        double patch = 0.5 + 0.32 * com.wegener.terrain.Relief.fbmPublic(
+            com.wegener.climate.MacroClimate.seed() ^ 0x510EL, x, z, 28, 2, 0.5);
+        if (!warmHumidCarb && slope < 2.2 && slope + 0.65 * patch < 1.55) return null;
+        boolean steepRock = warmHumidCarb
+            ? (slope >= 1.25 || (slope + 0.55 * patch >= 1.42))
+            : (slope >= 1.85 || (slope + 0.55 * patch >= 2.05));
+        int minNb = Math.min(Math.min(ym, yp), Math.min(zm, zp));
+        int yBot = steepRock ? Math.max(60, Math.min(y0 - 2, minNb + 1)) : y0;
+        if (refWaterY != NONE) {
+            yBot = Math.max(yBot, refWaterY + 2);
+            if (yBot > y0) return null;
+        }
+        return new int[]{steepRock ? 2 : 1, yBot, (int) Math.round(patch * 10000.0)};
+    }
 }

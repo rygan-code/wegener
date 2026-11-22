@@ -1542,6 +1542,151 @@ public final class SeedAndHydroDeterminismTest {
         }
         assertTrue(karstAudited >= 2 && karstDeep >= 1,
             "喀斯特伏流溶洞须能发现并接入深层暗河: audited=" + karstAudited + ", deep=" + karstDeep);
+
+        // 6) 平齐/平滑缓切河岸 + 非石岸防护 + 喀斯特过滤与全量等价
+        bindAll(2115L);
+        int[] detLowBank = WaterFill.evalSteepExposureDetail(
+            0, 0, 65,
+            61, 65, 65, 65,
+            61.5, 66.0, 65.8, 65.8,
+            64, WaterFill.NONE, WaterFill.NONE, WaterFill.NONE,
+            false, 0, 0, 0, 0,
+            WaterFill.NONE, WaterFill.NONE, WaterFill.NONE, WaterFill.NONE,
+            false);
+        assertEquals(null, detLowBank, "水下河床邻接不得将 1-2 格低河岸误判为露石悬崖");
+
+        java.lang.reflect.Method mCrkAt = crkCls.getDeclaredMethod("at", double.class, double.class);
+        mCrkAt.setAccessible(true);
+        java.lang.reflect.Method mChAt = MacroHydro.class.getDeclaredMethod("channelAt",
+            Class.forName("com.wegener.hydro.MacroHydro$State"), double.class, double.class, double.class);
+        mChAt.setAccessible(true);
+        java.lang.reflect.Field fChSlopeInc = Class.forName("com.wegener.hydro.MacroHydro$Channel").getDeclaredField("slopeInc");
+        fChSlopeInc.setAccessible(true);
+        Object hSt2 = fHydroSt.get(null);
+
+        int bankChecked = 0, bankRockExposed = 0, trueCliffExposed = 0;
+        List<Double> flatBankRise = new ArrayList<>(), slopeBankRise1 = new ArrayList<>(), slopeBankRise3 = new ArrayList<>();
+        for (int cz = -180; cz <= 180; cz += 13) {
+            for (int cx = -180; cx <= 180; cx += 13) {
+                int x0 = cx << 4, z0 = cz << 4;
+                int[][] hh = new int[16][16], wtt = new int[16][16];
+                double[][] fhh = new double[16][16];
+                int minH = Integer.MAX_VALUE, maxH = Integer.MIN_VALUE;
+                for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                    int x = x0 + lx, z = z0 + lz;
+                    double f = MacroErosion.finalHeight(x, z);
+                    int y = (int) Math.ceil(f) - 1;
+                    fhh[lz][lx] = f;
+                    hh[lz][lx] = y;
+                    wtt[lz][lx] = WaterFill.top(x, z);
+                    if (y < minH) minH = y;
+                    if (y > maxH) maxH = y;
+                }
+                boolean hasSpan = maxH - minH >= 10;
+                for (int lz = 2; lz < 14; lz++) for (int lx = 2; lx < 14; lx++) {
+                    int x = x0 + lx, z = z0 + lz;
+                    int y0 = hh[lz][lx];
+                    if (y0 < 64 || wtt[lz][lx] != WaterFill.NONE) continue;
+                    int refW = Math.max(Math.max(wtt[lz][lx - 1], wtt[lz][lx + 1]), Math.max(wtt[lz - 1][lx], wtt[lz + 1][lx]));
+                    boolean lowWaterAdj = refW >= 63 && y0 - refW <= 4;
+                    int[] det = WaterFill.evalSteepExposureDetail(
+                        x, z, y0, hh[lz][lx - 1], hh[lz][lx + 1], hh[lz - 1][lx], hh[lz + 1][lx],
+                        fhh[lz][lx - 1], fhh[lz][lx + 1], fhh[lz - 1][lx], fhh[lz + 1][lx],
+                        wtt[lz][lx - 1], wtt[lz][lx + 1], wtt[lz - 1][lx], wtt[lz + 1][lx],
+                        hasSpan, hh[lz][lx - 2], hh[lz][lx + 2], hh[lz - 2][lx], hh[lz + 2][lx],
+                        wtt[lz][lx - 2], wtt[lz][lx + 2], wtt[lz - 2][lx], wtt[lz + 2][lx], false);
+                    if (!lowWaterAdj && (det == null || det[0] < 2)) continue;
+                    boolean nearWater = MacroHydro.riverEdgeDistance(x, z) <= 4.0
+                        || com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 4.0;
+                    if (nearWater) {
+                        if (lowWaterAdj) {
+                            bankChecked++;
+                            if (det != null) bankRockExposed++;
+                        }
+                    } else if (det != null && det[0] >= 2) {
+                        trueCliffExposed++;
+                    }
+                }
+            }
+        }
+        for (int sz = -3000; sz <= 3000; sz += 48) {
+            for (int sx = -3000; sx <= 3000; sx += 48) {
+                if (WaterFill.top(sx, sz) < 65) continue;
+                double[] rp = MacroHydro.channelProfile(sx, sz);
+                if (rp != null && rp[4] < 0.5 && rp[0] <= rp[1]) {
+                    double gx = MacroHydro.channelDist(sx + 2, sz) - MacroHydro.channelDist(sx - 2, sz);
+                    double gz = MacroHydro.channelDist(sx, sz + 2) - MacroHydro.channelDist(sx, sz - 2);
+                    double gl = Math.hypot(gx, gz);
+                    if (gl > 1e-4) {
+                        double nx = gx / gl, nz = gz / gl;
+                        double bx = sx + (rp[1] - rp[0]) * nx, bz = sz + (rp[1] - rp[0]) * nz;
+                        if (MacroTerrain.height(bx + nx, bz + nz) - rp[2] <= 8.0) {
+                            Object ch = mChAt.invoke(null, hSt2, bx + 1.5 * nx, bz + 1.5 * nz, MacroTerrain.height(bx + 1.5 * nx, bz + 1.5 * nz));
+                            double si = ch != null ? fChSlopeInc.getDouble(ch) : 0.0;
+                            double d1 = MacroErosion.finalHeight(bx + 1.0 * nx, bz + 1.0 * nz) - rp[2];
+                            double d3 = MacroErosion.finalHeight(bx + 3.0 * nx, bz + 3.0 * nz) - rp[2];
+                            if (si < 0.05) flatBankRise.add(d1);
+                            else if (si >= 0.45) { slopeBankRise1.add(d1); slopeBankRise3.add(d3); }
+                        }
+                    }
+                } else if (com.wegener.erosion.Drainage.creekSignedEdgeDistance(sx, sz) < -0.2) {
+                    double[] cr = (double[]) mCrkAt.invoke(null, (double) sx, (double) sz);
+                    if (cr[0] != Double.MAX_VALUE) {
+                        double gx = ((double[]) mCrkAt.invoke(null, (double) (sx + 1), (double) sz))[0]
+                                  - ((double[]) mCrkAt.invoke(null, (double) (sx - 1), (double) sz))[0];
+                        double gz = ((double[]) mCrkAt.invoke(null, (double) sx, (double) (sz + 1)))[0]
+                                  - ((double[]) mCrkAt.invoke(null, (double) sx, (double) (sz - 1)))[0];
+                        double gl = Math.hypot(gx, gz);
+                        if (gl > 1e-4) {
+                            double nx = gx / gl, nz = gz / gl;
+                            double bx = sx + (cr[1] - cr[0]) * nx, bz = sz + (cr[1] - cr[0]) * nz;
+                            if (MacroTerrain.height(bx + nx, bz + nz) - cr[2] <= 8.0) {
+                                double si = cr.length > 5 ? cr[5] : 0.0;
+                                double d1 = MacroErosion.finalHeight(bx + 1.0 * nx, bz + 1.0 * nz) - cr[2];
+                                double d3 = MacroErosion.finalHeight(bx + 3.0 * nx, bz + 3.0 * nz) - cr[2];
+                                if (si < 0.05) flatBankRise.add(d1);
+                                else if (si >= 0.45) { slopeBankRise1.add(d1); slopeBankRise3.add(d3); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(bankChecked >= 50, "应检出足够近水低河岸样点: " + bankChecked);
+        assertEquals(0, bankRockExposed, "常规低河/溪岸不得被 steepSlopeExposure 剥露成石头");
+        assertTrue(trueCliffExposed >= 20, "高陡山崖裸岩特征须完整保留: " + trueCliffExposed);
+        assertTrue(!flatBankRise.isEmpty() && !slopeBankRise1.isEmpty(), "应采集到平缓与斜坡河岸剖面样本");
+        java.util.Collections.sort(flatBankRise);
+        java.util.Collections.sort(slopeBankRise1);
+        java.util.Collections.sort(slopeBankRise3);
+        double flatMed = flatBankRise.get(flatBankRise.size() / 2);
+        double slpMed1 = slopeBankRise1.get(slopeBankRise1.size() / 2);
+        double slpMed3 = slopeBankRise3.get(slopeBankRise3.size() / 2);
+        assertTrue(flatMed <= 1.05, "平缓河/溪岸第1干格须与水面基本平齐: med=" + flatMed);
+        assertTrue(slpMed1 <= 1.55 && slpMed3 >= slpMed1 - 0.05,
+            "斜坡河/溪须平滑缓坡下切，禁止2-3格垂直深槽: ed1=" + slpMed1 + ", ed3=" + slpMed3);
+
+        long[][] kChecks = {{2115L, 5408, 5670}, {2115L, -6207, -1212}, {42L, -6274, -9963}};
+        int kTot = 0;
+        for (long[] kc : kChecks) {
+            bindAll(kc[0]);
+            var all = com.wegener.erosion.Drainage.headwatersNear(kc[1] - 800, kc[2] - 800, kc[1] + 800, kc[2] + 800, 128.0);
+            var karst = com.wegener.erosion.Drainage.karstHeadwatersNear(kc[1] - 800, kc[2] - 800, kc[1] + 800, kc[2] + 800, 128.0);
+            List<String> exp = new ArrayList<>(), act = new ArrayList<>();
+            for (double[] h : all) {
+                if ((int) Math.round(h[5]) == com.wegener.erosion.Drainage.HEAD_KARST_CAVE) {
+                    exp.add(String.format("%.2f,%.2f,%.2f,%.2f", h[0], h[1], h[4], h[6]));
+                }
+            }
+            for (double[] h : karst) {
+                act.add(String.format("%.2f,%.2f,%.2f,%.2f", h[0], h[1], h[4], h[6]));
+            }
+            java.util.Collections.sort(exp);
+            java.util.Collections.sort(act);
+            assertEquals(exp, act, "karstHeadwatersNear 须与全量扫描过滤结果严格一致 seed=" + kc[0]);
+            kTot += act.size();
+        }
+        assertTrue(kTot >= 3, "喀斯特富集点位须检出有效溶洞源头样本: " + kTot);
     }
 
     private static void auditKarstResurgence3D(long seed, double[] hw, int[][] nb6) {

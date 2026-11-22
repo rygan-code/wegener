@@ -203,7 +203,7 @@ public final class MacroHydro {
                     double ramp = Math.min(24.0, Math.max(8.0, 4.0 + drop * 1.8));
                     double wKeep = ch.endFade * sstep01((drop - 1.0) / 1.5) * (1.0 - sstep01((ch.dist - ww - 2.0) / ramp));
                     if (!o.wash) wKeep *= sstep01((o.dist - ow) / 4.0);
-                    double ref = ch.dist <= ww ? hCh : Math.min(hCh, ch.level + 0.9 + 1.15 * ch.slopeInc);
+                    double ref = ch.dist <= ww ? hCh : Math.min(hCh, ch.level + 0.65 + 0.80 * ch.slopeInc);
                     if (ref > ho) {
                         // 仅温和屏蔽 ≤1.0..4.5 格浅层护岸擦碰；若另一独立河谷深切远低于主河须顺滑放手免造高架石堤，
                         // 但下游同河段在 p0 后方的干谷倒灌（o.behindWeight）不得掏穿瀑布上游自身湿槽而触发断流
@@ -250,16 +250,16 @@ public final class MacroHydro {
         double ww = Math.max(1.0, ch.width);
         double seaRamp = sstep01((ch.level - SEA - 0.5) / 2.5);
         double sInc = ch.slopeInc * seaRamp;
-        double fpRise = Math.max(0.95 * seaRamp, FP_RISE * ch.relief) + 1.25 * sInc;   // 平原浅嵌 ~0.95；坡度段随纵/横坡自然多下切
+        double fpRise = Math.max(0.55 * seaRamp, FP_RISE * ch.relief * 0.85) + 0.85 * sInc;   // 平原与岸基本平齐 (~0.55)；坡度段温和下切
         double sh = ch.shoal(st);
         if (!Double.isNaN(ch.vlevel) && ch.vlevel > ch.level + 1.5) {
             sh *= 1.0 - sstep01((ch.vlevel - ch.level - 1.5) / 2.5);
         }
-        sh *= (1.0 - 0.75 * sInc);
+        sh *= (1.0 - 0.55 * sInc);
         double base = ch.vlevel + fpRise;
         // 若平滑中线水位低于局部水面（如瀑布口上方或弯道上游），紧邻河槽的岸高不得被拉低到水面以下而掏漏河岸
         double edge = ch.level + fpRise * (1.0 - 0.45 * sh);
-        double bankW = BANK_W * (1 + 3 * sh);
+        double bankW = (2.5 + 3.5 * sInc) * (1.0 + 1.8 * sh);
         if (ch.dist <= ww) {
             double t = ch.dist / ww;
             double bed = com.wegener.erosion.Drainage.carveBed(ch.dist, ww, ch.level, ch.depth);
@@ -276,7 +276,7 @@ public final class MacroHydro {
         if (ch.dist <= ww + bankW) {
             double u = (ch.dist - ww) / bankW;
             if (!ch.wash) {
-                double bankLow = ch.level + (0.15 + 1.75 * sInc) * seaRamp;
+                double bankLow = ch.level + (0.15 + 0.90 * sInc) * seaRamp;
                 return Math.min(h1, bankLow + (edge - bankLow) * sstep01(u));
             }
             return Math.min(h1, ch.level - 1 + (edge - ch.level + 1) * u);
@@ -310,7 +310,8 @@ public final class MacroHydro {
         }
         double fp;
         if (ch.vdist <= fpW && edge <= base && base - edge <= fpRise + 0.5) {
-            fp = bw > 1e-6 ? Math.min(base, edge + (base - edge) * dOut / bw) : base;
+            double effBw = Math.max(bw, 4.0);
+            fp = Math.min(base, edge + (base - edge) * sstep01(dOut / effBw));
         } else {
             // 瀑布冲刷潭（base >> edge）或横向顺平坡岸（vdist 越过 fpW）：自 edge 平滑斜接 valH，杜绝 dist == ww+bankW 处竖直断崖
             double ramp = Math.max(bw, Math.min(20.0, Math.max(8.0, Math.abs(valH - edge) * 0.8)));
@@ -330,7 +331,7 @@ public final class MacroHydro {
 
     static double braid(State st, Channel ch, double ww) {
         if (ch.wash || ch.fj > 0.05 || ch.fallSteep >= 1.0 || ww <= 5.5 || ch.level <= SEA + 8) return 0;
-        double slopeFade = 1.0 - sstep01((ch.segSlope - 0.008) / 0.014);
+        double slopeFade = 1.0 - sstep01((ch.segSlope - 0.012) / 0.018);
         double tilt = Double.isFinite(ch.rawLevel) ? Math.max(0.0, ch.rawLevel - ch.level) : 0.0;
         double tiltFade = 1.0 - sstep01((tilt - 0.20) / 0.60);
         if (slopeFade <= 0.0 || tiltFade <= 0.0) return 0;
@@ -1335,13 +1336,13 @@ public final class MacroHydro {
         ch.depth = Discharge.depth(q);
         ch.level = lv;
         ch.arid = pc.arid;
-        double sInc0 = Math.max(ch.fallSteep, sstep01((pc.segSlope - 0.008) / 0.032));
+        double sInc0 = Math.max(ch.fallSteep, sstep01((pc.segSlope - 0.012) / 0.036));
         double seaRamp0 = sstep01((h1q - SEA - 1.0) / 3.0);
-        double cap0 = Math.max(h1q - Math.max(0.95 * seaRamp0, 0.2 + 0.8 * ch.relief) - 1.55 * sInc0 * seaRamp0, SEA);
+        double cap0 = Math.max(h1q - Math.max(0.95 * seaRamp0, 0.2 + 0.8 * ch.relief) - 0.95 * sInc0 * seaRamp0, SEA);
         double lvPoint0 = seaSnap(!Double.isNaN(lv) && lv > cap0 ? cap0 : lv);
         double vlvSnap0 = Double.isNaN(ch.vlevel) ? lvPoint0 : seaSnap(Math.min(ch.vlevel, cap0));
         double wub = Math.max(w0 * fw * bendW * 1.15 + poolWid, ch.vwidth);
-        double fpWMax = pl.amax + Math.max(1.0, wub) + BANK_W * 4 + FP_W * wub;
+        double fpWMax = pl.amax + Math.max(1.0, wub) + 9.0 + FP_W * wub;
         double cut0 = Math.max(0, h1q - vlvSnap0 - FP_RISE * ch.relief);
         double kCan0 = canyon(ch, cut0);
         double slp0 = V_SLOPE + (V_SLOPE_CANYON - V_SLOPE) * kCan0;
@@ -1363,9 +1364,9 @@ public final class MacroHydro {
             pc.crossMinAndSlopeAt(st, bi, bu, co);
             double hCross = co[0];
             double locSlope = Math.max(pc.segSlope, co[1]);
-            double sInc = Math.max(ch.fallSteep, sstep01((locSlope - 0.008) / 0.032));
+            double sInc = Math.max(ch.fallSteep, sstep01((locSlope - 0.012) / 0.036));
             double seaRampC = sstep01((hCross - SEA - 1.0) / 3.0);
-            double capC = Math.max(hCross - Math.max(0.95 * seaRampC, 0.2 + 0.8 * ch.relief) - 1.55 * sInc * seaRampC, SEA);
+            double capC = Math.max(hCross - Math.max(0.95 * seaRampC, 0.2 + 0.8 * ch.relief) - 0.95 * sInc * seaRampC, SEA);
             capC = Math.max(capC, cap0 - 12.0);
             double fade = 1.0 - sstep01((d - bankEdge) / 8.0);
             if (capC < capEff) {

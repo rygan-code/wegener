@@ -1198,7 +1198,7 @@ public final class WegenerSurfaceFeatures {
     private static void headwaterSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                          int[][] floorH, int maxFloor) {
         if (maxFloor < 64) return;
-        var heads = Drainage.headwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 14.0);
+        var heads = Drainage.styledHeadwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 14.0);
         if (heads.isEmpty()) return;
 
         boolean anyStyled = false;
@@ -1272,13 +1272,36 @@ public final class WegenerSurfaceFeatures {
                         paint = (p1 > 0.22) ? Blocks.COBBLESTONE : Blocks.GRAVEL;
                     }
                 } else if (kind == Drainage.HEAD_SPRING) {
+                    boolean badlands = isBadlandsBlock(cur) || Relief.badlands(x, z) > 0.35;
+                    double pEnv = MacroClimate.precipitation(x, z);
+                    double tEnv = MacroClimate.temperature(x, z);
+                    boolean aridSand = !badlands && (pEnv < 0.26 || cb == Blocks.SAND || cb == Blocks.SANDSTONE);
                     if (isWet || d <= poolR + 0.5) {
-                        paint = (p1 > 0.15) ? Blocks.GRAVEL
-                            : (p2 > 0.18 ? Blocks.MOSSY_COBBLESTONE : Blocks.SAND);
-                    } else if (d <= poolR + 2.2 && (p1 + p2) > -0.05
-                            && (cb == Blocks.GRASS_BLOCK || cb == Blocks.DIRT || cb == Blocks.STONE || cb == Blocks.GRAVEL || cb == Blocks.SAND)) {
-                        paint = (p1 > 0.10) ? Blocks.MOSSY_COBBLESTONE
-                            : (p2 > 0.18 ? Blocks.GRAVEL : Blocks.MOSS_BLOCK);
+                        if (badlands) {
+                            paint = (p1 > 0.20) ? Blocks.TERRACOTTA
+                                : (p2 > 0.10 ? Blocks.GRAVEL : Blocks.RED_SAND);
+                        } else if (aridSand) {
+                            paint = (p1 > 0.22) ? Blocks.SANDSTONE
+                                : (p2 > 0.05 ? Blocks.GRAVEL : Blocks.SAND);
+                        } else if (tEnv < 0.0) {
+                            paint = (p1 > 0.22) ? Blocks.GRAVEL : Blocks.COARSE_DIRT;
+                        } else {
+                            paint = (p1 > 0.15) ? Blocks.GRAVEL
+                                : (p2 > 0.18 ? Blocks.MOSSY_COBBLESTONE : Blocks.SAND);
+                        }
+                    } else if (d <= poolR + 2.2 && (p1 + p2) > -0.05) {
+                        if (badlands && isNaturalSoilOrSand(cur)) {
+                            if (p1 + p2 > 0.05) paint = p1 > 0.20 ? Blocks.COARSE_DIRT : Blocks.RED_SAND;
+                        } else if (aridSand && (cb == Blocks.SAND || cb == Blocks.GRASS_BLOCK || cb == Blocks.DIRT || cb == Blocks.COARSE_DIRT)) {
+                            if (p1 + p2 > 0.05) paint = p1 > 0.20 ? Blocks.COARSE_DIRT : Blocks.SAND;
+                        } else if (tEnv < 0.0 && (cb == Blocks.GRASS_BLOCK || cb == Blocks.DIRT || cb == Blocks.COARSE_DIRT || cb == Blocks.PODZOL || cb == Blocks.GRAVEL)) {
+                            paint = (p1 > 0.18) ? Blocks.GRAVEL
+                                : (p2 > 0.15 ? Blocks.COARSE_DIRT : Blocks.PODZOL);
+                        } else if (!badlands && !aridSand
+                                && (cb == Blocks.GRASS_BLOCK || cb == Blocks.DIRT || cb == Blocks.STONE || cb == Blocks.GRAVEL || cb == Blocks.SAND)) {
+                            paint = (p1 > 0.10) ? Blocks.MOSSY_COBBLESTONE
+                                : (p2 > 0.18 ? Blocks.GRAVEL : Blocks.MOSS_BLOCK);
+                        }
                     }
                 } else if (kind == Drainage.HEAD_MARSH) {
                     if (isWet) {
@@ -1307,7 +1330,7 @@ public final class WegenerSurfaceFeatures {
      * Phase 1.4：发源地微装饰（仅局限当前区块 [1..14]×[1..14]，绝不写入水列或挡住岩溶洞口）。
      */
     private static void decorateHeadwaters(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
-        var heads = Drainage.headwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 14.0);
+        var heads = Drainage.styledHeadwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 14.0);
         if (heads.isEmpty()) return;
 
         long seed = MacroClimate.seed();
@@ -1366,11 +1389,20 @@ public final class WegenerSurfaceFeatures {
                         chunk.setBlockState(bp.set(x, y0 + 1, z), b.defaultBlockState(), false);
                     }
                 } else if (kind == Drainage.HEAD_SPRING) {
-                    if (d >= poolR + 0.6 && d <= poolR + 4.8 && y0 <= yCeil + 4 && r1 < 0.062
+                    boolean dryOrBad = isBadlandsBlock(baseSt) || base == Blocks.SAND || MacroClimate.precipitation(x, z) < 0.26;
+                    if (dryOrBad) {
+                        if (d >= poolR + 0.6 && d <= poolR + 4.4 && y0 <= yCeil + 3 && r1 < 0.032
+                                && (base == Blocks.SAND || base == Blocks.RED_SAND || base == Blocks.COARSE_DIRT)
+                                && noAdjacentWater(chunk, bp, x, z, y0)) {
+                            chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.DEAD_BUSH.defaultBlockState(), false);
+                        }
+                    } else if (d >= poolR + 0.6 && d <= poolR + 4.8 && y0 <= yCeil + 4 && r1 < 0.062
                             && noAdjacentWater(chunk, bp, x, z, y0)) {
-                        Block b = r2 < 0.55 ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE;
+                        Block b = MacroClimate.temperature(x, z) < 0.0
+                            ? (r2 < 0.55 ? Blocks.ANDESITE : Blocks.GRAVEL)
+                            : (r2 < 0.55 ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE);
                         chunk.setBlockState(bp.set(x, y0 + 1, z), b.defaultBlockState(), false);
-                        if (r2 < 0.45 && chunk.getBlockState(bp.set(x, y0 + 2, z)).isAir()) {
+                        if (r2 < 0.45 && MacroClimate.temperature(x, z) >= 0.0 && chunk.getBlockState(bp.set(x, y0 + 2, z)).isAir()) {
                             chunk.setBlockState(bp, Blocks.MOSS_CARPET.defaultBlockState(), false);
                         }
                     } else if (r1 < 0.16 && isHeadSoilOrMoss(base)) {

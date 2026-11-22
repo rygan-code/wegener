@@ -112,7 +112,7 @@ public final class WaterMask {
                     double w = MacroErosion.sstep(22, 10, c[0] - c[1]);
                     if (w > 0) {
                         double sInc = c.length > 5 ? c[5] : 0.0;
-                        double lim = Math.min(0, c[2] + 0.35 + 1.50 * sInc - h);
+                        double lim = Math.min(0, c[2] + 0.30 + 0.90 * sInc - h);
                         if (r < lim) r = r + (lim - r) * w;
                     }
                 }
