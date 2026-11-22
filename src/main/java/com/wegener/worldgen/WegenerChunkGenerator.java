@@ -116,6 +116,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
         if (maxFloor >= 64) {
             steepSlopeExposure(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop);
+            if (maxFloor >= 145) {
+                alpineSnowRockSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop);
+            }
             tablelandSurface(chunk, x0, z0, bp, floorH, maxFloor);
             dryBeds(chunk, x0, z0, bp);
             hotSprings(chunk, x0, z0, bp);
@@ -553,14 +556,18 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         return (h >>> 11) * (1.0 / (1L << 53));
     }
 
-    private static double cachedFH(double[][] fhPad, int x0, int z0, int lx, int lz) {
-        int i = lx + 1, j = lz + 1;
+    private static double cachedFHPad(double[][] fhPad, int padR, int x0, int z0, int lx, int lz) {
+        int i = lx + padR, j = lz + padR;
         double v = fhPad[j][i];
         if (Double.isNaN(v)) {
             v = com.wegener.erosion.MacroErosion.finalHeight(x0 + lx, z0 + lz);
             fhPad[j][i] = v;
         }
         return v;
+    }
+
+    private static double cachedFH(double[][] fhPad, int x0, int z0, int lx, int lz) {
+        return cachedFHPad(fhPad, 1, x0, z0, lx, lz);
     }
 
     private static final int WT_UNSET = Integer.MIN_VALUE + 1;
@@ -709,6 +716,133 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         return (bodyN < 0.56 ? net.minecraft.world.level.block.Blocks.STONE
             : bodyN < 0.88 ? net.minecraft.world.level.block.Blocks.ANDESITE
             : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+    }
+
+    /** 高山雪岩交错表层涂装：坡度、脊槽曲率与迎风向阳分异剥露岩壁，护住冰斗/冰舌本体交由 {@code alpineGlacierSurface} 刻画。 */
+    private static void alpineSnowRockSurface(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
+                                              net.minecraft.core.BlockPos.MutableBlockPos bp,
+                                              int[][] h, int maxH, int[][] waterTop) {
+        if (maxH < 145) return;
+        double tC = com.wegener.climate.MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, h[8][8]);
+        double t00 = com.wegener.climate.MacroClimate.temperatureAtHeight(x0, z0, h[0][0]);
+        double t10 = com.wegener.climate.MacroClimate.temperatureAtHeight(x0 + 15.0, z0, h[0][15]);
+        double t01 = com.wegener.climate.MacroClimate.temperatureAtHeight(x0, z0 + 15.0, h[15][0]);
+        double t11 = com.wegener.climate.MacroClimate.temperatureAtHeight(x0 + 15.0, z0 + 15.0, h[15][15]);
+        if (Math.min(tC, Math.min(Math.min(t00, t10), Math.min(t01, t11))) > -3.0) return;
+
+        double[] wind = com.wegener.climate.MacroClimate.windUpwindPublic(z0 + 8.0);
+        double pole = com.wegener.climate.MacroClimate.poleSignZ(z0 + 8.0);
+        long seed = com.wegener.climate.MacroClimate.seed();
+        double[][] fhPad = new double[24][24];
+        for (double[] row : fhPad) java.util.Arrays.fill(row, Double.NaN);
+
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int y0 = h[lz][lx];
+                if (y0 < 145 || waterTop[lz][lx] != WaterFill.NONE) continue;
+                int x = x0 + lx, z = z0 + lz;
+                if (WaterFill.lavaTop(x, z) != WaterFill.NONE) continue;
+                if (MacroTerrain.inActiveVolcanoCore(x, z, 28.0)) continue;
+                double tempLoc = com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, y0);
+                if (tempLoc > -3.5) continue;
+                double[] ci = com.wegener.erosion.MacroErosion.glacialCirqueInfo(x, z);
+                if (ci != null && ci[0] < 0.88 && ci[1] <= 0.25) continue;
+
+                bp.set(x, y0, z);
+                var topCur = chunk.getBlockState(bp).getBlock();
+                if (!isAlpineTopTarget(topCur)) continue;
+
+                double h0 = cachedFHPad(fhPad, 4, x0, z0, lx, lz);
+                double hXm = cachedFHPad(fhPad, 4, x0, z0, lx - 1, lz);
+                double hXp = cachedFHPad(fhPad, 4, x0, z0, lx + 1, lz);
+                double hZm = cachedFHPad(fhPad, 4, x0, z0, lx, lz - 1);
+                double hZp = cachedFHPad(fhPad, 4, x0, z0, lx, lz + 1);
+                double hX4m = cachedFHPad(fhPad, 4, x0, z0, lx - 4, lz);
+                double hX4p = cachedFHPad(fhPad, 4, x0, z0, lx + 4, lz);
+                double hZ4m = cachedFHPad(fhPad, 4, x0, z0, lx, lz - 4);
+                double hZ4p = cachedFHPad(fhPad, 4, x0, z0, lx, lz + 4);
+                int ym = lx > 0 ? h[lz][lx - 1] : (int) Math.ceil(hXm) - 1;
+                int yp = lx < 15 ? h[lz][lx + 1] : (int) Math.ceil(hXp) - 1;
+                int zm = lz > 0 ? h[lz - 1][lx] : (int) Math.ceil(hZm) - 1;
+                int zp = lz < 15 ? h[lz + 1][lx] : (int) Math.ceil(hZp) - 1;
+
+                int[] det = WaterFill.evalAlpineSnowRockDetail(
+                    x, z, y0, h0, hXm, hXp, hZm, hZp, hX4m, hX4p, hZ4m, hZ4p,
+                    ym, yp, zm, zp, wind[0], wind[1], pole, tempLoc);
+                if (det == null) continue;
+
+                boolean coreRock = det[0] >= 2;
+                int yBot = det[1];
+                double score = det[2] * 0.001;
+                double[] g = com.wegener.terrain.Geology.at(x, z);
+                for (int y = y0; y >= yBot; y--) {
+                    bp.set(x, y, z);
+                    var st = chunk.getBlockState(bp);
+                    if (st.isAir() || !st.getFluidState().isEmpty()) continue;
+                    var blk = st.getBlock();
+                    if (!isAlpineTopTarget(blk) && !(y < y0 && blk == net.minecraft.world.level.block.Blocks.DIRT)) continue;
+                    chunk.setBlockState(bp, alpineRockBlock(seed, x, y, z, g, coreRock, score), false);
+                }
+                if (coreRock && y0 + 1 < chunk.getMaxBuildHeight()) {
+                    bp.set(x, y0 + 1, z);
+                    if (chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.SNOW)) {
+                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isAlpineTopTarget(net.minecraft.world.level.block.Block b) {
+        return b == net.minecraft.world.level.block.Blocks.SNOW_BLOCK
+            || b == net.minecraft.world.level.block.Blocks.POWDER_SNOW
+            || b == net.minecraft.world.level.block.Blocks.PACKED_ICE
+            || b == net.minecraft.world.level.block.Blocks.ICE
+            || b == net.minecraft.world.level.block.Blocks.STONE
+            || b == net.minecraft.world.level.block.Blocks.ANDESITE
+            || b == net.minecraft.world.level.block.Blocks.TUFF;
+    }
+
+    private static net.minecraft.world.level.block.state.BlockState alpineRockBlock(
+            long seed, int x, int y, int z, double[] g, boolean coreRock, double score) {
+        double dip = y * 0.14 + 0.035 * x - 0.025 * z
+            + 1.8 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xA19B1L, x, z, 72.0, 2, 0.5);
+        double band = 0.5 + 0.5 * Math.sin(dip * 1.15);
+        double macroTone = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(
+            seed ^ 0xA19B2L, x + 0.2 * y, z - 0.2 * y, 42.0, 2, 0.5);
+        boolean highDark = y >= 245 || (coreRock && score >= 1.15);
+        boolean volc = g[com.wegener.terrain.Geology.VOLC] >= 0.35;
+        boolean carbonate = !volc && g[com.wegener.terrain.Geology.CARBONATE] >= 0.35;
+        if (volc) {
+            if (highDark) {
+                return (macroTone < 0.35 ? net.minecraft.world.level.block.Blocks.BLACKSTONE
+                    : macroTone < 0.78 ? net.minecraft.world.level.block.Blocks.BASALT
+                    : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+            }
+            return (macroTone < 0.52 ? net.minecraft.world.level.block.Blocks.BASALT
+                : macroTone < 0.84 ? net.minecraft.world.level.block.Blocks.TUFF
+                : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
+        }
+        if (carbonate) {
+            int layer = Math.floorMod(Math.floorDiv(y + (int) Math.round(band * 5.0), 5), 4);
+            return (layer == 0 ? net.minecraft.world.level.block.Blocks.CALCITE
+                : layer == 1 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
+                : layer == 2 ? net.minecraft.world.level.block.Blocks.TUFF
+                : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
+        }
+        if (band > 0.86 && macroTone > 0.55) {
+            return (macroTone > 0.75 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
+        }
+        if (highDark) {
+            return (macroTone < 0.46 ? net.minecraft.world.level.block.Blocks.DEEPSLATE
+                : macroTone < 0.78 ? net.minecraft.world.level.block.Blocks.TUFF
+                : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
+        }
+        return (macroTone < 0.28 ? net.minecraft.world.level.block.Blocks.DEEPSLATE
+            : macroTone < 0.62 ? net.minecraft.world.level.block.Blocks.TUFF
+            : macroTone < 0.86 ? net.minecraft.world.level.block.Blocks.ANDESITE
+            : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
     }
 
     /** 桌山/方山/孤峰表层涂装：干旱红层方山、湿热特普伊桌山、温湿岱崮台地分带铺设岩层陡壁、帽岩平顶与麓坡碎石。 */

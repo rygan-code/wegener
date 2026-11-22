@@ -111,7 +111,7 @@ public final class Relief {
         double undul = lowland > 0 ? lowland * (1 - 0.4 * sed) * (1 - ARID_RELIEF_DAMP * arid)
             * (UNDUL_L_AMP * fbm(s ^ 0x5E21L, x, z, UNDUL_L_WL, UNDUL_OCT, UNDUL_PERSIST)
              + UNDUL_S_AMP * fbm(s ^ 0x5E22L, x, z, UNDUL_S_WL, UNDUL_OCT, UNDUL_PERSIST)) : 0;
-        double cliffs = karstRelief(s, x, z, g, h1);
+        double cliffs = karstRelief(s, x, z, g, h1) + alpineAreteRelief(s, x, z, g, h1);
         double p0 = fc * (meso + knob + crag + micro + undul);
         double p1 = fc * cliffs;
         if (out3 != null) {
@@ -162,7 +162,7 @@ public final class Relief {
             * (UNDUL_L_AMP * fbm(s ^ 0x5E21L, x, z, UNDUL_L_WL, UNDUL_OCT, UNDUL_PERSIST)
              + UNDUL_S_AMP * fbm(s ^ 0x5E22L, x, z, UNDUL_S_WL, UNDUL_OCT, UNDUL_PERSIST)) : 0;
         double badR = badW <= 0.02 ? 0 : badlandsReliefWithW(s, x, z, badW, h1);
-        double cliffs = (tb != null ? tb[0] : 0.0) + badR + karstRelief(s, x, z, g, h1);
+        double cliffs = (tb != null ? tb[0] : 0.0) + badR + karstRelief(s, x, z, g, h1) + alpineAreteRelief(s, x, z, g, h1);
         double p0 = fc * (meso + knob + crag + micro + undul);
         double p1 = fc * cliffs;
         return Math.max(0.0, 0.6 * p0 + p1) + fcDrain > liftMax ? -1.0 : fcDrain;
@@ -240,7 +240,8 @@ public final class Relief {
         double badR = badW <= 0.02 ? 0 : badlandsReliefWithW(s, x, z, badW, h1);
         double dunes = duneRelief(s, x, z, g, h1, badW, tableW);
         double cliffs = (tb != null ? tb[0] : 0.0) + badR + dunes
-            + (probeInselbergs ? inselbergs(s, x, z) + (t < 1.0 ? pingoRelief(s, x, z, h1) : 0.0) : 0) + karstRelief(s, x, z, g, h1);
+            + (probeInselbergs ? inselbergs(s, x, z) + (t < 1.0 ? pingoRelief(s, x, z, h1) : 0.0) : 0)
+            + karstRelief(s, x, z, g, h1) + alpineAreteRelief(s, x, z, g, h1);
         // 谷—岭幅度：同地质省份的起伏幅度（沉积平原 ~3、一般大陆 ~6、丘陵省 ~25、地盾 +6、山地 +0.5×岩脊），干旱区减半、平顶山台面压低
         // 0111 山地 + 0.2×山体包络、高地 + 0.15×(海拔 − 100)：用户"山脉、丘陵比较少，大多数是平原"——玩家尺度（64 格 ≈ 53 km 窗）高差 &gt;300 m
         // 只占陆地 ~10%（地球 ~1/4）：山体是宽缓的大鼓包，缺深切的谷—岭。四种子平均 ~10% → ~21%
@@ -252,6 +253,23 @@ public final class Relief {
         out3[0] = fc * (meso + knob + crag + micro + undul);
         out3[1] = fc * cliffs;
         out3[2] = fc * drain;
+    }
+
+    /**
+     * 极高山（{@code y >= 250}）交错刃脊与雪槽几何雕琢：自 {@code h1 = 238 -> 272} 平滑切入（{@code h1 <= 238} 严格为 0），
+     * 在保持宏观山基与 W4 陡墙安全余量的前提下自然拉出山脊棱角与雪崩凹槽。
+     */
+    private static double alpineAreteRelief(long s, double x, double z, double[] g, double h1) {
+        if (h1 <= 238.0) return 0.0;
+        double env = sstep(238.0, 272.0, h1) * sstep(35.0, 95.0, g[0]) * sstep(1.0, -7.0, g[5]);
+        if (env <= 1e-4) return 0.0;
+        double wx = x + 10.0 * fbm(s ^ 0xA19E1L, x + 17.3, z - 29.7, 89.0, 2, 0.5);
+        double wz = z + 10.0 * fbm(s ^ 0xA19E2L, x - 31.1, z + 13.9, 89.0, 2, 0.5);
+        double r1 = ridged(s ^ 0xA19E3L, wx + 11.7, wz - 17.3, 67.0);
+        double r2 = ridged(s ^ 0xA19E4L, wx * 0.85 - wz * 0.52 - 19.1, wx * 0.52 + wz * 0.85 + 23.7, 41.0);
+        double arete = (r1 - 0.52) * 18.0 + (r2 - 0.54) * 11.0;
+        double couloir = -4.5 * sstep(0.48, 0.15, r1) * sstep(0.52, 0.20, r2);
+        return env * (arete + couloir);
     }
 
     /**

@@ -2,6 +2,8 @@ package com.wegener.mixin;
 
 import com.wegener.climate.MacroClimate;
 import com.wegener.climate.TundraColors;
+import com.wegener.terrain.Relief;
+import com.wegener.worldgen.WaterFill;
 import com.wegener.worldgen.WegenerChunkGenerator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -9,6 +11,8 @@ import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSpecialEffects;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -42,6 +46,12 @@ public abstract class BiomeMixin {
         return false;
     }
 
+    private static boolean isAlpineExposedRock(Block b) {
+        return b == Blocks.STONE || b == Blocks.ANDESITE || b == Blocks.TUFF
+            || b == Blocks.DEEPSLATE || b == Blocks.BASALT || b == Blocks.BLACKSTONE
+            || b == Blocks.CALCITE || b == Blocks.LIGHT_GRAY_TERRACOTTA;
+    }
+
     @Inject(method = "shouldSnow", at = @At("HEAD"), cancellable = true)
     private void wegener$tundraShouldSnow(LevelReader level, BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
         var opt = specialEffects.getGrassColorOverride();
@@ -52,6 +62,23 @@ public abstract class BiomeMixin {
         if (((Biome) (Object) this).getBaseTemperature() >= 0.15F && MacroClimate.isBound() && isWegenerOverworld(level)) {
             if (MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY()) > -1.5) {
                 cir.setReturnValue(false);
+            }
+        }
+        if (pos.getY() >= 145 && MacroClimate.isBound() && isWegenerOverworld(level)) {
+            Block below = level.getBlockState(pos.below()).getBlock();
+            if (isAlpineExposedRock(below)) {
+                int policy = WaterFill.alpineRockSnowPolicy(pos.getX(), pos.getZ(), pos.getY() - 1);
+                if (policy == 0) {
+                    cir.setReturnValue(false);
+                    return;
+                }
+                if (policy == 1) {
+                    double n = Relief.fbmPublic(
+                        MacroClimate.seed() ^ 0xA1951L, pos.getX(), pos.getZ(), 14.0, 2, 0.5);
+                    if (n < 0.28) {
+                        cir.setReturnValue(false);
+                    }
+                }
             }
         }
     }

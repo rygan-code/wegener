@@ -1687,6 +1687,74 @@ public final class SeedAndHydroDeterminismTest {
             kTot += act.size();
         }
         assertTrue(kTot >= 3, "喀斯特富集点位须检出有效溶洞源头样本: " + kTot);
+
+        // 7) 雪山岩雪交错与 y>=250 极高山刃脊/防二次铺雪不变量
+        bindAll(-900948403471812074L);
+        int aLowTot = 0, aLowExp = 0, aHighTot = 0, aHighExp = 0;
+        int aRidgeTot = 0, aRidgeExp = 0, aCoulTot = 0, aCoulExp = 0;
+        int aPolZero = 0, aPolOff = 0, aPolChecked = 0;
+        int peakX = Integer.MIN_VALUE, peakZ = Integer.MIN_VALUE;
+        double peakBefore = Double.NaN;
+        for (int az = -12000; az <= 12000; az += 97) {
+            for (int ax = -12000; ax <= 12000; ax += 97) {
+                double h0 = MacroErosion.finalHeight(ax, az);
+                if (h0 < 145.0) continue;
+                int y0 = (int) Math.ceil(h0) - 1;
+                double[] ci = MacroErosion.glacialCirqueInfo(ax, az);
+                if (ci != null && ci[0] < 0.88 && ci[1] <= 0.25) continue;
+                ClimateZone cz = MacroClimate.classify(ax, az);
+                if (cz != ClimateZone.SNOWY_SLOPES && cz != ClimateZone.JAGGED_PEAKS && cz != ClimateZone.FROZEN_PEAKS) continue;
+
+                double tLoc = MacroClimate.temperatureAtHeight(ax, az, y0);
+                double hXm = MacroErosion.finalHeight(ax - 1, az), hXp = MacroErosion.finalHeight(ax + 1, az);
+                double hZm = MacroErosion.finalHeight(ax, az - 1), hZp = MacroErosion.finalHeight(ax, az + 1);
+                double hX4m = MacroErosion.finalHeight(ax - 4, az), hX4p = MacroErosion.finalHeight(ax + 4, az);
+                double hZ4m = MacroErosion.finalHeight(ax, az - 4), hZ4p = MacroErosion.finalHeight(ax, az + 4);
+                double[] wind = MacroClimate.windUpwindPublic(az);
+                double pole = MacroClimate.poleSignZ(az);
+                int[] det = WaterFill.evalAlpineSnowRockDetail(
+                    ax, az, y0, h0, hXm, hXp, hZm, hZp, hX4m, hX4p, hZ4m, hZ4p,
+                    (int) Math.ceil(hXm) - 1, (int) Math.ceil(hXp) - 1,
+                    (int) Math.ceil(hZm) - 1, (int) Math.ceil(hZp) - 1,
+                    wind[0], wind[1], pole, tLoc);
+                boolean exp = det != null;
+                if (y0 < 250) { aLowTot++; if (exp) aLowExp++; }
+                else {
+                    aHighTot++; if (exp) aHighExp++;
+                    if (Double.isNaN(peakBefore) || h0 > peakBefore) { peakX = ax; peakZ = az; peakBefore = h0; }
+                }
+                double ridge4 = h0 - 0.25 * (hX4m + hX4p + hZ4m + hZ4p);
+                if (ridge4 >= 0.8) { aRidgeTot++; if (exp) aRidgeExp++; }
+                else if (ridge4 <= -0.8) { aCoulTot++; if (exp) aCoulExp++; }
+                if (det != null && det[0] >= 2 && aPolChecked < 30) {
+                    aPolChecked++;
+                    if (WaterFill.alpineRockSnowPolicy(ax, az, y0) == 0) aPolZero++;
+                    if (WaterFill.alpineRockSnowPolicy(ax, az, y0 + 10) == 2
+                            && WaterFill.alpineRockSnowPolicy(ax, az, y0 - 10) == 2) aPolOff++;
+                }
+            }
+        }
+        double lowRate = aLowExp / (double) Math.max(1, aLowTot);
+        double highRate = aHighExp / (double) Math.max(1, aHighTot);
+        double ridgeRate = aRidgeExp / (double) Math.max(1, aRidgeTot);
+        double coulRate = aCoulExp / (double) Math.max(1, aCoulTot);
+        assertTrue(aLowTot >= 300 && aHighTot >= 200, "雪山高度采样须充足: low=" + aLowTot + ", high=" + aHighTot);
+        assertTrue(lowRate >= 0.20 && lowRate <= 0.42, "普通雪山(y<250)露岩率须在20%-42%: " + lowRate);
+        assertTrue(highRate >= 0.40 && highRate <= 0.68 && highRate > lowRate,
+            "极高山(y>=250)露岩率须在40%-68%且高于低雪山: high=" + highRate + ", low=" + lowRate);
+        assertTrue(aRidgeTot >= 50 && aCoulTot >= 30 && ridgeRate >= coulRate * 1.8,
+            "凸脊露岩率须显著高于凹槽雪沟(>=1.8x): ridge=" + ridgeRate + ", couloir=" + coulRate);
+        assertTrue(aPolChecked >= 20 && aPolZero == aPolChecked && aPolOff == aPolChecked,
+            "核心陡岩防铺雪策略及±10格人工结构例外须成立: zero=" + aPolZero + "/" + aPolChecked + ", off=" + aPolOff + "/" + aPolChecked);
+
+        assertTrue(Double.isFinite(peakBefore) && peakBefore >= 250.0, "须检出 y>=250 极高峰样本");
+        MacroErosion.clearState();
+        MacroHydro.clearState();
+        MacroClimate.clearState();
+        Relief.clearState();
+        MacroTerrain.clearState();
+        bindAll(-900948403471812074L);
+        assertBitEqual(peakBefore, MacroErosion.finalHeight(peakX, peakZ), "y>=250 极高峰 clearState+重绑须逐位一致");
     }
 
     private static void auditKarstResurgence3D(long seed, double[] hw, int[][] nb6) {

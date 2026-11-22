@@ -136,4 +136,77 @@ public final class WaterFill {
         }
         return new int[]{steepRock ? 2 : 1, yBot, (int) Math.round(patch * 10000.0)};
     }
+
+    private static double sstep01(double t) {
+        t = Math.max(0.0, Math.min(1.0, t));
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    /**
+     * 纯 Java 高山岩雪交错判定（{@code WegenerChunkGenerator} 涂装与 {@code BiomeMixin} 双拦截同源）：
+     * 综合重力坡度、4 格脊槽曲率（凸脊露岩、凹槽保雪）、迎风吹雪与向阳融雪分异，
+     * 返回 {@code null} 保雪，{@code [0]=1} 过渡残雪岩阶，{@code [0]=2} 核心裸露陡岩壁，{@code [1]=yBot}，{@code [2]=score×1000}。
+     */
+    public static int[] evalAlpineSnowRockDetail(
+            int x, int z, int y0,
+            double h0, double hXm, double hXp, double hZm, double hZp,
+            double hX4m, double hX4p, double hZ4m, double hZ4p,
+            int ym, int yp, int zm, int zp,
+            double windUx, double windUz, double poleSignZ, double tempLoc) {
+        if (y0 < 145 || tempLoc > -3.5) return null;
+        double gx = 0.5 * (hXp - hXm), gz = 0.5 * (hZp - hZm);
+        double slope = Math.hypot(gx, gz);
+        double ridge4 = h0 - 0.25 * (hX4m + hX4p + hZ4m + hZ4p);
+        if (slope < 0.22 && ridge4 < 0.60) return null;
+
+        double ridgeTerm = ridge4 >= 0.0
+            ? Math.min(1.15, ridge4 / 1.7)
+            : Math.max(-1.25, ridge4 / 1.4);
+        double aspect = 0.0;
+        if (slope > 0.12) {
+            double dx = -gx / slope, dz = -gz / slope;
+            double windward = dx * windUx + dz * windUz;
+            double sunward = dz * (-poleSignZ);
+            aspect = 0.14 * windward + 0.08 * sunward;
+        }
+        double altW = 0.22 * sstep01((y0 - 145.0) / 75.0) - 0.16 * sstep01((y0 - 235.0) / 45.0);
+        double structN = 0.14 * com.wegener.terrain.Relief.fbmPublic(
+            com.wegener.climate.MacroClimate.seed() ^ 0xA19F1L,
+            x + 0.35 * y0, z - 0.35 * y0, 38.0, 2, 0.5);
+        double score = slope + 0.58 * ridgeTerm + aspect + altW + structN;
+        if (score < 0.58) return null;
+
+        boolean coreRock = score >= 0.72 || slope >= 0.92;
+        int minNb = Math.min(Math.min(ym, yp), Math.min(zm, zp));
+        int yBot = coreRock ? Math.max(138, Math.min(y0 - 3, minNb + 1)) : Math.max(138, y0 - 1);
+        return new int[]{coreRock ? 2 : 1, yBot, (int) Math.round(score * 1000.0)};
+    }
+
+    /**
+     * 高山裸岩防原版二次铺雪策略：
+     * {@code 0}=核心陡岩/刃脊/冰斗后壁（永久禁止铺雪），{@code 1}=过渡岩缘（仅留稀疏残雪），{@code 2}=常规表面（允许落雪）。
+     */
+    public static int alpineRockSnowPolicy(int x, int z, int ySurface) {
+        if (ySurface < 145) return 2;
+        double h0 = MacroErosion.finalHeight(x, z);
+        if (Math.abs(ySurface - ((int) Math.ceil(h0) - 1)) > 2) return 2;
+        double temp = com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, h0);
+        if (temp > -3.5) return 2;
+        double hXm = MacroErosion.finalHeight(x - 1, z), hXp = MacroErosion.finalHeight(x + 1, z);
+        double hZm = MacroErosion.finalHeight(x, z - 1), hZp = MacroErosion.finalHeight(x, z + 1);
+        double slope = 0.5 * Math.hypot(hXp - hXm, hZp - hZm);
+        double[] ci = MacroErosion.glacialCirqueInfo(x, z);
+        if (ci != null && ci[0] >= 0.86 && ci[0] <= 1.06 && slope > 1.05) return 0;
+        double hX4m = MacroErosion.finalHeight(x - 4, z), hX4p = MacroErosion.finalHeight(x + 4, z);
+        double hZ4m = MacroErosion.finalHeight(x, z - 4), hZ4p = MacroErosion.finalHeight(x, z + 4);
+        int ym = (int) Math.ceil(hXm) - 1, yp = (int) Math.ceil(hXp) - 1;
+        int zm = (int) Math.ceil(hZm) - 1, zp = (int) Math.ceil(hZp) - 1;
+        double[] wind = com.wegener.climate.MacroClimate.windUpwindPublic(z);
+        double pole = com.wegener.climate.MacroClimate.poleSignZ(z);
+        int[] det = evalAlpineSnowRockDetail(
+            x, z, ySurface, h0, hXm, hXp, hZm, hZp, hX4m, hX4p, hZ4m, hZ4p,
+            ym, yp, zm, zp, wind[0], wind[1], pole, temp);
+        if (det == null) return 2;
+        return det[0] >= 2 ? 0 : 1;
+    }
 }
