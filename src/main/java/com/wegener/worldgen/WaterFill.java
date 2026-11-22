@@ -157,28 +157,29 @@ public final class WaterFill {
         double gx = 0.5 * (hXp - hXm), gz = 0.5 * (hZp - hZm);
         double slope = Math.hypot(gx, gz);
         double ridge4 = h0 - 0.25 * (hX4m + hX4p + hZ4m + hZ4p);
-        if (slope < 0.22 && ridge4 < 0.60) return null;
+        if (slope < 0.30 && ridge4 < 0.75) return null;
 
+        double effSlope = slope <= 0.80 ? slope : 0.80 + 0.35 * (slope - 0.80);
         double ridgeTerm = ridge4 >= 0.0
             ? Math.min(1.15, ridge4 / 1.7)
-            : Math.max(-1.25, ridge4 / 1.4);
+            : Math.max(-1.80, ridge4 / 0.95);
         double aspect = 0.0;
-        if (slope > 0.12) {
+        if (slope > 0.14) {
             double dx = -gx / slope, dz = -gz / slope;
             double windward = dx * windUx + dz * windUz;
             double sunward = dz * (-poleSignZ);
-            aspect = 0.14 * windward + 0.08 * sunward;
+            aspect = 0.18 * windward + 0.10 * sunward;
         }
-        double altW = 0.22 * sstep01((y0 - 145.0) / 75.0) - 0.16 * sstep01((y0 - 235.0) / 45.0);
-        double structN = 0.14 * com.wegener.terrain.Relief.fbmPublic(
+        double altW = -0.08 * (1.0 - sstep01((y0 - 145.0) / 55.0)) + 0.24 * sstep01((y0 - 210.0) / 65.0);
+        double structN = 0.28 * com.wegener.terrain.Relief.fbmPublic(
             com.wegener.climate.MacroClimate.seed() ^ 0xA19F1L,
-            x + 0.35 * y0, z - 0.35 * y0, 38.0, 2, 0.5);
-        double score = slope + 0.58 * ridgeTerm + aspect + altW + structN;
-        if (score < 0.58) return null;
+            x + 0.30 * y0, z - 0.30 * y0, 56.0, 2, 0.5);
+        double score = effSlope + 0.56 * ridgeTerm + aspect + altW + structN;
+        if (score < 0.70 && slope < 2.20) return null;
 
-        boolean coreRock = score >= 0.72 || slope >= 0.92;
+        boolean coreRock = score >= 0.90 || slope >= 2.20;
         int minNb = Math.min(Math.min(ym, yp), Math.min(zm, zp));
-        int yBot = coreRock ? Math.max(138, Math.min(y0 - 3, minNb + 1)) : Math.max(138, y0 - 1);
+        int yBot = coreRock ? Math.max(138, Math.min(y0 - 3, minNb + 1)) : Math.max(138, Math.min(y0 - 1, minNb + 1));
         return new int[]{coreRock ? 2 : 1, yBot, (int) Math.round(score * 1000.0)};
     }
 

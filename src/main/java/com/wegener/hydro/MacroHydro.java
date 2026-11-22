@@ -314,7 +314,7 @@ public final class MacroHydro {
             fp = Math.min(base, edge + (base - edge) * sstep01(dOut / effBw));
         } else {
             // 瀑布冲刷潭（base >> edge）或横向顺平坡岸（vdist 越过 fpW）：自 edge 平滑斜接 valH，杜绝 dist == ww+bankW 处竖直断崖
-            double ramp = Math.max(bw, Math.min(20.0, Math.max(8.0, Math.abs(valH - edge) * 0.8)));
+            double ramp = Math.max(bw, Math.min(18.0, 12.0 + 0.5 * ww));
             double outerV = Math.max(fpW, valleyW - 6.0);
             double u = Math.max(sstep01(dOut / ramp), sstep01((ch.vdist - outerV) / Math.max(1.0, valleyW - outerV)));
             fp = edge + (valH - edge) * u;
@@ -891,7 +891,8 @@ public final class MacroHydro {
                     if (fallDrop > 0.0) {
                         double dp = (tk - tfPool) / 0.045;
                         if (dp > -1.0 && dp < 1.0) {
-                            poolWk = poolWidthMax * Math.sqrt(Math.max(0.0, 1.0 - dp * dp));
+                            double qPool = 1.0 - dp * dp;
+                            poolWk = poolWidthMax * qPool * qPool;
                         }
                     }
                     double wk = Math.max(Discharge.HW0, Discharge.halfWidth(qk) * fwk * 1.20) + poolWk + 2.0;
@@ -1323,10 +1324,12 @@ public final class MacroHydro {
         if (pc.fallDrop > 0) {
             double tfPool = Math.min(0.95, pc.fallT + 0.06);
             dpT = (t - tfPool) / 0.045;
-            longPool = dpT > -1.0 && dpT < 1.0 ? Math.sqrt(Math.max(0, 1.0 - dpT * dpT)) : 0.0;
+            double qPool = dpT > -1.0 && dpT < 1.0 ? 1.0 - dpT * dpT : 0.0;
+            longPool = qPool * qPool;
             poolWid = pc.poolWidthMax * longPool;
             double dpTV = (tv - tfPool) / 0.045;
-            double longPoolV = dpTV > -1.0 && dpTV < 1.0 ? Math.sqrt(Math.max(0.0, 1.0 - dpTV * dpTV)) : 0.0;
+            double qPoolV = dpTV > -1.0 && dpTV < 1.0 ? 1.0 - dpTV * dpTV : 0.0;
+            double longPoolV = qPoolV * qPoolV;
             poolWidV = pc.poolWidthMax * longPoolV;
             ch.fallSteep = 1.0 - sstep01((Math.abs(t - pc.fallT) - 0.12) / 0.08);
         }
@@ -2295,7 +2298,8 @@ public final class MacroHydro {
         if (pc.fallDrop > 0) {
             double tfPool = Math.min(0.95, pc.fallT + 0.06);
             dpT = (t - tfPool) / 0.045;
-            longPool = dpT > -1.0 && dpT < 1.0 ? Math.sqrt(Math.max(0, 1.0 - dpT * dpT)) : 0.0;
+            double qPool = dpT > -1.0 && dpT < 1.0 ? 1.0 - dpT * dpT : 0.0;
+            longPool = qPool * qPool;
             poolWid = pc.poolWidthMax * longPool;
         }
         double varW = 1 + 0.3 * Math.max(-0.5, Math.min(0.5, com.wegener.terrain.Relief.fbmPublic(st.seed ^ 0x81D7L, cpx, cpz, 120, 2, 0.5)));

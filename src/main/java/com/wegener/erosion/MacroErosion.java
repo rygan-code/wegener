@@ -128,7 +128,7 @@ public final class MacroErosion {
         A3Dissection.clearState();
     }
 
-    static final double TOP_SOFT = 432, TOP_MAX = 446;   // 高位轻度兜底：常规峰不触顶压钝，极端叠加仍保实体 <= 445、雪(+1)/间歇泉(+2)严格 < 450
+    static final double TOP_SOFT = 385, TOP_MAX = 446;   // 广域 C2 代数收尖：常规高脊维持尖耸不平顶，极端叠加仍保实体 <= 445、雪(+1)/间歇泉(+2)严格 < 450
 
     /** 喀斯特溶潭刻凹前的连续高程面（供溶潭 24 点封闭圈闭校验，避免自递归）。 */
     static double preTarnHeight(double x, double z) {
@@ -155,8 +155,11 @@ public final class MacroErosion {
             result = SaltPlayas.carve(sx, sz, result);
             result = GlacialCirques.carve(sx, sz, result);
             result = KarstTarns.carve(sx, sz, result);
-            // 0087 最终地形软上限 450（用户指示）：宏观面已在 400 起软钳，起伏层/峰群在其后叠加，实测种子 42 到 458
-            if (result > TOP_SOFT) result = TOP_SOFT + (TOP_MAX - TOP_SOFT) * Math.tanh((result - TOP_SOFT) / (TOP_MAX - TOP_SOFT));
+            // 0087 最终地形软上限 450（用户指示）：广域 C2 代数收尖代替窄 tanh，防止极高峰顶变成平顶台地
+            if (result > TOP_SOFT) {
+                double d = result - TOP_SOFT, span = TOP_MAX - TOP_SOFT;
+                result = TOP_SOFT + span * d / Math.sqrt(span * span + d * d);
+            }
             if (st.cols.size() > COL_CACHE_MAX) st.cols.clear();
             st.cols.put(k, new double[]{result});
         }
@@ -197,11 +200,12 @@ public final class MacroErosion {
         // 谷外即"无河段"，距离从 0 跳到封顶，谷—岭高度在谷边缘跳变（出生点南 (1670,1821) 一格 20 格的墙，叠了断层崖）。河谷本有刻出的谷坡
         double dmin = rp2 == 0 ? 0 : Creeks.edgeDistance(x, z, DRAIN_MAX);
         double r = 0.6 * rp0 + rp1 + rp2 * (1 - Math.exp(-dmin / DRAIN_L));
-        // 高山峰顶正起伏按顶部净空柔和收敛（谷底负下切与 ≤360 中低山地完全保留，不在 440+ 顶上再硬叠 +45 格再被 tanh 压扁）
-        if (r > 0 && h > 360) {
-            double wTop = sstep(360, 410, h);
-            double cap = Math.max(4.0, 443.0 - h);
-            r = r * (1.0 - wTop) + wTop * cap * Math.tanh(r / cap);
+        // 高山峰顶正起伏按顶部净空以 C2 代数锥渐隐收敛（保留尖峰形态，避免被压平为桌状山）
+        if (r > 0 && h > 375) {
+            double wTop = sstep(375, 425, h);
+            double cap = Math.max(14.0, 452.0 - h);
+            double rCap = cap * r / Math.sqrt(cap * cap + r * r);
+            r = r * (1.0 - wTop) + wTop * rCap;
         }
         // 原高出海面的地面不被压到 64 以下：海平面下的空气由底盘灌海水，内陆会出一块块"海水洼地"（实测负起伏 −20 把 76 压到 56）
         if (h >= 64) r = Math.max(r, 64 - h);
@@ -340,7 +344,7 @@ public final class MacroErosion {
         return new int[] {t, (int) c[1]};
     }
 
-    static final double DRAIN_L = 100, DRAIN_MAX = 240;   // 0083 谷—岭 e 折距离 / 距离封顶（格）
+    static final double DRAIN_L = 130, DRAIN_MAX = 240;   // 0083 谷—岭 e 折距离 / 距离封顶（格；100→130 放缓溪畔上坡度，保持窗口 240 不增加搜索开销）
 
     /** 0081c 小气候用：到最近小溪槽边的距离（无 +∞）。 */
     public static double creekDistance(double x, double z) {

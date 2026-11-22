@@ -769,13 +769,45 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 int[] det = WaterFill.evalAlpineSnowRockDetail(
                     x, z, y0, h0, hXm, hXp, hZm, hZp, hX4m, hX4p, hZ4m, hZ4p,
                     ym, yp, zm, zp, wind[0], wind[1], pole, tempLoc);
-                if (det == null) continue;
+                if (det == null) {
+                    if (!isAlpineSnowOrIce(topCur)) continue;
+                    if (topCur == net.minecraft.world.level.block.Blocks.PACKED_ICE
+                            || topCur == net.minecraft.world.level.block.Blocks.ICE) {
+                        double iceN = com.wegener.terrain.Relief.fbmPublic(seed ^ 0xA19C1L, x, z, 28.0, 2, 0.5);
+                        if (iceN >= -0.45) {
+                            bp.set(x, y0, z);
+                            chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.SNOW_BLOCK.defaultBlockState(), false);
+                        }
+                    }
+                    int minNb = Math.min(Math.min(ym, yp), Math.min(zm, zp));
+                    if (y0 - minNb >= 2) {
+                        int drapeBot = Math.max(138, Math.max(y0 - 2, minNb + 1));
+                        for (int y = y0 - 1; y >= drapeBot; y--) {
+                            bp.set(x, y, z);
+                            var st = chunk.getBlockState(bp);
+                            if (st.isAir() || !st.getFluidState().isEmpty()) continue;
+                            var blk = st.getBlock();
+                            if (isAlpineTopTarget(blk) || blk == net.minecraft.world.level.block.Blocks.DIRT) {
+                                chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.SNOW_BLOCK.defaultBlockState(), false);
+                            }
+                        }
+                    }
+                    continue;
+                }
 
                 boolean coreRock = det[0] >= 2;
                 int yBot = det[1];
                 double score = det[2] * 0.001;
                 double[] g = com.wegener.terrain.Geology.at(x, z);
-                for (int y = y0; y >= yBot; y--) {
+                int startY = y0;
+                if (!coreRock && isAlpineSnowOrIce(topCur)) {
+                    if (topCur != net.minecraft.world.level.block.Blocks.SNOW_BLOCK) {
+                        bp.set(x, y0, z);
+                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.SNOW_BLOCK.defaultBlockState(), false);
+                    }
+                    startY = y0 - 1;
+                }
+                for (int y = startY; y >= yBot; y--) {
                     bp.set(x, y, z);
                     var st = chunk.getBlockState(bp);
                     if (st.isAir() || !st.getFluidState().isEmpty()) continue;
@@ -793,11 +825,15 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
     }
 
-    private static boolean isAlpineTopTarget(net.minecraft.world.level.block.Block b) {
+    private static boolean isAlpineSnowOrIce(net.minecraft.world.level.block.Block b) {
         return b == net.minecraft.world.level.block.Blocks.SNOW_BLOCK
             || b == net.minecraft.world.level.block.Blocks.POWDER_SNOW
             || b == net.minecraft.world.level.block.Blocks.PACKED_ICE
-            || b == net.minecraft.world.level.block.Blocks.ICE
+            || b == net.minecraft.world.level.block.Blocks.ICE;
+    }
+
+    private static boolean isAlpineTopTarget(net.minecraft.world.level.block.Block b) {
+        return isAlpineSnowOrIce(b)
             || b == net.minecraft.world.level.block.Blocks.STONE
             || b == net.minecraft.world.level.block.Blocks.ANDESITE
             || b == net.minecraft.world.level.block.Blocks.TUFF;

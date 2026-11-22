@@ -27,7 +27,7 @@ public final class Relief {
     static final int GEO = 64;   // 地质网格（格）
     // P-1 亚格起伏常量（各省份幅度、波长与平缓系数）
     static final double BASE_AMP = 2.5, BASE_SED_DAMP = 0.5, KNOB_AMP = 3.5, KNOB_WL = 135;
-    static final double HILL_PROV_AMP = 7.0, BR_RELIEF_AMP = 3.5, MTN_CRAG_SHARE = 0.06, MTN_CRAG_WL = 140, ARID_RELIEF_DAMP = 0.5;
+    static final double HILL_PROV_AMP = 7.0, BR_RELIEF_AMP = 3.5, MTN_CRAG_SHARE = 0.048, MTN_CRAG_WL = 175, ARID_RELIEF_DAMP = 0.5;
     static final double MESO_WL = 150, MESO_HILL_WL = 160, MESO_PERSIST = 0.5;
     static final int MESO_OCT = 3;
     static final double MICRO_SHARE = 0.3, MICRO_GLAC_AMP = 2.5, MICRO_WL = 35, MICRO_PERSIST = 0.5;
@@ -44,7 +44,7 @@ public final class Relief {
     // 0125 谷—岭抬升下切项 = 0.42·max(0, U − 10)·(0.5 + K)。U0 = 10 格（~220 m）：低于此的抬升（平原上的微弱山体包络、穹隆边缘）河流已近均衡、不深切
     //（原项的 "海拔 − 100" 门槛同义；不减 U0 时平原中位 2 → 7 格，低地起伏整体变多）。系数按 4 种子随机陆地点与原项均值匹配 0.38–0.45；
     // 取 0.42 时 64 格窗高差 ≥14 格（&gt;300 m）40.2% → 43.1%（山地已偏多，见 0122），降到 0.38
-    static final double DRAIN_UK = 0.20, DRAIN_U0 = 22, DRAIN_KB = 0.5;   // 0127 按 22 m/格 与地球山地占比 ~25% 标定（U0=22 排除平缓地盾台面）
+    static final double DRAIN_UK = 0.16, DRAIN_U0 = 22, DRAIN_KB = 0.5;   // 0127 按 22 m/格 与地球山地占比 ~25% 标定（U0=22 排除平缓地盾台面），放缓山坡谷—岭陡度
 
     /** 起伏增量（格，有正有负）。h1 = 本列原地形。 */
     public static double at(double x, double z, double h1) {
@@ -263,12 +263,12 @@ public final class Relief {
         if (h1 <= 238.0) return 0.0;
         double env = sstep(238.0, 272.0, h1) * sstep(35.0, 95.0, g[0]) * sstep(1.0, -7.0, g[5]);
         if (env <= 1e-4) return 0.0;
-        double wx = x + 10.0 * fbm(s ^ 0xA19E1L, x + 17.3, z - 29.7, 89.0, 2, 0.5);
-        double wz = z + 10.0 * fbm(s ^ 0xA19E2L, x - 31.1, z + 13.9, 89.0, 2, 0.5);
-        double r1 = ridged(s ^ 0xA19E3L, wx + 11.7, wz - 17.3, 67.0);
-        double r2 = ridged(s ^ 0xA19E4L, wx * 0.85 - wz * 0.52 - 19.1, wx * 0.52 + wz * 0.85 + 23.7, 41.0);
-        double arete = (r1 - 0.52) * 18.0 + (r2 - 0.54) * 11.0;
-        double couloir = -4.5 * sstep(0.48, 0.15, r1) * sstep(0.52, 0.20, r2);
+        double wx = x + 11.0 * fbm(s ^ 0xA19E1L, x + 17.3, z - 29.7, 109.0, 2, 0.5);
+        double wz = z + 11.0 * fbm(s ^ 0xA19E2L, x - 31.1, z + 13.9, 109.0, 2, 0.5);
+        double r1 = ridged(s ^ 0xA19E3L, wx + 11.7, wz - 17.3, 83.0);
+        double r2 = ridged(s ^ 0xA19E4L, wx * 0.85 - wz * 0.52 - 19.1, wx * 0.52 + wz * 0.85 + 23.7, 53.0);
+        double arete = (r1 - 0.52) * 13.0 + (r2 - 0.54) * 7.5;
+        double couloir = -3.2 * sstep(0.48, 0.15, r1) * sstep(0.52, 0.20, r2);
         return env * (arete + couloir);
     }
 

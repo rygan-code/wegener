@@ -31,8 +31,8 @@ public final class MacroTerrain {
     // ===== 世界与高程预算 =====
     static final double SEA_LEVEL = 63.0;
     static final double MIN_HEIGHT = -56;     // −64 底 + 8 格基岩带（软钳）
-    static final double MAX_HEIGHT = 445;     // 世界顶 511，高位软钳兜底（常规峰值由造山尺度自身控制在 ~435 内）
-    static final double SOFT_FROM = 420;      // 软钳起点（避免在 ~385 起就提前削钝山峰）
+    static final double MAX_HEIGHT = 444;     // 世界顶 511，广域 C2 代数收尖兜底（常规峰保持尖耸 ~380–435 内）
+    static final double SOFT_FROM = 355;      // 软钳起点（89 格平滑衰减区间，杜绝窄 tanh 顶部平顶台地）
     // 0094 8 → 32：密度只在过零处定地表（final_density 只有 macro_height 一项，地表位置不变）；它的斜率决定原版结构地形适配
     //（Beardifier 往密度上加 ±0.8 量级：村庄/前哨站底下垫地基、嵌进山的部分削开）。斜率 1/8 时 1 格就到 ±0.125，2–3 格外垫不动 →
     // 斜坡上的村庄房屋悬空 3–5 格。原版地表附近斜率 ~0.03/格，取 1/32 与之相当
@@ -157,15 +157,15 @@ public final class MacroTerrain {
     static final double COLL_H_MIN = 180, COLL_H_MAX = 235;     // 碰撞造山（包络峰值，格）
     // 方案 C：适度下调强碰撞尖峰增幅（0.7→0.45，避免无上限针尖冲破 450）并加宽碰撞带两翼、抬升中等汇聚下限与高原高度补足高山面积
     static final double MAJOR_K = 0.46, MAJOR_CONV_LO = 0.5, MAJOR_CONV_HI = 0.9;
-    static final double COLL_CENTER = 480, COLL_W_IN = 2050, COLL_W_OUT = 1400;
-    static final double COLL_FOOT_SHARE = 0.22, COLL_FOOT_IN = 3400, COLL_FOOT_OUT = 1950;   // 双层山麓缓坡裙（总跨度 ~5350 格，前陆侧让出平缓褶皱带）
+    static final double COLL_CENTER = 560, COLL_W_IN = 2250, COLL_W_OUT = 1500;
+    static final double COLL_FOOT_SHARE = 0.20, COLL_FOOT_IN = 3200, COLL_FOOT_OUT = 1950;   // 双层山麓缓坡裙（前陆让出 1100+ 格褶皱带，内陆总跨度 3880 < 4000）
     static final double PLATEAU_H = 96;                         // 碰撞高原（青藏型，适度抬升以助推 >4000 m 台地并保持干旱水系均衡）
     static final double PLATEAU_PROB_LO = 0.45, PLATEAU_PROB_HI = 0.80;   // 0080：高原是少数碰撞带的属性（青藏/阿尔蒂普拉诺）
     static final double PLATEAU_IN = 1700, PLATEAU_FADE_LO = 2600, PLATEAU_FADE_HI = 3800;
     static final double FORELAND_D = 14;
-    static final double ANDES_H_MIN = 155, ANDES_H_MAX = 225;   // 安第斯型海岸山脉（补足 2000–5000 m 山地面积，仍远低于 450）
-    static final double ANDES_CENTER = 840, ANDES_W_IN = 1600, ANDES_W_OUT = 840;
-    static final double ANDES_FOOT_SHARE = 0.20, ANDES_FOOT_IN = 2550, ANDES_FOOT_OUT = 960;
+    static final double ANDES_H_MIN = 155, ANDES_H_MAX = 220;   // 安第斯型海岸山脉（恢复海岸高山峰高度，靠展宽两翼放缓海陆过渡坡度）
+    static final double ANDES_CENTER = 1080, ANDES_W_IN = 1850, ANDES_W_OUT = 1220;
+    static final double ANDES_FOOT_SHARE = 0.20, ANDES_FOOT_IN = 2450, ANDES_FOOT_OUT = 1420;
     static final double ALTIPLANO_H = 78;
     static final double FOREARC_D = 22, FOREARC_C = 250, FOREARC_W = 650;   // 0080d：弧前陡坡（仰冲侧，板界外 ~900 格内）
     static final double ARC_CONV_LO = 0.40, ARC_CONV_HI = 0.85;
@@ -182,40 +182,40 @@ public final class MacroTerrain {
     static final double OPEN_JITTER = 900, OPEN_JITTER_WL = 2600;   // 张裂陆缘的不规则度            // 快速离散：新生洋壳（陆核在边界处被撕开）
 
     // ===== 山体纹理 =====
-    static final double MTN_TEX_WL = 760, MTN_TEX_PERSIST = 0.5;
+    static final double MTN_TEX_WL = 920, MTN_TEX_PERSIST = 0.5;
     static final int MTN_TEX_OCT = 3;
     static final double MTN_TEX_WARP = 260, MTN_TEX_WARP_WL = 1100;
     static final double MTN_TEX_SHARE = 0.42;       // 包络中纹理占比（其余为平滑山体）
     static final double MTN_ALONG_VAR = 0.30, MTN_ALONG_WL = 3400;   // 沿走向峰群/鞍部起伏
     // ===== 侵蚀沟谷（0077：沿坡向逐级分叉的枝状水系纹理）=====
-    // 山系去碎峰与平滑：主谷间距 600→780、细分衰减 0.45→0.36、上限 85→58、方向反馈 0.30→0.18，消除山地鞍部相位扭转尖坎
-    static final double ERO_WL = 780;              // 最粗一级沟谷间距（格）
-    static final int ERO_OCT = 4;                  // 级数（780 → 390 → 195 → 97.5）
-    static final double ERO_SHARE = 0.42;          // 沟谷切深占山体包络的比例
+    // 山系去碎峰与平滑：主谷间距 780→940、切深占比 0.42→0.34、衰减 0.36→0.33、上限 58→46，整体放缓山坡与沟谷坡降
+    static final double ERO_WL = 940;              // 最粗一级沟谷间距（格）
+    static final int ERO_OCT = 4;                  // 级数（940 → 470 → 235 → 117.5）
+    static final double ERO_SHARE = 0.34;          // 沟谷切深占山体包络的比例
     static final double ERO_PEAK_SHARE = 0.12;     // 峰群起伏（各向同性纹理）占比（0086 0.10→0.12）
     static final double ERO_PLATEAU_SHARE = 0.5;   // 高原起伏参与侵蚀的比例
-    static final double ERO_DECAY = 0.36;          // 下一级沟谷切深 / 本级（收敛高频碎谷）
-    static final double ERO_CAP = 58;              // 单级切深上限（格）
+    static final double ERO_DECAY = 0.33;          // 下一级沟谷切深 / 本级（收敛高频碎谷）
+    static final double ERO_CAP = 46;              // 单级切深上限（格）
     static final double ERO_FEED = 0.18;
     static final double ERO_AXIS_K = 30;              // 备用轴归一常数（山体包络 ≫30 格时≈满强度）
     static final double ERO_COH_K = 0.0018 * 6.25;    // 走向场强度门 κ（|A| 量纲：坡度²）。0086 随备用轴 ε² 同比放大（0.06²→0.15²）：坡向轴与备用轴正交相消处走向急转（种子 42 单格 18 格尖刺）
     static final double ERO_AXIS_EPS2 = 0.15 * 0.15;  // 坡度 < ~0.15 时沟谷走向让位于板界法向（备用轴）。0086 0.06→0.15：沟谷加深加宽（核 780 格）后主脊上走向快速转动被放大成 4–5 格台阶
     static final double ERO_KERNEL = 1.3, ERO_JITTER = 0.6;   // 核半径（×级距）/格点抖动：最近格点 ≤ √2·0.8 < 1.3，±3 格 ≥ 2.2 → 核内恒有点、窗外无点           // 上一级沟谷坡度反馈给下一级的强度（=分叉）
     // ===== 褶皱冲断带（0077：平行于变形前缘的背斜山脊）=====
-    static final double FOLD_H = 68;               // 褶皱山脊高度（格；补足宽山麓斜坡上的背斜相对突起）
-    static final double FOLD_WL = 255;             // 褶皱波长（格；单脊缓坡且在核带内容纳 4–6 列显著背斜）
+    static final double FOLD_H = 68;               // 褶皱山脊高度（格；稳定门槛排除边缘杂点，清晰呈现前陆褶皱隆起）
+    static final double FOLD_WL = 230;             // 褶皱波长（格；半波长 115 在探针断面内容纳更多完整显著背斜）
     // 0125 褶皱发育度 = 前陆盖层厚度（动力地形场 cv：低 → 厚盖层）× 缩短量（汇聚 + 走滑分量）；原 FOLD_PROB 0.40/0.70 为板块对哈希
     static final double FOLD_CV_LO = -0.30, FOLD_CV_HI = 0.30;     // cv ≤ −0.30 厚盖层（满）… ≥ 0.30 地盾剥露（无盖层；= 克拉通抬升上沿 CRAT_HI）
     static final double FOLD_RATE_LO = 0.20, FOLD_RATE_HI = 0.80, FOLD_OBL = 0.5, FOLD_RATE_BASE = 0.6;   // 缩短量门：conv + 0.5·剪切
     static final double FOLD_DEV_LO = 0.34, FOLD_DEV_HI = 0.43;
-    static final double FOLD_COLL_IN = 1100, FOLD_COLL_OUT = 3050;  // 碰撞前陆褶皱带（避开主山麓斜坡，核带容纳 5+ 列背斜）
-    static final double FOLD_ANDES_IN = 1620, FOLD_ANDES_OUT = 3300; // 安第斯后陆褶皱带（核带容纳 4–5 列背斜）
-    static final double FOLD_TAPER = 0.35;          // 离山前越远褶皱越低（外缘保留 65% 幅度以维持 ≥3 列显著背斜）
+    static final double FOLD_COLL_IN = 1100, FOLD_COLL_OUT = 3050;  // 碰撞前陆褶皱带（与外移前陆麓缘对齐）
+    static final double FOLD_ANDES_IN = 1650, FOLD_ANDES_OUT = 3350; // 安第斯后陆褶皱带（核带容纳 4–5 列背斜）
+    static final double FOLD_TAPER = 0.30;          // 离山前越远褶皱越低（外缘保留 70% 幅度以维持 ≥3 列显著背斜）
     // ===== 压扭带平行山系（0079：横断山型——汇聚 + 强剪切 + 陆壳 → 多列平行高山夹深切峡谷）=====
-    static final double HD_H_MIN = 160, HD_H_MAX = 210;     // 山列高度（格；与碰撞山体叠加，故低于单列造山）
+    static final double HD_H_MIN = 142, HD_H_MAX = 182;     // 山列高度（格；加宽山距下保留明显平行山脊同时控坡）
     static final double HD_ERO_DAMP = 0.5;        // 横断型带内侵蚀支沟减弱比例
     static final double HD_BASE = 0.26;            // 峡谷底相对山列的抬升比例（谷底仍高、峡谷深）
-    static final double HD_WL = 380;               // 山列间距（格）
+    static final double HD_WL = 460;               // 山列间距（格；半波长 230 < 320，保留多列清晰平行山脊且谷壁坡度明显放缓）
     static final double HD_IN = 150, HD_OUT = 2600;  // 陆侧离板界的分布带
     // 间距恒定：相位 s/λ 中 λ 若随位置变，s（最远 3000 格）会把局部间距压缩一倍（实测 7 格/格陡墙）；
     // 帚状撒开改由沿走向的相位漂移承担
@@ -1351,6 +1351,7 @@ public final class MacroTerrain {
                     foldDev = smoothstep(FOLD_DEV_LO, FOLD_DEV_HI, cover * lerp(FOLD_RATE_BASE, 1.0, rate));
                 }
                 double strength = -1, platDev = -1, collUnderA = 0, arcUnderA = 0;
+                double collUsedA = 0.0, collUsedB = 0.0;
                 if (wColl > 0 || convW * Math.max(cA, cB) > 0) {
                     // 造山高度随汇聚速率（0080：下限 0.65→0.35——慢速/弱汇聚只成低山，喜马拉雅级只在快速汇聚处）
                     strength = lerp(STRENGTH_MIN, 1.0, smoothstep(0.15, 0.9, conv));
@@ -1430,6 +1431,7 @@ public final class MacroTerrain {
                         if (s <= -3050.0 || s >= 4000.0) continue;
                         double ww = collWeight(w, seed, ia, ib, cA, cB, wx, wz, nx, nz, side, s, convW, sw, fOpp300);
                         if (ww <= 0) continue;
+                        if ((side == 0) == (s >= 0.0)) collUsedA += ww; else collUsedB += ww;
                         pm += ww * hc * collOrogenProfile(s);
                         pmD += (side == 0 ? 1 : -1) * ww * hc * collOrogenProfileD(s);
                         pf += ww * FORELAND_D * bell((-s - 2100) / 950);
@@ -1441,7 +1443,8 @@ public final class MacroTerrain {
                     if (platDev < 0) platDev = 1 - (1 - smoothstep(PLATEAU_PROB_LO, PLATEAU_PROB_HI, hash01(seed, pairKey, 103)))
                         * (1 - smoothstep(0.50, 0.90, conv));
                     for (int side = 0; side < 2; side++) {
-                        double ww = side == 0 ? wAndesA : wAndesB;
+                        double wwRaw = side == 0 ? wAndesA : wAndesB;
+                        double ww = Math.max(0.0, Math.min(wwRaw, convW * (side == 0 ? cA : cB) - (side == 0 ? collUsedA : collUsedB)));
                         if (ww <= 0) continue;
                         double s = side == 0 ? sA : -sA;                 // 陆壳（仰冲）侧为正
                         double ha = lerp(ANDES_H_MIN, ANDES_H_MAX, hash01(seed, pairKey, 110 + side)) * strength;
@@ -1542,15 +1545,17 @@ public final class MacroTerrain {
                         double phi = s / hdWl + hdPh;
                         double c1 = cosP(2 * Math.PI * phi);
                         double q = 0.5 * (1 - c1);
-                        double r = 1 - q * q * q;
+                        double r = 1 - q * q;
                         // 0080c：每列山各自沿走向起伏/中断（真实横断山各列宽窄高低不一、会断开错列）。
                         // 列序号在谷底（φ=k+½）切换，那里 r 的值与斜率都为 0 → 连续
                         long kRange = (long) Math.floor(phi + 0.5);
                         double segA = HD_SEG_MIN + (1 - HD_SEG_MIN)
                             * smoothstep(-0.35, 0.35, noise(mix(seed ^ 0x4D13L, kRange * 0x9E37L + pairKey), wx, wz, HD_SEG_WL, 2));
-                        pm += ww * hh * band * (HD_BASE + (1 - HD_BASE) * r * segA);
+                        double hdAdd = ww * hh * band * (HD_BASE + (1 - HD_BASE) * r * segA);
+                        double hdDamp = 1.0 - 0.36 * Math.min(1.0, ww * band) * smoothstep(95.0, 240.0, pm);
+                        pm = pm * hdDamp + hdAdd;
                         // 定向只用带包络（山列起伏每半间距翻转，喂进去会相位飞转）
-                        pmD += (side == 0 ? 1 : -1) * ww * hh * 0.7
+                        pmD = pmD * hdDamp + (side == 0 ? 1 : -1) * ww * hh * 0.7
                             * (smootherD(HD_IN, HD_IN + 400, s) * (1 - smoothstep(HD_OUT - 700, HD_OUT, s))
                                - smoothstep(HD_IN, HD_IN + 400, s) * smootherD(HD_OUT - 700, HD_OUT, s));
                         phd += ww * band;
@@ -1748,7 +1753,7 @@ public final class MacroTerrain {
         // 热点链：地幔固定热点 + 板块（混合）速度 → 由新到老、逐个下沉的火山链
         // 洋上 = 火山岛/海山链；陆上 = 盾状火山（0081b：锥体放宽 1.5 倍、幅度 0.75；原 2.2 倍、0.35 的宽缓火山高原远看不出是山）
         // 0082：热点火山改在世界坐标（原在板块扭曲坐标）——火山口液面要按每座火山的确定中心算，扭曲坐标反解不稳
-        double vHi = 1 - 0.65 * smoothstep(200, 360, base + mountain + plateau);   // 陆上火山生于高造山带之上时按高程余量收敛，海洋与常规高原火山不减
+        double vHi = 1 - 0.78 * smoothstep(185, 340, base + mountain + plateau);   // 陆上火山生于高造山带之上时按高程余量收敛，海洋与常规高原火山不减
         double hs = (ocean > 0 ? ocean * hotspots(w, seed, x, z, vbx, vbz, 1.0) : 0)
             + (ocean < 1 ? (1 - ocean) * HS_LAND_AMP * hotspots(w, seed, x, z, vbx, vbz, HS_LAND_WIDEN) * vHi : 0);
         // 弧前陡坡只加深水下部分（cs 低于海岸值处）：活动陆缘离岸即陡降，陆架窄（地球 ~30 km）
@@ -1777,8 +1782,11 @@ public final class MacroTerrain {
         double cg = bell((base + tect + detail - SEA_LEVEL) / COAST_REL_HB) * bell((cs - COAST_REL_C) / COAST_REL_CW);
         if (cg > 0) detail += cg * COAST_REL_AMP * perlinFbmP(seed ^ 0xC0A58L, x, z, COAST_REL_WL, COAST_REL_OCT, COAST_REL_PERSIST);
         double h = base + tect + detail;
-        // 软钳：极值渐近，不出平顶/平底
-        if (h > SOFT_FROM) h = SOFT_FROM + (MAX_HEIGHT - SOFT_FROM) * StrictMath.tanh((h - SOFT_FROM) / (MAX_HEIGHT - SOFT_FROM));
+        // 软钳：广域 C2 代数渐近线代替窄 tanh，极端造山叠峰仍维持尖峰收敛而不出平顶台地
+        if (h > SOFT_FROM) {
+            double d = h - SOFT_FROM, span = MAX_HEIGHT - SOFT_FROM;
+            h = SOFT_FROM + span * d / Math.sqrt(span * span + d * d);
+        }
         if (h < -36) h = -36 - (-36 - MIN_HEIGHT) * StrictMath.tanh((-36 - h) / (-36 - MIN_HEIGHT));
 
         if (diag != null) {
