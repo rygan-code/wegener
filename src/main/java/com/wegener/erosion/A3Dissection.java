@@ -408,8 +408,10 @@ public final class A3Dissection {
         com.wegener.terrain.Geology.atKB(x, z, m.kb);
         double geoMod = (0.58 + 0.85 * m.kb[0])
                       * (0.72 + 1.6 * Math.min(0.45, m.kb[1]));
+        double vf = com.wegener.terrain.Relief.youngVolcanoFade(x, z);
+        if (vf <= 0.0) return 0.0;
         double alpAtten = 1.0 - 0.40 * MacroErosion.sstep(145.0, 250.0, hc);
-        double d = K * geoMod * alpAtten * Math.sqrt(a / A0) * Math.min(S_MAX, s / S0);
+        double d = K * geoMod * alpAtten * vf * Math.sqrt(a / A0) * Math.min(S_MAX, s / S0);
         return d < CAP ? d : CAP;
     }
 

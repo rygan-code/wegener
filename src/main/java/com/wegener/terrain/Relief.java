@@ -261,8 +261,9 @@ public final class Relief {
      */
     private static double alpineAreteRelief(long s, double x, double z, double[] g, double h1) {
         if (h1 <= 172.0 || g[0] <= 50.0) return 0.0;
-        double env = sstep(172.0, 248.0, h1) * sstep(50.0, 125.0, g[0])
-                   * (0.55 + 0.45 * sstep(6.0, -6.0, g[5]));
+        double hardRock = 0.55 + 0.55 * (1.0 - sstep(0.20, 0.85, g[13])) + 0.15 * g[12];
+        double glacial = 0.50 + 0.50 * sstep(4.0, -7.0, g[5]) * (0.45 + 0.55 * sstep(0.12, 0.42, g[6]));
+        double env = sstep(172.0, 248.0, h1) * sstep(50.0, 125.0, g[0]) * hardRock * glacial;
         if (env <= 1e-4) return 0.0;
         double wx = x + 13.0 * fbm(s ^ 0xA19E1L, x + 17.3, z - 29.7, 118.0, 2, 0.5);
         double wz = z + 13.0 * fbm(s ^ 0xA19E2L, x - 31.1, z + 13.9, 118.0, 2, 0.5);

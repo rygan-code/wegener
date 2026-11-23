@@ -577,15 +577,30 @@ public final class MacroErosion {
         if (vwt >= 1) return Math.min(h, mouthCap(st, x, z, h));
         // 0065：撤第二轮迭代（0062b 的递归轮）——邻域网是密度热路径大头（116µs/列）；talus裙门禁下限 30% 余量重标定
         // 0066：原 `round<1` 单圈 + 恒真三元的写法已摊平（另一半是死分支）
-        double lift = 0;
+        double lift = 0, drop = 0;
         for (int i = 0; i < 4; i++) {
             double hn = talusRef(st, x + TALUS_DX[i], z + TALUS_DZ[i]);
             double maxDrop = hn - BASE * TALUS_SLOPE;
             if (h < maxDrop && hn > h) {
                 lift = Math.max(lift, Math.min(Math.min(maxDrop - h, hn - h), TALUS_MAX_LIFT));
             }
+            double minRise = hn + BASE * TALUS_SLOPE;
+            if (h > minRise && hn < h) {
+                drop = Math.max(drop, Math.min(Math.min(h - minRise, h - hn), TALUS_MAX_LIFT));
+            }
         }
         h += lift * (1 - vwt);
+        if (drop > 0.0 && h < 210.0) {
+            double[] g = com.wegener.terrain.Geology.at(x, z);
+            double softRetreat = sstep(0.45, 0.85, g[com.wegener.terrain.Geology.SOFT])
+                * (1.0 - sstep(0.25, 0.55, g[com.wegener.terrain.Geology.BASEMENT]))
+                * (1.0 - sstep(160.0, 210.0, h));
+            if (softRetreat > 1e-4) {
+                double cut = 0.38 * drop * softRetreat * (1 - vwt);
+                double nh = h - cut;
+                h = (h >= 64.0 && nh < 64.0) ? 64.0 : nh;
+            }
+        }
         return Math.min(h, mouthCap(st, x, z, h));
     }
 
@@ -677,7 +692,20 @@ public final class MacroErosion {
         return fansNear(STATE, cx, cz);
     }
 
-    /** 0080w 影响粗格 (cx,cz) 的三角洲扇（5×5 河格的真实入海点，按扇的外接范围过滤）：{入海点 x, z, 流向 dx, dz, 流量}。按格缓存。 */
+    static final double MAX_SED_SCALE = 1.40;
+
+    /** 上游构造产沙供源系数 ∈ [0.65, 1.40]（抬升 × 可蚀性 U × K，复用辫状河同源地质量）。 */
+    private static double sedimentSupplyScale(double x, double z, double upX, double upZ) {
+        double[] gl = com.wegener.terrain.Relief.geology(x, z);
+        double sup = Math.max(0.0, gl[10] - 10.0) * gl[11];
+        if (!Double.isNaN(upX)) {
+            double[] gu = com.wegener.terrain.Relief.geology(upX, upZ);
+            sup = Math.max(sup, 0.9 * Math.max(0.0, gu[10] - 10.0) * gu[11]);
+        }
+        return 0.65 + 0.75 * sstep(4.0, 42.0, sup);
+    }
+
+    /** 0080w 影响粗格 (cx,cz) 的三角洲扇（5×5 河格的真实入海点，按扇的外接范围过滤）：{入海点 x, z, 流向 dx, dz, 流量, 供沙系数}。按格缓存。 */
     static java.util.List<double[]> fansNear(State st, int cx, int cz) {
         long k = com.wegener.util.HashKeys.of(cx, cz);
         java.util.List<double[]> v = st.fans.get(k);
@@ -688,9 +716,12 @@ public final class MacroErosion {
                 int ax = cx + dx, az = cz + dz;
                 double[] mo = MacroHydro.mouthAt(ax, az);
                 if (mo == null || mo[4] < MFAN_Q) continue;
-                double reach = 1.8 * 1.25 * 1.15 * (MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]));   // 前缘斜坡 u<1.8 × 椭圆长轴 × 起伏
+                double reach = 1.8 * 1.25 * 1.15 * MAX_SED_SCALE * (MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]));   // 前缘斜坡 u<1.8 × 椭圆长轴 × 起伏 × 最大供沙系数
                 double nx = Math.max(cx * 512.0, Math.min(cx * 512.0 + 512, mo[0])), nz = Math.max(cz * 512.0, Math.min(cz * 512.0 + 512, mo[1]));
-                if (Math.hypot(nx - mo[0], nz - mo[1]) < reach) v.add(mo);
+                if (Math.hypot(nx - mo[0], nz - mo[1]) < reach) {
+                    double scale = sedimentSupplyScale(mo[0], mo[1], mo[0] - mo[2] * 512.0, mo[1] - mo[3] * 512.0);
+                    v.add(new double[]{mo[0], mo[1], mo[2], mo[3], mo[4], scale});
+                }
             }
         }
         if (st.fans.size() > 48_000) st.fans.clear();
@@ -701,7 +732,8 @@ public final class MacroErosion {
     /** 三角洲扇的椭圆半径比 u（<1 = 扇面内，1 = 扇缘），同 deposit() 的扇形。 */
     static double fanU(double[] mo, double x, double z) {
         double fx = x - mo[0], fz = z - mo[1];
-        double fr = MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]);
+        double scale = mo.length > 5 ? mo[5] : 1.0;
+        double fr = (MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4])) * scale;
         double al = fx * mo[2] + fz * mo[3], ac = -fx * mo[3] + fz * mo[2];
         double ang = Math.atan2(ac, al);
         double lobe = 1 + 0.10 * Math.cos(3 * ang + mo[0] * 0.01) + 0.05 * Math.cos(5 * ang + mo[1] * 0.013);
@@ -786,7 +818,7 @@ public final class MacroErosion {
 
     private static final double[][] NO_DEP_CELLS = new double[0][];
 
-    /** 0132 粗格 5×5 窗（外环仅采可跨越 512 格边界的 rDelta > 512 河口）有效三角洲/冲积扇描述符 {ax*512+256, az*512+256, rDelta, rFan, lvlC, deltaW, fanSlope}。 */
+    /** 0132 粗格 5×5 窗（外环仅采可跨越 512 格边界的 effR > 512 河口/扇顶）有效三角洲/冲积扇描述符 {ax*512+256, az*512+256, rDelta, rFan, lvlC, deltaW, fanSlope, fanLip}。 */
     private static double[][] depCellsNear(State st, int cx, int cz) {
         long k = com.wegener.util.HashKeys.of(cx, cz);
         double[][] v = st.depCells.get(k);
@@ -799,15 +831,16 @@ public final class MacroErosion {
                 boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
                 int ax = cx + dx, az = cz + dz;
                 double cxp = ax * 512.0 + 256.0, czp = az * 512.0 + 256.0;
+                double boxD = 0.0;
                 if (outer) {
                     if (MacroHydro.isSeaOrLakeCell(cxp, czp)) continue;
                     double bx = Math.max(0.0, Math.max(cellMinX - cxp, cxp - cellMaxX));
                     double bz = Math.max(0.0, Math.max(cellMinZ - czp, czp - cellMaxZ));
-                    double boxD = Math.hypot(bx, bz);
+                    boxD = Math.hypot(bx, bz);
                     double qOuter = MacroHydro.cellQ(ax, az);
                     if (qOuter <= 0.0) continue;
                     double sqOuter = Math.sqrt(qOuter);
-                    if (Math.max(DELTA_R0 + DELTA_RQ * sqOuter, FAN_R0 + FAN_RQ * sqOuter) <= boxD) continue;
+                    if (MAX_SED_SCALE * Math.max(DELTA_R0 + DELTA_RQ * sqOuter, FAN_R0 + FAN_RQ * sqOuter) <= boxD) continue;
                 }
                 double[] c = MacroHydro.cellInfo(cxp, czp);
                 if (c[3] < 0.5 || c[0] < 0) continue;
@@ -821,32 +854,43 @@ public final class MacroErosion {
                 if (dn[4] > 0.5 && dn[5] < 0.5 && !Double.isNaN(dn[2])) deltaW = dn[2];
                 else if (dn[0] == -1) deltaW = 63.0;
                 if (outer) {
-                    double bx = Math.max(0.0, Math.max(cellMinX - cxp, cxp - cellMaxX));
-                    double bz = Math.max(0.0, Math.max(cellMinZ - czp, czp - cellMaxZ));
-                    double boxD = Math.hypot(bx, bz);
-                    double effR = !Double.isNaN(deltaW) ? rDelta : rFan;
-                    if (effR <= 512.0 || boxD >= effR) continue;
+                    double maxEffR = MAX_SED_SCALE * (!Double.isNaN(deltaW) ? rDelta : rFan);
+                    if (maxEffR <= 512.0 || boxD >= maxEffR) continue;
+                }
+                double dUp = Double.NaN, bestUpX = Double.NaN, bestUpZ = Double.NaN;
+                for (int u = 0; u < 8; u++) {
+                    int ux = ax + NB8[u][0], uz = az + NB8[u][1];
+                    int ud = MacroHydro.cellDir(ux * 512 + 256, uz * 512 + 256);
+                    if (ud < 0 || ux + NB8[ud][0] != ax || uz + NB8[ud][1] != az) continue;
+                    double uxp = ux * 512.0 + 256.0, uzp = uz * 512.0 + 256.0;
+                    double[] up = MacroHydro.cellInfo(uxp, uzp);
+                    if (up[3] > 0.5 && !Double.isNaN(up[2])) {
+                        double dropUp = up[2] - lvlC;
+                        if (Double.isNaN(dUp) || dropUp > dUp) {
+                            dUp = dropUp;
+                            bestUpX = uxp;
+                            bestUpZ = uzp;
+                        }
+                    }
                 }
                 double slope = Double.NaN;
                 if (Double.isNaN(deltaW)) {
                     double lvlN = dn[3] > 0.5 && !Double.isNaN(dn[2]) ? dn[2] : Double.NaN;
                     if (Double.isNaN(lvlN) || lvlC - lvlN < -1.0) continue;
-                    double dUp = Double.NaN;
-                    for (int u = 0; u < 8; u++) {
-                        int ux = ax + NB8[u][0], uz = az + NB8[u][1];
-                        int ud = MacroHydro.cellDir(ux * 512 + 256, uz * 512 + 256);
-                        if (ud < 0 || ux + NB8[ud][0] != ax || uz + NB8[ud][1] != az) continue;
-                        double[] up = MacroHydro.cellInfo(ux * 512 + 256, uz * 512 + 256);
-                        if (up[3] > 0.5 && !Double.isNaN(up[2])) {
-                            dUp = Math.max(Double.isNaN(dUp) ? -1e9 : dUp, up[2] - lvlC);
-                        }
-                    }
                     if (Double.isNaN(dUp) || dUp < FAN_STEEP) continue;
                     if (lvlC - lvlN > Math.max(2.0, dUp / 5.0)) continue;
                     slope = Math.min(FAN_SLOPE_MAX, Math.max(FAN_SLOPE_MIN, dUp / 512.0 * FAN_SLOPE_FRAC));
                 }
+                double sedScale = sedimentSupplyScale(cxp, czp, bestUpX, bestUpZ);
+                rDelta *= sedScale;
+                rFan *= sedScale;
+                if (outer) {
+                    double effR = !Double.isNaN(deltaW) ? rDelta : rFan;
+                    if (effR <= 512.0 || boxD >= effR) continue;
+                }
+                double fanLipEff = FAN_LIP * (0.75 + 0.35 * ((sedScale - 0.65) / 0.75));
                 if (list == null) list = new java.util.ArrayList<>(2);
-                list.add(new double[]{cxp, czp, rDelta, rFan, lvlC, deltaW, slope});
+                list.add(new double[]{cxp, czp, rDelta, rFan, lvlC, deltaW, slope, fanLipEff});
             }
         }
         v = list == null ? NO_DEP_CELLS : list.toArray(new double[0][]);
@@ -868,7 +912,8 @@ public final class MacroErosion {
         if (threadFade <= 0.0) return h3;
         // 0080u 三角洲扇：流量 ≥ MFAN_Q 的入海河，以真实入海点为心堆一片略高于海面的扇形低地，河槽线只在扇出水处刻成穿扇水道。
         for (double[] mo : fans) {
-                double fr = MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]);
+                double scale = mo.length > 5 ? mo[5] : 1.0;
+                double fr = (MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4])) * scale;
                 double u = fanU(mo, x, z);
                 if (u >= 1.8) continue;
                 double land = u < 1 ? 63.0 - 1 + (MFAN_TOP + 1) * (1 - u * u) : 63.0 - 1 - (u - 1) * 0.4 * fr;
@@ -908,7 +953,7 @@ public final class MacroErosion {
             }
         for (double[] dc : deps) {
             double d = Math.hypot(x - dc[0], z - dc[1]);
-            double rDelta = dc[2], rFan = dc[3], lvlC = dc[4], deltaW = dc[5], slope = dc[6];
+            double rDelta = dc[2], rFan = dc[3], lvlC = dc[4], deltaW = dc[5], slope = dc[6], fanLip = dc[7];
             if (!Double.isNaN(deltaW)) {
                 if (d <= rDelta && h3 < deltaW - DELTA_SUB) {
                     double surf = Math.min(deltaW - 1 - DELTA_SLOPE * d, deltaW - DELTA_SUB);
@@ -921,13 +966,13 @@ public final class MacroErosion {
                 }
                 continue;
             }
-            if (d <= rFan && h3 > 61.0 && h3 < lvlC + FAN_LIP - FAN_SLOPE_MIN * d
+            if (d <= rFan && h3 > 61.0 && h3 < lvlC + fanLip - FAN_SLOPE_MIN * d
                 && Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) {
                 double coastalFan = sstep(61.0, 62.5, h3);
                 double chRamp = (prof != null && prof[4] < 0.5) ? sstep(prof[1] + 1.0, prof[1] + 15.0, prof[0]) : 1.0;
-                double surf = lvlC + FAN_LIP - slope * d;
+                double surf = lvlC + fanLip - slope * d;
                 if (chRamp > 0.0 && coastalFan > 0.0 && surf > h3) {
-                    h3 += (Math.min(surf, lvlC + FAN_LIP) - h3) * (1.0 - sstep(0.7 * rFan, rFan, d)) * chRamp * coastalFan * threadFade;
+                    h3 += (Math.min(surf, lvlC + fanLip) - h3) * (1.0 - sstep(0.7 * rFan, rFan, d)) * chRamp * coastalFan * threadFade;
                 }
             }
         }
