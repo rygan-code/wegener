@@ -136,6 +136,27 @@ public final class MacroErosion {
         return Oxbows.carve(x, z, result);                       // 0106 牛轭湖（最后叠加；水位按叠加前的面定）
     }
 
+    /** 陆内偶发浅凹（非裂谷盆地、周边无粗格海且非湿湖/河/溪处轻微低于 y=63 的构造残洼）平滑微抬至 y=63.3–64.1，避免干燥内陆因局地小凹被灌为海水。 */
+    private static double liftShallowInlandSag(double x, double z, double h) {
+        if (h <= 51.0 || h >= 64.2) return h;
+        if (!MacroHydro.inlandSea(x, z) || MacroHydro.hasCoarseSeaNear(x, z)) return h;
+        double[] rg = com.wegener.terrain.Relief.geology(x, z);
+        double crustW = sstep(0.76, 0.86, rg[8]);
+        double riftW = 1.0 - sstep(1.2, 2.0, rg[7]);
+        double geoW = crustW * riftW;
+        if (geoW <= 1e-4) return h;
+        if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return h;
+        double[] pn = Ponds.near(x, z);
+        if (pn != null && pn[0] < 1.45) return h;
+        double rivW = sstep(2.0, 18.0, MacroHydro.riverEdgeDistance(x, z));
+        double crkW = sstep(2.0, 12.0, Drainage.creekSignedEdgeDistance(x, z));
+        double depthW = sstep(51.0, 57.5, h);
+        double topW = 1.0 - sstep(63.1, 64.2, h);
+        double w = geoW * rivW * crkW * depthW * topW;
+        double target = 63.30 + 0.80 * sstep(57.5, 63.5, h);
+        return h < target ? h + (target - h) * w : h;
+    }
+
     /** 最终地形高程（密度函数用）：河槽面 + 碎屑坡（两轮迭代递归垫高，列级缓存）− A3 解剖层（0074）。 */
     public static double finalHeight(double x, double z) {
         State st = STATE;
@@ -151,6 +172,7 @@ public final class MacroErosion {
         } else {
             double sx = qx * 0.25, sz = qz * 0.25;
             result = preTarnHeight(sx, sz);
+            result = liftShallowInlandSag(sx, sz, result);
             result = CoralAtolls.apply(sx, sz, result);
             result = SaltPlayas.carve(sx, sz, result);
             result = GlacialCirques.carve(sx, sz, result);

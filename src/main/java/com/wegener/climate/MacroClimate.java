@@ -661,7 +661,7 @@ public final class MacroClimate {
         // 0080t/陡崖海脚修复：真海水（hL <= 62）不再受 sm[0] < 72 限制，消除断崖/峡湾脚下真海域误判成陆地群系
         if (hL <= 62.0) {
             double td = temperature(x, z);
-            if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return ClimateZone.ocean(td, Math.max(-25.0, hL));
+            if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
             ClimateZone oz = ClimateZone.ocean(td, Math.min(sm[0], hL));
             if (oz == ClimateZone.WARM_OCEAN && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15) {
                 return ClimateZone.LUKEWARM_OCEAN;
@@ -959,6 +959,7 @@ public final class MacroClimate {
     }
 
     private static ClimateZone shore(double x, double z, double ha, double[] sm) {
+        if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return null;
         double t = temperature(x, z);
         double dSea = approxSeaDistance(x, z);
         if (dSea > SHORE_REACH) {
