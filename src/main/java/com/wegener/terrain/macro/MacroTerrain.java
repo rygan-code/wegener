@@ -32,7 +32,7 @@ public final class MacroTerrain {
     static final double SEA_LEVEL = 63.0;
     static final double MIN_HEIGHT = -56;     // −64 底 + 8 格基岩带（软钳）
     static final double MAX_HEIGHT = 444;     // 世界顶 511，广域 C2 代数收尖兜底（常规峰保持尖耸 ~380–435 内）
-    static final double SOFT_FROM = 355;      // 软钳起点（89 格平滑衰减区间，杜绝窄 tanh 顶部平顶台地）
+    static final double SOFT_FROM = 372;      // 软钳起点（72 格平滑衰减区间，保留峰顶锐度同时杜绝顶部平顶台地）
     // 0094 8 → 32：密度只在过零处定地表（final_density 只有 macro_height 一项，地表位置不变）；它的斜率决定原版结构地形适配
     //（Beardifier 往密度上加 ±0.8 量级：村庄/前哨站底下垫地基、嵌进山的部分削开）。斜率 1/8 时 1 格就到 ±0.125，2–3 格外垫不动 →
     // 斜坡上的村庄房屋悬空 3–5 格。原版地表附近斜率 ~0.03/格，取 1/32 与之相当
@@ -154,19 +154,19 @@ public final class MacroTerrain {
     static final double PALEO_AMP = 100, PALEO_WL = 9000;   // 0112 0111 的 160 撤回（构造探针 seed 42 陆地均高 1444 m 超 1400、低平原不足）   // 0081b 75→100        // 古造山带（克拉通内残余低山）
 
     // ===== 边界地貌幅度 =====
-    static final double COLL_H_MIN = 180, COLL_H_MAX = 235;     // 碰撞造山（包络峰值，格）
-    // 方案 C：适度下调强碰撞尖峰增幅（0.7→0.45，避免无上限针尖冲破 450）并加宽碰撞带两翼、抬升中等汇聚下限与高原高度补足高山面积
-    static final double MAJOR_K = 0.46, MAJOR_CONV_LO = 0.5, MAJOR_CONV_HI = 0.9;
+    static final double COLL_H_MIN = 168, COLL_H_MAX = 214;     // 碰撞造山（降平滑包络底座，把高程预算让给 160–500 格中尺度群峰-深鞍并避让极端叠峰平顶）
+    static final double MAJOR_K = 0.40, MAJOR_CONV_LO = 0.5, MAJOR_CONV_HI = 0.9;
     static final double COLL_CENTER = 560, COLL_W_IN = 2250, COLL_W_OUT = 1500;
     static final double COLL_FOOT_SHARE = 0.20, COLL_FOOT_IN = 3200, COLL_FOOT_OUT = 1950;   // 双层山麓缓坡裙（前陆让出 1100+ 格褶皱带，内陆总跨度 3880 < 4000）
-    static final double PLATEAU_H = 96;                         // 碰撞高原（青藏型，适度抬升以助推 >4000 m 台地并保持干旱水系均衡）
+    static final double PLATEAU_H = 104;                        // 碰撞高原（青藏型，推离主山脊核部至后陆并保持 >4000 m 真高原对比）
     static final double PLATEAU_PROB_LO = 0.45, PLATEAU_PROB_HI = 0.80;   // 0080：高原是少数碰撞带的属性（青藏/阿尔蒂普拉诺）
-    static final double PLATEAU_IN = 1700, PLATEAU_FADE_LO = 2600, PLATEAU_FADE_HI = 3800;
+    static final double PLATEAU_START = 1050, PLATEAU_IN = 2150, PLATEAU_FADE_LO = 2900, PLATEAU_FADE_HI = 3950;
     static final double FORELAND_D = 14;
-    static final double ANDES_H_MIN = 155, ANDES_H_MAX = 220;   // 安第斯型海岸山脉（恢复海岸高山峰高度，靠展宽两翼放缓海陆过渡坡度）
+    static final double ANDES_H_MIN = 152, ANDES_H_MAX = 212;   // 安第斯型海岸山脉（维持高山峰高与缓坡山麓，腾出峰-鞍起伏预算）
     static final double ANDES_CENTER = 1080, ANDES_W_IN = 1850, ANDES_W_OUT = 1220;
     static final double ANDES_FOOT_SHARE = 0.20, ANDES_FOOT_IN = 2450, ANDES_FOOT_OUT = 1420;
-    static final double ALTIPLANO_H = 78;
+    static final double ALTIPLANO_H = 82;
+    static final double ALTIPLANO_START = 1450, ALTIPLANO_IN = 2250, ALTIPLANO_FADE_LO = 2950, ALTIPLANO_FADE_HI = 3850;
     static final double FOREARC_D = 22, FOREARC_C = 250, FOREARC_W = 650;   // 0080d：弧前陡坡（仰冲侧，板界外 ~900 格内）
     static final double ARC_CONV_LO = 0.40, ARC_CONV_HI = 0.85;
     static final double STRENGTH_MIN = 0.40;                    // 中等汇聚造山高度下限（提高普通造山带海拔，不再只靠特强碰撞）
@@ -188,14 +188,14 @@ public final class MacroTerrain {
     static final double MTN_TEX_SHARE = 0.42;       // 包络中纹理占比（其余为平滑山体）
     static final double MTN_ALONG_VAR = 0.30, MTN_ALONG_WL = 3400;   // 沿走向峰群/鞍部起伏
     // ===== 侵蚀沟谷（0077：沿坡向逐级分叉的枝状水系纹理）=====
-    // 山系去碎峰与平滑：主谷间距 780→940、切深占比 0.42→0.34、衰减 0.36→0.33、上限 58→46，整体放缓山坡与沟谷坡降
-    static final double ERO_WL = 940;              // 最粗一级沟谷间距（格）
-    static final int ERO_OCT = 4;                  // 级数（940 → 470 → 235 → 117.5）
-    static final double ERO_SHARE = 0.34;          // 沟谷切深占山体包络的比例
+    // 山系去碎峰与平滑：主谷间距 840、降低对高原台面的切割(0.24)以凸显主峰-真高原分区对比
+    static final double ERO_WL = 840;              // 最粗一级沟谷间距（格）
+    static final int ERO_OCT = 4;                  // 级数（840 → 420 → 210 → 105）
+    static final double ERO_SHARE = 0.28;          // 沟谷切深占山体包络的比例
     static final double ERO_PEAK_SHARE = 0.12;     // 峰群起伏（各向同性纹理）占比（0086 0.10→0.12）
-    static final double ERO_PLATEAU_SHARE = 0.5;   // 高原起伏参与侵蚀的比例
-    static final double ERO_DECAY = 0.33;          // 下一级沟谷切深 / 本级（收敛高频碎谷）
-    static final double ERO_CAP = 46;              // 单级切深上限（格）
+    static final double ERO_PLATEAU_SHARE = 0.24;  // 高原起伏参与侵蚀的比例（保真内陆高原台面平坦感）
+    static final double ERO_DECAY = 0.38;          // 下一级沟谷切深 / 本级（保持中尺度次谷与鞍部）
+    static final double ERO_CAP = 40;              // 单级切深上限（格）
     static final double ERO_FEED = 0.18;
     static final double ERO_AXIS_K = 30;              // 备用轴归一常数（山体包络 ≫30 格时≈满强度）
     static final double ERO_COH_K = 0.0018 * 6.25;    // 走向场强度门 κ（|A| 量纲：坡度²）。0086 随备用轴 ε² 同比放大（0.06²→0.15²）：坡向轴与备用轴正交相消处走向急转（种子 42 单格 18 格尖刺）
@@ -1400,7 +1400,7 @@ public final class MacroTerrain {
                         //（0080d 实测：高原加成提到 110 格，>4000 m 陆地几乎不变）。改用 仰冲侧此处陆壳 × 俯冲侧板界外 300 格陆壳
                         double wPl = 0;
                         double cOverHere = side == 0 ? cA : cB;
-                        if (s > 300 && s < PLATEAU_FADE_HI && platDev > 0 && convW * sw * cOverHere > 0) {   // 0080f：同上
+                        if (s > PLATEAU_START && s < PLATEAU_FADE_HI && platDev > 0 && convW * sw * cOverHere > 0) {   // 0080f：同上
                             double cDownBack;
                             if (!Double.isNaN(fOpp300)) {
                                 cDownBack = smoothstep(0.20, 0.75, smoothstep(-PANGAEA_RAMP, PANGAEA_RAMP, fOpp300 + coastN));
@@ -1421,11 +1421,11 @@ public final class MacroTerrain {
                             }
                             wPl = convW * sw * cOverHere * cDownBack;
                             if (wPl > 0) {
-                                pp += wPl * platDev * PLATEAU_H * strength * smoothstep(300, PLATEAU_IN, s)
+                                pp += wPl * platDev * PLATEAU_H * strength * smoothstep(PLATEAU_START, PLATEAU_IN, s)
                                     * (1 - smoothstep(PLATEAU_FADE_LO, PLATEAU_FADE_HI, s));
                                 ppD += (side == 0 ? 1 : -1) * wPl * platDev * PLATEAU_H * strength
-                                    * (smootherD(300, PLATEAU_IN, s) * (1 - smoothstep(PLATEAU_FADE_LO, PLATEAU_FADE_HI, s))
-                                       - smoothstep(300, PLATEAU_IN, s) * smootherD(PLATEAU_FADE_LO, PLATEAU_FADE_HI, s));
+                                    * (smootherD(PLATEAU_START, PLATEAU_IN, s) * (1 - smoothstep(PLATEAU_FADE_LO, PLATEAU_FADE_HI, s))
+                                       - smoothstep(PLATEAU_START, PLATEAU_IN, s) * smootherD(PLATEAU_FADE_LO, PLATEAU_FADE_HI, s));
                             }
                         }
                         if (s <= -3050.0 || s >= 4000.0) continue;
@@ -1460,10 +1460,10 @@ public final class MacroTerrain {
                                 pfold += ww * foldDev * band * foldWave(seed, wx, wz, s, fd, w.sc);
                             }
                         }
-                        pp += ww * platDev * ALTIPLANO_H * strength * smoothstep(500, 1500, s) * (1 - smoothstep(2200, 3200, s));
+                        pp += ww * platDev * ALTIPLANO_H * strength * smoothstep(ALTIPLANO_START, ALTIPLANO_IN, s) * (1 - smoothstep(ALTIPLANO_FADE_LO, ALTIPLANO_FADE_HI, s));
                         ppD += (side == 0 ? 1 : -1) * ww * platDev * ALTIPLANO_H * strength
-                            * (smootherD(500, 1500, s) * (1 - smoothstep(2200, 3200, s))
-                               - smoothstep(500, 1500, s) * smootherD(2200, 3200, s));
+                            * (smootherD(ALTIPLANO_START, ALTIPLANO_IN, s) * (1 - smoothstep(ALTIPLANO_FADE_LO, ALTIPLANO_FADE_HI, s))
+                               - smoothstep(ALTIPLANO_START, ALTIPLANO_IN, s) * smootherD(ALTIPLANO_FADE_LO, ALTIPLANO_FADE_HI, s));
                         pt += ww * TRENCH_D * bell((s + TRENCH_CENTER) / TRENCH_W);
                         pfa += ww * FOREARC_D * bell((s - FOREARC_C) / FOREARC_W);
                         pc += ww * ANDES_THICKEN * bell((s - ANDES_CENTER) / 2250);
@@ -1684,8 +1684,18 @@ public final class MacroTerrain {
         double mEnv = mtn * along;
         double mountain = 0;
         if (mEnv > 0) {
-            double peaks = fine ? mountainTexture(seed, x, z, 0, 1, 1) : 0.5;   // 峰群起伏（各向同性，小幅）
-            mountain = mEnv * (1 + ERO_PEAK_SHARE * (2 * peaks - 1));
+            if (!fine) {
+                mountain = mEnv;
+            } else {
+                double alpW = smoothstep(55.0, 165.0, mEnv) * (1.0 - 0.55 * Math.min(1.0, hdW));
+                double lowM = alpW < 1.0
+                    ? mEnv * (1.0 + ERO_PEAK_SHARE * (2.0 * mountainTexture(seed, x, z, 0, 1, 1) - 1.0))
+                    : 0.0;
+                double highM = alpW > 0.0
+                    ? mEnv * (0.56 + 0.72 * alpinePeakField(seed, x, z))
+                    : 0.0;
+                mountain = lowM + (highM - lowM) * alpW;
+            }
         }
         // 褶皱只在陆上（海里的褶皱带被沉积覆盖；也避免浅海出细长岛链）
         double folds = fold * FOLD_H * smoothstep(0.72, 0.92, c);
@@ -2596,6 +2606,28 @@ public final class MacroTerrain {
             wl *= 0.5;
         }
         return clamp01(sum / norm / 0.95);
+    }
+
+    /** 活跃造山带中尺度尖峰-刃脊-深鞍场 ∈ [0, 1]（均值 ~0.44）：C∞ 软尖脊平方形成"顶锐麓缓"凹形峰锥，叠加脊交角峰项避免长蚯蚓脊。 */
+    private static double alpinePeakField(long seed, double x, double z) {
+        double wx = x + 75.0 * noise(seed ^ 0xA1B21L, x, z, 820.0, 2);
+        double wz = z + 75.0 * noise(seed ^ 0xA1B22L, x, z, 820.0, 2);
+        double c0 = softRidgedOct(seed ^ 0xA1B30L, wx, wz, 500.0, 0, 0.09);
+        double c1 = softRidgedOct(seed ^ 0xA1B31L, wx, wz, 270.0, 1, 0.10);
+        double c2 = softRidgedOct(seed ^ 0xA1B32L, wx, wz, 160.0, 2, 0.12);
+        double sum = 0.62 * c0 + 0.30 * c1 + 0.08 * c2;
+        double horn = c0 * c1;
+        return clamp01(0.78 * sum + 0.22 * horn);
+    }
+
+    private static double softRidgedOct(long os, double x, double z, double wl, int oct, double eps) {
+        double ca = OCT_COS[oct], sa = OCT_SIN[oct];
+        double rx = x * ca - z * sa, rz = x * sa + z * ca;
+        double v = perlin(os, rx, rz, wl) * 1.22;
+        double r = 1.0 - Math.sqrt(v * v + eps * eps) + eps;
+        if (r <= 0.0) return 0.0;
+        if (r > 1.0) r = 1.0;
+        return r * r;
     }
 
     /** 光滑最大值（k=过渡宽度，C1）。 */

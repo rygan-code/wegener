@@ -33,10 +33,10 @@ public final class A3Dissection {
     static final boolean ENABLED = true;
 
     // ===== 解剖参数（0074 §一.4；待登记 docs/PARAMETERS.md）=====
-    static final double K = 15.0;   // 0127/山系平滑调整：18→15，减轻山脉中尺度局地陡坎
+    static final double K = 13.0;   // 0127/山系平滑调整：15→13，放缓山脉侧壁下切、凸显顶部刃脊
     static final double CAP = 40.0;        // raw 封顶（不是场的上界：val 再加 0.35×max）
     static final double A0 = 64.0;         // 面积归一
-    static final double S0 = 0.15;         // 坡度归一（0.12→0.15，缓山坡少切、陡崖/深谷保留）
+    static final double S0 = 0.19;         // 坡度归一（0.15→0.19，缓山坡少切、陡崖/深谷保留）
     static final double S_MAX = 2.0;       // 坡度增益上限
     static final double F = 0.35;          // 谷宽扩散系数
     static final double SEA = 63.0;
@@ -408,7 +408,8 @@ public final class A3Dissection {
         com.wegener.terrain.Geology.atKB(x, z, m.kb);
         double geoMod = (0.58 + 0.85 * m.kb[0])
                       * (0.72 + 1.6 * Math.min(0.45, m.kb[1]));
-        double d = K * geoMod * Math.sqrt(a / A0) * Math.min(S_MAX, s / S0);
+        double alpAtten = 1.0 - 0.40 * MacroErosion.sstep(145.0, 250.0, hc);
+        double d = K * geoMod * alpAtten * Math.sqrt(a / A0) * Math.min(S_MAX, s / S0);
         return d < CAP ? d : CAP;
     }
 

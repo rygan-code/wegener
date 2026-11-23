@@ -159,7 +159,7 @@ public final class WaterFill {
         double ridge4 = h0 - 0.25 * (hX4m + hX4p + hZ4m + hZ4p);
         if (slope < 0.30 && ridge4 < 0.75) return null;
 
-        double effSlope = slope <= 0.80 ? slope : 0.80 + 0.35 * (slope - 0.80);
+        double effSlope = slope <= 0.95 ? 0.76 * slope : 0.722 + 0.30 * (slope - 0.95);
         double ridgeTerm = ridge4 >= 0.0
             ? Math.min(1.15, ridge4 / 1.7)
             : Math.max(-1.80, ridge4 / 0.95);
@@ -170,14 +170,14 @@ public final class WaterFill {
             double sunward = dz * (-poleSignZ);
             aspect = 0.18 * windward + 0.10 * sunward;
         }
-        double altW = -0.08 * (1.0 - sstep01((y0 - 145.0) / 55.0)) + 0.24 * sstep01((y0 - 210.0) / 65.0);
+        double altW = -0.10 * (1.0 - sstep01((y0 - 145.0) / 55.0)) + 0.16 * sstep01((y0 - 220.0) / 65.0);
         double structN = 0.28 * com.wegener.terrain.Relief.fbmPublic(
             com.wegener.climate.MacroClimate.seed() ^ 0xA19F1L,
             x + 0.30 * y0, z - 0.30 * y0, 56.0, 2, 0.5);
-        double score = effSlope + 0.56 * ridgeTerm + aspect + altW + structN;
-        if (score < 0.70 && slope < 2.20) return null;
+        double score = effSlope + 0.58 * ridgeTerm + aspect + altW + structN;
+        if (score < 0.76 && slope < 2.40) return null;
 
-        boolean coreRock = score >= 0.90 || slope >= 2.20;
+        boolean coreRock = score >= 0.98 || slope >= 2.40;
         int minNb = Math.min(Math.min(ym, yp), Math.min(zm, zp));
         int yBot = coreRock ? Math.max(138, Math.min(y0 - 3, minNb + 1)) : Math.max(138, Math.min(y0 - 1, minNb + 1));
         return new int[]{coreRock ? 2 : 1, yBot, (int) Math.round(score * 1000.0)};

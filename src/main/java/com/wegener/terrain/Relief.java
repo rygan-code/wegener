@@ -44,7 +44,7 @@ public final class Relief {
     // 0125 谷—岭抬升下切项 = 0.42·max(0, U − 10)·(0.5 + K)。U0 = 10 格（~220 m）：低于此的抬升（平原上的微弱山体包络、穹隆边缘）河流已近均衡、不深切
     //（原项的 "海拔 − 100" 门槛同义；不减 U0 时平原中位 2 → 7 格，低地起伏整体变多）。系数按 4 种子随机陆地点与原项均值匹配 0.38–0.45；
     // 取 0.42 时 64 格窗高差 ≥14 格（&gt;300 m）40.2% → 43.1%（山地已偏多，见 0122），降到 0.38
-    static final double DRAIN_UK = 0.16, DRAIN_U0 = 22, DRAIN_KB = 0.5;   // 0127 按 22 m/格 与地球山地占比 ~25% 标定（U0=22 排除平缓地盾台面），放缓山坡谷—岭陡度
+    static final double DRAIN_UK = 0.12, DRAIN_U0 = 22, DRAIN_KB = 0.5;   // 0127 按 22 m/格 与地球山地占比 ~25% 标定（U0=22 排除平缓地盾台面），收敛溪畔平抬包络
 
     /** 起伏增量（格，有正有负）。h1 = 本列原地形。 */
     public static double at(double x, double z, double h1) {
@@ -256,19 +256,20 @@ public final class Relief {
     }
 
     /**
-     * 极高山（{@code y >= 250}）交错刃脊与雪槽几何雕琢：自 {@code h1 = 238 -> 272} 平滑切入（{@code h1 <= 238} 严格为 0），
-     * 在保持宏观山基与 W4 陡墙安全余量的前提下自然拉出山脊棱角与雪崩凹槽。
+     * 高山（{@code y > 172} 渐起、{@code y >= 248} 满强）凹形角峰-刃脊与雪槽雕琢：
+     * 使用 C2 软尖脊函数保真 3–5 格山棱锐度并杜绝单格折痕，活跃造山包络以外（内陆真高原/桌山）维持平坦。
      */
     private static double alpineAreteRelief(long s, double x, double z, double[] g, double h1) {
-        if (h1 <= 238.0) return 0.0;
-        double env = sstep(238.0, 272.0, h1) * sstep(35.0, 95.0, g[0]) * sstep(1.0, -7.0, g[5]);
+        if (h1 <= 172.0 || g[0] <= 50.0) return 0.0;
+        double env = sstep(172.0, 248.0, h1) * sstep(50.0, 125.0, g[0])
+                   * (0.55 + 0.45 * sstep(6.0, -6.0, g[5]));
         if (env <= 1e-4) return 0.0;
-        double wx = x + 11.0 * fbm(s ^ 0xA19E1L, x + 17.3, z - 29.7, 109.0, 2, 0.5);
-        double wz = z + 11.0 * fbm(s ^ 0xA19E2L, x - 31.1, z + 13.9, 109.0, 2, 0.5);
-        double r1 = ridged(s ^ 0xA19E3L, wx + 11.7, wz - 17.3, 83.0);
-        double r2 = ridged(s ^ 0xA19E4L, wx * 0.85 - wz * 0.52 - 19.1, wx * 0.52 + wz * 0.85 + 23.7, 53.0);
-        double arete = (r1 - 0.52) * 13.0 + (r2 - 0.54) * 7.5;
-        double couloir = -3.2 * sstep(0.48, 0.15, r1) * sstep(0.52, 0.20, r2);
+        double wx = x + 13.0 * fbm(s ^ 0xA19E1L, x + 17.3, z - 29.7, 118.0, 2, 0.5);
+        double wz = z + 13.0 * fbm(s ^ 0xA19E2L, x - 31.1, z + 13.9, 118.0, 2, 0.5);
+        double r1 = softRidged(s ^ 0xA19E3L, wx + 11.7, wz - 17.3, 104.0, 0.09);
+        double r2 = softRidged(s ^ 0xA19E4L, wx * 0.85 - wz * 0.52 - 19.1, wx * 0.52 + wz * 0.85 + 23.7, 56.0, 0.10);
+        double arete = (r1 - 0.44) * 18.0 + (r2 - 0.46) * 9.5 + 8.5 * (r1 * r2 - 0.20);
+        double couloir = -5.0 * sstep(0.42, 0.12, r1) * sstep(0.45, 0.15, r2);
         return env * (arete + couloir);
     }
 
@@ -383,7 +384,7 @@ public final class Relief {
 
     static final double LAYER = 10;   // 0088 恶地岩层厚（格）
 
-    static final double BAD_INC_LO = 8, BAD_INC_HI = 13;   // 0120 恶地下切门槛（A3 刻深，格）；随 A3 K 18→15 等比缩放 9/15→8/13
+    static final double BAD_INC_LO = 6.8, BAD_INC_HI = 11.2;   // 0120 恶地下切门槛（A3 刻深，格）；随 A3 K 15→13 等比同步缩放
 
     static double badlandsW(long s, double x, double z, double[] g) {
         double sub = Math.max(g[2], 0.8 * g[1]);
@@ -1198,6 +1199,16 @@ public final class Relief {
         a = Math.max(0, a);
         b = Math.max(0, b);
         return (a * a * 0.7 + b * b * 0.3);
+    }
+
+    /** C2 软尖脊 ∈ [0, 1]：脊顶按 eps 保留 3–5 格宽棱角（杜绝 1 格折痕），平方形成凹形刃脊剖面。 */
+    private static double softRidged(long seed, double x, double z, double wl, double eps) {
+        Memo m = MEMO.get();
+        double v1 = perlin(m, seed, x / wl, z / wl) * 1.55;
+        double a = Math.max(0.0, Math.min(1.0, 1.0 - Math.sqrt(v1 * v1 + eps * eps) + eps));
+        double v2 = perlin(m, seed + 0x51L, x / (wl * 0.5), z / (wl * 0.5)) * 1.55;
+        double b = Math.max(0.0, Math.min(1.0, 1.0 - Math.sqrt(v2 * v2 + eps * eps) + eps));
+        return a * a * 0.72 + b * b * 0.28;
     }
 
     static double perlin(long seed, double x, double z) {

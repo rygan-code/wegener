@@ -128,7 +128,7 @@ public final class MacroErosion {
         A3Dissection.clearState();
     }
 
-    static final double TOP_SOFT = 385, TOP_MAX = 446;   // 广域 C2 代数收尖：常规高脊维持尖耸不平顶，极端叠加仍保实体 <= 445、雪(+1)/间歇泉(+2)严格 < 450
+    static final double TOP_SOFT = 398, TOP_MAX = 446;   // 广域 C2 代数收尖：常规高脊维持尖耸不平顶，极端叠加仍保实体 <= 445、雪(+1)/间歇泉(+2)严格 < 450
 
     /** 喀斯特溶潭刻凹前的连续高程面（供溶潭 24 点封闭圈闭校验，避免自递归）。 */
     static double preTarnHeight(double x, double z) {
@@ -200,10 +200,10 @@ public final class MacroErosion {
         // 谷外即"无河段"，距离从 0 跳到封顶，谷—岭高度在谷边缘跳变（出生点南 (1670,1821) 一格 20 格的墙，叠了断层崖）。河谷本有刻出的谷坡
         double dmin = rp2 == 0 ? 0 : Creeks.edgeDistance(x, z, DRAIN_MAX);
         double r = 0.6 * rp0 + rp1 + rp2 * (1 - Math.exp(-dmin / DRAIN_L));
-        // 高山峰顶正起伏按顶部净空以 C2 代数锥渐隐收敛（保留尖峰形态，避免被压平为桌状山）
-        if (r > 0 && h > 375) {
-            double wTop = sstep(375, 425, h);
-            double cap = Math.max(14.0, 452.0 - h);
+        // 高山峰顶正起伏按顶部净空以 C2 代数锥渐隐收敛（仅极高 405+ 起柔收，保留常规雪山角峰锐度）
+        if (r > 0 && h > 405) {
+            double wTop = sstep(405, 435, h);
+            double cap = Math.max(12.0, 454.0 - h);
             double rCap = cap * r / Math.sqrt(cap * cap + r * r);
             r = r * (1.0 - wTop) + wTop * rCap;
         }

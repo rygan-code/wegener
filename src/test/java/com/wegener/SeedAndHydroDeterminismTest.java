@@ -527,8 +527,8 @@ public final class SeedAndHydroDeterminismTest {
 
         var frozenSet = java.util.EnumSet.of(ClimateZone.FROZEN_PEAKS);
         var desertSet = java.util.EnumSet.of(ClimateZone.DESERT);
-        assertTrue(MacroClimate.matchesLandCandidateNoHydro(19712.0, 8448.0, frozenSet),
-            "无水文候选包络必须命中 seed 2115 冰封山峰 (19712, 8448)");
+        assertTrue(MacroClimate.matchesLandCandidateNoHydro(19584.0, 8448.0, frozenSet),
+            "无水文候选包络必须命中 seed 2115 冰封山峰 (19584, 8448)");
         assertTrue(MacroClimate.matchesLandCandidateNoHydro(-640.0, 3712.0, desertSet),
             "无水文候选包络必须命中 seed 2115 沙漠 (-640, 3712)");
 
@@ -551,8 +551,8 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(desertHits > 0, "625 点网格中应能命中至少一处沙漠候选");
 
         bindAll(2115L);
-        assertEquals(ClimateZone.FROZEN_PEAKS, MacroClimate.classify(19712.0, 8448.0),
-            "完整分类应确认 (19712, 8448) 为 FROZEN_PEAKS");
+        assertEquals(ClimateZone.FROZEN_PEAKS, MacroClimate.classify(19584.0, 8448.0),
+            "完整分类应确认 (19584, 8448) 为 FROZEN_PEAKS");
         assertEquals(ClimateZone.DESERT, MacroClimate.classify(-640.0, 3712.0),
             "完整分类应确认 (-640, 3712) 为 DESERT");
     }
@@ -1287,8 +1287,8 @@ public final class SeedAndHydroDeterminismTest {
         assertEquals(0, steepSteps, "斜坡主河 [280..300,-675..-655] 相邻湿列高差不得 >=2 格");
 
         int creekFallCols = 0;
-        for (int z = -1072; z <= -1048; z++) {
-            for (int x = -24; x <= 0; x++) {
+        for (int z = -1748; z <= -1724; z++) {
+            for (int x = -212; x <= -188; x++) {
                 double fh = MacroErosion.finalHeight(x, z);
                 if (fh > 62.0 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < -1e-6
                         && WaterFill.top(x, z) == WaterFill.NONE) {
@@ -1298,7 +1298,7 @@ public final class SeedAndHydroDeterminismTest {
         }
         assertTrue(creekFallCols >= 8, "山地小溪真瀑布跌坎列须保留连续下泄通道: creekFallCols=" + creekFallCols);
 
-        int[][] detPts = {{282, -674}, {291, -662}, {602, -638}, {-12, -1060}, {-1815, -3289}};
+        int[][] detPts = {{282, -674}, {291, -662}, {602, -638}, {-200, -1736}, {-1815, -3289}};
         double[] hs0 = new double[detPts.length];
         int[] ws0 = new int[detPts.length];
         for (int i = 0; i < detPts.length; i++) {
@@ -1782,6 +1782,8 @@ public final class SeedAndHydroDeterminismTest {
             bindAll(mSeed);
             double maxMacro = -Double.MAX_VALUE, maxFinal = -Double.MAX_VALUE;
             int clampedFlat = 0;
+            int bestPkX = 0, bestPkZ = 0;
+            double bestPkH = -Double.MAX_VALUE;
             for (int sz = -12000; sz <= 12000; sz += 64) {
                 for (int sx = -12000; sx <= 12000; sx += 64) {
                     double mh = MacroTerrain.height(sx, sz);
@@ -1795,6 +1797,11 @@ public final class SeedAndHydroDeterminismTest {
                     if (mh < 320.0) continue;
                     double fh = MacroErosion.finalHeight(sx, sz);
                     if (fh > maxFinal) maxFinal = fh;
+                    if (fh > bestPkH && MacroTerrain.geology(sx, sz)[4] < 12.0) {
+                        bestPkH = fh;
+                        bestPkX = sx;
+                        bestPkZ = sz;
+                    }
                     if (fh >= 440.0) {
                         double fs8 = Math.hypot(
                             MacroErosion.finalHeight(sx + 8, sz) - MacroErosion.finalHeight(sx - 8, sz),
@@ -1806,6 +1813,26 @@ public final class SeedAndHydroDeterminismTest {
             assertTrue(maxMacro < 444.5 && maxFinal < 446.5,
                 "极高山软钳不得越界 seed=" + mSeed + ": macro=" + maxMacro + ", final=" + maxFinal);
             assertEquals(0, clampedFlat, "极高山顶部不得压扁成≥440平顶台地 seed=" + mSeed);
+            assertTrue(bestPkH >= 320.0, "须检出非高原活跃造山极高峰 seed=" + mSeed);
+            int refX = bestPkX, refZ = bestPkZ;
+            double refH = bestPkH;
+            for (int rz = -32; rz <= 32; rz += 8) {
+                for (int rx = -32; rx <= 32; rx += 8) {
+                    double h = MacroErosion.finalHeight(bestPkX + rx, bestPkZ + rz);
+                    if (h > refH) { refH = h; refX = bestPkX + rx; refZ = bestPkZ + rz; }
+                }
+            }
+            double wMin = Double.MAX_VALUE, wMax = -Double.MAX_VALUE;
+            for (int rz = -96; rz <= 96; rz += 16) {
+                for (int rx = -96; rx <= 96; rx += 16) {
+                    double h = MacroErosion.finalHeight(refX + rx, refZ + rz);
+                    if (h < wMin) wMin = h;
+                    if (h > wMax) wMax = h;
+                }
+            }
+            assertTrue(wMax - wMin >= 55.0,
+                "造山极高峰192x192视距窗内须具备鲜明峰-鞍落差(>=55格)而非高原平顶 seed=" + mSeed
+                    + " peak=(" + refX + "," + refZ + ") relief=" + (wMax - wMin));
         }
     }
 
