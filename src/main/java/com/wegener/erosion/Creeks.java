@@ -49,7 +49,7 @@ final class Creeks {
     static final double W0 = 2.25, W1 = 2.25; // 半宽 = W0 + W1·√(上游长/W_LREF)（封顶 1）。0080t 用户"水面得差不多 5 格宽"；0107 原按本溪自身长度的比例渐宽
                                               // （48 格的短溪末端也 9 格宽，像大流量）→ 按离源实际距离 + 已汇入支流总长：短溪 ~4.5 格、长溪/汇流后到 9 格
     static final double W_LREF = 800;   // 0123 只剩蜿蜒幅度的参考半宽用（溪宽改由 Discharge 按流量定）
-    static final double W_MAX = 5.5;      // 小溪最大半宽（Discharge：HW0=4.0 下 q ≤ ~0.5 → ≤ 4.0 + 1.3·0.5^0.4 ≈ 5.0），查询外扩用
+    static final double W_MAX = 6.0;      // 小溪最大半宽（含喀斯特暗河丰水大型涌泉出口 7–11 格全宽），查询外扩用
     static final double MEANDER_K = 1.2, MEANDER_A0 = 2.0, MEANDER_SLOPE = 0.012;   // 0107 小溪蜿蜒：幅 (A0 + K·半宽)·平地系数，坡 0.012 时减半
     static final double MEANDER_LAM_BASE = 32, MEANDER_LAM_W = 8;
     static final double MEANDER_MAIN_SHARE = 0.75, MEANDER_HARM_SHARE = 0.25, MEANDER_HARM_RATIO = 0.47;
@@ -77,6 +77,7 @@ final class Creeks {
         private volatile double[] eff;
         private volatile float[] slopeInc;
         private volatile HeadMeta headMeta;
+        private volatile double karstExitW = -1.0;
         final double minRawLv;
         Creek(State state, double[] xs, double[] zs, double[] lv, double joinLv, Creek into, int intoSeg, double intoT, boolean fromLake) {
             this.state = state;
@@ -148,8 +149,31 @@ final class Creeks {
             }
         }
 
+        double karstExitHalfW() {
+            double k = karstExitW;
+            if (k >= 0.0) return k;
+            if (fromLake) {
+                karstExitW = 0.0;
+                return 0.0;
+            }
+            double[] geo = com.wegener.terrain.Geology.at(xs[0], zs[0]);
+            if (geo[com.wegener.terrain.Geology.CARBONATE] < 0.28 || geo[com.wegener.terrain.Geology.VOLC] >= 0.30) {
+                karstExitW = 0.0;
+                return 0.0;
+            }
+            HeadMeta hm = headMeta();
+            k = hm.kind == Drainage.HEAD_KARST_CAVE ? Math.min(5.5, Math.max(3.5, 0.68 * Math.max(5.0, hm.poolR))) : 0.0;
+            karstExitW = k;
+            return k;
+        }
+
         double halfWidth(double pp) {
             double L = upLen(pp);
+            double kw = karstExitHalfW();
+            if (kw > 0.0) {
+                double fullW = com.wegener.hydro.Discharge.halfWidth(q(L + 220.0));
+                return Math.min(W_MAX, Math.max(kw, fullW));
+            }
             double fullW = com.wegener.hydro.Discharge.halfWidth(q(L));
             if (fromLake) {
                 double wMin = 2.2;
@@ -361,7 +385,7 @@ final class Creeks {
                             && hBack14 >= lv0 + 3.6 && hBack24 >= lv0 + 4.8
                             && h0 >= SEA + 7.0) {
                         kind = Drainage.HEAD_KARST_CAVE;
-                        baseR = 2.8;
+                        baseR = 5.8 + 2.6 * sstep01((hBack24 - lv0 - 6.0) / 14.0);
                     } else if (temp < -3.0 || (h0 >= 155.0 && temp < 1.5)) {
                         kind = Drainage.HEAD_GLACIAL;
                         baseR = 2.9;
@@ -376,7 +400,7 @@ final class Creeks {
                 double poolR = baseR;
                 if (baseR > 0.0) {
                     double bx = hx + 0.5 * ux, bz = hz + 0.5 * uz;
-                    double rCheck = baseR + 1.0;
+                    double rCheck = kind == Drainage.HEAD_KARST_CAVE ? Math.min(baseR, 6.2) + 1.0 : baseR + 1.0;
                     double minRim = Double.MAX_VALUE;
                     for (int k = 0; k < 8; k++) {
                         double ang = k * (Math.PI * 0.25);
@@ -388,7 +412,8 @@ final class Creeks {
                     if (clearance < 0.3) {
                         poolR = 0.0;
                     } else if (clearance < 1.1) {
-                        poolR = Math.max(1.4, baseR * ((clearance - 0.3) / 0.8));
+                        double floorR = kind == Drainage.HEAD_KARST_CAVE ? 3.5 : 1.4;
+                        poolR = Math.max(floorR, baseR * ((clearance - 0.3) / 0.8));
                     }
                 }
                 hm = new HeadMeta(kind, hx, hz, dx0, dz0, lv0, poolR, upSlope);
@@ -1238,7 +1263,7 @@ final class Creeks {
                 if ((dx != 0 || dz != 0) && !canCellReach(st, cx + dx, cz + dz, x, z, 0.0)) continue;
                 for (Creek c : creeksOf(st, cx + dx, cz + dz)) {
                     if (x < c.minX || x > c.maxX || z < c.minZ || z > c.maxZ) continue;
-                    boolean nearHead = Math.abs(x - c.xs[0]) <= 15.0 && Math.abs(z - c.zs[0]) <= 15.0;
+                    boolean nearHead = Math.abs(x - c.xs[0]) <= 20.0 && Math.abs(z - c.zs[0]) <= 20.0;
                     double[] ef = c.eff;
                     double cFloor = ef != null ? ef[ef.length - 1] : c.minRawLv;
                     double limEdge = Math.min(edge, MARGIN) + EDGE_W_BOUND;
@@ -1263,7 +1288,7 @@ final class Creeks {
                             if (dB <= rEff + 8.0) {
                                 double seaR = sstep01((hm.lv0 - SEA - 0.5) / 2.5);
                                 double sIncB = c.slopeIncAt(0, 0.0) * seaR;
-                                double depB = hm.kind == Drainage.HEAD_MARSH ? 1.15 : 1.75;
+                                double depB = hm.kind == Drainage.HEAD_KARST_CAVE ? 2.6 : (hm.kind == Drainage.HEAD_MARSH ? 1.15 : 1.75);
                                 double bankLiftB = hm.kind == Drainage.HEAD_MARSH ? 0.20 * seaR : Math.max(0.45 * seaR, 1.05 * sIncB);
                                 double wallRise = hm.kind == Drainage.HEAD_MARSH ? (dB - rEff) * 0.45 : creekBankRise(dB - rEff);
                                 double skB = dB <= rEff
@@ -1305,7 +1330,7 @@ final class Creeks {
                         double pp = c.sp[k] + (c.sp[k + 1] - c.sp[k]) * tk;   // 原折线参数
                         int i = Math.min(n - 2, (int) pp);
                         double t = pp - i;
-                        double qq = c.q(c.upLen(pp));   // 0123 按流量（与河流同一定律）
+                        double qq = c.q(c.upLen(pp) + (c.karstExitHalfW() > 0.0 ? 220.0 : 0.0));   // 0123 按流量（喀斯特涌泉叠加上游暗河虚流量以保证通航宽度与水深）
                         double w = c.halfWidth(pp);
                         double lv = c.levelAt(i, t);
                         if (c.eff != null) cFloor = c.eff[c.eff.length - 1];

@@ -196,7 +196,7 @@ public final class DeepCaverns {
             }
         }
 
-        // 在高度充足（净空 >= 4）的伏流溶洞与伴生溶道拱顶垂挂钟乳石簇，并在潮湿洞壁附着少量发光地衣
+        // 在高度充足的伏流大厅与伴生溶道拱顶垂挂 3–7 格长钟乳石簇，干燥底板生长 2–5 格石笋，洞壁附着发光地衣
         for (int lz = 0; lz < 16; lz++) {
             int wz = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -212,18 +212,19 @@ public final class DeepCaverns {
                     BlockState roofSt = chunk.getBlockState(bp);
                     if (!roofSt.blocksMotion() || roofSt.isAir()) continue;
                     int airRun = 0;
-                    for (int dy = 0; dy <= 7 && iy - dy >= 0; dy++) {
+                    for (int dy = 0; dy <= 14 && iy - dy >= 0; dy++) {
                         bp.set(wx, ceilY - dy, wz);
                         if (!chunk.getBlockState(bp).isAir()) break;
                         airRun++;
                     }
-                    if (airRun >= 4 && clus > 0.18 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD419) < 0.36) {
-                        int len = (airRun >= 6 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD41A) < 0.45) ? 3
-                            : (DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD41B) < 0.6 ? 2 : 1);
+                    if (airRun >= 4 && clus > 0.14 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD419) < 0.42) {
+                        int maxLen = airRun >= 11 ? 7 : airRun >= 8 ? 5 : airRun >= 6 ? 3 : 2;
+                        int len = 1 + (int) Math.floor(maxLen * DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD41A));
                         for (int k = 0; k < len; k++) {
                             var thick = (k == len - 1) ? net.minecraft.world.level.block.state.properties.DripstoneThickness.TIP
                                 : (k == len - 2) ? net.minecraft.world.level.block.state.properties.DripstoneThickness.FRUSTUM
-                                : net.minecraft.world.level.block.state.properties.DripstoneThickness.BASE;
+                                : (k == 0) ? net.minecraft.world.level.block.state.properties.DripstoneThickness.BASE
+                                : net.minecraft.world.level.block.state.properties.DripstoneThickness.MIDDLE;
                             bp.set(wx, ceilY - k, wz);
                             chunk.setBlockState(bp, Blocks.POINTED_DRIPSTONE.defaultBlockState()
                                 .setValue(net.minecraft.world.level.block.PointedDripstoneBlock.TIP_DIRECTION, Direction.DOWN)
@@ -235,6 +236,36 @@ public final class DeepCaverns {
                         if (chunk.getBlockState(bp).isAir()) {
                             chunk.setBlockState(bp, Blocks.GLOW_LICHEN.defaultBlockState()
                                 .setValue(net.minecraft.world.level.block.MultifaceBlock.getFaceProperty(Direction.UP), true), false);
+                        }
+                    }
+                }
+                for (int iy = 1; iy < resPlan.ySpan - 6; iy++) {
+                    if (resPlan.actions[baseOff + iy] != DeepCavernsPlanner.ACT_AIR) continue;
+                    byte belowAct = resPlan.actions[baseOff + iy - 1];
+                    if (belowAct != DeepCavernsPlanner.ACT_KARST_SEAL && belowAct != DeepCavernsPlanner.ACT_KARST_WALL) continue;
+                    int floorBaseY = resPlan.minY + iy;
+                    bp.set(wx, floorBaseY - 1, wz);
+                    BlockState floorSt = chunk.getBlockState(bp);
+                    if (!floorSt.blocksMotion() || !floorSt.getFluidState().isEmpty()) continue;
+                    int airUp = 0;
+                    for (int dy = 0; dy <= 10 && iy + dy < resPlan.ySpan; dy++) {
+                        bp.set(wx, floorBaseY + dy, wz);
+                        if (!chunk.getBlockState(bp).isAir()) break;
+                        airUp++;
+                    }
+                    if (airUp >= 7 && clus > 0.24 && DeepCavernsPlanner.hash01(seed, wx, floorBaseY, wz, 0xD429) < 0.16) {
+                        int maxUp = Math.min(airUp >= 10 ? 5 : 3, airUp - 4);
+                        int len = 1 + (int) Math.floor(maxUp * DeepCavernsPlanner.hash01(seed, wx, floorBaseY, wz, 0xD42A));
+                        for (int k = 0; k < len; k++) {
+                            var thick = (k == len - 1) ? net.minecraft.world.level.block.state.properties.DripstoneThickness.TIP
+                                : (k == len - 2) ? net.minecraft.world.level.block.state.properties.DripstoneThickness.FRUSTUM
+                                : (k == 0) ? net.minecraft.world.level.block.state.properties.DripstoneThickness.BASE
+                                : net.minecraft.world.level.block.state.properties.DripstoneThickness.MIDDLE;
+                            bp.set(wx, floorBaseY + k, wz);
+                            chunk.setBlockState(bp, Blocks.POINTED_DRIPSTONE.defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.PointedDripstoneBlock.TIP_DIRECTION, Direction.UP)
+                                .setValue(net.minecraft.world.level.block.PointedDripstoneBlock.THICKNESS, thick)
+                                .setValue(net.minecraft.world.level.block.PointedDripstoneBlock.WATERLOGGED, false), false);
                         }
                     }
                 }

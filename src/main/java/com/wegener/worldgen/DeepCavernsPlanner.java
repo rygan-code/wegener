@@ -40,9 +40,9 @@ public final class DeepCavernsPlanner {
 
     private static final double KARST_CELL = 240.0;
     private static final double KARST_SEAM_HALF = 3.2;
-    private static final double KARST_RIVER_WATER_HW = 3.6;
-    private static final double KARST_RIVER_ARCH_HW = 5.6;
-    private static final double KARST_RIVER_SEAL_HW = 8.4;
+    private static final double KARST_RIVER_WATER_HW = 6.0;
+    private static final double KARST_RIVER_ARCH_HW = 10.0;
+    private static final double KARST_RIVER_SEAL_HW = 13.0;
 
     private static final double SHAFT_CELL = 72.0;
 
@@ -514,8 +514,8 @@ public final class DeepCavernsPlanner {
                     // 2. 喀斯特暗河与潜流充水溶洞（含分区隔水坝、底板/侧壁防漏壳，阻断陡崖/干洞刺穿）
                     if (riverNear) {
                         double chanRatio = Math.min(1.0, dRiv / KARST_RIVER_WATER_HW);
-                        int rBedY = kWaterY - 1 - (int) Math.round(2.4 * (1.0 - chanRatio * chanRatio));
-                        int rBotSealY = kWaterY - 6;
+                        int rBedY = kWaterY - 2 - (int) Math.round(3.0 * (1.0 - chanRatio * chanRatio));
+                        int rBotSealY = kWaterY - 7;
                         if (y >= rBotSealY && y <= Math.max(kWaterY, kMaxSeamY) + 1) {
                             if (atKarstSeam) {
                                 if (y <= sTop - 1) {
@@ -535,7 +535,7 @@ public final class DeepCavernsPlanner {
                         }
                         if (karstHydroOk && !atKarstFadeEdge && dRiv < KARST_RIVER_ARCH_HW && y > kWaterY) {
                             double archRatio = dRiv / KARST_RIVER_ARCH_HW;
-                            int rRoofY = Math.min(colDryCeil - 1, kWaterY + 3 + (int) Math.round(4.5 * (1.0 - archRatio * archRatio)));
+                            int rRoofY = Math.min(colDryCeil - 1, kWaterY + 5 + (int) Math.round(10.0 * (1.0 - archRatio * archRatio)));
                             if (y <= rRoofY && !(atKarstSeam && y <= kMaxSeamY + 1)) {
                                 plan.actions[baseOff + (y - hardMinY)] = ACT_AIR;
                                 continue;
@@ -1254,16 +1254,18 @@ public final class DeepCavernsPlanner {
         final double hx, hz, ux, uz, nx, nz, phase;
         final int waterY, sideSign;
         final boolean deepConnected;
-        final double sMax, poolR;
+        final double sMax, poolR, hwHall, hallPeakH, galleryRW, galleryArchH;
         final double minX, maxX, minZ, maxZ;
         final int minY, maxY;
         final double[] gx, gy, gz;   // 伴生干燥溶道底面 Y 节点序列（行走空气始于 gy+1）
         ResurgenceSpec(double hx, double hz, double ux, double uz, double nx, double nz, double phase,
                        int waterY, int sideSign, boolean deepConnected, double sMax, double poolR,
+                       double hwHall, double hallPeakH, double galleryRW, double galleryArchH,
                        double minX, double maxX, double minZ, double maxZ, int minY, int maxY,
                        double[] gx, double[] gy, double[] gz) {
             this.hx = hx; this.hz = hz; this.ux = ux; this.uz = uz; this.nx = nx; this.nz = nz; this.phase = phase;
             this.waterY = waterY; this.sideSign = sideSign; this.deepConnected = deepConnected; this.sMax = sMax; this.poolR = poolR;
+            this.hwHall = hwHall; this.hallPeakH = hallPeakH; this.galleryRW = galleryRW; this.galleryArchH = galleryArchH;
             this.minX = minX; this.maxX = maxX; this.minZ = minZ; this.maxZ = maxZ;
             this.minY = minY; this.maxY = maxY;
             this.gx = gx; this.gy = gy; this.gz = gz;
@@ -1274,13 +1276,13 @@ public final class DeepCavernsPlanner {
     public static boolean hasDeepConnectedKarstResurgence(long seed, double hx, double hz,
                                                           double dx0, double dz0, double lv0, int minBuildY) {
         State st = stateFor(seed);
-        ResurgenceSpec sp = resurgenceSpec(st, seed, hx, hz, dx0, dz0, lv0, 2.8, minBuildY);
+        ResurgenceSpec sp = resurgenceSpec(st, seed, hx, hz, dx0, dz0, lv0, 6.5, minBuildY);
         return sp != null && sp.deepConnected;
     }
 
     /**
      * 计算单区块的喀斯特深层贯通伏流溶洞与伴生干燥溶道体素计划（与常规 {@link #evaluateChunkActions} 分离，
-     * 不破坏浅表干洞屏蔽不变量）：含石封承压涌水潭、干燥抬高踏步台与沿 {@code karstRiverNoise} 盘旋斜降直通地下暗河的溶道。
+     * 不破坏浅表干洞屏蔽不变量）：含覆岩自适应大型涌水大厅、钟乳石柱、干燥踏步台与宽大斜降干溶道。
      */
     public static ChunkPlan evaluateKarstResurgences(long seed, int x0, int z0, int[] surfFloor, int minBuildY) {
         double cMax = Math.max(Geology.at(x0 + 8.0, z0 + 8.0)[Geology.CARBONATE],
@@ -1288,7 +1290,7 @@ public final class DeepCavernsPlanner {
                      Math.max(Geology.at(x0, z0 + 15.0)[Geology.CARBONATE], Geology.at(x0 + 15.0, z0 + 15.0)[Geology.CARBONATE])));
         if (cMax < 0.20) return null;
 
-        java.util.List<double[]> heads = Drainage.karstHeadwatersNear(x0, z0, x0 + 15, z0 + 15, 128.0);
+        java.util.List<double[]> heads = Drainage.karstHeadwatersNear(x0, z0, x0 + 15, z0 + 15, 180.0);
         if (heads.isEmpty()) return null;
 
         State st = stateFor(seed);
@@ -1297,7 +1299,7 @@ public final class DeepCavernsPlanner {
         int planMinY = Integer.MAX_VALUE, planMaxY = Integer.MIN_VALUE;
         for (double[] hw : heads) {
             if ((int) Math.round(hw[5]) != Drainage.HEAD_KARST_CAVE) continue;
-            double pR = Math.max(1.8, hw[6]);
+            double pR = Math.max(3.5, hw[6]);
             ResurgenceSpec sp = resurgenceSpec(st, seed, hw[0], hw[1], hw[2], hw[3], hw[4], pR, minBuildY);
             if (sp == null) continue;
             if (x0 + 15 < sp.minX || x0 > sp.maxX || z0 + 15 < sp.minZ || z0 > sp.maxZ) continue;
@@ -1347,7 +1349,7 @@ public final class DeepCavernsPlanner {
     }
 
     private static final ResurgenceSpec NO_RESURGENCE = new ResurgenceSpec(
-        0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null);
+        0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null);
 
     private static ResurgenceSpec buildResurgenceSpec(State st, long seed, double hx, double hz,
                                                       double dx0, double dz0, double lv0, double poolR, int minBuildY) {
@@ -1359,24 +1361,43 @@ public final class DeepCavernsPlanner {
         double nx = -uz, nz = ux;
         int waterY = (int) Math.ceil(lv0) - 1;
         int hardMinY = Math.max(MIN_Y, minBuildY + 4);
-        if (waterY <= hardMinY + 6 || waterY >= MAX_CAVE_Y - 12) return null;
+        if (waterY <= hardMinY + 6 || waterY >= MAX_CAVE_Y - 24) return null;
 
         int ixH = (int) Math.floor(hx), izH = (int) Math.floor(hz);
         double phase = 6.283185307179586 * hash01(seed, ixH, waterY, izH, 0x4A257);
         int sideSign = hash01(seed, ixH, waterY, izH, 0x4A258) < 0.5 ? 1 : -1;
 
-        // 入口旁通溶道起端（s=12 干燥抬高平台上，底面实心顶 = waterY+1 → 行走空气从 waterY+2 起）
-        double wob12 = 1.1 * Math.sin(12.0 * 0.28 + phase);
-        double lat12 = wob12 + sideSign * 5.2;
-        double gx0 = hx + 12.0 * ux + lat12 * nx;
-        double gz0 = hz + 12.0 * uz + lat12 * nz;
+        // 沿入山轴向探测山体覆岩厚度，决定主伏流大厅进深 (24–64 格)、厅宽 (14–22 格) 与净空高度 (12–20 格)
+        double sMax = 24.0, ovSum = 0.0;
+        int ovCnt = 0;
+        for (int sProbe = 12; sProbe <= 64; sProbe += 4) {
+            double px = hx + sProbe * ux, pz = hz + sProbe * uz;
+            double ov = MacroErosion.finalHeight(px, pz) - waterY;
+            if (sProbe >= 28 && ov < 9.5) break;
+            sMax = sProbe;
+            if (ov > 0.0) { ovSum += ov; ovCnt++; }
+        }
+        sMax = Math.max(22.0, Math.min(64.0, sMax));
+        double ovAvg = ovCnt > 0 ? ovSum / ovCnt : 12.0;
+        double ovFactor = sstep(10.0, 34.0, ovAvg);
+        double hwHall = 7.0 + 4.0 * ovFactor;
+        double hallPeakH = 11.0 + 8.0 * ovFactor;
+        double galleryRW = 4.2 + 1.4 * ovFactor;
+        double galleryArchH = 7.0 + 4.0 * ovFactor;
+
+        // 入口旁通溶道起端落在大厅侧岸干燥抬高阶地上
+        double sEntry = Math.min(18.0, 0.40 * sMax);
+        double wobEntry = 1.4 * Math.sin(sEntry * 0.20 + phase);
+        double latEntry = wobEntry + sideSign * (hwHall * 0.72 + 2.5);
+        double gx0 = hx + sEntry * ux + latEntry * nx;
+        double gz0 = hz + sEntry * uz + latEntry * nz;
         double gy0 = waterY + 1;
 
         // 沿 karstRiverNoise 零值梯度追踪 3 条方向射线寻找最近有效 DeepCaverns 暗河干廊（避开分区隔水墙与熔岩热区）
         double[][] rayStarts = {
-            {hx + 18.0 * ux, hz + 18.0 * uz},
-            {hx + 24.0 * ux + 34.0 * sideSign * nx, hz + 24.0 * uz + 34.0 * sideSign * nz},
-            {hx + 24.0 * ux - 34.0 * sideSign * nx, hz + 24.0 * uz - 34.0 * sideSign * nz}
+            {hx + (sEntry + 8.0) * ux, hz + (sEntry + 8.0) * uz},
+            {hx + (sEntry + 14.0) * ux + 40.0 * sideSign * nx, hz + (sEntry + 14.0) * uz + 40.0 * sideSign * nz},
+            {hx + (sEntry + 14.0) * ux - 40.0 * sideSign * nx, hz + (sEntry + 14.0) * uz - 40.0 * sideSign * nz}
         };
         double bestDist2 = Double.MAX_VALUE;
         double tx = 0.0, tz = 0.0, tyFloor = gy0;
@@ -1385,22 +1406,22 @@ public final class DeepCavernsPlanner {
 
         for (double[] rs : rayStarts) {
             double sx = rs[0], sz = rs[1];
-            for (int step = 0; step < 26; step++) {
+            for (int step = 0; step < 28; step++) {
                 double f0 = karstRiverNoise(seed, sx, sz);
                 double gFx = (karstRiverNoise(seed, sx + 2.0, sz) - karstRiverNoise(seed, sx - 2.0, sz)) / 4.0;
                 double gFz = (karstRiverNoise(seed, sx, sz + 2.0) - karstRiverNoise(seed, sx, sz - 2.0)) / 4.0;
                 double gl = Math.hypot(gFx, gFz);
                 if (gl > 1e-5) {
                     double dEst = Math.abs(f0) / Math.max(0.0045, gl);
-                    if (dEst <= 8.5) {
-                        // 选在靠洞口一侧、距暗河中心线 ~4.0 格的干燥拱顶岸阶上（WATER HW=3.6, ARCH HW=5.6）
+                    if (dEst <= 13.5) {
+                        // 选在靠洞口一侧、距暗河中心线 ~7.4 格的干燥拱顶岸阶上（WATER HW=6.0, ARCH HW=10.0）
                         double invL = 1.0 / gl;
                         double nFx = gFx * invL, nFz = gFz * invL;
                         double cx0 = sx - (f0 / Math.max(0.0045, gl)) * nFx;
                         double cz0 = sz - (f0 / Math.max(0.0045, gl)) * nFz;
                         double sgnBank = ((gx0 - cx0) * nFx + (gz0 - cz0) * nFz) >= 0.0 ? 1.0 : -1.0;
-                        double candX = cx0 + sgnBank * 4.0 * nFx;
-                        double candZ = cz0 + sgnBank * 4.0 * nFz;
+                        double candX = cx0 + sgnBank * 7.4 * nFx;
+                        double candZ = cz0 + sgnBank * 7.4 * nFz;
                         double[] candRes = validateKarstTarget(st, seed, candX, candZ, hardMinY, (int) gy0, vorRes);
                         if (candRes != null) {
                             double dd2 = (candX - gx0) * (candX - gx0) + (candZ - gz0) * (candZ - gz0);
@@ -1431,7 +1452,6 @@ public final class DeepCavernsPlanner {
             }
         }
 
-        double sMax = deepConnected ? 18.0 : 23.0;
         double[] pxs, pys, pzs;
         if (deepConnected) {
             int M = 56;
@@ -1441,8 +1461,7 @@ public final class DeepCavernsPlanner {
             double dxT = tx - gx0, dzT = tz - gz0;
             double dXZ = Math.hypot(dxT, dzT);
             double dY = gy0 - tyFloor;
-            double angChord = Math.atan2(dzT, dxT);
-            double loopR = dXZ >= dY * 1.45 ? 5.0 : Math.min(15.0, Math.max(8.5, (dY * 1.55 - dXZ) / (2.0 * Math.PI)));
+            double loopR = dXZ >= dY * 1.45 ? 6.0 : Math.min(18.0, Math.max(9.0, (dY * 1.55 - dXZ) / (2.0 * Math.PI)));
             double turns = dXZ >= dY * 1.45 ? 0.5 : 1.0;
             double phi0 = Math.atan2(sideSign * nz, sideSign * nx);
             double dirT = turns == 1.0 ? 2.0 * Math.PI * sideSign : Math.PI * sideSign;
@@ -1452,58 +1471,67 @@ public final class DeepCavernsPlanner {
                 double env = Math.sin(Math.PI * u);
                 env = env * env;
                 double theta = phi0 + dirT * u;
-                // 在前半程主动向洞外池旁（sideSign * n）偏移避开伏流主池，再盘旋接入暗河干廊
                 double rx = gx0 + dxT * u + env * loopR * Math.cos(theta);
                 double rz = gz0 + dzT * u + env * loopR * Math.sin(theta);
                 pxs[k] = rx;
                 pzs[k] = rz;
                 if (k > 0) arc[k] = arc[k - 1] + Math.hypot(pxs[k] - pxs[k - 1], pzs[k] - pzs[k - 1]);
             }
-            // 最后 2 格向暗河中线微探确保切开干廊石壁
             double totA = Math.max(1.0, arc[M]);
             for (int k = 0; k <= M; k++) {
                 double aFrac = arc[k] / totA;
                 double fY = gy0 + (tyFloor - gy0) * aFrac;
-                double surfCap = MacroErosion.finalHeight(pxs[k], pzs[k]) - 7.0;
+                double surfCap = MacroErosion.finalHeight(pxs[k], pzs[k]) - galleryArchH - 5.0;
                 if (k >= 4 && k <= M - 4 && fY > surfCap) {
                     fY = Math.max(tyFloor, surfCap);
                 }
                 pys[k] = Math.max(hardMinY + 2, fY);
             }
         } else {
-            // 80–112 格内无深层暗河：延伸 14 格弯曲干燥方解石观景支洞至 waterY+2
-            int M = 10;
+            // 未命中深层暗河时延伸 38–50 格宽大盘旋斜降干溶道（受山体覆岩约束）
+            int M = 24;
             pxs = new double[M + 1];
             pys = new double[M + 1];
             pzs = new double[M + 1];
+            double gLen = 38.0 + 12.0 * ovFactor;
             for (int k = 0; k <= M; k++) {
                 double u = (double) k / M;
-                double sG = 12.0 + 14.0 * u;
-                double latG = wob12 + sideSign * (5.2 + 2.2 * Math.sin(Math.PI * u));
+                double sG = sEntry + gLen * u;
+                double latG = wobEntry + sideSign * ((hwHall * 0.72 + 2.5) + 5.0 * Math.sin(Math.PI * u));
                 pxs[k] = hx + sG * ux + latG * nx;
                 pzs[k] = hz + sG * uz + latG * nz;
-                pys[k] = gy0 + (u > 0.7 ? 1.0 : 0.0);
+                double fY = gy0 - 8.0 * u * ovFactor;
+                double surfCap = MacroErosion.finalHeight(pxs[k], pzs[k]) - galleryArchH - 5.0;
+                if (fY > surfCap) fY = surfCap;
+                pys[k] = Math.max(hardMinY + 2, fY);
             }
         }
 
-        double bMinX = hx - 8.0, bMaxX = hx + 8.0, bMinZ = hz - 8.0, bMaxZ = hz + 8.0;
-        double padE = sMax + 5.0;
-        bMinX = Math.min(bMinX, hx + padE * ux - 8.0);
-        bMaxX = Math.max(bMaxX, hx + padE * ux + 8.0);
-        bMinZ = Math.min(bMinZ, hz + padE * uz - 8.0);
-        bMaxZ = Math.max(bMaxZ, hz + padE * uz + 8.0);
-        int bMinY = waterY - 8, bMaxY = waterY + 9;
+        double bMinX = Double.POSITIVE_INFINITY, bMaxX = Double.NEGATIVE_INFINITY;
+        double bMinZ = Double.POSITIVE_INFINITY, bMaxZ = Double.NEGATIVE_INFINITY;
+        double[] cS = {-4.0, sMax + 6.0};
+        double[] cL = {-(hwHall + 8.0), hwHall + 8.0};
+        for (double cs : cS) {
+            for (double cl : cL) {
+                double cx = hx + cs * ux + cl * nx, cz = hz + cs * uz + cl * nz;
+                bMinX = Math.min(bMinX, cx); bMaxX = Math.max(bMaxX, cx);
+                bMinZ = Math.min(bMinZ, cz); bMaxZ = Math.max(bMaxZ, cz);
+            }
+        }
+        int bMinY = waterY - 12, bMaxY = waterY + (int) Math.ceil(hallPeakH) + 5;
+        double gPad = galleryRW + 4.5;
         for (int k = 0; k < pxs.length; k++) {
-            bMinX = Math.min(bMinX, pxs[k] - 6.0);
-            bMaxX = Math.max(bMaxX, pxs[k] + 6.0);
-            bMinZ = Math.min(bMinZ, pzs[k] - 6.0);
-            bMaxZ = Math.max(bMaxZ, pzs[k] + 6.0);
+            bMinX = Math.min(bMinX, pxs[k] - gPad);
+            bMaxX = Math.max(bMaxX, pxs[k] + gPad);
+            bMinZ = Math.min(bMinZ, pzs[k] - gPad);
+            bMaxZ = Math.max(bMaxZ, pzs[k] + gPad);
             bMinY = Math.min(bMinY, (int) Math.floor(pys[k]) - 3);
-            bMaxY = Math.max(bMaxY, (int) Math.ceil(pys[k]) + 8);
+            bMaxY = Math.max(bMaxY, (int) Math.ceil(pys[k]) + (int) Math.ceil(galleryArchH) + 4);
         }
 
         return new ResurgenceSpec(hx, hz, ux, uz, nx, nz, phase, waterY, sideSign,
-            deepConnected, sMax, poolR, bMinX, bMaxX, bMinZ, bMaxZ, Math.max(hardMinY, bMinY), Math.min(MAX_CAVE_Y, bMaxY),
+            deepConnected, sMax, poolR, hwHall, hallPeakH, galleryRW, galleryArchH,
+            bMinX, bMaxX, bMinZ, bMaxZ, Math.max(hardMinY, bMinY), Math.min(MAX_CAVE_Y, bMaxY),
             pxs, pys, pzs);
     }
 
@@ -1523,7 +1551,7 @@ public final class DeepCavernsPlanner {
         double gz = (karstRiverNoise(seed, wx, wz + 2.0) - karstRiverNoise(seed, wx, wz - 2.0)) / 4.0;
         double kRivDist = sstep(-0.08, 0.22, grad2(seed ^ 0x41F4L, wx / 260.0, wz / 260.0) + 0.16);
         double dRiv = Math.abs(f0) / Math.max(0.0045, Math.hypot(gx, gz)) + (1.0 - kRivDist) * 40.0;
-        if (dRiv > 4.8) return null;
+        if (dRiv > 8.8) return null;
 
         int ix0 = ((int) Math.floor(wx)) & ~15, iz0 = ((int) Math.floor(wz)) & ~15;
         double[][] kVor = collectKarstVoronoi(st, seed, ix0, iz0);
@@ -1548,6 +1576,10 @@ public final class DeepCavernsPlanner {
         int waterY = sp.waterY;
         double[] gx = sp.gx, gy = sp.gy, gz = sp.gz;
         int mPts = gx.length - 1;
+        long colSeed = com.wegener.util.HashKeys.of((int) Math.round(sp.hx), (int) Math.round(sp.hz)) ^ waterY;
+        double hwPortal = Math.min(5.8, Math.max(3.6, poolR * 0.76));
+        double sTaper0 = Math.max(8.0, sMax - 8.0);
+        double sEntry = Math.min(18.0, 0.40 * sMax);
 
         for (int lz = 0; lz < 16; lz++) {
             int wz = z0 + lz;
@@ -1557,28 +1589,33 @@ public final class DeepCavernsPlanner {
                 int sTop = surfFloor[colIdx];
                 int baseOff = colIdx * plan.ySpan;
 
-                // 1) 入口承压涌水溶洞 + 石封保护壳 + 侧高干燥踏步台
+                // 1) 入口承压涌水大厅 + 石封保护壳 + 钟乳石/石笋连柱 + 侧高干燥踏步台
                 double dxH = wx - sp.hx, dzH = wz - sp.hz;
                 double s = dxH * sp.ux + dzH * sp.uz;
                 double latRaw = dxH * sp.nx + dzH * sp.nz;
-                double sLat = latRaw - 1.1 * Math.sin(s * 0.28 + sp.phase);
+                double sLat = latRaw - 1.4 * Math.sin(s * 0.20 + sp.phase);
                 double dLat = Math.abs(sLat);
-                boolean nearPortal = s >= -2.0 && s <= sMax + 2.5 && dLat <= 8.5;
+                boolean nearPortal = s >= -3.0 && s <= sMax + 4.0 && dLat <= sp.hwHall + 6.5;
 
                 boolean lockedSealOrWater = false;
                 if (nearPortal) {
-                    double hw = s < 2.0 ? 2.6 + 0.5 * sstep(0.0, 2.0, s)
-                        : s <= sMax - 3.5 ? 3.1
-                        : s <= sMax ? 3.1 * Math.sqrt(Math.max(0.0, 1.0 - Math.pow((s - (sMax - 3.5)) / 3.5, 2.0)))
-                        : 0.0;
-                    if (s < 3.0) hw = Math.min(hw, Math.max(1.8, poolR));
+                    double hw = s < 4.0
+                        ? hwPortal + (sp.hwHall - hwPortal) * 0.20 * sstep(0.0, 4.0, s)
+                        : s <= sTaper0
+                            ? hwPortal + (sp.hwHall - hwPortal) * (0.20 + 0.80 * sstep(4.0, Math.min(18.0, sTaper0), s))
+                            : s <= sMax
+                                ? sp.hwHall * Math.sqrt(Math.max(0.0, 1.0 - Math.pow((s - sTaper0) / 8.0, 2.0)))
+                                : 0.0;
+                    if (s < 3.0) hw = Math.min(hw, Math.max(3.6, poolR));
                     double signedSide = sLat * sp.sideSign;
                     boolean inPool = s <= sMax && dLat <= hw;
-                    boolean inStepOut = !inPool && s >= 3.0 && s < 7.0 && signedSide > hw && signedSide <= hw + 2.9;
-                    boolean inStepUp = !inPool && s >= 7.0 && s <= 13.5 && signedSide > hw + 0.4 && signedSide <= hw + 4.1;
-                    int poolFloor = waterY - 2 - (int) Math.round((sp.deepConnected ? 3.0 : 4.0) * sstep(2.0, 11.0, s));
-                    int archPeak = waterY + 4 + (int) Math.round(1.5 * sstep(2.5, 9.0, s) * (1.0 - sstep(sMax - 4.0, sMax, s)));
-                    int ceilCap = s < 3.5 ? Math.min(hardMax, sTop) : Math.min(hardMax, sTop - 3);
+                    boolean inStepOut = !inPool && s >= 3.0 && s < sEntry * 0.65 && signedSide > hw && signedSide <= hw + 3.6;
+                    boolean inStepUp = !inPool && s >= sEntry * 0.65 && s <= Math.min(sMax - 4.0, sEntry + 5.0)
+                        && signedSide > hw + 0.4 && signedSide <= hw + 4.8;
+                    int poolFloor = waterY - 3 - (int) Math.round(4.0 * sstep(2.0, 14.0, s));
+                    int archPeak = waterY + 6 + (int) Math.round((sp.hallPeakH - 6.0) * sstep(3.0, 14.0, s) * (1.0 - sstep(sMax - 9.0, sMax, s)));
+                    int ceilCap = s < 3.5 ? Math.min(hardMax, sTop) : Math.min(hardMax, sTop - 4);
+                    double casingLat = s > sTaper0 ? sp.hwHall + 3.5 : hw + 3.5;
 
                     if (inPool) {
                         double latFrac = hw > 0.1 ? Math.min(1.0, dLat / hw) : 1.0;
@@ -1587,37 +1624,45 @@ public final class DeepCavernsPlanner {
                         for (int y = sealBot; y <= Math.min(sTop - 1, poolFloor); y++) {
                             plan.actions[baseOff + (y - hardMin)] = ACT_KARST_SEAL;
                         }
-                        if (s >= 1.5 && sTop >= waterY + 2) {
-                            int wTop = Math.min(hardMax, waterY);
-                            if (s < 3.5) {
-                                final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-                                for (int[] d : dirs4) {
-                                    int nwx = wx + d[0], nwz = wz + d[1];
-                                    int nWt = WaterFill.top(nwx, nwz);
-                                    if (nWt < waterY) {
-                                        double nFh = MacroErosion.finalHeight(nwx, nwz);
-                                        int drySafeCap = (int) Math.floor(nFh) - 1;
-                                        if (nWt != WaterFill.NONE && drySafeCap < nWt) drySafeCap = nWt;
-                                        if (drySafeCap < wTop) wTop = drySafeCap;
+                        boolean isPillar = s >= 14.0 && s <= sMax - 10.0 && dLat >= 0.48 * hw && dLat <= 0.86 * hw
+                            && grad2(colSeed ^ 0xC010L, wx / 10.5, wz / 10.5) > 0.56;
+                        if (isPillar && sTop >= waterY + 5) {
+                            for (int y = Math.max(hardMin, poolFloor + 1); y <= Math.min(hardMax, Math.min(sTop - 1, archTop + 1)); y++) {
+                                plan.actions[baseOff + (y - hardMin)] = ACT_KARST_WALL;
+                            }
+                        } else {
+                            if (s >= 1.5 && sTop >= waterY + 2) {
+                                int wTop = Math.min(hardMax, waterY);
+                                if (s < 6.0 || sTop < waterY + 7) {
+                                    final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                                    for (int[] d : dirs4) {
+                                        int nwx = wx + d[0], nwz = wz + d[1];
+                                        int nWt = WaterFill.top(nwx, nwz);
+                                        if (nWt < waterY) {
+                                            double nFh = MacroErosion.finalHeight(nwx, nwz);
+                                            int drySafeCap = (int) Math.floor(nFh) - 1;
+                                            if (nWt != WaterFill.NONE && drySafeCap < nWt) drySafeCap = nWt;
+                                            if (drySafeCap < wTop) wTop = drySafeCap;
+                                        }
                                     }
                                 }
+                                for (int y = Math.max(hardMin, poolFloor + 1); y <= Math.min(hardMax, waterY) && y < sTop; y++) {
+                                    plan.actions[baseOff + (y - hardMin)] = (y <= wTop) ? ACT_WATER : ACT_KARST_SEAL;
+                                }
                             }
-                            for (int y = Math.max(hardMin, poolFloor + 1); y <= Math.min(hardMax, waterY) && y < sTop; y++) {
-                                plan.actions[baseOff + (y - hardMin)] = (y <= wTop) ? ACT_WATER : ACT_KARST_SEAL;
+                            for (int y = Math.max(hardMin, waterY + 1); y <= archTop; y++) {
+                                plan.actions[baseOff + (y - hardMin)] = ACT_AIR;
                             }
-                        }
-                        for (int y = Math.max(hardMin, waterY + 1); y <= archTop; y++) {
-                            plan.actions[baseOff + (y - hardMin)] = ACT_AIR;
-                        }
-                        if (s >= 3.5) {
-                            for (int y = Math.max(hardMin, archTop + 1); y <= Math.min(hardMax, Math.min(sTop - 1, archTop + 2)); y++) {
-                                plan.actions[baseOff + (y - hardMin)] = ACT_KARST_WALL;
+                            if (s >= 3.5) {
+                                for (int y = Math.max(hardMin, archTop + 1); y <= Math.min(hardMax, Math.min(sTop - 1, archTop + 2)); y++) {
+                                    plan.actions[baseOff + (y - hardMin)] = ACT_KARST_WALL;
+                                }
                             }
                         }
                         lockedSealOrWater = true;
                     } else if (inStepOut || inStepUp) {
                         int shelfFloor = inStepUp ? waterY + 1 : waterY;
-                        int shelfAirTop = Math.min(ceilCap, shelfFloor + 4);
+                        int shelfAirTop = Math.min(ceilCap, shelfFloor + 5);
                         int sealBot = Math.max(hardMin, poolFloor - 2);
                         for (int y = sealBot; y <= Math.min(sTop - 1, shelfFloor); y++) {
                             plan.actions[baseOff + (y - hardMin)] = ACT_KARST_SEAL;
@@ -1631,7 +1676,7 @@ public final class DeepCavernsPlanner {
                             }
                         }
                         lockedSealOrWater = true;
-                    } else if (s >= 0.5 && s <= sMax + 2.2 && dLat <= hw + 2.8) {
+                    } else if (s >= 0.5 && s <= sMax + 3.5 && dLat <= casingLat) {
                         int sealBot = Math.max(hardMin, poolFloor - 2);
                         int sealTop = Math.min(hardMax, Math.min(sTop - 1, waterY + 1));
                         for (int y = sealBot; y <= sealTop; y++) {
@@ -1647,7 +1692,7 @@ public final class DeepCavernsPlanner {
                     }
                 }
 
-                // 2) 斜降伴生干燥溶道
+                // 2) 斜降伴生干燥大溶道
                 double bestD2 = Double.MAX_VALUE;
                 double bestFY = 0.0, bestU = 0.0;
                 for (int k = 0; k < mPts; k++) {
@@ -1663,16 +1708,16 @@ public final class DeepCavernsPlanner {
                     }
                 }
                 double dXZ = Math.sqrt(bestD2);
-                double rW = 2.4;
-                if (dXZ <= rW + 1.8) {
+                double rW = sp.galleryRW;
+                if (dXZ <= rW + 2.2) {
                     int fY = (int) Math.round(bestFY);
-                    int surfCap = (bestU < 0.06 && s >= 3.5) ? sTop - 3 : sTop - 4;
-                    int botCap = sp.deepConnected ? (int) Math.round(gy[mPts]) : waterY + 1;
+                    int surfCap = sTop - 4;
+                    int botCap = sp.deepConnected ? (int) Math.round(gy[mPts]) : fY;
                     int floorTop = Math.max(hardMin + 1, Math.max(botCap, fY));
                     double latRatio = Math.min(1.0, dXZ / rW);
-                    int archAirTop = Math.min(hardMax, Math.min(surfCap, floorTop + 1 + (int) Math.round(3.6 * Math.sqrt(Math.max(0.0, 1.0 - latRatio * latRatio)))));
+                    int archAirTop = Math.min(hardMax, Math.min(surfCap, floorTop + 1 + (int) Math.round(sp.galleryArchH * Math.sqrt(Math.max(0.0, 1.0 - latRatio * latRatio)))));
                     int wallBot = Math.max(hardMin, Math.max(botCap - 1, floorTop - 1));
-                    int wallTop = Math.min(hardMax, Math.min(sTop - 1, floorTop + 6));
+                    int wallTop = Math.min(hardMax, Math.min(sTop - 1, archAirTop + 2));
                     boolean endOpen = bestU > 0.96 && sp.deepConnected;
                     boolean topOpen = bestU < 0.04;
 

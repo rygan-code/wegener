@@ -1198,7 +1198,7 @@ public final class WegenerSurfaceFeatures {
     private static void headwaterSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                          int[][] floorH, int maxFloor) {
         if (maxFloor < 64) return;
-        var heads = Drainage.styledHeadwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 14.0);
+        var heads = Drainage.styledHeadwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 20.0);
         if (heads.isEmpty()) return;
 
         boolean anyStyled = false;
@@ -1330,7 +1330,7 @@ public final class WegenerSurfaceFeatures {
      * Phase 1.4：发源地微装饰（仅局限当前区块 [1..14]×[1..14]，绝不写入水列或挡住岩溶洞口）。
      */
     private static void decorateHeadwaters(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
-        var heads = Drainage.styledHeadwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 14.0);
+        var heads = Drainage.styledHeadwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 20.0);
         if (heads.isEmpty()) return;
 
         long seed = MacroClimate.seed();
@@ -1362,7 +1362,7 @@ public final class WegenerSurfaceFeatures {
                 double dx0 = hw[2], dz0 = hw[3];
                 double uBack = -(rx * dx0 + rz * dz0);
                 double vSide = Math.abs(rx * (-dz0) + rz * dx0);
-                if (kind == Drainage.HEAD_KARST_CAVE && uBack > -1.5 && vSide < 3.5) continue;
+                if (kind == Drainage.HEAD_KARST_CAVE && uBack > -1.5 && vSide < Math.max(4.5, poolR + 1.0)) continue;
 
                 double r1 = colHash01(seed, x, z, 0x4EAD11L);
                 double r2 = colHash01(seed, x, z, 0x4EAD12L);
