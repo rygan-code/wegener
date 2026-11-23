@@ -61,30 +61,34 @@ public abstract class BiomeMixin {
         if (!self.hasPrecipitation() || !WegenerClimateSync.isWegenerClimateActiveForBiomeQuery()) {
             return;
         }
-        double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
-        if (MacroTerrain.isBoundTo(MacroClimate.seed()) && MacroTerrain.inActiveVolcanoCore(pos.getX(), pos.getZ())) {
-            cir.setReturnValue(true);
-            return;
-        }
-        var opt = specialEffects.getGrassColorOverride();
-        if (opt.isPresent() && TundraColors.isTundraGrassSentinel(opt.get())) {
-            cir.setReturnValue(t > 0.5);
-            return;
-        }
-        if (self.getBaseTemperature() >= 0.15F) {
-            if (t > -1.5) {
+        try {
+            double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
+            if (MacroTerrain.isBoundTo(MacroClimate.seed()) && MacroTerrain.inActiveVolcanoCore(pos.getX(), pos.getZ())) {
                 cir.setReturnValue(true);
                 return;
             }
-            if (t < -8.5) {
-                cir.setReturnValue(false);
+            var opt = specialEffects.getGrassColorOverride();
+            if (opt.isPresent() && TundraColors.isTundraGrassSentinel(opt.get())) {
+                cir.setReturnValue(t > 0.5);
                 return;
             }
-            double p = MacroClimate.precipitation(pos.getX(), pos.getZ());
-            cir.setReturnValue(t > ClimateZone.snowLineTemp(p));
+            if (self.getBaseTemperature() >= 0.15F) {
+                if (t > -1.5) {
+                    cir.setReturnValue(true);
+                    return;
+                }
+                if (t < -8.5) {
+                    cir.setReturnValue(false);
+                    return;
+                }
+                double p = MacroClimate.precipitation(pos.getX(), pos.getZ());
+                cir.setReturnValue(t > ClimateZone.snowLineTemp(p));
+                return;
+            }
+            cir.setReturnValue(t > 1.5);
+        } catch (IllegalStateException ignored) {
             return;
         }
-        cir.setReturnValue(t > 1.5);
     }
 
     @Inject(method = "shouldSnow", at = @At("HEAD"), cancellable = true)
@@ -94,29 +98,33 @@ public abstract class BiomeMixin {
             cir.setReturnValue(false);
             return;
         }
-        if (((Biome) (Object) this).getBaseTemperature() >= 0.15F && MacroClimate.isBound() && isWegenerOverworld(level)) {
-            double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
-            if (t > -1.5 || (t >= -8.5 && t > ClimateZone.snowLineTemp(MacroClimate.precipitation(pos.getX(), pos.getZ())))) {
-                cir.setReturnValue(false);
-                return;
-            }
-        }
-        if (pos.getY() >= 145 && MacroClimate.isBound() && isWegenerOverworld(level)) {
-            Block below = level.getBlockState(pos.below()).getBlock();
-            if (isAlpineExposedRock(below)) {
-                int policy = WaterFill.alpineRockSnowPolicy(pos.getX(), pos.getZ(), pos.getY() - 1);
-                if (policy == 0) {
+        try {
+            if (((Biome) (Object) this).getBaseTemperature() >= 0.15F && MacroClimate.isBound() && isWegenerOverworld(level)) {
+                double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
+                if (t > -1.5 || (t >= -8.5 && t > ClimateZone.snowLineTemp(MacroClimate.precipitation(pos.getX(), pos.getZ())))) {
                     cir.setReturnValue(false);
                     return;
                 }
-                if (policy == 1) {
-                    double n = Relief.fbmPublic(
-                        MacroClimate.seed() ^ 0xA1951L, pos.getX(), pos.getZ(), 14.0, 2, 0.5);
-                    if (n < 0.28) {
+            }
+            if (pos.getY() >= 145 && MacroClimate.isBound() && isWegenerOverworld(level)) {
+                Block below = level.getBlockState(pos.below()).getBlock();
+                if (isAlpineExposedRock(below)) {
+                    int policy = WaterFill.alpineRockSnowPolicy(pos.getX(), pos.getZ(), pos.getY() - 1);
+                    if (policy == 0) {
                         cir.setReturnValue(false);
+                        return;
+                    }
+                    if (policy == 1) {
+                        double n = Relief.fbmPublic(
+                            MacroClimate.seed() ^ 0xA1951L, pos.getX(), pos.getZ(), 14.0, 2, 0.5);
+                        if (n < 0.28) {
+                            cir.setReturnValue(false);
+                        }
                     }
                 }
             }
+        } catch (IllegalStateException ignored) {
+            return;
         }
     }
 
@@ -127,11 +135,15 @@ public abstract class BiomeMixin {
             cir.setReturnValue(false);
             return;
         }
-        if (((Biome) (Object) this).getBaseTemperature() >= 0.15F && MacroClimate.isBound() && isWegenerOverworld(level)) {
-            double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
-            if (t > -1.5 || (t >= -8.5 && t > ClimateZone.snowLineTemp(MacroClimate.precipitation(pos.getX(), pos.getZ())))) {
-                cir.setReturnValue(false);
+        try {
+            if (((Biome) (Object) this).getBaseTemperature() >= 0.15F && MacroClimate.isBound() && isWegenerOverworld(level)) {
+                double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
+                if (t > -1.5 || (t >= -8.5 && t > ClimateZone.snowLineTemp(MacroClimate.precipitation(pos.getX(), pos.getZ())))) {
+                    cir.setReturnValue(false);
+                }
             }
+        } catch (IllegalStateException ignored) {
+            return;
         }
     }
 

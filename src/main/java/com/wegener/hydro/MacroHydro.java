@@ -3630,6 +3630,27 @@ public final class MacroHydro {
         return false;
     }
 
+    /** 消除 512 格 {@link #inlandSea} 布尔边界在地形上的硬跳变：跨边界 ±64 格双线性平滑过渡。 */
+    public static double openSeaFade(double x, double z) {
+        double mx = x - Math.floor(x / 512.0) * 512.0;
+        double mz = z - Math.floor(z / 512.0) * 512.0;
+        if (mx >= 64.0 && mx <= 448.0 && mz >= 64.0 && mz <= 448.0) {
+            return inlandSea(x, z) ? 0.0 : 1.0;
+        }
+        final double cellF = 64.0;
+        double fx = Math.floor(x / cellF), fz = Math.floor(z / cellF);
+        double tx = (x - fx * cellF) / cellF, tz = (z - fz * cellF) / cellF;
+        double x0 = fx * cellF + 0.5, x1 = (fx + 1.0) * cellF + 0.5;
+        double z0 = fz * cellF + 0.5, z1 = (fz + 1.0) * cellF + 0.5;
+        double v00 = inlandSea(x0, z0) ? 0.0 : 1.0;
+        double v10 = inlandSea(x1, z0) ? 0.0 : 1.0;
+        double v01 = inlandSea(x0, z1) ? 0.0 : 1.0;
+        double v11 = inlandSea(x1, z1) ? 0.0 : 1.0;
+        double a = v00 + (v10 - v00) * tx;
+        double b = v01 + (v11 - v01) * tx;
+        return a + (b - a) * tz;
+    }
+
     private static boolean seaEnclosed(State st, int cx, int cz) {
         Boolean c = st.inland.get(key(cx, cz));
         if (c != null) return c;

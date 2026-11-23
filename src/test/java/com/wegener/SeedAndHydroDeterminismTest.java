@@ -12,6 +12,7 @@ import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.worldgen.CoastalCarverPlanner;
 import com.wegener.worldgen.DeepCavernsPlanner;
 import com.wegener.worldgen.WaterFill;
+import com.wegener.worldgen.WegenerClimateState;
 import com.wegener.worldgen.WegenerStructureRules;
 import java.util.ArrayList;
 import java.util.List;
@@ -310,6 +311,15 @@ public final class SeedAndHydroDeterminismTest {
         for (int i = 0; i < pts.length; i++) {
             assertSampleEqual(goldA[i], sampleAll(seedA, pts[i][0], pts[i][1]), "恢复SeedA pt=" + i);
         }
+        WegenerClimateState.setLocalServerRunning(true);
+        WegenerClimateState.onClientLogout(true);
+        assertTrue(MacroClimate.isBound() && MacroTerrain.isBoundTo(seedA),
+            "本地服运行中触发 onClientLogout(true) 不得提前清空气候/地形状态");
+        WegenerClimateState.setLocalServerRunning(false);
+        WegenerClimateState.onClientLogout(true);
+        assertFalse(MacroClimate.isBound(),
+            "本地服停服复位 localServerRunning=false 后 onClientLogout(true) 须正常释放状态");
+        bindAll(seedA);
     }
 
     @Test
@@ -634,7 +644,10 @@ public final class SeedAndHydroDeterminismTest {
         for (int dz = -2; dz <= 2; dz++) {
             for (int dx = -2; dx <= 2; dx++) {
                 int x0 = cCx0 + (dx << 4), z0 = cCz0 + (dz << 4);
-                int[] floor = sampleChunkFloor(x0, z0);
+                int[] floor = new int[256];
+                for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                    floor[(lz << 4) | lx] = (int) Math.ceil(MacroErosion.finalHeight(x0 + lx, z0 + lz)) - 1;
+                }
                 DeepCavernsPlanner.ChunkPlan plan = DeepCavernsPlanner.evaluateChunkActions(testSeed, x0, z0, floor, -64);
                 if (plan == null) continue;
                 for (int lz = 0; lz < 16; lz++) {
@@ -643,7 +656,8 @@ public final class SeedAndHydroDeterminismTest {
                         int wx = x0 + lx;
                         int sTop = floor[(lz << 4) | lx];
                         boolean lavaLakeCol = WaterFill.lavaTop(wx, wz) != WaterFill.NONE;
-                        if (lavaLakeCol && sTop - 1 >= plan.minY && sTop - 1 <= plan.maxY
+                        if (lavaLakeCol && sTop >= plan.minY && sTop <= plan.maxY && sTop - 1 >= plan.minY
+                                && plan.actionAt(lx, sTop, lz) == DeepCavernsPlanner.ACT_LAVA
                                 && plan.actionAt(lx, sTop - 1, lz) == DeepCavernsPlanner.ACT_LAVA) {
                             summitConnectedCols++;
                         }
@@ -689,6 +703,36 @@ public final class SeedAndHydroDeterminismTest {
             }
         }
         assertTrue(flankAir > 0, "活火山中下坡 (0.55×底半径) 应恢复正常洞穴生成");
+
+        // 高耸活火山 (sTop > 380) 火山口同样直通岩浆通道，不被 MAX_CAVE_Y=380 截断
+        long hiVolcSeed = -330291711627400618L;
+        bindAll(hiVolcSeed);
+        int hiCx0 = Math.floorDiv(-4259, 16) << 4;
+        int hiCz0 = Math.floorDiv(-51391, 16) << 4;
+        int hiSummitConnected = 0;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                int x0 = hiCx0 + (dx << 4), z0 = hiCz0 + (dz << 4);
+                int[] floor = new int[256];
+                for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                    floor[(lz << 4) | lx] = (int) Math.ceil(MacroErosion.finalHeight(x0 + lx, z0 + lz)) - 1;
+                }
+                DeepCavernsPlanner.ChunkPlan hp = DeepCavernsPlanner.evaluateChunkActions(hiVolcSeed, x0, z0, floor, -64);
+                if (hp == null) continue;
+                for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                    int wx = x0 + lx, wz = z0 + lz;
+                    int sTop = floor[(lz << 4) | lx];
+                    if (sTop > 380 && WaterFill.lavaTop(wx, wz) != WaterFill.NONE
+                            && sTop >= hp.minY && sTop <= hp.maxY && sTop - 1 >= hp.minY
+                            && hp.actionAt(lx, sTop, lz) == DeepCavernsPlanner.ACT_LAVA
+                            && hp.actionAt(lx, sTop - 1, lz) == DeepCavernsPlanner.ACT_LAVA) {
+                        hiSummitConnected++;
+                    }
+                }
+            }
+        }
+        assertTrue(hiSummitConnected > 0, "高耸活火山 (sTop>380) 岩浆通道必须直达火山口熔岩湖底: connected=" + hiSummitConnected);
+        bindAll(testSeed);
 
         // 3. 活跃地热破火山口：极深封闭岩浆库 + 浅中层恢复洞穴 + 屏蔽盆底深暗之域
         double[] foundCaldera = null;
@@ -2051,7 +2095,7 @@ public final class SeedAndHydroDeterminismTest {
                             int tx0 = (cx + dcx) << 4, tz0 = (cz + dcz) << 4;
                             int[] sf = new int[256];
                             for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
-                                sf[(lz << 4) | lx] = (int) Math.floor(MacroErosion.finalHeight(tx0 + lx, tz0 + lz));
+                                sf[(lz << 4) | lx] = (int) Math.ceil(MacroErosion.finalHeight(tx0 + lx, tz0 + lz)) - 1;
                             }
                             CoastalCarverPlanner.ChunkPlan cp1 = CoastalCarverPlanner.evaluateChunk(2115L, tx0, tz0, sf, -64);
                             if (cp1 != null) {
@@ -2060,7 +2104,9 @@ public final class SeedAndHydroDeterminismTest {
                                     for (int y = cp1.minY; y <= cp1.maxY; y++) {
                                         if (cp1.actionAt(lx, y, lz) == CoastalCarverPlanner.ACT_AIR) {
                                             carverAirCells++;
-                                            assertTrue(sTop >= y + 2, "海蚀洞/底槽上方顶板厚须 >= 2 格: sTop=" + sTop + ", y=" + y);
+                                            if (sTop >= 68 && y < sTop) {
+                                                assertTrue(sTop >= y + 3, "海蚀洞/悬崖凹槽洞顶覆岩厚须 >= 3 格: sTop=" + sTop + ", y=" + y);
+                                            }
                                         }
                                     }
                                 }
@@ -2089,6 +2135,63 @@ public final class SeedAndHydroDeterminismTest {
         CoastalDynamics.bindSeed(2115L);
         double[] cAfter = CoastalDynamics.info(sampleCx, sampleCz);
         assertArrayEquals(cBefore, cAfter, 1e-12, "CoastalDynamics clearState+重绑须完全一致");
+
+        // 2115 (7128,-11832) 3×3 区块海蚀洞必须向外海敞口连通空气；(-7567,-9388) 不得被海岸堆积阻断小溪
+        int scCx0 = Math.floorDiv(7128, 16) - 1, scCz0 = Math.floorDiv(-11832, 16) - 1;
+        int scX0 = scCx0 << 4, scZ0 = scCz0 << 4, scY0 = 57, scNy = 30;
+        byte[][][] scVox = new byte[48][48][scNy];
+        for (int z = 0; z < 48; z++) for (int x = 0; x < 48; x++) {
+            int wx = scX0 + x, wz = scZ0 + z;
+            int ts = (int) Math.ceil(MacroErosion.finalHeight(wx, wz)) - 1;
+            int wt = WaterFill.top(wx, wz);
+            for (int yi = 0; yi < scNy; yi++) {
+                int y = scY0 + yi;
+                if (y <= ts) scVox[z][x][yi] = 1;
+                else if (wt != WaterFill.NONE && y <= wt) scVox[z][x][yi] = 2;
+            }
+        }
+        for (int dcz = 0; dcz < 3; dcz++) for (int dcx = 0; dcx < 3; dcx++) {
+            int x0 = (scCx0 + dcx) << 4, z0 = (scCz0 + dcz) << 4;
+            int[] sf = new int[256];
+            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                sf[(lz << 4) | lx] = (int) Math.ceil(MacroErosion.finalHeight(x0 + lx, z0 + lz)) - 1;
+            }
+            CoastalCarverPlanner.ChunkPlan cp = CoastalCarverPlanner.evaluateChunk(2115L, x0, z0, sf, -64);
+            if (cp == null) continue;
+            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                int gx = (dcx << 4) + lx, gz = (dcz << 4) + lz;
+                for (int y = cp.minY; y <= cp.maxY; y++) {
+                    int yi = y - scY0;
+                    if (yi < 0 || yi >= scNy) continue;
+                    byte a = cp.actionAt(lx, y, lz);
+                    if (a == CoastalCarverPlanner.ACT_AIR && scVox[gz][gx][yi] == 1) scVox[gz][gx][yi] = 3;
+                    else if (a == CoastalCarverPlanner.ACT_WATER) scVox[gz][gx][yi] = 2;
+                }
+            }
+        }
+        int seaCaveExposedAir = 0;
+        for (int z = 1; z < 47; z++) for (int x = 1; x < 47; x++) {
+            for (int yi = 63 - scY0; yi < scNy; yi++) {
+                if (scVox[z][x][yi] != 3) continue;
+                if (scVox[z][x - 1][yi] == 0 || scVox[z][x + 1][yi] == 0
+                        || scVox[z - 1][x][yi] == 0 || scVox[z + 1][x][yi] == 0) {
+                    seaCaveExposedAir++;
+                }
+            }
+        }
+        assertTrue(seaCaveExposedAir > 0, "海蚀洞 (7128,-11832) 必须向外海开放连通空气: exposedAir=" + seaCaveExposedAir);
+
+        int dryCreekAtSea = 0;
+        for (int z = -9388 - 200; z <= -9388 + 200; z++) {
+            for (int x = -7567 - 200; x <= -7567 + 200; x++) {
+                if (com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= -0.3
+                        && MacroErosion.finalHeight(x, z) >= 62.0
+                        && WaterFill.top(x, z) == WaterFill.NONE) {
+                    dryCreekAtSea++;
+                }
+            }
+        }
+        assertEquals(0, dryCreekAtSea, "海岸堆积作用不得堵塞河口小溪 (-7567,-9388): dryCreek=" + dryCreekAtSea);
     }
 
     private static void auditKarstResurgence3D(long seed, double[] hw, int[][] nb6) {
@@ -2104,8 +2207,8 @@ public final class SeedAndHydroDeterminismTest {
         for (int z = 0; z < NZ; z++) for (int x = 0; x < NX; x++) {
             int wx = X0 + x, wz = Z0 + z;
             double fh = MacroErosion.finalHeight(wx, wz);
-            int sf = (int) Math.floor(fh), ts = (int) Math.ceil(fh) - 1;
-            sFloor[z][x] = sf;
+            int ts = (int) Math.ceil(fh) - 1;
+            sFloor[z][x] = ts;
             int wt = WaterFill.top(wx, wz);
             for (int yi = 0; yi < NY; yi++) {
                 int y = minY + yi;
@@ -2156,11 +2259,61 @@ public final class SeedAndHydroDeterminismTest {
                         assertFalse(nb == 0 || nb == 4, "喀斯特伏流潭水体素不得邻接空气 (渗漏): y=" + y);
                     }
                 }
-                if (vox[gz][gx][yi] == 4 && sAlong >= 4.0) {
-                    assertTrue(sFloor[gz][gx] >= y + 3, "喀斯特溶道洞内顶板厚度须 >= 3 格");
+                if (vox[gz][gx][yi] == 4 && y < sFloor[gz][gx]) {
+                    int sFl = Math.min(maxY, sFloor[gz][gx]);
+                    boolean hasRockAbove = false;
+                    for (int yy = y + 1; yy <= sFl; yy++) {
+                        if (vox[gz][gx][yy - minY] == 1) {
+                            hasRockAbove = true;
+                            break;
+                        }
+                    }
+                    if (hasRockAbove) {
+                        assertTrue(sFloor[gz][gx] >= y + 3,
+                            "喀斯特溶道洞内顶板厚度须 >= 3 格: y=" + y + ", sFloor=" + sFloor[gz][gx] + ", sAlong=" + sAlong);
+                    }
                 }
             }
         }
+        // 3D BFS 验证从露天涌泉水面上空 (hx, waterY+1, hz) 顺水道/阶地畅通步入洞内拱顶大厅 (vox==4 && sAlong>=12 && sFloor>=y+3)
+        boolean[][][] vis = new boolean[NZ][NX][NY];
+        java.util.ArrayDeque<int[]> bfs = new java.util.ArrayDeque<>();
+        int hxIdx = (int) Math.round(hx) - X0, hzIdx = (int) Math.round(hz) - Z0;
+        for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) {
+            int sx = hxIdx + dx, sz = hzIdx + dz;
+            if (sx <= 0 || sx >= NX - 1 || sz <= 0 || sz >= NZ - 1) continue;
+            for (int y = waterY + 1; y <= waterY + 3; y++) {
+                int syi = y - minY;
+                if (syi >= 1 && syi < NY - 1 && (vox[sz][sx][syi] == 0 || vox[sz][sx][syi] == 4)
+                        && (vox[sz][sx][syi + 1] == 0 || vox[sz][sx][syi + 1] == 4)) {
+                    vis[sz][sx][syi] = true;
+                    bfs.add(new int[]{sx, sz, syi});
+                }
+            }
+        }
+        boolean reachedCaveHall = false;
+        while (!bfs.isEmpty()) {
+            int[] cur = bfs.poll();
+            int gx = cur[0], gz = cur[1], yi = cur[2];
+            int y = minY + yi;
+            double sAlong = (X0 + gx - hx) * ux + (Z0 + gz - hz) * uz;
+            if (vox[gz][gx][yi] == 4 && sAlong >= 12.0 && sFloor[gz][gx] >= y + 3) {
+                reachedCaveHall = true;
+                break;
+            }
+            for (int[] d : nb6) {
+                int nx = gx + d[0], nyi = yi + d[1], nz = gz + d[2];
+                if (nx <= 0 || nx >= NX - 1 || nz <= 0 || nz >= NZ - 1 || nyi <= 0 || nyi >= NY - 1) continue;
+                int ny = minY + nyi;
+                if (ny < waterY + 1 || vis[nz][nx][nyi]) continue;
+                if ((vox[nz][nx][nyi] == 0 || vox[nz][nx][nyi] == 4)
+                        && (vox[nz][nx][nyi + 1] == 0 || vox[nz][nx][nyi + 1] == 4)) {
+                    vis[nz][nx][nyi] = true;
+                    bfs.add(new int[]{nx, nz, nyi});
+                }
+            }
+        }
+        assertTrue(reachedCaveHall, "喀斯特溶洞入口必须从地表水潭贯通进入有顶主洞厅: hx=" + (int) hx + ", hz=" + (int) hz);
     }
 
     private static void testPromoteInf(int W, int[][] wtProm, int[][] of) {

@@ -12,6 +12,7 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import org.slf4j.Logger;
 
@@ -44,19 +45,26 @@ public final class Wegener {
         if (FMLEnvironment.dist == Dist.CLIENT) {
             WegenerClientEvents.register();
         }
+        NeoForge.EVENT_BUS.addListener((ServerAboutToStartEvent event) ->
+            WegenerClimateSync.setLocalServerRunning(true)
+        );
         NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> {
-            WegenerClimateSync.setServerActive(false);
-            WegenerStructureRules.onServerStopped();
-            com.wegener.worldgen.WegenerBiomeSource.clearState();
-            com.wegener.worldgen.DeepCavernsPlanner.clearState();
-            com.wegener.worldgen.CoastalCarverPlanner.clearState();
-            com.wegener.erosion.MacroErosion.clearState();
-            com.wegener.hydro.MacroHydro.clearState();
-            com.wegener.climate.MacroClimate.clearState();
-            com.wegener.terrain.Relief.clearState();
-            com.wegener.terrain.Geology.clearState();
-            com.wegener.terrain.Geothermal.clearState();
-            com.wegener.terrain.macro.MacroTerrain.clearState();
+            try {
+                WegenerClimateSync.setServerActive(false);
+                WegenerStructureRules.onServerStopped();
+                com.wegener.worldgen.WegenerBiomeSource.clearState();
+                com.wegener.worldgen.DeepCavernsPlanner.clearState();
+                com.wegener.worldgen.CoastalCarverPlanner.clearState();
+                com.wegener.erosion.MacroErosion.clearState();
+                com.wegener.hydro.MacroHydro.clearState();
+                com.wegener.climate.MacroClimate.clearState();
+                com.wegener.terrain.Relief.clearState();
+                com.wegener.terrain.Geology.clearState();
+                com.wegener.terrain.Geothermal.clearState();
+                com.wegener.terrain.macro.MacroTerrain.clearState();
+            } finally {
+                WegenerClimateSync.setLocalServerRunning(false);
+            }
         });
         LOGGER.info("Wegener (魏格纳) entry loaded — W0-W5 chain (macro terrain → climate → hydro → erosion).");
     }

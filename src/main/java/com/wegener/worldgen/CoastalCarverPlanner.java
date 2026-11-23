@@ -1,6 +1,7 @@
 package com.wegener.worldgen;
 
 import com.wegener.erosion.CoastalDynamics;
+import com.wegener.erosion.Drainage;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
@@ -99,7 +100,7 @@ public final class CoastalCarverPlanner {
             if (s < minSurf) minSurf = s;
             if (s > maxSurf) maxSurf = s;
         }
-        if (minSurf > 66 || maxSurf < 67) return null;
+        if (minSurf > 74 || maxSurf < 63) return null;
 
         double maxEr = Math.max(CoastalDynamics.info(x0 + 8.0, z0 + 8.0)[0],
             Math.max(Math.max(CoastalDynamics.info(x0, z0)[0], CoastalDynamics.info(x0 + 15.0, z0)[0]),
@@ -121,7 +122,7 @@ public final class CoastalCarverPlanner {
         }
 
         int hardMin = Math.max(minBuildY + 4, 57);
-        int hardMax = Math.min(82, maxSurf);
+        int hardMax = Math.min(84, maxSurf);
         if (hardMax <= hardMin) return null;
 
         ChunkPlan plan = null;
@@ -131,28 +132,43 @@ public final class CoastalCarverPlanner {
                 int wx = x0 + lx;
                 int colIdx = (lz << 4) | lx;
                 int sTop = surfFloor[colIdx];
-                if (sTop < 67) continue;
+                if (sTop < 61) continue;
 
                 double[] cd = CoastalDynamics.info(wx, wz);
-                // A. 高能海蚀崖波切基槽 (y = 61..64/65, 进深 d ∈ [0.5, 5.5])
-                if (cd[0] >= 0.40 && cd[5] >= 0.5 && cd[5] <= 5.5
+                // A. Option A: 高能海蚀崖底部竖向修直与 > 90° 内凹波切基槽（含 3D 岩顶加固）
+                if (cd[0] >= 0.40 && cd[5] >= -1.5 && cd[5] <= 12.5
                         && !MacroHydro.inlandSea(wx, wz)
                         && !MacroHydro.isRiverWetColumn(wx, wz)
+                        && Drainage.creekSignedEdgeDistance(wx, wz) > 8.0
                         && MacroErosion.deltaU(wx, wz) > 1.8) {
-                    int maxNotchTop = cd[8] > 0.70 ? 65 : 64;
-                    int ceilY = Math.min(sTop - 3, maxNotchTop);
-                    if (ceilY >= 62) {
-                        if (plan == null) plan = new ChunkPlan(x0, z0, hardMin, hardMax);
-                        for (int y = Math.max(hardMin, 61); y <= ceilY; y++) {
-                            plan.set(colIdx, y, y <= 62 ? ACT_WATER : ACT_AIR);
-                        }
-                        for (int y = ceilY + 1; y <= Math.min(sTop, ceilY + 2); y++) {
-                            plan.set(colIdx, y, ACT_SOLIDIFY_ROOF);
+                    double nWave = Relief.fbmPublic(seed ^ 0x407C4L, wx, wz, 22.0, 2, 0.5);
+                    double notchReach = 5.5 + 3.5 * cd[0] * (0.65 + 0.35 * cd[8]) + 1.4 * nWave;
+                    if (cd[5] <= notchReach) {
+                        if (sTop <= 67 && cd[5] <= notchReach - 1.5) {
+                            if (plan == null) plan = new ChunkPlan(x0, z0, hardMin, hardMax);
+                            for (int y = Math.max(hardMin, 61); y <= Math.min(hardMax, sTop); y++) {
+                                plan.set(colIdx, y, y <= 62 ? ACT_WATER : ACT_AIR);
+                            }
+                        } else if (sTop >= 68) {
+                            double frac = Math.max(0.0, Math.min(1.0, (cd[5] - 1.0) / Math.max(2.0, notchReach - 1.0)));
+                            double archCurve = Math.sqrt(Math.max(0.0, 1.0 - frac * frac));
+                            int rawNotchTop = 63 + (int) Math.round((3.0 + 1.8 * cd[8]) * archCurve);
+                            int ceilY = Math.min(sTop - 4, rawNotchTop);
+                            int floorY = frac > 0.72 ? 62 : 61;
+                            if (ceilY >= 63) {
+                                if (plan == null) plan = new ChunkPlan(x0, z0, hardMin, hardMax);
+                                for (int y = Math.max(hardMin, floorY); y <= ceilY; y++) {
+                                    plan.set(colIdx, y, y <= 62 ? ACT_WATER : ACT_AIR);
+                                }
+                                for (int y = ceilY + 1; y <= Math.min(hardMax, Math.min(sTop, ceilY + 4)); y++) {
+                                    plan.set(colIdx, y, ACT_SOLIDIFY_ROOF);
+                                }
+                            }
                         }
                     }
                 }
 
-                // B. 3D 海蚀洞与岬角海蚀拱
+                // B. 3D 海蚀洞与岬角海蚀拱（敞口直通外海）
                 if (active != null) {
                     for (Site s : active) {
                         if (!s.inBox(wx, wz)) continue;
@@ -175,19 +191,34 @@ public final class CoastalCarverPlanner {
 
                         double latRatio = dist / Math.max(0.5, hw);
                         double archProf = Math.sqrt(Math.max(0.0, 1.0 - latRatio * latRatio));
-                        int roofGap = s.isArch ? 3 : (uClamped * len < 3.0 ? 2 : 4);
                         int archMaxY = (int) Math.round(62.0 + s.archH * (s.isArch ? 1.0 : Math.max(0.35, 1.0 - 0.55 * uClamped)) * archProf);
-                        int ceilY = Math.min(sTop - roofGap, archMaxY);
+                        boolean openMouthZone = s.isArch
+                            ? (uClamped * len < 5.5 || (1.0 - uClamped) * len < 5.5 || sTop <= 67)
+                            : (uClamped * len < 7.5 || cd[5] <= 4.5 || sTop <= 67);
+                        int ceilY;
+                        if (openMouthZone) {
+                            int rawCeil = Math.min(Math.min(hardMax, sTop), archMaxY);
+                            if (sTop >= 68 && rawCeil > sTop - 3 && rawCeil < sTop) {
+                                ceilY = (archMaxY >= sTop - 1) ? Math.min(hardMax, sTop) : (sTop - 3);
+                            } else {
+                                ceilY = rawCeil;
+                            }
+                        } else {
+                            int roofGap = s.isArch ? 3 : 4;
+                            ceilY = Math.min(Math.min(hardMax, sTop - roofGap), archMaxY);
+                        }
                         int floorY = Math.max(hardMin, (int) Math.round(s.floorY + 1.5 * latRatio * latRatio));
-                        if (ceilY < floorY + 2) continue;
+                        if (ceilY < floorY + 1 || (!openMouthZone && ceilY < 63)) continue;
 
                         if (plan == null) plan = new ChunkPlan(x0, z0, hardMin, hardMax);
                         for (int y = floorY; y <= ceilY; y++) {
                             plan.set(colIdx, y, y <= 62 ? ACT_WATER : ACT_AIR);
                         }
-                        for (int y = ceilY + 1; y <= Math.min(sTop, ceilY + 2); y++) {
-                            if (plan.actionAt(lx, y, lz) == ACT_KEEP) {
-                                plan.set(colIdx, y, ACT_SOLIDIFY_ROOF);
+                        if (ceilY < sTop) {
+                            for (int y = ceilY + 1; y <= Math.min(hardMax, Math.min(sTop, ceilY + 4)); y++) {
+                                if (plan.actionAt(lx, y, lz) == ACT_KEEP) {
+                                    plan.set(colIdx, y, ACT_SOLIDIFY_ROOF);
+                                }
                             }
                         }
                     }
@@ -222,15 +253,15 @@ public final class CoastalCarverPlanner {
 
         // 1) 优先探测窄岬角颈部 → 生成两端贯通海水的高悬海蚀拱（Sea Arch）
         double midNeckX = ax - 2.0 * seaNx, midNeckZ = az - 2.0 * seaNz;
-        if (MacroErosion.finalHeight(midNeckX, midNeckZ) >= 69.5) {
+        if (MacroErosion.finalHeight(midNeckX, midNeckZ) >= 68.5) {
             int dPlus = -1, dMinus = -1;
-            for (int r = 6; r <= 16; r += 2) {
+            for (int r = 6; r <= 24; r += 2) {
                 if (dPlus < 0 && MacroErosion.finalHeight(midNeckX + r * tx, midNeckZ + r * tz) < 62.0) dPlus = r;
                 if (dMinus < 0 && MacroErosion.finalHeight(midNeckX - r * tx, midNeckZ - r * tz) < 62.0) dMinus = r;
             }
-            if (dPlus >= 6 && dMinus >= 6 && dPlus + dMinus <= 28) {
-                double sx0 = midNeckX - (dMinus + 2.0) * tx, sz0 = midNeckZ - (dMinus + 2.0) * tz;
-                double sx1 = midNeckX + (dPlus + 2.0) * tx, sz1 = midNeckZ + (dPlus + 2.0) * tz;
+            if (dPlus >= 6 && dMinus >= 6 && dPlus + dMinus <= 44) {
+                double sx0 = midNeckX - (dMinus + 5.0) * tx, sz0 = midNeckZ - (dMinus + 5.0) * tz;
+                double sx1 = midNeckX + (dPlus + 5.0) * tx, sz1 = midNeckZ + (dPlus + 5.0) * tz;
                 double hw = 2.6 + 1.8 * hash01(seed, gx, gz, 4);
                 double archH = 6.0 + 4.0 * hash01(seed, gx, gz, 5);
                 double floorY = 59.0 + 1.5 * hash01(seed, gx, gz, 6);
@@ -238,14 +269,14 @@ public final class CoastalCarverPlanner {
             }
         }
 
-        // 2) 常规岩岸深进海蚀洞（进深 14–28 格，覆岩沿内陆 10–16 格处须 >= 70.0/72.0 格）
+        // 2) 常规岩岸深进海蚀洞（敞口延伸至海面外 -6 格，进深 14–30 格，覆岩沿内陆 10–16 格处须 >= 69.5/71.0 格）
         double inX = -seaNx, inZ = -seaNz;
         double mouthShift = cd[5];
         double mx = ax + (2.0 - mouthShift) * inX, mz = az + (2.0 - mouthShift) * inZ;
-        if (MacroErosion.finalHeight(mx + 10.0 * inX, mz + 10.0 * inZ) < 69.8) return NO_SITE;
-        if (MacroErosion.finalHeight(mx + 16.0 * inX, mz + 16.0 * inZ) < 71.5) return NO_SITE;
+        if (MacroErosion.finalHeight(mx + 10.0 * inX, mz + 10.0 * inZ) < 69.5) return NO_SITE;
+        if (MacroErosion.finalHeight(mx + 16.0 * inX, mz + 16.0 * inZ) < 71.0) return NO_SITE;
 
-        double maxDepth = 15.0 + 13.0 * hash01(seed, gx, gz, 7);
+        double maxDepth = 16.0 + 14.0 * hash01(seed, gx, gz, 7);
         double actualDepth = 12.0;
         for (int s = 12; s <= (int) Math.ceil(maxDepth); s += 2) {
             if (MacroErosion.finalHeight(mx + s * inX, mz + s * inZ) < 69.0) break;
@@ -253,7 +284,7 @@ public final class CoastalCarverPlanner {
         }
         if (actualDepth < 14.0) return NO_SITE;
 
-        double sx0 = mx - 3.0 * inX, sz0 = mz - 3.0 * inZ;
+        double sx0 = mx - 6.0 * inX, sz0 = mz - 6.0 * inZ;
         double sx1 = mx + actualDepth * inX, sz1 = mz + actualDepth * inZ;
         double hw = 2.4 + 2.0 * hash01(seed, gx, gz, 4);
         double archH = 5.0 + 5.0 * hash01(seed, gx, gz, 5);

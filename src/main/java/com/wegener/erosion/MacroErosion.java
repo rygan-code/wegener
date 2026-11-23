@@ -146,7 +146,9 @@ public final class MacroErosion {
         double riftW = 1.0 - sstep(1.2, 2.0, rg[7]);
         double geoW = crustW * riftW;
         if (geoW <= 1e-4) return h;
-        if (MacroHydro.hasCoarseSeaNear(x, z) || !MacroHydro.inlandSea(x, z)) return h;
+        boolean enclosed = !MacroHydro.hasCoarseSeaNear(x, z) && MacroHydro.inlandSea(x, z);
+        double landMask = enclosed ? 1.0 : sstep(63.6, 65.5, com.wegener.terrain.macro.MacroTerrain.heightMacro(x, z));
+        if (landMask <= 1e-4) return h;
         if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return h;
         double[] pn = Ponds.near(x, z);
         if (pn != null && pn[0] < 1.45) return h;
@@ -154,7 +156,7 @@ public final class MacroErosion {
         double crkW = sstep(2.0, 12.0, Drainage.creekSignedEdgeDistance(x, z));
         double depthW = sstep(51.0, 57.5, h);
         double topW = 1.0 - sstep(63.1, 64.2, h);
-        double w = geoW * rivW * crkW * depthW * topW;
+        double w = geoW * landMask * rivW * crkW * depthW * topW;
         double target = 63.30 + 0.80 * sstep(57.5, 63.5, h);
         return h < target ? h + (target - h) * w : h;
     }
@@ -209,10 +211,11 @@ public final class MacroErosion {
         double creekDist = Creeks.edgeDistance(x, z, 12, false);
         if (creekDist <= 2.0) return h;
         if (dk > 0) {
-            if (MacroHydro.inlandSea(x, z) || !Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) {
+            double osFade = MacroHydro.openSeaFade(x, z);
+            if (osFade <= 1e-4 || !Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) {
                 dk = 0.0;
             } else {
-                dk = WaterMask.relief(x, z, h, dk, riverFade, creekDist) * sstep(1.05, 1.45, deltaU(x, z));
+                dk = WaterMask.relief(x, z, h, dk, riverFade, creekDist) * osFade * sstep(1.05, 1.45, deltaU(x, z));
             }
         }
         if (fc <= 0) return h + dk;

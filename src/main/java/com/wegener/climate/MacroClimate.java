@@ -662,6 +662,12 @@ public final class MacroClimate {
         if (hL <= 62.0) {
             double td = temperature(x, z);
             if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+            if (com.wegener.terrain.macro.MacroTerrain.heightMacro(x, z) >= 63.5
+                    || (com.wegener.terrain.macro.MacroTerrain.height(x, z) >= 62.6
+                        && (com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5
+                            || com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)))) {
+                return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+            }
             ClimateZone oz = ClimateZone.ocean(td, Math.min(sm[0], hL));
             if (oz == ClimateZone.WARM_OCEAN && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15) {
                 return ClimateZone.LUKEWARM_OCEAN;

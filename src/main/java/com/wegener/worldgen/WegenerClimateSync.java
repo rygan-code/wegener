@@ -22,10 +22,6 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 public final class WegenerClimateSync {
     private WegenerClimateSync() {}
 
-    private static volatile boolean serverWegenerActive = false;
-    private static volatile boolean clientWegenerActive = false;
-    private static volatile boolean syncedByClientPacket = false;
-
     public record ClimateSeedPayload(boolean active, long seed) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<ClimateSeedPayload> TYPE =
             new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(Wegener.MODID, "climate_seed"));
@@ -55,8 +51,7 @@ public final class WegenerClimateSync {
 
     private static void handleClientPayload(ClimateSeedPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
-            syncedByClientPacket = true;
-            clientWegenerActive = payload.active();
+            WegenerClimateState.setClientSynced(payload.active());
             if (payload.active()) {
                 if (!MacroTerrain.isBoundTo(payload.seed())) {
                     MacroTerrain.bindSeed(payload.seed());
@@ -83,33 +78,30 @@ public final class WegenerClimateSync {
     private static void syncToPlayer(ServerPlayer sp) {
         boolean isWeg = sp.serverLevel().getChunkSource().getGenerator() instanceof WegenerChunkGenerator;
         if (isWeg) {
-            serverWegenerActive = true;
+            WegenerClimateState.setServerActive(true);
             PacketDistributor.sendToPlayer(sp, new ClimateSeedPayload(true, sp.serverLevel().getSeed()));
         } else {
             PacketDistributor.sendToPlayer(sp, new ClimateSeedPayload(false, 0L));
         }
     }
 
+    public static void setLocalServerRunning(boolean running) {
+        WegenerClimateState.setLocalServerRunning(running);
+    }
+
     public static void setServerActive(boolean active) {
-        serverWegenerActive = active;
+        WegenerClimateState.setServerActive(active);
     }
 
     public static void onClientLogout(boolean remoteOnly) {
-        clientWegenerActive = false;
-        syncedByClientPacket = false;
-        if (remoteOnly) {
-            MacroClimate.clearState();
-            MacroTerrain.clearState();
-        }
+        WegenerClimateState.onClientLogout(remoteOnly);
     }
 
     /** 判别当前群系雨雪查询是否应接入模组气候场（兼顾专服服务端与客户端渲染线程）。 */
     public static boolean isWegenerClimateActiveForBiomeQuery() {
-        if (!MacroClimate.isBound()) return false;
-        if (FMLEnvironment.dist == Dist.CLIENT && syncedByClientPacket
-                && "Render thread".equals(Thread.currentThread().getName())) {
-            return clientWegenerActive;
-        }
-        return serverWegenerActive || clientWegenerActive;
+        return WegenerClimateState.isWegenerClimateActiveForBiomeQuery(
+            FMLEnvironment.dist == Dist.CLIENT,
+            "Render thread".equals(Thread.currentThread().getName())
+        );
     }
 }

@@ -68,7 +68,7 @@ public final class CoastalCarver {
      */
     public static void solidifyRoofAfterSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                                 int[][] floorH, int minFloor, int maxFloor) {
-        if (minFloor > 66 || maxFloor < 67) return;
+        if (minFloor > 74 || maxFloor < 63) return;
         double maxEr = Math.max(CoastalDynamics.info(x0 + 8.0, z0 + 8.0)[0],
             Math.max(Math.max(CoastalDynamics.info(x0, z0)[0], CoastalDynamics.info(x0 + 15.0, z0)[0]),
                      Math.max(CoastalDynamics.info(x0, z0 + 15.0)[0], CoastalDynamics.info(x0 + 15.0, z0 + 15.0)[0])));
@@ -78,16 +78,29 @@ public final class CoastalCarver {
             int wz = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
                 int yTop = floorH[lz][lx];
-                if (yTop < 67 || yTop > 86) continue;
+                if (yTop < 65 || yTop > 90) continue;
                 int wx = x0 + lx;
                 double[] g = Geology.at(wx, wz);
                 BlockState solidRoof = roofRock(g);
-                for (int y = 63; y <= Math.min(84, yTop); y++) {
+                int maxY = Math.min(88, yTop);
+                for (int y = 63; y <= maxY; y++) {
                     bp.set(wx, y, wz);
                     BlockState cur = chunk.getBlockState(bp);
                     if (!isLooseCover(cur.getBlock())) continue;
-                    bp.set(wx, y - 1, wz);
-                    if (chunk.getBlockState(bp).is(Blocks.CAVE_AIR)) {
+                    boolean nearCaveAir = false;
+                    int solidBelow = 0;
+                    for (int dy = 1; dy <= 3 && y - dy >= 60; dy++) {
+                        bp.set(wx, y - dy, wz);
+                        BlockState belowSt = chunk.getBlockState(bp);
+                        if (belowSt.is(Blocks.CAVE_AIR)) {
+                            nearCaveAir = true;
+                            break;
+                        }
+                        if (!belowSt.isAir() && belowSt.getFluidState().isEmpty() && !isLooseCover(belowSt.getBlock())) {
+                            solidBelow++;
+                        }
+                    }
+                    if (nearCaveAir && (!cur.is(Blocks.GRASS_BLOCK) || solidBelow < 3)) {
                         bp.set(wx, y, wz);
                         chunk.setBlockState(bp, solidRoof, false);
                     }

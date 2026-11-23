@@ -67,15 +67,15 @@ public final class CoastalDynamics {
         long s = st.seed;
         double out = h;
 
-        // 1. 侵蚀海岸：水下波切平台 + 陡海蚀崖（宽斜率受控过渡，绝不生成 >=14 格垂直断层墙）
+        // 1. 侵蚀海岸：水下波切平台 + 陡海蚀崖（Option A：72°–76°陡壁斜率 + W4 无剪切平滑窗过渡）
         if (er > 0.01) {
             double platW = 12.0 + 16.0 * er;
             double micro = 0.35 * Relief.fbmPublic(s ^ 0x91A7L, x, z, 20.0, 2, 0.5);
             double platH = 60.6 + 1.2 * sstep(-platW, 1.5, d) + micro;
-            double cliffTop = Math.min(92.0, Math.max(out + 7.0 * er, 74.0 + 10.0 * er));
-            double cliffSpan = 12.0 + 0.40 * Math.max(0.0, cliffTop - platH - 16.0);
-            double target = platH + (cliffTop - platH) * sstep(1.5, 1.5 + cliffSpan, d);
-            double env = sstep(-platW - 14.0, -platW + 2.0, d) * (1.0 - sstep(1.5 + cliffSpan + 2.0, 1.5 + cliffSpan + 24.0, d));
+            double cliffTop = Math.min(92.0, Math.max(out + 7.5 * er, 75.0 + 11.0 * er));
+            double cliffSpan = 5.5 + 0.28 * Math.max(0.0, cliffTop - platH - 12.0);
+            double target = platH + (cliffTop - platH) * sstep(0.5, 0.5 + cliffSpan, d);
+            double env = sstep(-platW - 14.0, -platW + 2.0, d) * (1.0 - sstep(0.5 + cliffSpan + 2.0, 0.5 + cliffSpan + 22.0, d));
             out = out + (target - out) * Math.min(1.0, er * env);
         }
 
@@ -173,7 +173,10 @@ public final class CoastalDynamics {
             if (af <= 1e-4) return NO_COAST;
             double rrf = MacroHydro.riverReliefFade(x, z);
             if (rrf <= 1e-4) return NO_COAST;
-            localMask = sstep(1.05, 1.85, du) * af * rrf;
+            double crkD = Drainage.creekSignedEdgeDistance(x, z);
+            if (crkD <= 4.0) return NO_COAST;
+            double crkMask = sstep(4.0, 18.0, crkD);
+            localMask = sstep(1.05, 1.85, du) * af * rrf * crkMask;
             if (localMask <= 1e-4) return NO_COAST;
         }
         double[] out = new double[10];
