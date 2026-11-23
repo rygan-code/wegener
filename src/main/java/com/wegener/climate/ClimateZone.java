@@ -174,16 +174,17 @@ public enum ClimateZone {
         if (t < snowGate) return z;
         switch (z) {
             case WINDSWEPT_FOREST:
-                return hL + 1 < 194 ? OLD_GROWTH_PINE_TAIGA : FOREST;
+                return hL + 1 < 194 ? OLD_GROWTH_PINE_TAIGA : (t < 0.5 ? FOREST_TUNDRA : FOREST);
             case WINDSWEPT_HILLS:
             case WINDSWEPT_GRAVELLY_HILLS:
                 return (hL >= 175 && up > 0.35) ? STONY_PEAKS
                     : (p >= 0.28 && hL + 1 < 352 ? MEADOW : (t >= 12 ? SAVANNA_PLATEAU : PLAINS));
             case TAIGA:
             case OLD_GROWTH_SPRUCE_TAIGA:
-                return hL + 1 < 194 ? OLD_GROWTH_PINE_TAIGA : (p >= 0.38 && hL + 1 < 432 ? BIRCH_FOREST : FOREST);
+                return hL + 1 < 194 ? OLD_GROWTH_PINE_TAIGA
+                    : (t < 0.5 ? FOREST_TUNDRA : (p >= 0.38 && hL + 1 < 432 ? BIRCH_FOREST : FOREST));
             case OLD_GROWTH_PINE_TAIGA:
-                return p >= 0.38 && hL + 1 < 432 ? BIRCH_FOREST : FOREST;
+                return t < 0.5 ? FOREST_TUNDRA : (p >= 0.38 && hL + 1 < 432 ? BIRCH_FOREST : FOREST);
             case MEADOW:
             case CHERRY_GROVE:
                 return p >= 0.42 ? FOREST : PLAINS;
@@ -224,18 +225,26 @@ public enum ClimateZone {
                     return (p >= 0.36 && up < 0.28 && slope < 0.55) ? GROVE : SNOWY_SLOPES;
                 }
             }
-            if (t < tl) {                               // 无常年积雪的高山冻原 / 冰缘寒漠 / 高山草甸带
+            if (t < tl) {                               // 无常年积雪的冰缘寒漠 -> 泥炭苔原（高山冻原）/ 高山草甸过渡带
                 if (rock) return STONY_PEAKS;
-                if (t < tl - 1.5 || p < 0.28) {         // 高寒冻原或干冷高原寒漠（藏北羌塘型，避免错用温带蜜蜂花海草甸）
-                    return (p >= 0.26 && up < 0.30 && slope < 0.48) ? TUNDRA : PERIGLACIAL_BARRENS;
+                if (t < tl - 3.2) {
+                    return (p >= 0.24 && up < 0.35 && slope < 0.55) ? TUNDRA : PERIGLACIAL_BARRENS;
                 }
-                if (p >= 0.32 && up < 0.42 && slope < 0.55) return MEADOW;
-                return (up > 0.35 || p < 0.18) ? WINDSWEPT_GRAVELLY_HILLS : WINDSWEPT_HILLS;
+                if (t >= tl - 1.0 && p >= 0.44 && up < 0.32 && slope < 0.50) return MEADOW;
+                if (p >= 0.08 && up < 0.42 && slope < 0.62) return TUNDRA;
+                return PERIGLACIAL_BARRENS;
             }
             if (rock && t < 14) return STONY_PEAKS;     // 林带里的陡崖、岩壁
-            if (t < tl + 2.5) {                         // 亚高山林缘带（疏林冻原与北方针叶林交错）
-                if (t < tl + 1.1 && p >= 0.24 && p < 0.52) return FOREST_TUNDRA;
-                return p >= 0.42 ? TAIGA : WINDSWEPT_FOREST;
+            if (t < tl + 3.0) {                         // 亚高山林缘带：冰缘寒漠 -> 泥炭苔原 -> 疏林冻原 -> 针叶林/山地森林
+                if (t < tl + 2.0) {
+                    if (p >= 0.12) return FOREST_TUNDRA;
+                    if (p >= 0.08 && up < 0.42 && slope < 0.62) return TUNDRA;
+                    return PERIGLACIAL_BARRENS;
+                }
+                if (p >= 0.36) return TAIGA;
+                if (p >= 0.20) return WINDSWEPT_FOREST;
+                if (p >= 0.12) return FOREST_TUNDRA;
+                return WINDSWEPT_HILLS;
             }
             if (t >= 5 && t < 15 && p >= 0.42 && p < 0.76 && v > 0.76 && topo > -0.08 && topo < 0.32) return CHERRY_GROVE;   // 稀有：温湿山地局部樱花林
             if (t >= 3 && p >= 0.42 && v > 0.56) return MEADOW;                              // 山间草甸
@@ -315,11 +324,12 @@ public enum ClimateZone {
                 return PLAINS;
             }
             if (p >= 0.36 && topo < 0.16 && v < 0.68) return SNOWY_TAIGA;
-            return p >= 0.22 ? FOREST_TUNDRA : PERIGLACIAL_BARRENS;
+            if (p >= 0.22) return FOREST_TUNDRA;
+            return (p >= 0.16 && topo < 0.36 && slope < 0.55) ? TUNDRA : PERIGLACIAL_BARRENS;
         }
         // 高纬多年冻土苔原与冰缘寒漠带（-12.5..-5.5）
         if (t >= -12.5) {
-            if (p >= 0.24 && topo < 0.30 && slope < 0.55) return TUNDRA;
+            if (p >= 0.18 && topo < 0.36 && slope < 0.55) return TUNDRA;
             return PERIGLACIAL_BARRENS;
         }
         // 极地冰盖与极旱冰缘干谷（<-12.5）

@@ -10,6 +10,7 @@ import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.worldgen.DeepCavernsPlanner;
 import com.wegener.worldgen.WaterFill;
+import com.wegener.worldgen.WegenerStructureRules;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -1834,6 +1835,92 @@ public final class SeedAndHydroDeterminismTest {
                 "造山极高峰192x192视距窗内须具备鲜明峰-鞍落差(>=55格)而非高原平顶 seed=" + mSeed
                     + " peak=(" + refX + "," + refZ + ") relief=" + (wMax - wMin));
         }
+
+        // 8) 结构孤立JigsawJunction清理 + 前哨站哨塔失活整座取消 + 冷旱高台FOREST_TUNDRA过渡 + 结晶岩雪坡谷无机械阶梯
+        List<int[]> keptBoxes = List.of(
+            new int[]{0, 0, 15, 15},
+            new int[]{16, 0, 27, 11}
+        );
+        List<int[]> filteredJunctions = WegenerStructureRules.JigsawPruning.filterLinkedJunctionCoords(
+            keptBoxes, 0, List.of(new int[]{20, 5}, new int[]{48, 5}));
+        assertEquals(1, filteredJunctions.size(), "被剪枝子件对应的孤立JigsawJunction须剔除，防Beardifier残留幽灵土台");
+        assertEquals(20, filteredJunctions.get(0)[0], "有效保持连接组件的JigsawJunction须保留");
+
+        assertFalse(WegenerStructureRules.JigsawPruning.evaluateOutpostViability(
+            List.of("Single[pillager_outpost/base_plate]", "List[Single[pillager_outpost/watchtower]]"),
+            List.of(Boolean.TRUE, Boolean.FALSE)),
+            "前哨站仅base_plate有效而主哨塔被判无效时，须整座取消以免底座空留");
+        assertTrue(WegenerStructureRules.JigsawPruning.evaluateOutpostViability(
+            List.of("Single[pillager_outpost/base_plate]", "List[Single[pillager_outpost/watchtower]]"),
+            List.of(Boolean.TRUE, Boolean.TRUE)),
+            "前哨站base_plate与主哨塔均有效时须保留");
+
+        // 四级冷带温度递进 (hL=205, p=0.35): PERIGLACIAL_BARRENS -> TUNDRA -> FOREST_TUNDRA -> FOREST
+        assertEquals(ClimateZone.PERIGLACIAL_BARRENS,
+            ClimateZone.classify(-7.0, 0.35, 210.0, 0.2, 0.5, 0.45, 205.0, 0.25),
+            "高寒极冷脊背须判入 PERIGLACIAL_BARRENS");
+        assertEquals(ClimateZone.TUNDRA,
+            ClimateZone.classify(-4.0, 0.35, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
+            "无常年积雪高寒带须判入泥炭苔原 TUNDRA");
+        assertEquals(ClimateZone.FOREST_TUNDRA,
+            ClimateZone.classify(-1.5, 0.35, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
+            "亚高山林缘过渡带须判入疏林冻原 FOREST_TUNDRA");
+        assertEquals(ClimateZone.FOREST,
+            ClimateZone.classify(1.5, 0.35, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
+            "温凉高山森林带(+1.5°C)须保留温带山地 FOREST 过渡");
+        // 亚高山林缘湿度递进 (-1.5°C, hL=205): PERIGLACIAL_BARRENS -> TUNDRA -> FOREST_TUNDRA
+        assertEquals(ClimateZone.PERIGLACIAL_BARRENS,
+            ClimateZone.classify(-1.5, 0.05, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
+            "极干寒带林缘须判入 PERIGLACIAL_BARRENS");
+        assertEquals(ClimateZone.TUNDRA,
+            ClimateZone.classify(-1.5, 0.09, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
+            "半干旱冷带林缘须判入泥炭苔原 TUNDRA");
+        assertEquals(ClimateZone.FOREST_TUNDRA,
+            ClimateZone.classify(-1.5, 0.14, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
+            "寒冷干旱高台林缘带须判入 FOREST_TUNDRA");
+        assertEquals(ClimateZone.FOREST_TUNDRA,
+            ClimateZone.classify(-1.5, 0.65, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
+            "寒冷湿润高山林缘带须判入 FOREST_TUNDRA");
+
+        bindAll(-900948403471812074L);
+        int forestNearBarrens = 0, tundraNearBarrens = 0, ftundraNearBarrens = 0;
+        for (int dz = -512; dz <= 512; dz += 32) {
+            for (int dx = -512; dx <= 512; dx += 32) {
+                ClimateZone zt = MacroClimate.classify(-12442.0 + dx, -12657.0 + dz);
+                if (zt == ClimateZone.FOREST) forestNearBarrens++;
+                else if (zt == ClimateZone.TUNDRA) tundraNearBarrens++;
+                else if (zt == ClimateZone.FOREST_TUNDRA) ftundraNearBarrens++;
+            }
+        }
+        assertEquals(0, forestNearBarrens, "冷旱高台(-12442,-12657)周边不得误漏出温带橡木 FOREST: " + forestNearBarrens);
+        assertTrue(tundraNearBarrens >= 100, "冷旱高台(-12442,-12657)周边须形成连续泥炭苔原 TUNDRA 过渡带: " + tundraNearBarrens);
+        assertTrue(ftundraNearBarrens >= 50, "冷旱高台(-12442,-12657)周边须形成连续疏林冻原 FOREST_TUNDRA 过渡带: " + ftundraNearBarrens);
+
+        int tundraWide = 0, ftundraWide = 0, forestWide = 0;
+        for (int dz = -1536; dz <= 1536; dz += 64) {
+            for (int dx = -1536; dx <= 1536; dx += 64) {
+                ClimateZone zt = MacroClimate.classify(-12442.0 + dx, -12657.0 + dz);
+                if (zt == ClimateZone.TUNDRA) tundraWide++;
+                else if (zt == ClimateZone.FOREST_TUNDRA) ftundraWide++;
+                else if (zt == ClimateZone.FOREST) forestWide++;
+            }
+        }
+        assertTrue(tundraWide >= 20, "外围(±1536)须保持泥炭苔原 TUNDRA 连续过渡: " + tundraWide);
+        assertTrue(ftundraWide >= 20, "外围(±1536)须保持疏林冻原 FOREST_TUNDRA 连续过渡: " + ftundraWide);
+        assertTrue(forestWide >= 10, "外围(±1536)须保留温带山地 FOREST 群系: " + forestWide);
+
+        int flatStairRuns = 0, flatRun = 0;
+        double prevHz = MacroHydro.finalHeight(4106.0, -10591.0 - 16.0);
+        for (int dz = -15; dz <= 16; dz++) {
+            double hz = MacroHydro.finalHeight(4106.0, -10591.0 + dz);
+            if (Math.abs(hz - prevHz) < 0.05) {
+                if (++flatRun >= 3) flatStairRuns++;
+            } else {
+                flatRun = 0;
+            }
+            prevHz = hz;
+        }
+        assertEquals(0, flatStairRuns, "结晶岩雪坡山谷(4106,-10591)不得出现机械死平阶梯: runs=" + flatStairRuns);
     }
 
     private static void auditKarstResurgence3D(long seed, double[] hw, int[][] nb6) {

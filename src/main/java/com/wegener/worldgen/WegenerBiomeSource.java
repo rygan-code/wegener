@@ -346,8 +346,8 @@ public final class WegenerBiomeSource extends BiomeSource {
             case GROVE, SNOWY_SLOPES -> -5.5;
             case SNOWY_TAIGA -> -2.0;
             case FROZEN_OCEAN, DEEP_FROZEN_OCEAN, SNOWY_BEACH -> -1.5;
-            case TUNDRA, PERIGLACIAL_BARRENS, FROZEN_RIVER -> 0.5;
-            case FOREST_TUNDRA -> 1.0;
+            case PERIGLACIAL_BARRENS, FROZEN_RIVER -> 0.5;
+            case TUNDRA, FOREST_TUNDRA -> 2.0;
             case COLD_OCEAN, DEEP_COLD_OCEAN -> 4.5;
             case WINDSWEPT_HILLS, WINDSWEPT_GRAVELLY_HILLS, WINDSWEPT_FOREST -> 8.5;
             default -> Double.POSITIVE_INFINITY;

@@ -26,11 +26,13 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilder;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
+import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 import net.minecraft.world.level.levelgen.structure.structures.BuriedTreasureStructure;
 import net.minecraft.world.level.levelgen.structure.structures.DesertPyramidStructure;
 import net.minecraft.world.level.levelgen.structure.structures.IglooStructure;
@@ -330,7 +332,7 @@ public final class WegenerStructureRules {
             return validateFullFootprint(stub, 12.0);
         }
         if (structure instanceof JigsawStructure && pos.getY() >= 58) {
-            return pruneJigsawPieces(stub, hSurf);
+            return pruneJigsawPieces(stub, hSurf, id);
         }
         return Optional.of(stub);
     }
@@ -390,7 +392,76 @@ public final class WegenerStructureRules {
         return true;
     }
 
-    private static Optional<Structure.GenerationStub> pruneJigsawPieces(Structure.GenerationStub stub, double anchorH) {
+    private static String pieceElementTag(StructurePiece piece) {
+        if (piece instanceof PoolElementStructurePiece pe) {
+            return pe.getElement().toString().toLowerCase(java.util.Locale.ROOT);
+        }
+        return "";
+    }
+
+    private static boolean isPieceDryAndLevel(BoundingBox bb, double anchorH, double maxCornerSpan) {
+        BlockPos c = bb.getCenter();
+        int cx = c.getX(), cz = c.getZ();
+        double ch = MacroErosion.finalHeight(cx, cz);
+        double wl = Drainage.surfaceWaterForBed(cx, cz, ch);
+        if (ch < 62.0 || (!Double.isNaN(wl) && wl - ch > 1.5)) return false;
+        if (MacroHydro.isRiverWetColumn(cx, cz)) return false;
+        if (Math.abs(ch - anchorH) > 10.0) return false;
+        double h00 = MacroErosion.finalHeight(bb.minX(), bb.minZ());
+        double h10 = MacroErosion.finalHeight(bb.maxX(), bb.minZ());
+        double h01 = MacroErosion.finalHeight(bb.minX(), bb.maxZ());
+        double h11 = MacroErosion.finalHeight(bb.maxX(), bb.maxZ());
+        double minC = Math.min(Math.min(h00, h10), Math.min(h01, h11));
+        double maxC = Math.max(Math.max(h00, h10), Math.max(h01, h11));
+        return maxC - minC <= maxCornerSpan;
+    }
+
+    /** 纯 Java Jigsaw 组件存活与孤立节点清理逻辑（无 Minecraft 类依赖，供离线单测与运行期规则共用）。 */
+    public static final class JigsawPruning {
+        private JigsawPruning() {}
+
+        public static boolean evaluateOutpostViability(List<String> pieceTags, List<Boolean> valid) {
+            if (pieceTags.isEmpty() || valid.size() != pieceTags.size() || !Boolean.TRUE.equals(valid.get(0))) {
+                return false;
+            }
+            boolean hasTower = false;
+            for (int i = 0; i < pieceTags.size(); i++) {
+                String tag = pieceTags.get(i);
+                if (tag != null && tag.contains("watchtower")) {
+                    hasTower = true;
+                    if (!Boolean.TRUE.equals(valid.get(i))) {
+                        return false;
+                    }
+                }
+            }
+            return hasTower;
+        }
+
+        public static boolean isJunctionLinked(List<int[]> keptXZBoxes, int selfIdx, int jx, int jz) {
+            for (int k = 0; k < keptXZBoxes.size(); k++) {
+                if (k == selfIdx) continue;
+                int[] b = keptXZBoxes.get(k);
+                if (jx >= b[0] && jx <= b[2] && jz >= b[1] && jz <= b[3]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static List<int[]> filterLinkedJunctionCoords(List<int[]> keptXZBoxes, int selfIdx, List<int[]> junctionXZs) {
+            List<int[]> out = new ArrayList<>(junctionXZs.size());
+            for (int[] j : junctionXZs) {
+                if (isJunctionLinked(keptXZBoxes, selfIdx, j[0], j[1])) {
+                    out.add(j);
+                }
+            }
+            return out;
+        }
+    }
+
+    private static Optional<Structure.GenerationStub> pruneJigsawPieces(Structure.GenerationStub stub,
+                                                                        double anchorH,
+                                                                        String structureId) {
         StructurePiecesBuilder builder = stub.getPiecesBuilder();
         List<StructurePiece> pieces = ((StructurePiecesBuilderAccessor) builder).wegener$getPieces();
         int n = pieces.size();
@@ -398,25 +469,54 @@ public final class WegenerStructureRules {
             return Optional.of(new Structure.GenerationStub(stub.position(), Either.right(builder)));
         }
 
-        boolean[] valid = new boolean[n];
-        valid[0] = true;
+        boolean isOutpost = "minecraft:pillager_outpost".equals(structureId);
+        List<String> tags = new ArrayList<>(n);
+        List<Boolean> validList = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            tags.add(pieceElementTag(pieces.get(i)));
+            validList.add(Boolean.FALSE);
+        }
+
+        double rootMaxSpan = isOutpost ? 14.0 : 16.0;
+        if (!isPieceDryAndLevel(pieces.get(0).getBoundingBox(), anchorH, rootMaxSpan)) {
+            return Optional.empty();
+        }
+        validList.set(0, Boolean.TRUE);
+
         for (int i = 1; i < n; i++) {
-            BoundingBox bb = pieces.get(i).getBoundingBox();
-            BlockPos c = bb.getCenter();
-            int cx = c.getX(), cz = c.getZ();
-            double ch = MacroErosion.finalHeight(cx, cz);
-            double wl = Drainage.surfaceWaterForBed(cx, cz, ch);
-            if (ch < 62.0 || (!Double.isNaN(wl) && wl - ch > 1.5)) continue;
-            if (MacroHydro.isRiverWetColumn(cx, cz)) continue;
-            if (Math.abs(ch - anchorH) > 10.0) continue;
-            double h00 = MacroErosion.finalHeight(bb.minX(), bb.minZ());
-            double h10 = MacroErosion.finalHeight(bb.maxX(), bb.minZ());
-            double h01 = MacroErosion.finalHeight(bb.minX(), bb.maxZ());
-            double h11 = MacroErosion.finalHeight(bb.maxX(), bb.maxZ());
-            double minC = Math.min(Math.min(h00, h10), Math.min(h01, h11));
-            double maxC = Math.max(Math.max(h00, h10), Math.max(h01, h11));
-            if (maxC - minC > 11.0) continue;
-            valid[i] = true;
+            String tag = tags.get(i);
+            boolean isTower = isOutpost && tag.contains("watchtower");
+            double spanLim = isTower ? 14.0 : 11.0;
+            validList.set(i, isPieceDryAndLevel(pieces.get(i).getBoundingBox(), anchorH, spanLim));
+        }
+
+        if (isOutpost) {
+            if (!JigsawPruning.evaluateOutpostViability(tags, validList)) {
+                return Optional.empty();
+            }
+            for (int i = 1; i < n; i++) {
+                if (!Boolean.TRUE.equals(validList.get(i)) || !tags.get(i).contains("feature_plate")) continue;
+                BoundingBox bbP = pieces.get(i).getBoundingBox();
+                boolean hadChild = false;
+                boolean keptChild = false;
+                for (int c = 1; c < n; c++) {
+                    if (c == i) continue;
+                    String tc = tags.get(c);
+                    if (tc.contains("base_plate") || tc.contains("watchtower") || tc.contains("feature_plate")) continue;
+                    BoundingBox bbC = pieces.get(c).getBoundingBox();
+                    boolean xzOverlap = bbP.minX() <= bbC.maxX() && bbP.maxX() >= bbC.minX()
+                        && bbP.minZ() <= bbC.maxZ() && bbP.maxZ() >= bbC.minZ();
+                    if (xzOverlap) {
+                        hadChild = true;
+                        if (Boolean.TRUE.equals(validList.get(c))) {
+                            keptChild = true;
+                        }
+                    }
+                }
+                if (hadChild && !keptChild) {
+                    validList.set(i, Boolean.FALSE);
+                }
+            }
         }
 
         boolean[] visited = new boolean[n];
@@ -427,7 +527,7 @@ public final class WegenerStructureRules {
             int cur = q.poll();
             BoundingBox bbCur = pieces.get(cur).getBoundingBox();
             for (int j = 1; j < n; j++) {
-                if (visited[j] || !valid[j]) continue;
+                if (visited[j] || !Boolean.TRUE.equals(validList.get(j))) continue;
                 BoundingBox bbNext = pieces.get(j).getBoundingBox();
                 boolean xzTouch = bbCur.minX() - 1 <= bbNext.maxX() && bbCur.maxX() + 1 >= bbNext.minX()
                     && bbCur.minZ() - 1 <= bbNext.maxZ() && bbCur.maxZ() + 1 >= bbNext.minZ();
@@ -440,9 +540,39 @@ public final class WegenerStructureRules {
         }
 
         List<StructurePiece> kept = new ArrayList<>(n);
+        boolean keptHasTower = false;
         for (int i = 0; i < n; i++) {
-            if (visited[i]) kept.add(pieces.get(i));
+            if (visited[i]) {
+                kept.add(pieces.get(i));
+                if (isOutpost && tags.get(i).contains("watchtower")) {
+                    keptHasTower = true;
+                }
+            }
         }
+        if (isOutpost && !keptHasTower) {
+            return Optional.empty();
+        }
+        if (kept.size() < 2) {
+            return Optional.empty();
+        }
+
+        List<int[]> keptXZBoxes = new ArrayList<>(kept.size());
+        for (StructurePiece kp : kept) {
+            BoundingBox bbK = kp.getBoundingBox();
+            keptXZBoxes.add(new int[]{bbK.minX(), bbK.minZ(), bbK.maxX(), bbK.maxZ()});
+        }
+        for (int i = 0; i < kept.size(); i++) {
+            if (kept.get(i) instanceof PoolElementStructurePiece pe) {
+                List<JigsawJunction> jjList = pe.getJunctions();
+                for (int idx = jjList.size() - 1; idx >= 0; idx--) {
+                    JigsawJunction jj = jjList.get(idx);
+                    if (!JigsawPruning.isJunctionLinked(keptXZBoxes, i, jj.getSourceX(), jj.getSourceZ())) {
+                        jjList.remove(idx);
+                    }
+                }
+            }
+        }
+
         pieces.clear();
         pieces.addAll(kept);
         return Optional.of(new Structure.GenerationStub(stub.position(), Either.right(builder)));
