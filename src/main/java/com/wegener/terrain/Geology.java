@@ -29,13 +29,101 @@ public final class Geology {
     static final int N = 12;
     static final double GRID = 64;
 
+    static final int STRATA_OFFSET = 128, STRATA_LEN = 640;
+
     private static final class State {
-        final long epoch;
+        final long epoch, seed;
         final ConcurrentHashMap<Long, double[]> nodes = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> baseCells = new ConcurrentHashMap<>();
-        State(long epoch) { this.epoch = epoch; }
+        final float[] strataBenchDelta = new float[STRATA_LEN];
+        final float[] strataHardness = new float[STRATA_LEN];
+        final byte[] strataBand = new byte[STRATA_LEN];
+
+        State(long epoch, long seed) {
+            this.epoch = epoch;
+            this.seed = seed;
+            buildStrataTable(seed, strataBenchDelta, strataHardness, strataBand);
+        }
     }
     private static volatile State STATE;
+
+    private static void buildStrataTable(long seed, float[] benchDelta, float[] hardness, byte[] band) {
+        double[] rawH = new double[STRATA_LEN];
+        byte[] rawB = new byte[STRATA_LEN];
+        int i = 0;
+        int bedIdx = 0;
+        boolean nextHard = (mixHash(seed, 0) & 1L) == 0L;
+        while (i < STRATA_LEN) {
+            long h = mixHash(seed ^ 0x57A7A99L, bedIdx++);
+            double u1 = ((h >>> 11) & 0xFFFF) / 65536.0;
+            double u2 = ((h >>> 27) & 0xFFFF) / 65536.0;
+            double u3 = ((h >>> 43) & 0xFFFF) / 65536.0;
+            int thick;
+            double hardVal;
+            byte bandVal;
+            if (nextHard) {
+                if (u1 < 0.20) {
+                    thick = 2 + (int) Math.floor(u2 * 3.0);
+                    hardVal = 0.78 + 0.14 * u3;
+                    bandVal = 3;
+                } else if (u1 < 0.62) {
+                    thick = 5 + (int) Math.floor(u2 * 8.0);
+                    hardVal = 0.74 + 0.22 * u3;
+                    bandVal = 0;
+                } else {
+                    thick = 5 + (int) Math.floor(u2 * 7.0);
+                    hardVal = 0.56 + 0.16 * u3;
+                    bandVal = 1;
+                }
+            } else {
+                thick = 4 + (int) Math.floor(u2 * 8.0);
+                hardVal = 0.12 + 0.24 * u3;
+                bandVal = 2;
+            }
+            for (int k = 0; k < thick && i < STRATA_LEN; k++, i++) {
+                rawH[i] = hardVal;
+                rawB[i] = bandVal;
+            }
+            nextHard = !nextHard;
+        }
+        double[] smoothH = new double[STRATA_LEN];
+        for (int j = 0; j < STRATA_LEN; j++) {
+            double hm = rawH[Math.max(0, j - 1)];
+            double h0 = rawH[j];
+            double hp = rawH[Math.min(STRATA_LEN - 1, j + 1)];
+            double sh = 0.20 * hm + 0.60 * h0 + 0.20 * hp;
+            smoothH[j] = sh;
+            hardness[j] = (float) sh;
+            band[j] = rawB[j];
+        }
+        double[] rawD = new double[STRATA_LEN];
+        double acc = 0.0;
+        for (int j = 0; j < STRATA_LEN; j++) {
+            acc = acc * 0.87 + (smoothH[j] - 0.50) * 1.45;
+            rawD[j] = acc;
+        }
+        float[] smD = new float[STRATA_LEN];
+        for (int j = 0; j < STRATA_LEN; j++) {
+            double dm = rawD[Math.max(0, j - 1)];
+            double d0 = rawD[j];
+            double dp = rawD[Math.min(STRATA_LEN - 1, j + 1)];
+            double v = 0.25 * dm + 0.50 * d0 + 0.25 * dp;
+            smD[j] = (float) Math.max(-3.2, Math.min(3.2, v));
+        }
+        benchDelta[0] = smD[0];
+        for (int j = 1; j < STRATA_LEN; j++) {
+            float minD = benchDelta[j - 1] - 0.70f;
+            float maxD = benchDelta[j - 1] + 0.95f;
+            float v = Math.max(minD, Math.min(maxD, smD[j]));
+            benchDelta[j] = Math.max(-3.2f, Math.min(3.2f, v));
+        }
+    }
+
+    private static long mixHash(long seed, long idx) {
+        long h = seed * 0x9E3779B97F4A7C15L + idx * 0xBF58476D1CE4E5B9L;
+        h ^= h >>> 31; h *= 0xD6E8FEB86659FD93L; h ^= h >>> 29;
+        return h;
+    }
 
     /** 释放静态地质缓存，供关服或测试切换调用。 */
     public static void clearState() {
@@ -44,12 +132,15 @@ public final class Geology {
 
     private static State state() {
         long e = com.wegener.util.SeedEpoch.world();
+        long sd = MacroClimate.isBound() ? MacroClimate.seed() : 0L;
         State s = STATE;
-        if (s == null || s.epoch != e) {
+        if (s == null || s.epoch != e || s.seed != sd) {
             synchronized (Geology.class) {
+                e = com.wegener.util.SeedEpoch.world();
+                sd = MacroClimate.isBound() ? MacroClimate.seed() : 0L;
                 s = STATE;
-                if (s == null || s.epoch != e) {
-                    s = new State(e);
+                if (s == null || s.epoch != e || s.seed != sd) {
+                    s = new State(e, sd);
                     STATE = s;
                 }
             }
@@ -238,6 +329,61 @@ public final class Geology {
             case "continental_bg" -> rg[8] >= 0.56 ? 1.0 : 0.0;
             default -> 0.0;
         };
+    }
+
+    private static double sampleFloat(float[] arr, double idx) {
+        if (idx <= 0.0) return arr[0];
+        if (idx >= STRATA_LEN - 1) return arr[STRATA_LEN - 1];
+        int i = (int) idx;
+        double f = idx - i;
+        return arr[i] + (arr[i + 1] - arr[i]) * f;
+    }
+
+    /** 大尺度沉积层理平缓起伏偏移（格），在 Relief 64 格节点复用，无额外逐列噪声开销。 */
+    public static double strataWarp(double x, double z) {
+        return Relief.bedWarpAt(x, z);
+    }
+
+    /** 水平/缓倾未变质沉积与碳酸盐地层权重 ∈ [0, 1]（结晶基底、强褶皱带、高造山带、火山区自然归零）。 */
+    public static double strataWeightFrom(double sed, double carb, double fold, double volc, double mtn) {
+        double lith = Math.max(sed, carb);
+        return Relief.sstep(0.28, 0.62, lith)
+            * (1.0 - Relief.sstep(0.18, 0.55, fold))
+            * (1.0 - Relief.sstep(42.0, 90.0, mtn))
+            * (1.0 - Relief.sstep(0.20, 0.48, volc));
+    }
+
+    /** 给定坐标的沉积地层响应权重 ∈ [0, 1]。 */
+    public static double strataWeight(double x, double z) {
+        double[] g = at(x, z);
+        double[] rg = Relief.geology(x, z);
+        return strataWeightFrom(g[SED], g[CARBONATE], g[FOLDBELT], g[VOLC], rg[0]);
+    }
+
+    /** 非等距沉积岩层垂直台阶响应位移（格，∈ [-3.2, +3.2]，严格单调保坡、供峡谷/恶地共用）。 */
+    public static double strataBenchDelta(double x, double z, double y) {
+        State st = state();
+        double idx = y + strataWarp(x, z) + STRATA_OFFSET;
+        return sampleFloat(st.strataBenchDelta, idx);
+    }
+
+    /** 地层抗蚀硬度 ∈ [0, 1]（陡崖硬岩阶 ≥0.65，软泥页岩平台 ≤0.35；地形与崖壁涂装同源）。 */
+    public static double strataHardness(double x, double z, double y) {
+        State st = state();
+        double yw = y + strataWarp(x, z) + STRATA_OFFSET;
+        double inv = yw - 0.60 * sampleFloat(st.strataBenchDelta, yw);
+        return sampleFloat(st.strataHardness, inv);
+    }
+
+    /** 露岩岩性层带索引（0=硬帽岩/厚砂岩/灰岩，1=中硬层，2=软泥页岩，3=薄硬夹层），对齐实际台阶高度。 */
+    public static int strataBand(double x, double z, int y) {
+        State st = state();
+        double yw = y + strataWarp(x, z) + STRATA_OFFSET;
+        double inv = yw - 0.60 * sampleFloat(st.strataBenchDelta, yw);
+        int idx = (int) Math.round(inv);
+        if (idx < 0) idx = 0;
+        else if (idx >= STRATA_LEN) idx = STRATA_LEN - 1;
+        return st.strataBand[idx];
     }
 
     private static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }

@@ -295,24 +295,21 @@ public final class MacroHydro {
             double k = canyon(ch, cut);
             double smooth = cut * vt * vt * (3 - 2 * vt);                 // 普通谷坡：S 形
             double steep = cut * vt;                                       // 深切：直坡（陡 V）
-            // 干旱沉积岩峡谷台阶（科罗拉多/大峡谷型水平岩层）：仅在未强烈造山变质的沉积/碳酸盐岩且非严寒雪坡区出现，
-            // 并加入温和地层起伏与斜坡岩屑裙（≤0.58 权重），避免结晶岩雪山谷出现机械 5 格等高阶梯
+            // 干旱沉积岩峡谷台阶（科罗拉多/大峡谷型水平岩层）：读取 Geology 共享非等距沉积/碳酸盐地层序列，
+            // 仅在未强烈造山褶皱且非火山/严寒区生效，保证与恶地/桌山岩层及崖壁材质同源对齐
             double kt = ch.arid * sstep01((cut - 14.0) / 14.0);
             if (kt > 0.0) {
                 double[] cq = CARVE_Q.get();
                 double[] gl = com.wegener.terrain.Relief.geology(cq[0], cq[1]);
-                double strata = Math.max(gl[2], gl[15]);
-                double strataW = sstep01((strata - 0.30) / 0.35)
-                    * (1.0 - sstep01((gl[0] - 42.0) / 48.0))
-                    * sstep01((gl[5] - 1.0) / 5.0);
-                double wTerr = kt * strataW * 0.58;
+                double[] g = com.wegener.terrain.Geology.at(cq[0], cq[1]);
+                double strataW = com.wegener.terrain.Geology.strataWeightFrom(
+                    g[com.wegener.terrain.Geology.SED], g[com.wegener.terrain.Geology.CARBONATE],
+                    g[com.wegener.terrain.Geology.FOLDBELT], g[com.wegener.terrain.Geology.VOLC], gl[0]);
+                double wTerr = kt * strataW * sstep01((gl[5] - 1.0) / 5.0) * 0.65;
                 if (wTerr > 1e-3) {
-                    double bedWarp = 2.2 * com.wegener.terrain.Relief.fbmPublic(st.seed ^ 0x57A7AL, cq[0], cq[1], 220.0, 1, 0.5);
-                    double hl = base + steep + bedWarp;
-                    double fl = Math.floor(hl / TERRACE_H);
-                    double terr = TERRACE_H * (fl + sstep01((hl / TERRACE_H - fl - 0.52) / 0.48)) - bedWarp - base;
-                    terr = Math.max(0.0, Math.min(cut, terr));
-                    terr = terr + (cut - terr) * sstep01((vt - 0.85) / 0.15);      // 谷缘收口到原地形
+                    double delta = com.wegener.terrain.Geology.strataBenchDelta(cq[0], cq[1], base + steep);
+                    double slopeTaper = sstep01(vt / 0.12) * (1.0 - sstep01((vt - 0.85) / 0.15));
+                    double terr = Math.max(0.0, Math.min(cut, steep + delta * slopeTaper));
                     steep = steep + (terr - steep) * wTerr;
                 }
             }
@@ -398,7 +395,6 @@ public final class MacroHydro {
 
     static final double PLAIN_RUN = 36;   // 0080o：浅切谷坡最小铺开宽度（格）
     static final double V_SLOPE = 0.18, V_SLOPE_CANYON = 0.75;   // 0080m：谷坡"切深/半宽"——普通（~10°）/ 峡谷
-    static final double TERRACE_H = 11.0;                          // 0080m：干旱水平沉积岩峡谷主岩阶高
     static final double BANK_W = 1.0, FP_W = 1.2;               // 0080m：岸宽 / 泛滥平原宽（×河半宽）
     static final double VALLEY_MAX = 880;                       // 方案 B 放宽谷半宽上限（< 2 粗格 1024，留足极大河摆幅与斜坡带宽；配合 buildWindow 外圈宽谷大河纳入）
     static final double FP_RISE = 1.0;        // 0080k：泛滥平原高出水面（河岸 1 格）

@@ -701,13 +701,19 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
         }
         if (carbonate || sedOrArid) {
-            int band = Math.floorMod(Math.floorDiv(y + (int) Math.round(patch * 8.0), 6), 4);
+            int band = com.wegener.terrain.Geology.strataBand(x, z, y);
             if (carbonate) return (band == 0 ? net.minecraft.world.level.block.Blocks.CALCITE
-                : band == 1 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
+                : band == 3 ? net.minecraft.world.level.block.Blocks.DRIPSTONE_BLOCK
+                : band == 2 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
                 : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
-            return (band == 0 ? net.minecraft.world.level.block.Blocks.SANDSTONE
-                : band == 2 ? net.minecraft.world.level.block.Blocks.TERRACOTTA
-                : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
+            return (band == 0 ? net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE
+                : band == 1 ? net.minecraft.world.level.block.Blocks.SANDSTONE
+                : band == 3 ? (g[com.wegener.terrain.Geology.ARID] >= 0.55
+                    ? net.minecraft.world.level.block.Blocks.SMOOTH_RED_SANDSTONE
+                    : net.minecraft.world.level.block.Blocks.TERRACOTTA)
+                : (g[com.wegener.terrain.Geology.ARID] >= 0.45
+                    ? net.minecraft.world.level.block.Blocks.TERRACOTTA
+                    : net.minecraft.world.level.block.Blocks.STONE)).defaultBlockState();
         }
         double bodyN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5110L, x + 0.25 * y, z - 0.25 * y, 26.0, 2, 0.5);
         if (volc) return (bodyN < 0.28 ? net.minecraft.world.level.block.Blocks.TUFF
@@ -908,7 +914,6 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 double w = ti[0], d = ti[1], hw = ti[2], arid = ti[3], temp = ti[5], precip = ti[6];
                 boolean aridMesa = arid >= 0.52;
                 boolean tepui = !aridMesa && temp >= 16.0 && precip >= 0.52;
-                int bedShift = (int) Math.round(1.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xBED5L, x, z, 180, 2, 0.5));
 
                 if (d >= -hw - 1.5 && d <= 2.5) {
                     int ym = lx > 0 ? h[lz][lx - 1] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x - 1, z)) - 1;
@@ -921,7 +926,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         bp.set(x, y, z);
                         var st = chunk.getBlockState(bp);
                         if (st.isAir() || !st.getFluidState().isEmpty() || !isTableReplaceable(st.getBlock(), true)) continue;
-                        chunk.setBlockState(bp, tableCliffBlock(seed, x, y + bedShift, z, aridMesa, tepui), false);
+                        chunk.setBlockState(bp, tableCliffBlock(seed, x, y, z, aridMesa, tepui), false);
                     }
                 } else if (d > 2.5) {
                     bp.set(x, y0, z);
@@ -971,32 +976,32 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     }
 
     private static net.minecraft.world.level.block.state.BlockState tableCliffBlock(
-            long seed, int x, int yStrat, int z, boolean aridMesa, boolean tepui) {
-        int yBand = Math.floorDiv(yStrat, 2);
+            long seed, int x, int y, int z, boolean aridMesa, boolean tepui) {
+        int band = com.wegener.terrain.Geology.strataBand(x, z, y);
+        double hard = com.wegener.terrain.Geology.strataHardness(x, z, y);
         if (aridMesa) {
-            int band = Math.floorMod(yBand, 6);
             return (switch (band) {
-                case 0 -> net.minecraft.world.level.block.Blocks.TERRACOTTA;
-                case 1 -> net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE;
-                case 2 -> net.minecraft.world.level.block.Blocks.SANDSTONE;
-                case 3 -> net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA;
-                case 4 -> net.minecraft.world.level.block.Blocks.SMOOTH_RED_SANDSTONE;
-                default -> net.minecraft.world.level.block.Blocks.BROWN_TERRACOTTA;
+                case 0 -> net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE;
+                case 1 -> net.minecraft.world.level.block.Blocks.SANDSTONE;
+                case 3 -> hard > 0.72
+                    ? net.minecraft.world.level.block.Blocks.SMOOTH_RED_SANDSTONE
+                    : net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA;
+                default -> hard < 0.22
+                    ? net.minecraft.world.level.block.Blocks.BROWN_TERRACOTTA
+                    : net.minecraft.world.level.block.Blocks.TERRACOTTA;
             }).defaultBlockState();
         }
         if (tepui) {
             if (com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7E901L, x, z, 14.0, 2, 0.5) > 0.35) {
                 return net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE.defaultBlockState();
             }
-            int band = Math.floorMod(yBand, 4);
             return (band == 0 ? net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE
-                : band <= 2 ? net.minecraft.world.level.block.Blocks.SANDSTONE
+                : (band == 1 || band == 3) ? net.minecraft.world.level.block.Blocks.SANDSTONE
                 : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
         }
-        int band = Math.floorMod(yBand, 4);
         return (band == 0 ? net.minecraft.world.level.block.Blocks.CALCITE
-            : band == 2 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
             : band == 3 ? net.minecraft.world.level.block.Blocks.DRIPSTONE_BLOCK
+            : band == 2 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
             : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
     }
 

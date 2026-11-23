@@ -140,7 +140,7 @@ public final class Relief {
         double[] tb = null;
         if (g[16] > 1e-4) {
             double tableW = g[16] * tablelandDissection(x, z);
-            if (tableW > 1e-4) tb = tablelandEval(s, x, z, tableW);
+            if (tableW > 1e-4) tb = tablelandEval(s, x, z, tableW, h1);
         }
         double badW = badlandsW(s, x, z, g);
         double badTop = badW > 0.02 ? badW * sstep(0.35, 0.39, fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5)) : 0;
@@ -184,7 +184,7 @@ public final class Relief {
         double[] tb = null;
         if (g[16] > 1e-4) {
             double tableW = g[16] * tablelandDissection(x, z);
-            if (tableW > 1e-4) tb = tablelandEval(s, x, z, tableW);
+            if (tableW > 1e-4) tb = tablelandEval(s, x, z, tableW, h1);
         }
         double badW = badlandsW(s, x, z, g);
         double badTop = badW > 0.02 ? badW * sstep(0.35, 0.39, fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5)) : 0;
@@ -214,7 +214,7 @@ public final class Relief {
         double[] tb = null;
         if (g[16] > 1e-4) {
             double tableW = g[16] * tablelandDissection(x, z);
-            if (tableW > 1e-4) tb = tablelandEval(s, x, z, tableW);
+            if (tableW > 1e-4) tb = tablelandEval(s, x, z, tableW, h1);
         }
         double badW = badlandsW(s, x, z, g);
         double badTop = badW > 0.02 ? badW * sstep(0.35, 0.39, fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5)) : 0;
@@ -320,7 +320,7 @@ public final class Relief {
     }
 
     /** 0131 活/年轻火山锥（vo[4] <= 1.5）避让系数：锥核 <=0.65 全让位、0.65..1.15 平滑恢复；老废火山（>=2）可保留断层切割。 */
-    static double youngVolcanoFade(double x, double z) {
+    public static double youngVolcanoFade(double x, double z) {
         double[] vo = MacroTerrain.volcanoAt(x, z);
         if (vo == null || vo[4] > 1.5) return 1.0;
         return sstep(0.65, 1.15, vo[9]);
@@ -382,8 +382,6 @@ public final class Relief {
         return badlandsW(MacroClimate.seed(), x, z, geo(x, z));
     }
 
-    static final double LAYER = 10;   // 0088 恶地岩层厚（格）
-
     static final double BAD_INC_LO = 6.8, BAD_INC_HI = 11.2;   // 0120 恶地下切门槛（A3 刻深，格）；随 A3 K 15→13 等比同步缩放
 
     static double badlandsW(long s, double x, double z, double[] g) {
@@ -411,12 +409,9 @@ public final class Relief {
     }
 
     private static double badlandsReliefWithW(long s, double x, double z, double w, double h1) {
-        // 水平岩层阶梯：按绝对高度每 LAYER 格一层，层顶 85% 平缓（软层剥蚀面）、15% 陡崖（硬层）——任何坡上都成层状阶梯，
-        // 与原版 bandlands 按绝对高度分色的陶土带对齐。增量 = 阶梯化高度 − 原高度（只改坡面形状，平均不变）
-        // 岩层轻微起伏（±4 格，λ260）：真实岩层不绝对水平、各处后退快慢不同——崖线曲折、台面宽窄不一（否则崖线是一圈圈等高线）
-        double hh = h1 + 0.5 * LAYER + 8 * (fbm(s ^ 0xBAD3L, x, z, 260, 2, 0.5) - 0.5);
-        double fr = hh / LAYER - Math.floor(hh / LAYER);
-        double terr = Math.floor(hh / LAYER) * LAYER + LAYER * sstep(0.85, 1.0, fr) - (hh - h1);
+        // 共享非等距沉积岩层阶梯：软页岩退坡成台、硬砂岩/泥岩钙质硬层出崖，消除固定 LAYER=10 周期机械台阶
+        double bench = Geology.strataBenchDelta(x, z, h1);
+        double hard = Geology.strataHardness(x, z, h1 + bench);
         double m = fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5);   // 与 mesas 同一侵蚀面（台地轮廓一致）
         double stairs = 0, butte = 0;
         for (int k = 0; k < 4; k++) {
@@ -427,9 +422,9 @@ public final class Relief {
             if (band > 0) butte = Math.max(butte, 8 * band * sstep(0.74, 0.80, ridged(s ^ (0xB077L + k), x, z, 38)));
         }
         double talus = 5 * sstep(0.26, 0.40, m);
-        // 冲沟只在崖下软层坡发育（层内 0.55–0.85 段），硬岩台面上减到 1/4
-        double rills = 1.2 * (0.25 + 0.75 * sstep(0.55, 0.85, fr)) * (ridged(s ^ 0xB078L, x, z, 22) - 0.555) * 2.5;
-        return w * (stairs + talus + butte + rills + (terr - h1));
+        // 冲沟优先发育于软岩坡面（1 - hard），硬帽岩台缘保持陡直完整
+        double rills = 1.2 * (0.25 + 0.75 * (1.0 - hard)) * (ridged(s ^ 0xB078L, x, z, 22) - 0.555) * 2.5;
+        return w * (stairs + talus + butte + rills + bench);
     }
 
     static final double MESA_WL = 520, MESA_CLIFF_H = 17.0, MESA_TALUS_H = 7.0, MESA_BENCH2_H = 9.0;
@@ -457,7 +452,7 @@ public final class Relief {
     static double mesas(long s, double x, double z, double sed, double t, double arid) {
         double w = tablelandGate(x, z);
         if (w <= 0.02) return 0.0;
-        double[] tb = tablelandEval(s, x, z, w);
+        double[] tb = tablelandEval(s, x, z, w, macroHeightApprox(x, z));
         return tb == null ? 0.0 : tb[0];
     }
 
@@ -467,7 +462,7 @@ public final class Relief {
         if (preW <= 0.04) return null;
         double w = preW * tablelandDissection(x, z);
         if (w <= 0.08) return null;
-        double[] tb = tablelandEval(MacroClimate.seed(), x, z, w);
+        double[] tb = tablelandEval(MacroClimate.seed(), x, z, w, macroHeightApprox(x, z));
         if (tb == null || tb[2] < -34.0) return null;
         double[] g = geo(x, z);
         return new double[] {w, tb[2], tb[3], g[14], g[1], g[5], g[6]};
@@ -515,7 +510,7 @@ public final class Relief {
      * 双体制地球硬帽岩桌山与孤峰评价：干旱/半干旱沉积方山孤峰 + 湿热/温湿克拉通厚硬岩桌山（特普伊/岱崮）。
      * 返回 {heightDelta, flatMask, d, hw}，远外侧返回 {@code null}。
      */
-    private static double[] tablelandEval(long s, double x, double z, double w) {
+    private static double[] tablelandEval(long s, double x, double z, double w, double h1) {
         double f0 = tableContour(s, x, z);
         double dRaw = f0 / MESA_FGRAD;
         if (dRaw < -600.0) return null;
@@ -536,7 +531,10 @@ public final class Relief {
         double dToe = d + hw;
         double apron = d >= -hw ? 1.0 : Math.exp(dToe / 14.0) * sstep(-42.0, -hw - 4.0, d);
         double ledgeWin = sstep(0.02, 0.12, face) * (1.0 - sstep(0.88, 0.98, face));
-        double bedLedge = ledgeWin > 0.0 ? ledgeWin * 4.0 * face * (1.0 - face) * 1.1 * Math.sin(d * 0.55) : 0.0;
+        double yFace = h1 + w * (MESA_TALUS_H * apron + MESA_CLIFF_H * face);
+        double bedLedge = ledgeWin > 0.0
+            ? ledgeWin * 4.0 * face * (1.0 - face) * 3.2 * (Geology.strataHardness(x, z, yFace) - 0.5)
+            : 0.0;
         double bench2 = dMain > 24.0 ? MESA_BENCH2_H * sstep(28.0, 50.0, dMain) : 0.0;
         double capWin = sstep(0.75, 0.92, face);
         double capEtch = capWin > 0.0 ? capWin * 0.9 * perlin(s ^ 0x3E66L, x / 22.0, z / 22.0) : 0.0;
@@ -1104,6 +1102,11 @@ public final class Relief {
         return node(i, j);
     }
 
+    /** 同包 {@link Geology} 读取共享 64 格节点沉积层理平缓起伏偏移。 */
+    static double bedWarpAt(double x, double z) {
+        return geoAt(x, z, 30);
+    }
+
     private static double geoAt(double x, double z, int idx) {
         double fx = x / GEO, fz = z / GEO;
         int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
@@ -1154,9 +1157,11 @@ public final class Relief {
                           * (1.0 - sstep(25.0, 65.0, mtn))
                           * (1.0 - sstep(0.18, 0.55, q[Geology.FOLDBELT]));
             }
+            double bedWarp = 6.0 * fbm(s ^ 0x57A7A1L, x, z, 420.0, 2, 0.5)
+                           + 2.0 * fbm(s ^ 0x57A7A2L, x, z, 210.0, 1, 0.5);
             v = new double[] {mtn, crat, sed, hill, br, t, p, g[14], g[6], Math.min(1e5, g[7]),
                 q[Geology.U], q[Geology.K], q[Geology.BASEMENT], q[Geology.SOFT], q[Geology.ARID], q[Geology.CARBONATE],
-                q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], hNode, tablePreW};
+                q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], hNode, tablePreW, bedWarp};
             if (st.nodes.size() > 48_000) st.nodes.clear();
             st.nodes.put(key, v);
         }
