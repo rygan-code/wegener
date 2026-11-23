@@ -1,0 +1,110 @@
+package com.wegener.worldgen;
+
+import com.wegener.erosion.CoastalDynamics;
+import com.wegener.terrain.Geology;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.levelgen.Heightmap;
+
+/**
+ * 阶段 2B 海岸 3D 体素雕刻器：在 {@code applyCarvers(Carving.AIR)} 阶段写入海蚀洞、海蚀拱与波切底蚀凹槽，
+ * 并对顶板松散砂砾做岩性固结加固，防止海蚀洞拱顶塌陷。
+ */
+public final class CoastalCarver {
+    private CoastalCarver() {}
+
+    /** 在 {@code applyCarvers(Carving.AIR)} 阶段雕刻海蚀洞/海蚀拱与崖脚波切槽。 */
+    public static void carve(long seed, ChunkAccess chunk) {
+        int x0 = chunk.getPos().getMinBlockX();
+        int z0 = chunk.getPos().getMinBlockZ();
+        int minBuildY = chunk.getMinBuildHeight();
+        int[] surfFloor = new int[256];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                surfFloor[(lz << 4) | lx] = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+            }
+        }
+        CoastalCarverPlanner.ChunkPlan plan = CoastalCarverPlanner.evaluateChunk(seed, x0, z0, surfFloor, minBuildY);
+        if (plan == null || plan.ySpan == 0) return;
+
+        BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
+        BlockState caveAir = Blocks.CAVE_AIR.defaultBlockState();
+        BlockState water = Blocks.WATER.defaultBlockState();
+
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = x0 + lx;
+                double[] g = Geology.at(wx, wz);
+                BlockState solidRoof = roofRock(g);
+                for (int iy = 0; iy < plan.ySpan; iy++) {
+                    byte act = plan.actions[((lz << 4) | lx) * plan.ySpan + iy];
+                    if (act == CoastalCarverPlanner.ACT_KEEP) continue;
+                    int y = plan.minY + iy;
+                    bp.set(wx, y, wz);
+                    BlockState cur = chunk.getBlockState(bp);
+                    if (cur.is(Blocks.BEDROCK)) continue;
+
+                    if (act == CoastalCarverPlanner.ACT_AIR) {
+                        if (!cur.isAir()) chunk.setBlockState(bp, caveAir, false);
+                    } else if (act == CoastalCarverPlanner.ACT_WATER) {
+                        chunk.setBlockState(bp, water, false);
+                    } else if (act == CoastalCarverPlanner.ACT_SOLIDIFY_ROOF) {
+                        if (isLooseCover(cur.getBlock())) {
+                            chunk.setBlockState(bp, solidRoof, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 在 {@code buildSurface} 后二次加固海蚀洞顶直接悬于 {@code CAVE_AIR} 之上的砂/砾表土，
+     * 消除后置地表沙砾铺设引发的垮塌。
+     */
+    public static void solidifyRoofAfterSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
+                                                int[][] floorH, int minFloor, int maxFloor) {
+        if (minFloor > 66 || maxFloor < 67) return;
+        double maxEr = Math.max(CoastalDynamics.info(x0 + 8.0, z0 + 8.0)[0],
+            Math.max(Math.max(CoastalDynamics.info(x0, z0)[0], CoastalDynamics.info(x0 + 15.0, z0)[0]),
+                     Math.max(CoastalDynamics.info(x0, z0 + 15.0)[0], CoastalDynamics.info(x0 + 15.0, z0 + 15.0)[0])));
+        if (maxEr < 0.25) return;
+
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int yTop = floorH[lz][lx];
+                if (yTop < 67 || yTop > 86) continue;
+                int wx = x0 + lx;
+                double[] g = Geology.at(wx, wz);
+                BlockState solidRoof = roofRock(g);
+                for (int y = 63; y <= Math.min(84, yTop); y++) {
+                    bp.set(wx, y, wz);
+                    BlockState cur = chunk.getBlockState(bp);
+                    if (!isLooseCover(cur.getBlock())) continue;
+                    bp.set(wx, y - 1, wz);
+                    if (chunk.getBlockState(bp).is(Blocks.CAVE_AIR)) {
+                        bp.set(wx, y, wz);
+                        chunk.setBlockState(bp, solidRoof, false);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isLooseCover(Block b) {
+        return b == Blocks.SAND || b == Blocks.RED_SAND || b == Blocks.GRAVEL
+            || b == Blocks.DIRT || b == Blocks.GRASS_BLOCK || b == Blocks.COARSE_DIRT;
+    }
+
+    private static BlockState roofRock(double[] g) {
+        if (g[Geology.VOLC] >= 0.35) return Blocks.BASALT.defaultBlockState();
+        if (g[Geology.CARBONATE] >= 0.35) return Blocks.CALCITE.defaultBlockState();
+        if (g[Geology.SED] >= 0.45 && g[Geology.ARID] >= 0.45) return Blocks.SANDSTONE.defaultBlockState();
+        return Blocks.STONE.defaultBlockState();
+    }
+}

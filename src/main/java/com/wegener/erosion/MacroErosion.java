@@ -109,6 +109,7 @@ public final class MacroErosion {
         Creeks.bindSeed(seed);   // 0080j 小溪层
         Oxbows.bindSeed(seed);   // 0106 牛轭湖
         CoralAtolls.bindSeed(seed);
+        CoastalDynamics.bindSeed(seed);
         SaltPlayas.bindSeed(seed);
         GlacialCirques.bindSeed(seed);
         KarstTarns.bindSeed(seed);   // 喀斯特封闭溶潭
@@ -122,6 +123,7 @@ public final class MacroErosion {
         Creeks.clearState();
         Oxbows.clearState();
         CoralAtolls.clearState();
+        CoastalDynamics.clearState();
         SaltPlayas.clearState();
         GlacialCirques.clearState();
         KarstTarns.clearState();
@@ -139,12 +141,12 @@ public final class MacroErosion {
     /** 陆内偶发浅凹（非裂谷盆地、周边无粗格海且非湿湖/河/溪处轻微低于 y=63 的构造残洼）平滑微抬至 y=63.3–64.1，避免干燥内陆因局地小凹被灌为海水。 */
     private static double liftShallowInlandSag(double x, double z, double h) {
         if (h <= 51.0 || h >= 64.2) return h;
-        if (!MacroHydro.inlandSea(x, z) || MacroHydro.hasCoarseSeaNear(x, z)) return h;
         double[] rg = com.wegener.terrain.Relief.geology(x, z);
         double crustW = sstep(0.76, 0.86, rg[8]);
         double riftW = 1.0 - sstep(1.2, 2.0, rg[7]);
         double geoW = crustW * riftW;
         if (geoW <= 1e-4) return h;
+        if (MacroHydro.hasCoarseSeaNear(x, z) || !MacroHydro.inlandSea(x, z)) return h;
         if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return h;
         double[] pn = Ponds.near(x, z);
         if (pn != null && pn[0] < 1.45) return h;
@@ -174,6 +176,7 @@ public final class MacroErosion {
             result = preTarnHeight(sx, sz);
             result = liftShallowInlandSag(sx, sz, result);
             result = CoralAtolls.apply(sx, sz, result);
+            result = CoastalDynamics.apply(sx, sz, result);
             result = SaltPlayas.carve(sx, sz, result);
             result = GlacialCirques.carve(sx, sz, result);
             result = KarstTarns.carve(sx, sz, result);

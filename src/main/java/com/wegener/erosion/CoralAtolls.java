@@ -67,6 +67,19 @@ public final class CoralAtolls {
         return h + (e.targetY - h) * e.blend;
     }
 
+    /** 珊瑚环礁掩膜（环礁内部与外缘 18 格以内平滑渐隐到 0，供海岸动力学让位）。 */
+    static double atollFade(double x, double z) {
+        Atoll a = findAt(x, z);
+        if (a == null) return 1.0;
+        double dx = x - a.vcx, dz = z - a.vcz;
+        double d = Math.hypot(dx, dz);
+        double ang = Math.atan2(dz, dx);
+        double shp = MacroTerrain.craterShape(a.vkey, a.j, ang);
+        double rEff = d / shp;
+        double rOuter = a.rRing + a.wRing + 22.0;
+        return sstep(rOuter - 6.0, rOuter + 18.0, rEff);
+    }
+
     /**
      * 查询 {@code (x, z)} 处环礁分带信息：
      * {@code {zoneKind (1=出水礁岛Motu, 2=水下珊瑚礁盘, 3=中央潟湖, 4=通海深水道), rimWeight, rNorm}}；非环礁返回 {@code null}。

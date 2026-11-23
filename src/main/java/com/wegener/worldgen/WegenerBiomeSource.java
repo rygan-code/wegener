@@ -364,7 +364,8 @@ public final class WegenerBiomeSource extends BiomeSource {
 
     private static double zoneMaxHeightBound(ClimateZone z) {
         return switch (z) {
-            case BEACH, SNOWY_BEACH, STONY_SHORE -> 68.5;
+            case BEACH, SNOWY_BEACH -> 74.0;
+            case STONY_SHORE -> 90.0;
             case SWAMP, MANGROVE_SWAMP -> 155.0;
             default -> Double.POSITIVE_INFINITY;
         };

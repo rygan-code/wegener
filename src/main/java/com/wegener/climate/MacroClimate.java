@@ -668,11 +668,27 @@ public final class MacroClimate {
             }
             return oz;
         }
-        if (hL < (sm[0] < 72.0 ? 64.2 : SHORE_TOP) && (sm[0] < 72.0 || approxSeaDistance(x, z) <= SHORE_REACH)) {
-            ClimateZone sh = shore(x, z, hL, sm);
+        if (sm[0] < 72.0 && hL >= 64.2 && isIsolatedOceanIsland(x, z)) return ClimateZone.MUSHROOM_FIELDS;
+        double[] cd = null;
+        double shoreTop = sm[0] < 72.0 ? 64.2 : SHORE_TOP;
+        boolean nearMacroSea = sm[0] < 72.0 || approxSeaDistance(x, z) <= SHORE_REACH;
+        if (hL < 90.0 && hL > 62.0) {
+            cd = com.wegener.erosion.CoastalDynamics.info(x, z);
+            if (cd[0] > 0.35) {
+                shoreTop = Math.max(shoreTop, 90.0);
+                nearMacroSea = true;
+            } else if (Math.max(cd[1], Math.max(cd[2], cd[3])) > 0.25) {
+                shoreTop = Math.max(shoreTop, 74.0);
+                nearMacroSea = true;
+            } else if (cd[4] > 0.35) {
+                shoreTop = Math.max(shoreTop, 65.0);
+                nearMacroSea = true;
+            }
+        }
+        if (hL < shoreTop && nearMacroSea) {
+            ClimateZone sh = shore(x, z, hL, sm, cd);
             if (sh != null) return sh;
         }
-        if (sm[0] < 72.0 && hL >= 64.2 && isIsolatedOceanIsland(x, z)) return ClimateZone.MUSHROOM_FIELDS;
         if (sm[0] < 72.0) {
             sm = new double[]{Math.max(sm[0], 66), sm.length > 1 ? sm[1] : 0};
         }
@@ -958,9 +974,21 @@ public final class MacroClimate {
         return new double[]{bInt, n, dSea};
     }
 
-    private static ClimateZone shore(double x, double z, double ha, double[] sm) {
+    private static ClimateZone shore(double x, double z, double ha, double[] sm, double[] cd) {
         if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return null;
         double t = temperature(x, z);
+        if (cd != null && (cd[0] > 0.35 || cd[1] > 0.25 || cd[2] > 0.25 || cd[3] > 0.25 || cd[4] > 0.35)) {
+            if (cd[0] > 0.35 && ha <= 89.5 && cd[5] <= 34.0) {
+                return ClimateZone.STONY_SHORE;
+            }
+            double p = precipitation(x, z);
+            if (cd[4] > 0.35 && ha >= 62.2 && ha <= 65.0 && t >= 1.0 && t < 22.0 && p >= 0.22) {
+                return ClimateZone.SWAMP;
+            }
+            if ((cd[1] > 0.25 || cd[2] > 0.25 || (cd[3] > 0.25 && cd[5] <= 38.0)) && ha < 74.0) {
+                return t < -2.0 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
+            }
+        }
         double dSea = approxSeaDistance(x, z);
         if (dSea > SHORE_REACH) {
             return null;

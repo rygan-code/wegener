@@ -2,12 +2,14 @@ package com.wegener;
 
 import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
+import com.wegener.erosion.CoastalDynamics;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
 import com.wegener.terrain.Geothermal;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.worldgen.CoastalCarverPlanner;
 import com.wegener.worldgen.DeepCavernsPlanner;
 import com.wegener.worldgen.WaterFill;
 import com.wegener.worldgen.WegenerStructureRules;
@@ -494,6 +496,7 @@ public final class SeedAndHydroDeterminismTest {
         DeepCavernsPlanner.ChunkPlan caveBefore = DeepCavernsPlanner.evaluateChunkActions(seed, 1600, 2240, floorBefore, -64);
 
         DeepCavernsPlanner.clearState();
+        CoastalCarverPlanner.clearState();
         MacroErosion.clearState();
         MacroHydro.clearState();
         MacroClimate.clearState();
@@ -1954,6 +1957,138 @@ public final class SeedAndHydroDeterminismTest {
             "活火山肩坡(-4313,-4690)须保持完整锥体高程 >= 180: " + MacroErosion.finalHeight(-4313.0, -4690.0));
         assertEquals(WaterFill.NONE, WaterFill.top(-4281, -4742),
             "活火山锥体(-4281,-4742)不得被平谷河水削平淹没");
+
+        // 问题 1–3 与 阶段 2A/2B 回归检验
+        bindAll(5642969815874824949L);
+        double maxCutStep = 0.0;
+        for (int z = 13763 - 192; z <= 13763 + 192; z += 2) {
+            for (int x = -12150 - 192; x <= -12150 + 192; x += 2) {
+                double h = MacroErosion.finalHeight(x, z);
+                double s = Math.max(Math.abs(MacroErosion.finalHeight(x + 1, z) - h),
+                    Math.abs(MacroErosion.finalHeight(x, z + 1) - h));
+                if (s > maxCutStep) maxCutStep = s;
+            }
+        }
+        assertTrue(maxCutStep < 8.0, "修复后(-12150,13763)周边不得存在高落差纵切面: maxStep=" + maxCutStep);
+
+        double maxFjStep = 0.0;
+        for (int z = 13923 - 16; z <= 13923 + 16; z++) {
+            for (int x = -12374 - 16; x <= -12374 + 16; x++) {
+                double h = MacroErosion.finalHeight(x, z);
+                double s = Math.max(Math.abs(MacroErosion.finalHeight(x + 1, z) - h),
+                    Math.abs(MacroErosion.finalHeight(x, z + 1) - h));
+                if (s > maxFjStep) maxFjStep = s;
+            }
+        }
+        assertTrue(maxFjStep < 5.0, "修复后(-12374,13923)峡湾边界不得产生突跳断层: maxFjStep=" + maxFjStep);
+
+        double sagH = MacroErosion.finalHeight(-11029.0, 18111.0);
+        ClimateZone sagZ = MacroClimate.classify(-11029.0, 18111.0);
+        assertTrue(sagH >= 63.0, "陆内干燥浅凹(-11029,18111)须平缓抬干不低于海平面: h=" + sagH);
+        assertFalse(sagZ.name().contains("OCEAN"), "陆内封闭洼地(-11029,18111)不得判为海洋群系: zone=" + sagZ);
+
+        // 重做切向复合牛轭湖回归验证
+        int oxValid = 0, oxWithMarsh = 0;
+        for (int gz = -24; gz <= 24 && oxValid < 25; gz++) {
+            for (int gx = -24; gx <= 24 && oxValid < 25; gx++) {
+                double[] b = MacroHydro.oxbowBendAt(gx, gz, 384.0);
+                if (b == null || b.length < 16) continue;
+                int bx = (int) Math.round(b[0]), bz = (int) Math.round(b[1]);
+                int wCnt = 0, mCnt = 0;
+                for (int dz = -60; dz <= 60; dz += 4) {
+                    for (int dx = -60; dx <= 60; dx += 4) {
+                        int hint = MacroErosion.oxbowBiomeHint(bx + dx, bz + dz);
+                        if (hint == 1) wCnt++;
+                        else if (hint == 2) mCnt++;
+                    }
+                }
+                if (wCnt > 0 || mCnt > 0) {
+                    oxValid++;
+                    if (mCnt > 0) oxWithMarsh++;
+                }
+            }
+        }
+        assertTrue(oxValid >= 8 && oxWithMarsh >= 6,
+            "切向新月牛轭湖与复合外侧沼泽弧应稳定检出: valid=" + oxValid + ", withMarsh=" + oxWithMarsh);
+
+        // 阶段 2A 大型喀斯特涌泉池体与暗河出口回归
+        bindAll(2115L);
+        boolean seenGrandKarst = false;
+        for (double[] hw : com.wegener.erosion.Drainage.karstHeadwatersNear(-10000, -8200, -8500, -7600, 128.0)) {
+            if ((int) Math.round(hw[5]) == com.wegener.erosion.Drainage.HEAD_KARST_CAVE && hw[6] >= 4.5) {
+                seenGrandKarst = true;
+                break;
+            }
+        }
+        assertTrue(seenGrandKarst, "阶段 2A 大型喀斯特溶洞涌泉应具有 >= 4.5 格半宽池口");
+
+        // 阶段 2B CoastalDynamics 动力学海岸占比、五类形态与明确确定性 + CoastalCarverPlanner 3D 雕刻回归
+        int coastSamples = 0, eroHits = 0, barHits = 0, spitHits = 0, duneHits = 0, flatHits = 0;
+        int carverAirCells = 0;
+        double sampleCx = 0.0, sampleCz = 0.0;
+        boolean verifiedDeterminism = false;
+        for (int cz = -875; cz <= 875; cz += 11) {
+            for (int cx = -875; cx <= 875; cx += 11) {
+                int x0 = cx << 4, z0 = cz << 4;
+                double[] cd = CoastalDynamics.info(x0 + 8.0, z0 + 8.0);
+                if (cd[0] <= 1e-4 && cd[1] <= 1e-4 && cd[2] <= 1e-4 && cd[3] <= 1e-4 && cd[4] <= 1e-4) continue;
+                double dAbs = Math.abs(cd[5]);
+                if (dAbs <= 20.0) {
+                    coastSamples++;
+                    if (cd[0] >= 0.35) eroHits++;
+                    if (cd[1] >= 0.25) barHits++;
+                    if (cd[2] >= 0.25) spitHits++;
+                    if (cd[3] >= 0.25) duneHits++;
+                    if (cd[4] >= 0.25) flatHits++;
+                    if (sampleCx == 0.0 && dAbs <= 8.0 && cd[0] >= 0.40) {
+                        sampleCx = x0 + 8.0;
+                        sampleCz = z0 + 8.0;
+                    }
+                }
+                if (cd[0] >= 0.35 && dAbs <= 16.0 && (carverAirCells < 200 || !verifiedDeterminism)) {
+                    for (int dcz = -1; dcz <= 1 && (carverAirCells < 200 || !verifiedDeterminism); dcz++) {
+                        for (int dcx = -1; dcx <= 1 && (carverAirCells < 200 || !verifiedDeterminism); dcx++) {
+                            int tx0 = (cx + dcx) << 4, tz0 = (cz + dcz) << 4;
+                            int[] sf = new int[256];
+                            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                                sf[(lz << 4) | lx] = (int) Math.floor(MacroErosion.finalHeight(tx0 + lx, tz0 + lz));
+                            }
+                            CoastalCarverPlanner.ChunkPlan cp1 = CoastalCarverPlanner.evaluateChunk(2115L, tx0, tz0, sf, -64);
+                            if (cp1 != null) {
+                                for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                                    int sTop = sf[(lz << 4) | lx];
+                                    for (int y = cp1.minY; y <= cp1.maxY; y++) {
+                                        if (cp1.actionAt(lx, y, lz) == CoastalCarverPlanner.ACT_AIR) {
+                                            carverAirCells++;
+                                            assertTrue(sTop >= y + 2, "海蚀洞/底槽上方顶板厚须 >= 2 格: sTop=" + sTop + ", y=" + y);
+                                        }
+                                    }
+                                }
+                                if (!verifiedDeterminism) {
+                                    CoastalCarverPlanner.clearState();
+                                    CoastalCarverPlanner.ChunkPlan cp2 = CoastalCarverPlanner.evaluateChunk(2115L, tx0, tz0, sf, -64);
+                                    assertNotNull(cp2, "clearState 后重算海蚀洞计划不得为空");
+                                    assertArrayEquals(cp1.actions, cp2.actions, "CoastalCarverPlanner clearState 后须逐字节一致");
+                                    verifiedDeterminism = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        double erRatio = coastSamples > 0 ? (double) eroHits / coastSamples : 0.0;
+        assertTrue(coastSamples >= 40 && erRatio >= 0.12 && erRatio <= 0.45,
+            "开阔海岸侵蚀占比须处于合理物理区间 (~20–30%): samples=" + coastSamples + ", ratio=" + erRatio);
+        assertTrue(barHits >= 1 && spitHits >= 1 && duneHits >= 1 && flatHits >= 1,
+            "海岸沉积形态(障壁岛/沙嘴/前沙丘/潮坪)须全覆盖: bar=" + barHits + ", spit=" + spitHits + ", dune=" + duneHits + ", flat=" + flatHits);
+        assertTrue(carverAirCells > 0 && verifiedDeterminism,
+            "3D 海蚀洞/底蚀凹槽应实际触发并通过确定性校验: air=" + carverAirCells);
+        double[] cBefore = CoastalDynamics.info(sampleCx, sampleCz);
+        CoastalDynamics.clearState();
+        CoastalDynamics.bindSeed(2115L);
+        double[] cAfter = CoastalDynamics.info(sampleCx, sampleCz);
+        assertArrayEquals(cBefore, cAfter, 1e-12, "CoastalDynamics clearState+重绑须完全一致");
     }
 
     private static void auditKarstResurgence3D(long seed, double[] hw, int[][] nb6) {
