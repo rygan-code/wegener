@@ -97,100 +97,28 @@ public enum ClimateZone {
         return classify(t, p, h, steep, v, topo, h, 0);
     }
 
-    // 0085 山区门槛（本地高度）/ 林线、雪线年均气温。0085b：雪线 −8 → 0 °C（项目的雪线标定是 W2"温带 h250 处 T&lt;0"——−8 让温带的山永远到不了雪线，
-    // ≥240 格山地积雪群系 ~0%，用户"山好像没有正确积雪"）；林线 −1.5 → +4 °C（雪线下 ~60 格，地球林线与雪线相距 ~600–1000 m）
-    // 0114 递减率 0.143 °C/格（1 格 = 22 m）后按地球重标：永久雪线在年均 ~−7.5 °C 处（夏季 ~0 °C；温带 45° 海平面 ~11 °C → ~2.9 km ≈ y195）、
-    // 林线 ~−3 °C（~2.1 km ≈ y161）。原 0/+4 °C 配 0.06 °C/格（温带雪线 y≈251、林线 y≈185）；季节积雪带随之 −7.5…−3 °C
-    static final double MTN_H = 140, TREE_T = -2.5, SNOW_T = -8.5;
+    static final double TREE_T = -2.5, SNOW_T = -8.5;
 
     /**
-     * 0085 带本地实际高度 hL 与本地坡度 slope（格/格）的分类。山区（hL ≥ 140）按气温垂直分带——用户"山的山脊山谷可能也分布着不一样的植被"：
-     * 原按 512 格平滑高程 130/220/340 门槛，山脊/山峰被平滑掉，250 格以上的山顶多是平原/桦木林，尖峭/冰封山峰一次没出现。
-     * 林线 ~−2.5 °C、湿区雪线 ~−8.5 °C（干区抬升至 −13.5 °C），其间保留无积雪的高山草甸/风蚀高地草原带；陡坡（&gt;0.9）裸岩。
+     * 0085 带本地实际高度 hL 与本地坡度 slope（格/格）的分类。山区由地形高度与起伏连续平滑接入垂直分带，
+     * 不再以原版 0.00125 递减补丁 {@code snowConsistent} 改判群系——双端雨雪/积雪由 {@code BiomeMixin} 统一直读模组气候场。
      */
     public static ClimateZone classify(double t, double p, double h, double steep, double v, double topo, double hL, double slope) {
-        return snowConsistent(classifyRaw(t, p, h, steep, v, topo, hL, slope), t, p, Math.max(0, topo), hL);
+        return classifyRaw(t, p, h, steep, v, topo, hL, slope);
     }
 
-    /** 0091 原版群系温度（1.21，决定积雪与否）——含风袭、针叶林及高位草甸/樱花林（y ≥ 360 触发原版雪）。 */
-    static double vanillaTemp(ClimateZone z) {
-        switch (z) {
-            case WINDSWEPT_HILLS: case WINDSWEPT_GRAVELLY_HILLS: case WINDSWEPT_FOREST: return 0.2;
-            case TAIGA: case OLD_GROWTH_SPRUCE_TAIGA: return 0.25;
-            case OLD_GROWTH_PINE_TAIGA: return 0.3;
-            case MEADOW: case CHERRY_GROVE: return 0.5;
-            default: return Double.NaN;
-        }
+    /** 物理年均温降雪/积雪门槛（湿区 -4.5 °C，干区降至 -8.5 °C），供 BiomeMixin 双端雨雪与火山积雪共用。 */
+    public static double snowLineTemp(double p) {
+        return -4.5 - 4.0 * sstep01((0.40 - p) / 0.28);
     }
 
-    /** 0124 全部群系的原版群系温度（数据包 temperature；模组火山群系按 data/wegener/worldgen/biome/*.json）。 */
-    public static double biomeTemp(ClimateZone z) {
-        switch (z) {
-            case FROZEN_OCEAN: case DEEP_FROZEN_OCEAN: return 0.0;   // 冰冻海洋（deep 原版 0.5 + frozen 修饰，按积雪算）
-            case JUNGLE: case BAMBOO_JUNGLE: case SPARSE_JUNGLE: return 0.95;
-            case SAVANNA: case SAVANNA_PLATEAU: case WINDSWEPT_SAVANNA: case DESERT:
-            case BADLANDS: case WOODED_BADLANDS: case ERODED_BADLANDS: return 2.0;
-            case SWAMP: case MANGROVE_SWAMP: case PLAINS: case SUNFLOWER_PLAINS: case BEACH: return 0.8;
-            case BIRCH_FOREST: case OLD_GROWTH_BIRCH_FOREST: return 0.6;
-            case FOREST: case FLOWER_FOREST: case DARK_FOREST: return 0.7;
-            case TAIGA: case OLD_GROWTH_SPRUCE_TAIGA: case GEOTHERMAL_CALDERA: return 0.25;
-            case OLD_GROWTH_PINE_TAIGA: return 0.3;
-            case SNOWY_TAIGA: return -0.5;
-            case SNOWY_PLAINS: case ICE_SPIKES: case FROZEN_RIVER: return 0.0;
-            case GROVE: return -0.2;
-            case SNOWY_SLOPES: return -0.3;
-            case JAGGED_PEAKS: case FROZEN_PEAKS: return -0.7;
-            case SNOWY_BEACH: return 0.05;
-            case FOREST_TUNDRA: return 0.08;
-            case TUNDRA: return 0.05;
-            case PERIGLACIAL_BARRENS: return 0.03;
-            case STONY_SHORE: case WINDSWEPT_HILLS: case WINDSWEPT_GRAVELLY_HILLS: case WINDSWEPT_FOREST: case EXTINCT_VOLCANO: return 0.2;
-            case STONY_PEAKS: return 1.0;
-            case ACTIVE_VOLCANO: return 1.2;
-            case VOLCANIC_ISLAND: case MUSHROOM_FIELDS: return 0.9;
-            default: return 0.5;   // 海洋、草甸、樱花林、河流
-        }
-    }
-
-    /** 0124 原版在高度 y 处是否下雪/铺雪（Biome.coldEnoughToSnow：群系温度 − 0.00125·(y − 80) &lt; 0.15；冻原三群系由 {@code BiomeMixin} 全高度解耦禁铺原版白雪）。 */
-    public static boolean snowsAt(ClimateZone z, double y) {
-        if (z == FOREST_TUNDRA || z == TUNDRA || z == PERIGLACIAL_BARRENS) {
-            return false;
-        }
-        return biomeTemp(z) - 0.00125 * Math.max(0, y - 80) < 0.15;
-    }
-
-    /**
-     * 0091 积雪一致性：原版按"群系温度 − 0.00125·(y − 80) &lt; 0.15"在高处铺雪，与本模组的气温（按本地高度递减）无关。
-     * 某群系在本地高度会被原版判下雪、而本地年均气温 ≥8 °C（冬季不成雪盖）→ 换成同类不积雪的群系（风袭森林 → 森林，
-     * 风袭丘陵 → 稀树高原/平原，针叶林 → 松木针叶林/森林）。
-     */
-    static ClimateZone snowConsistent(ClimateZone z, double t, double p, double up, double hL) {
-        double vt = vanillaTemp(z);
-        if (Double.isNaN(vt)) return z;
-        double ySnow = 80 + (vt - 0.15) / 0.00125;
-        if (hL + 1 < ySnow - 4) return z;
-        double snowGate = -4.5 - 4.0 * sstep01((0.40 - p) / 0.28);
-        if (t < snowGate) return z;
-        switch (z) {
-            case WINDSWEPT_FOREST:
-                return hL + 1 < 194 ? OLD_GROWTH_PINE_TAIGA : (t < 0.5 ? FOREST_TUNDRA : FOREST);
-            case WINDSWEPT_HILLS:
-            case WINDSWEPT_GRAVELLY_HILLS:
-                return (hL >= 175 && up > 0.35) ? STONY_PEAKS
-                    : (p >= 0.28 && hL + 1 < 352 ? MEADOW : (t >= 12 ? SAVANNA_PLATEAU : PLAINS));
-            case TAIGA:
-            case OLD_GROWTH_SPRUCE_TAIGA:
-                return hL + 1 < 194 ? OLD_GROWTH_PINE_TAIGA
-                    : (t < 0.5 ? FOREST_TUNDRA : (p >= 0.38 && hL + 1 < 432 ? BIRCH_FOREST : FOREST));
-            case OLD_GROWTH_PINE_TAIGA:
-                return t < 0.5 ? FOREST_TUNDRA : (p >= 0.38 && hL + 1 < 432 ? BIRCH_FOREST : FOREST);
-            case MEADOW:
-            case CHERRY_GROVE:
-                return p >= 0.42 ? FOREST : PLAINS;
-            default:
-                return FOREST;
-        }
+    /** 是否属于常年/季节性原版积雪群系家族（用于火山覆盖气候判定，非原版降雪公式补丁）。 */
+    public static boolean isColdSnowZone(ClimateZone z) {
+        return switch (z) {
+            case SNOWY_SLOPES, JAGGED_PEAKS, FROZEN_PEAKS, GROVE,
+                 SNOWY_TAIGA, SNOWY_PLAINS, ICE_SPIKES, SNOWY_BEACH -> true;
+            default -> false;
+        };
     }
 
     private static double sstep01(double t) {
@@ -207,8 +135,11 @@ public enum ClimateZone {
             if (steep > 0.55) return STONY_SHORE;   // 0056c：平滑场下再收紧——石岸抖动曾 646 个孤点
             return t < -2 ? SNOWY_BEACH : BEACH;
         }
-        // 0085 山地垂直分带（区分林线、无雪高山草甸/高原草原带、干燥增温抬升雪线与永久冰雪带）
-        if (hL >= MTN_H) {
+        // 0085 山地垂直分带（海拔 × 起伏连续过渡替代 MTN_H=140 阶跃，区分林线、泥炭苔原/寒漠、干燥雪线与冰雪带）
+        double elevW = sstep01((hL - 108.0) / 48.0);
+        double rugW = sstep01((Math.max(steep * 1.1, Math.max(slope * 0.9, Math.abs(topo) * 0.85)) - 0.18) / 0.36);
+        boolean alpine = elevW * (0.55 + 0.45 * rugW) >= 0.45;
+        if (alpine) {
             double up = Math.max(0, topo), dn = Math.max(0, -topo);
             double tl = TREE_T + 1.5 * up - 2.0 * dn;   // 林线气温
             double aridShift = 5.0 * sstep01((0.42 - p) / 0.30);
@@ -255,6 +186,11 @@ public enum ClimateZone {
                 if (p >= 0.35) return FOREST;
                 return t >= 15 ? SAVANNA_PLATEAU : PLAINS;                                 // 暖干高地稀树 / 凉干高地草原
             }
+            if (p >= 0.50) {
+                if (up > 0.45 || v > 0.85) return OLD_GROWTH_PINE_TAIGA;
+                return v > 0.5 ? OLD_GROWTH_SPRUCE_TAIGA : TAIGA;
+            }
+            if (t >= 5.5 && p >= 0.35 && v < 0.30) return BIRCH_FOREST;
             if (p >= 0.3) return v > 0.5 ? OLD_GROWTH_SPRUCE_TAIGA : TAIGA;              // 冷温带山地针叶林
             return WINDSWEPT_HILLS;
         }
@@ -309,7 +245,7 @@ public enum ClimateZone {
             }
             return t >= 15.5 ? desertFamily(p, steep, v) : PLAINS;
         }
-        // 凉温带 / 泰加针叶林 → 疏林冻原过渡带（-5.5..9.5）
+        // 凉温带 / 泰加针叶林 → 疏林冻原 → 泥炭苔原过渡带（-5.5..9.5）
         if (t >= -5.5) {
             if (t >= -2.5) {
                 if (p >= 0.50) {
@@ -321,11 +257,16 @@ public enum ClimateZone {
                 }
                 if (t >= 0.5 && p >= 0.28) return v < 0.16 ? OLD_GROWTH_BIRCH_FOREST : BIRCH_FOREST;
                 if (p >= 0.28) return TAIGA;
+                if (t < -0.5 && hL >= 105.0) {
+                    if (p >= 0.12) return FOREST_TUNDRA;
+                    if (p >= 0.08 && topo < 0.42 && slope < 0.62) return TUNDRA;
+                    return PERIGLACIAL_BARRENS;
+                }
                 return PLAINS;
             }
             if (p >= 0.36 && topo < 0.16 && v < 0.68) return SNOWY_TAIGA;
             if (p >= 0.22) return FOREST_TUNDRA;
-            return (p >= 0.16 && topo < 0.36 && slope < 0.55) ? TUNDRA : PERIGLACIAL_BARRENS;
+            return (p >= 0.08 && topo < 0.42 && slope < 0.62) ? TUNDRA : PERIGLACIAL_BARRENS;
         }
         // 高纬多年冻土苔原与冰缘寒漠带（-12.5..-5.5）
         if (t >= -12.5) {

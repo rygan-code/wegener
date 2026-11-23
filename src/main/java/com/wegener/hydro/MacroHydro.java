@@ -1281,7 +1281,7 @@ public final class MacroHydro {
         if (d / vDenom >= thr) {
             double qbx = Math.max(0, Math.max(pc.qMinX - wx, wx - pc.qMaxX));
             double qbz = Math.max(0, Math.max(pc.qMinZ - wz, wz - pc.qMaxZ));
-            double qLim = maxD0 + 1e-6;
+            double qLim = maxD0 + (pl.vxs != null ? pl.amax : 0.0) + 1e-6;
             if (qbx * qbx + qbz * qbz >= qLim * qLim) return best;
         }
         if (pl.vxs != null) {

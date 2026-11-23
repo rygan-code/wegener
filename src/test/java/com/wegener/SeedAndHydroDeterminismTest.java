@@ -1855,7 +1855,7 @@ public final class SeedAndHydroDeterminismTest {
             List.of(Boolean.TRUE, Boolean.TRUE)),
             "前哨站base_plate与主哨塔均有效时须保留");
 
-        // 四级冷带温度递进 (hL=205, p=0.35): PERIGLACIAL_BARRENS -> TUNDRA -> FOREST_TUNDRA -> FOREST
+        // 四级冷带温度递进 (hL=205, p=0.35): PERIGLACIAL_BARRENS -> TUNDRA -> FOREST_TUNDRA -> TAIGA，暖凉山地保留 FOREST
         assertEquals(ClimateZone.PERIGLACIAL_BARRENS,
             ClimateZone.classify(-7.0, 0.35, 210.0, 0.2, 0.5, 0.45, 205.0, 0.25),
             "高寒极冷脊背须判入 PERIGLACIAL_BARRENS");
@@ -1865,9 +1865,17 @@ public final class SeedAndHydroDeterminismTest {
         assertEquals(ClimateZone.FOREST_TUNDRA,
             ClimateZone.classify(-1.5, 0.35, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
             "亚高山林缘过渡带须判入疏林冻原 FOREST_TUNDRA");
-        assertEquals(ClimateZone.FOREST,
+        assertEquals(ClimateZone.TAIGA,
             ClimateZone.classify(1.5, 0.35, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
-            "温凉高山森林带(+1.5°C)须保留温带山地 FOREST 过渡");
+            "亚高山冷凉森林带(+1.5°C)去除原版温度补丁后须判入 TAIGA 针叶林");
+        assertEquals(ClimateZone.FOREST,
+            ClimateZone.classify(8.5, 0.40, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
+            "温凉山地森林带(+8.5°C)须保留温带山地 FOREST");
+        for (double y : new double[]{138.0, 142.0, 152.0}) {
+            assertEquals(ClimateZone.TUNDRA,
+                ClimateZone.classify(-3.0, 0.18, y, 0.15, 0.5, 0.05, y, 0.15),
+                "废除 MTN_H=140 硬阶跃后，缓坡亚寒带跨 140m 须平滑判入 TUNDRA y=" + y);
+        }
         // 亚高山林缘湿度递进 (-1.5°C, hL=205): PERIGLACIAL_BARRENS -> TUNDRA -> FOREST_TUNDRA
         assertEquals(ClimateZone.PERIGLACIAL_BARRENS,
             ClimateZone.classify(-1.5, 0.05, 210.0, 0.2, 0.5, 0.1, 205.0, 0.25),
@@ -1896,18 +1904,18 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(tundraNearBarrens >= 100, "冷旱高台(-12442,-12657)周边须形成连续泥炭苔原 TUNDRA 过渡带: " + tundraNearBarrens);
         assertTrue(ftundraNearBarrens >= 50, "冷旱高台(-12442,-12657)周边须形成连续疏林冻原 FOREST_TUNDRA 过渡带: " + ftundraNearBarrens);
 
-        int tundraWide = 0, ftundraWide = 0, forestWide = 0;
+        int tundraWide = 0, ftundraWide = 0, taigaWide = 0;
         for (int dz = -1536; dz <= 1536; dz += 64) {
             for (int dx = -1536; dx <= 1536; dx += 64) {
                 ClimateZone zt = MacroClimate.classify(-12442.0 + dx, -12657.0 + dz);
                 if (zt == ClimateZone.TUNDRA) tundraWide++;
                 else if (zt == ClimateZone.FOREST_TUNDRA) ftundraWide++;
-                else if (zt == ClimateZone.FOREST) forestWide++;
+                else if (zt == ClimateZone.TAIGA) taigaWide++;
             }
         }
-        assertTrue(tundraWide >= 20, "外围(±1536)须保持泥炭苔原 TUNDRA 连续过渡: " + tundraWide);
-        assertTrue(ftundraWide >= 20, "外围(±1536)须保持疏林冻原 FOREST_TUNDRA 连续过渡: " + ftundraWide);
-        assertTrue(forestWide >= 10, "外围(±1536)须保留温带山地 FOREST 群系: " + forestWide);
+        assertTrue(tundraWide >= 100, "外围(±1536)须保持泥炭苔原 TUNDRA 连续过渡: " + tundraWide);
+        assertTrue(ftundraWide >= 60, "外围(±1536)须保持疏林冻原 FOREST_TUNDRA 连续过渡: " + ftundraWide);
+        assertTrue(taigaWide >= 50, "外围(±1536)须承接凉寒 TAIGA 针叶林外缘带: " + taigaWide);
 
         int flatStairRuns = 0, flatRun = 0;
         double prevHz = MacroHydro.finalHeight(4106.0, -10591.0 - 16.0);
@@ -1921,6 +1929,31 @@ public final class SeedAndHydroDeterminismTest {
             prevHz = hz;
         }
         assertEquals(0, flatStairRuns, "结晶岩雪坡山谷(4106,-10591)不得出现机械死平阶梯: runs=" + flatStairRuns);
+
+        // 模块一：统一非周期沉积岩序表回归检验
+        assertEquals(0.0, Geology.strataWeight(4106.0, -10591.0), 1e-9,
+            "结晶岩雪坡(4106,-10591)沉积层状权重须为 0");
+        assertTrue(Geology.strataWeight(-8064.0, -16000.0) > 0.5,
+            "干旱沉积省(-8064,-16000)须具显著沉积地层权重: " + Geology.strataWeight(-8064.0, -16000.0));
+        double prevStrataEff = -1e9;
+        for (int y = 70; y <= 130; y++) {
+            double eff = y + Geology.strataBenchDelta(-8064.0, -16000.0, y);
+            assertTrue(eff > prevStrataEff,
+                "沉积层状平台偏移表叠加后须严格单调递增以防倒刺: y=" + y + " eff=" + eff + " prev=" + prevStrataEff);
+            prevStrataEff = eff;
+            int band = Geology.strataBand(-8064.0, -16000.0, y);
+            assertTrue(band >= 0 && band <= 3, "层状岩带编号须落在 [0,3]: y=" + y + " band=" + band);
+            assertEquals(band, Geology.strataBand(-8064.0, -16000.0, y), "strataBand 须确定性可复现");
+        }
+
+        // 模块二：活火山锥体不被河流平谷削顶淹没回归检验
+        bindAll(-330291711627400618L);
+        assertTrue(MacroErosion.finalHeight(-4305.0, -4742.0) >= 185.0,
+            "活火山主峰(-4305,-4742)须保持完整锥体高程 >= 185: " + MacroErosion.finalHeight(-4305.0, -4742.0));
+        assertTrue(MacroErosion.finalHeight(-4313.0, -4690.0) >= 180.0,
+            "活火山肩坡(-4313,-4690)须保持完整锥体高程 >= 180: " + MacroErosion.finalHeight(-4313.0, -4690.0));
+        assertEquals(WaterFill.NONE, WaterFill.top(-4281, -4742),
+            "活火山锥体(-4281,-4742)不得被平谷河水削平淹没");
     }
 
     private static void auditKarstResurgence3D(long seed, double[] hw, int[][] nb6) {

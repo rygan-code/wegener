@@ -356,7 +356,7 @@ public final class WegenerBiomeSource extends BiomeSource {
 
     private static double zoneMinHeightBound(ClimateZone z) {
         return switch (z) {
-            case FROZEN_PEAKS, JAGGED_PEAKS, GROVE, STONY_PEAKS -> 140.0;
+            case FROZEN_PEAKS, JAGGED_PEAKS, GROVE, STONY_PEAKS -> 120.0;
             case CHERRY_GROVE -> 100.0;
             default -> Double.NEGATIVE_INFINITY;
         };

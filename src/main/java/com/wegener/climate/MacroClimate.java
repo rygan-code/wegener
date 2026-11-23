@@ -401,7 +401,7 @@ public final class MacroClimate {
         if (vz != null) {
             if (h >= 63.0) {
                 if (vz == ClimateZone.VOLCANIC_ISLAND && h < SHORE_TOP) return climateZoneMacroFast(x, z, h);
-                return volcanoSnow(vz, climateZoneMacroFast(x, z, h), h, ventQOut[0]);
+                return volcanoSnow(vz, climateZoneMacroFast(x, z, h), x, z, h, ventQOut[0]);
             }
             return climateZoneMacroFast(x, z, h);
         }
@@ -604,28 +604,22 @@ public final class MacroClimate {
             double hF = Double.isNaN(hKnown) ? com.wegener.erosion.MacroErosion.finalHeight(x, z) : hKnown;
             if (hF >= 63) {
                 if (vz == ClimateZone.VOLCANIC_ISLAND && hF < SHORE_TOP) return climateZone(x, z, oxHint, hF);
-                return volcanoSnow(vz, climateZone(x, z, oxHint, hF), hF, ventQ);
+                return volcanoSnow(vz, climateZone(x, z, oxHint, hF), x, z, hF, ventQ);
             }
             return climateZone(x, z, oxHint, hF);
         }
         return climateZone(x, z, oxHint, hKnown);
     }
 
-    /**
-     * 0124 火山群系按本地气候积雪（用户"有些我们新设置的火山地形不会降雪，也不会有雪的覆盖，空中飘着一些灰尘颗粒"）。
-     * 火山群系是数据包里的固定群系，原版积雪只看"群系温度 − 0.00125·(y − 80) &lt; 0.15"：活火山 1.2、火山岛 0.9 在任何可达高度都不下雪，
-     * 寒带/高山上的活火山整座光秃（周围雪坡、雪林）；死火山 0.2 在 y&gt;120、黄石型 0.25 在 y&gt;160 一律下雪，与纬度无关（热带高原上的死火山口也积雪）。
-     * 改为：火山群系与同一列的气候群系（不看火山时的分类，雪线/林线/季节积雪带都按本地气温）积雪与否不一致时，让位于气候——
-     * 活火山只留火山口地热区（归一距离 &lt;{@link #VENT_Q}：喷气孔、热地面融雪，埃里伯斯/维拉利卡口沿常年无雪）裸岩，锥体其余换成无树的高山积雪群系；
-     * 火山岛下坡、死火山口、破火山口高原直接用气候群系（热泉/钙华由区块生成器按破火山口位置放，不依赖群系）。
-     */
     static final double VENT_Q = 0.12;   // 0124 火山口地热区（≈2–3 倍活火山口半径 0.035–0.06）
 
-    static ClimateZone volcanoSnow(ClimateZone vz, ClimateZone base, double hL, double ventQ) {
-        if (ClimateZone.snowsAt(vz, hL) == ClimateZone.snowsAt(base, hL)) return vz;
+    static ClimateZone volcanoSnow(ClimateZone vz, ClimateZone base, double x, double z, double hL, double ventQ) {
+        boolean coldSnow = ClimateZone.isColdSnowZone(base)
+            || temperatureAtHeight(x, z, hL) < ClimateZone.snowLineTemp(precipitation(x, z));
+        if (!coldSnow) return vz;
         if (vz == ClimateZone.ACTIVE_VOLCANO) {
             if (ventQ < VENT_Q) return vz;   // 火山口地热区：周围积雪，口内裸岩
-            // 冷的锥体：气候分出的若是无树的高山冰雪群系就用它，否则（针叶林、雪原等有树/草的群系）用雪坡——活火山锥上不长林
+            // 冷的锥体：气候分出的若是无树的高山冰雪群系就用它，否则用雪坡——活火山锥上不长林
             switch (base) {
                 case SNOWY_SLOPES: case JAGGED_PEAKS: case FROZEN_PEAKS: case ICE_SPIKES: return base;
                 default: return ClimateZone.SNOWY_SLOPES;

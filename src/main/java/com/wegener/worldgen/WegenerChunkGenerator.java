@@ -2317,6 +2317,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                                                     RandomState randomState, long seed) {
         MacroTerrain.bindSeed(seed);
         com.wegener.climate.MacroClimate.bindSeed(seed);   // W2：气候与地形同种子生命周期
+        WegenerClimateSync.setServerActive(true);
         com.wegener.hydro.MacroHydro.bindSeed(seed);       // W3：水系同生命周期
         com.wegener.erosion.MacroErosion.bindSeed(seed);   // W4：侵蚀缓存失效
         WegenerStructureRules.bindSeed(seed);              // M5：村庄临水吸附与结构规则绑定种子

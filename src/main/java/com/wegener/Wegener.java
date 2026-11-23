@@ -3,10 +3,14 @@ package com.wegener;
 import com.mojang.logging.LogUtils;
 import com.wegener.block.WegenerBlocks;
 import com.wegener.debug.WegenerMapCommand;
+import com.wegener.worldgen.WegenerClientEvents;
+import com.wegener.worldgen.WegenerClimateSync;
 import com.wegener.worldgen.WegenerStructureRules;
 import com.wegener.worldgen.WegenerWorldGen;
+import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import org.slf4j.Logger;
@@ -28,13 +32,20 @@ public final class Wegener {
         WegenerBlocks.BLOCKS.register(modEventBus);
         WegenerBlocks.ITEMS.register(modEventBus);
         modEventBus.addListener(WegenerBlocks::onBuildCreativeTab);
+        modEventBus.addListener(WegenerClimateSync::onRegisterPayloads);
         WegenerWorldGen.CHUNK_GENERATORS.register(modEventBus);
         WegenerWorldGen.DENSITY_FUNCTION_TYPES.register(modEventBus);
         WegenerWorldGen.BIOME_SOURCES.register(modEventBus);
         WegenerWorldGen.PLACEMENT_MODIFIER_TYPES.register(modEventBus);
         NeoForge.EVENT_BUS.addListener(WegenerMapCommand::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(com.wegener.worldgen.WegenerSpawn::onCreateSpawn);   // 0080t 出生点落在魏格纳陆地上
+        NeoForge.EVENT_BUS.addListener(WegenerClimateSync::onPlayerLoggedIn);
+        NeoForge.EVENT_BUS.addListener(WegenerClimateSync::onPlayerChangedDimension);
+        if (FMLEnvironment.dist == Dist.CLIENT) {
+            WegenerClientEvents.register();
+        }
         NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> {
+            WegenerClimateSync.setServerActive(false);
             WegenerStructureRules.onServerStopped();
             com.wegener.worldgen.WegenerBiomeSource.clearState();
             com.wegener.worldgen.DeepCavernsPlanner.clearState();

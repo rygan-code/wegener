@@ -27,6 +27,7 @@ public final class WegenerSpawn {
     public static void onCreateSpawn(LevelEvent.CreateSpawnPosition event) {
         if (!(event.getLevel() instanceof ServerLevel level)) return;
         if (!(level.getChunkSource().getGenerator() instanceof WegenerChunkGenerator)) return;
+        WegenerClimateSync.setServerActive(true);
         long seed = level.getSeed();
         if (!MacroTerrain.isBoundTo(seed)) {
             MacroTerrain.bindSeed(seed);

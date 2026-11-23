@@ -1,10 +1,13 @@
 package com.wegener.mixin;
 
+import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
 import com.wegener.climate.TundraColors;
 import com.wegener.terrain.Relief;
+import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.worldgen.WaterFill;
 import com.wegener.worldgen.WegenerChunkGenerator;
+import com.wegener.worldgen.WegenerClimateSync;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.WorldGenRegion;
@@ -21,11 +24,11 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * 冻原/冰缘寒漠群系的天气—地面解耦与动态三色草色呈色，同时屏蔽温带山丘在海平面气温偏低处的原版海拔假积雪：
+ * 双端气候降水—地面降雪统一及冻原动态三色草色呈色：
  * <ul>
- *   <li>保留 {@code temperature < 0.15} 使高纬天空中降水表现为飘雪；</li>
- *   <li>在任意海拔（全高度解耦，含 {@code y >= 230} 高原冻原/冰缘荒原）阻止原版 {@code shouldSnow}/{@code shouldFreeze} 在挂机或生成时把裸露冻原草丘全白覆盖或全塘冻死（风积残雪与岸冰由区块后处理按纬度冷度精确定向铺设）；</li>
- *   <li>对基础温度 {@code >= 0.15F} 的非寒冷群系，结合 {@link MacroClimate#temperatureAtHeight} 阻止温带丘陵（如 {@code y ≈ 113} 风蚀沙砾丘陵）因原版每格 0.00125 递减跌破 0.15 阈值而被错刷积雪结冰；</li>
+ *   <li>通过 {@code warmEnoughToRain} 统一接管单人与专服的天空雨/雪判定、降雪与结冰门槛，直读 {@link MacroClimate#temperatureAtHeight} 与 {@link ClimateZone#snowLineTemp}，彻底淘汰群系强换补丁；</li>
+ *   <li>冻原/冰缘寒漠三群系保持全高度 {@code shouldSnow}/{@code shouldFreeze} 解耦（防裸露冻原全白覆盖），同时天空雨雪跟随局地气温（{@code t <= 0.5 °C} 飘雪）；</li>
+ *   <li>活火山地热核心（{@link MacroTerrain#inActiveVolcanoCore}）强制保持无雪液态降水，高山陡岩按 {@link WaterFill#alpineRockSnowPolicy} 分异留岩；</li>
  *   <li>用 {@link TundraColors#mixTundraGrass} 对冻原群系草方块执行空间三色混合。</li>
  * </ul>
  */
@@ -52,6 +55,38 @@ public abstract class BiomeMixin {
             || b == Blocks.CALCITE || b == Blocks.LIGHT_GRAY_TERRACOTTA;
     }
 
+    @Inject(method = "warmEnoughToRain", at = @At("HEAD"), cancellable = true)
+    private void wegener$warmEnoughToRain(BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
+        Biome self = (Biome) (Object) this;
+        if (!self.hasPrecipitation() || !WegenerClimateSync.isWegenerClimateActiveForBiomeQuery()) {
+            return;
+        }
+        double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
+        if (MacroTerrain.isBoundTo(MacroClimate.seed()) && MacroTerrain.inActiveVolcanoCore(pos.getX(), pos.getZ())) {
+            cir.setReturnValue(true);
+            return;
+        }
+        var opt = specialEffects.getGrassColorOverride();
+        if (opt.isPresent() && TundraColors.isTundraGrassSentinel(opt.get())) {
+            cir.setReturnValue(t > 0.5);
+            return;
+        }
+        if (self.getBaseTemperature() >= 0.15F) {
+            if (t > -1.5) {
+                cir.setReturnValue(true);
+                return;
+            }
+            if (t < -8.5) {
+                cir.setReturnValue(false);
+                return;
+            }
+            double p = MacroClimate.precipitation(pos.getX(), pos.getZ());
+            cir.setReturnValue(t > ClimateZone.snowLineTemp(p));
+            return;
+        }
+        cir.setReturnValue(t > 1.5);
+    }
+
     @Inject(method = "shouldSnow", at = @At("HEAD"), cancellable = true)
     private void wegener$tundraShouldSnow(LevelReader level, BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
         var opt = specialEffects.getGrassColorOverride();
@@ -60,8 +95,10 @@ public abstract class BiomeMixin {
             return;
         }
         if (((Biome) (Object) this).getBaseTemperature() >= 0.15F && MacroClimate.isBound() && isWegenerOverworld(level)) {
-            if (MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY()) > -1.5) {
+            double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
+            if (t > -1.5 || (t >= -8.5 && t > ClimateZone.snowLineTemp(MacroClimate.precipitation(pos.getX(), pos.getZ())))) {
                 cir.setReturnValue(false);
+                return;
             }
         }
         if (pos.getY() >= 145 && MacroClimate.isBound() && isWegenerOverworld(level)) {
@@ -91,7 +128,8 @@ public abstract class BiomeMixin {
             return;
         }
         if (((Biome) (Object) this).getBaseTemperature() >= 0.15F && MacroClimate.isBound() && isWegenerOverworld(level)) {
-            if (MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY()) > -1.5) {
+            double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
+            if (t > -1.5 || (t >= -8.5 && t > ClimateZone.snowLineTemp(MacroClimate.precipitation(pos.getX(), pos.getZ())))) {
                 cir.setReturnValue(false);
             }
         }
