@@ -67,16 +67,20 @@ public final class CoastalDynamics {
         long s = st.seed;
         double out = h;
 
-        // 1. 侵蚀海岸：水下波切平台 + 陡海蚀崖（Option A：72°–76°陡壁斜率 + W4 无剪切平滑窗过渡）
+        // 1. 侵蚀海岸（严格只削不垫）：仅当原生高地/岬角存在明显海陆落差时向陆侵蚀成波切岩台与陡壁，绝不垫高平滩或矮岛
         if (er > 0.01) {
             double platW = 12.0 + 16.0 * er;
             double micro = 0.35 * Relief.fbmPublic(s ^ 0x91A7L, x, z, 20.0, 2, 0.5);
             double platH = 60.6 + 1.2 * sstep(-platW, 1.5, d) + micro;
-            double cliffTop = Math.min(92.0, Math.max(out + 7.5 * er, 75.0 + 11.0 * er));
-            double cliffSpan = 5.5 + 0.28 * Math.max(0.0, cliffTop - platH - 12.0);
-            double target = platH + (cliffTop - platH) * sstep(0.5, 0.5 + cliffSpan, d);
-            double env = sstep(-platW - 14.0, -platW + 2.0, d) * (1.0 - sstep(0.5 + cliffSpan + 2.0, 0.5 + cliffSpan + 22.0, d));
-            out = out + (target - out) * Math.min(1.0, er * env);
+            double cliffTop = out;
+            if (cliffTop > platH + 3.0) {
+                double cliffSpan = 5.5 + 0.28 * Math.max(0.0, cliffTop - platH - 12.0);
+                double target = platH + (cliffTop - platH) * sstep(0.5, 0.5 + cliffSpan, d);
+                double env = sstep(-platW - 14.0, -platW + 2.0, d) * (1.0 - sstep(0.5 + cliffSpan + 2.0, 0.5 + cliffSpan + 22.0, d));
+                if (target < out) {
+                    out = out + (target - out) * Math.min(1.0, er * env);
+                }
+            }
         }
 
         // 2. 离岸障壁岛 + 周期性潮汐口 + 浅水潟湖
@@ -336,11 +340,15 @@ public final class CoastalDynamics {
         double temp = MacroClimate.temperature(gx, gz);
         double precip = MacroClimate.precipitation(gx, gz);
 
+        double hInland = Math.max(
+            Relief.macroHeightApprox(sx - 24.0 * seaNx, sz - 24.0 * seaNz),
+            Relief.macroHeightApprox(sx - 48.0 * seaNx, sz - 48.0 * seaNz));
+        double highlandGate = sstep(69.5, 76.5, hInland);
         long s = st.seed;
         double erNoise = 0.12 * Relief.fbmPublic(s ^ 0xC0A571L, gx, gz, 420.0, 2, 0.5);
         double erScore = 0.45 * waveEnergy + 0.30 * Math.max(0.0, convexity)
             + 0.25 * activeMargin + 0.18 * (rockHard - 0.45) + erNoise;
-        double erRaw = sstep(0.56, 0.80, erScore);
+        double erRaw = sstep(0.42, 0.70, erScore) * highlandGate;
         double erosionW = erRaw * domainFade;
 
         double depoRoom = (1.0 - sstep(0.15, 0.55, erRaw)) * domainFade;

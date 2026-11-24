@@ -329,9 +329,10 @@ public final class WegenerBiomeSource extends BiomeSource {
         return switch (z) {
             case WARM_OCEAN, MANGROVE_SWAMP -> 18.0;
             case BAMBOO_JUNGLE, JUNGLE, SPARSE_JUNGLE -> 15.5;
-            case DESERT -> 14.5;
+            case DESERT, TEMPERATE_STEPPE -> 14.5;
             case SUNFLOWER_PLAINS -> 12.5;
             case SAVANNA, SAVANNA_PLATEAU, WINDSWEPT_SAVANNA, LUKEWARM_OCEAN, DEEP_LUKEWARM_OCEAN -> 11.5;
+            case REDWOOD_FOREST -> 6.5;
             case FLOWER_FOREST -> 10.0;
             default -> Double.NEGATIVE_INFINITY;
         };
@@ -346,10 +347,13 @@ public final class WegenerBiomeSource extends BiomeSource {
             case GROVE, SNOWY_SLOPES -> -5.5;
             case SNOWY_TAIGA -> -2.0;
             case FROZEN_OCEAN, DEEP_FROZEN_OCEAN, SNOWY_BEACH -> -1.5;
+            case BOREAL_BOG -> 8.5;
             case PERIGLACIAL_BARRENS, FROZEN_RIVER -> 0.5;
             case TUNDRA, FOREST_TUNDRA -> 2.0;
             case COLD_OCEAN, DEEP_COLD_OCEAN -> 4.5;
             case WINDSWEPT_HILLS, WINDSWEPT_GRAVELLY_HILLS, WINDSWEPT_FOREST -> 8.5;
+            case REDWOOD_FOREST -> 15.5;
+            case TEMPERATE_STEPPE -> 16.0;
             default -> Double.POSITIVE_INFINITY;
         };
     }
@@ -367,6 +371,8 @@ public final class WegenerBiomeSource extends BiomeSource {
             case BEACH, SNOWY_BEACH -> 74.0;
             case STONY_SHORE -> 90.0;
             case SWAMP, MANGROVE_SWAMP -> 155.0;
+            case BOREAL_BOG -> 120.0;
+            case REDWOOD_FOREST, TEMPERATE_STEPPE -> 185.0;
             default -> Double.POSITIVE_INFINITY;
         };
     }

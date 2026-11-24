@@ -1,6 +1,7 @@
 {
   "replace": false,
   "values": [
-    "wegener:forest_tundra"
+    "wegener:forest_tundra",
+    "wegener:temperate_steppe"
   ]
 }

@@ -6,6 +6,7 @@ import com.wegener.debug.WegenerMapCommand;
 import com.wegener.worldgen.WegenerClientEvents;
 import com.wegener.worldgen.WegenerClimateSync;
 import com.wegener.worldgen.WegenerStructureRules;
+import com.wegener.worldgen.WegenerTreeEvents;
 import com.wegener.worldgen.WegenerWorldGen;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
@@ -38,10 +39,12 @@ public final class Wegener {
         WegenerWorldGen.DENSITY_FUNCTION_TYPES.register(modEventBus);
         WegenerWorldGen.BIOME_SOURCES.register(modEventBus);
         WegenerWorldGen.PLACEMENT_MODIFIER_TYPES.register(modEventBus);
+        WegenerWorldGen.FEATURES.register(modEventBus);
         NeoForge.EVENT_BUS.addListener(WegenerMapCommand::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(com.wegener.worldgen.WegenerSpawn::onCreateSpawn);   // 0080t 出生点落在魏格纳陆地上
         NeoForge.EVENT_BUS.addListener(WegenerClimateSync::onPlayerLoggedIn);
         NeoForge.EVENT_BUS.addListener(WegenerClimateSync::onPlayerChangedDimension);
+        NeoForge.EVENT_BUS.addListener(WegenerTreeEvents::onBlockGrowFeature);
         if (FMLEnvironment.dist == Dist.CLIENT) {
             WegenerClientEvents.register();
         }
@@ -55,6 +58,7 @@ public final class Wegener {
                 com.wegener.worldgen.WegenerBiomeSource.clearState();
                 com.wegener.worldgen.DeepCavernsPlanner.clearState();
                 com.wegener.worldgen.CoastalCarverPlanner.clearState();
+                com.wegener.worldgen.FrozenOceanPlanner.clearState();
                 com.wegener.erosion.MacroErosion.clearState();
                 com.wegener.hydro.MacroHydro.clearState();
                 com.wegener.climate.MacroClimate.clearState();

@@ -2,11 +2,17 @@
   "generator.wegener.wegener": "Wegener (Plate Tectonics)",
   "block.wegener.arctic_lichen": "Arctic Crustose Lichen",
   "block.wegener.reindeer_lichen": "Reindeer Lichen Mat",
+  "block.wegener.feather_grass": "Feather Grass",
+  "block.wegener.cottongrass": "Cottongrass",
+  "block.wegener.peat_block": "Peat Block",
   "biome.wegener.active_volcano": "Active Volcano",
   "biome.wegener.extinct_volcano": "Extinct Volcano",
   "biome.wegener.geothermal_caldera": "Geothermal Caldera",
   "biome.wegener.volcanic_island": "Volcanic Island",
   "biome.wegener.forest_tundra": "Forest Tundra",
   "biome.wegener.tundra": "Peat Tundra",
-  "biome.wegener.periglacial_barrens": "Periglacial Barrens"
+  "biome.wegener.periglacial_barrens": "Periglacial Barrens",
+  "biome.wegener.boreal_bog": "Boreal Bog",
+  "biome.wegener.temperate_steppe": "Temperate Steppe",
+  "biome.wegener.redwood_forest": "Redwood Forest"
 }

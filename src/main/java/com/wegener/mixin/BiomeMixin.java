@@ -136,6 +136,11 @@ public abstract class BiomeMixin {
             return;
         }
         try {
+            if (pos.getY() == 62 && MacroClimate.isBound() && isWegenerOverworld(level)
+                    && com.wegener.worldgen.FrozenOceanPlanner.isOpenLeadWater(pos.getX(), pos.getZ())) {
+                cir.setReturnValue(false);
+                return;
+            }
             if (((Biome) (Object) this).getBaseTemperature() >= 0.15F && MacroClimate.isBound() && isWegenerOverworld(level)) {
                 double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
                 if (t > -1.5 || (t >= -8.5 && t > ClimateZone.snowLineTemp(MacroClimate.precipitation(pos.getX(), pos.getZ())))) {

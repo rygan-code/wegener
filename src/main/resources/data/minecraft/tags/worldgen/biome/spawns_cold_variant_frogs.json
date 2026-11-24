@@ -3,6 +3,7 @@
   "values": [
     "wegener:tundra",
     "wegener:forest_tundra",
-    "wegener:periglacial_barrens"
+    "wegener:periglacial_barrens",
+    "wegener:boreal_bog"
   ]
 }

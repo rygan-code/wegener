@@ -66,7 +66,10 @@
             "wegener:volcanic_island",
             "wegener:forest_tundra",
             "wegener:tundra",
-            "wegener:periglacial_barrens"
+            "wegener:periglacial_barrens",
+            "wegener:boreal_bog",
+            "wegener:temperate_steppe",
+            "wegener:redwood_forest"
           ]
         },
         "settings": "wegener:overworld"

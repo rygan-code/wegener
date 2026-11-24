@@ -45,6 +45,9 @@ public enum ClimateZone {
     FOREST_TUNDRA("wegener:forest_tundra"),
     TUNDRA("wegener:tundra"),
     PERIGLACIAL_BARRENS("wegener:periglacial_barrens"),
+    BOREAL_BOG("wegener:boreal_bog"),
+    TEMPERATE_STEPPE("wegener:temperate_steppe"),
+    REDWOOD_FOREST("wegener:redwood_forest"),
     // 山麓与山地
     MEADOW("minecraft:meadow"),
     CHERRY_GROVE("minecraft:cherry_grove"),
@@ -182,22 +185,25 @@ public enum ClimateZone {
             // 0085b 山地森林带：不再回落低地分类——热带 340 格的山顶曾是平原、桦木林、沙漠
             if (t >= 18) return p >= 0.55 ? JUNGLE : p >= 0.3 ? SPARSE_JUNGLE : WINDSWEPT_SAVANNA;   // 热带山地雨林 / 稀树
             if (t >= 8) {
+                if (t < 15 && p >= 0.62 && v > 0.42 && hL < 165) return REDWOOD_FOREST;
                 if (p >= 0.5) return (p >= 0.70 || v < 0.24) ? DARK_FOREST : FOREST;     // 温带山地阔叶 / 阴湿暗黑深林（与 hL<140 同号连续）
                 if (p >= 0.35) return FOREST;
+                if (t < 15 && p < 0.25) return TEMPERATE_STEPPE;
                 return t >= 15 ? SAVANNA_PLATEAU : PLAINS;                                 // 暖干高地稀树 / 凉干高地草原
             }
             if (p >= 0.50) {
+                if (t >= 7.0 && p >= 0.62 && v > 0.42 && hL < 165) return REDWOOD_FOREST;
                 if (up > 0.45 || v > 0.85) return OLD_GROWTH_PINE_TAIGA;
                 return v > 0.5 ? OLD_GROWTH_SPRUCE_TAIGA : TAIGA;
             }
             if (t >= 5.5 && p >= 0.35 && v < 0.30) return BIRCH_FOREST;
             if (p >= 0.3) return v > 0.5 ? OLD_GROWTH_SPRUCE_TAIGA : TAIGA;              // 冷温带山地针叶林
-            return WINDSWEPT_HILLS;
+            return (t >= 2.0 && p < 0.25 && hL < 145) ? TEMPERATE_STEPPE : WINDSWEPT_HILLS;
         }
         // 0091 凉温带暴露高地（苏格兰高地、挪威高原、巴塔哥尼亚丘陵型）：年均 2–8 °C、地势高（≥95）且起伏大或在丘顶/山脊 → 风袭类
         if (t >= 2 && t < 8 && hL >= 95 && (steep > 0.25 || topo > 0.3 || slope > 0.5)) {
             if (topo > 0.55 || slope > 0.9) return WINDSWEPT_GRAVELLY_HILLS;   // 风蚀山脊、陡坡：碎石裸露
-            return p >= 0.45 ? WINDSWEPT_FOREST : WINDSWEPT_HILLS;           // 湿：风剪云杉林；干：草坡
+            return p >= 0.45 ? WINDSWEPT_FOREST : (p < 0.25 ? TEMPERATE_STEPPE : WINDSWEPT_HILLS);
         }
         // 山麓高台（100..140）：暖湿局部斑块出樱花林与高山草甸，保持稀有可遇见
         if (hL >= 100 && t >= 5 && t < 15 && p >= 0.42 && p < 0.76 && v > 0.76 && topo > -0.08 && topo < 0.32 && (topo > -0.05 || slope > 0.10)) {
@@ -206,9 +212,12 @@ public enum ClimateZone {
         if (hL >= 100 && t >= 3 && p >= 0.42 && v > 0.56 && v <= 0.76) {
             return MEADOW;
         }
-        // 低地：湿地特判
+        // 低地：湿地特判（暖湿地沼泽 + 北方寒温带泥炭酸沼）
         if (p >= 0.8 && h < 82 && t >= 10 && t <= 24) {
             return t >= 21 && v > 0.55 ? MANGROVE_SWAMP : SWAMP;
+        }
+        if (t >= -2.0 && t <= 8.0 && p >= 0.56 && h < 102 && topo < 0.08 && slope < 0.22) {
+            return BOREAL_BOG;
         }
         // 热带 + 副热带暖湿/稀树缘（t ≥ 17.5）
         if (t >= 20.5) {
@@ -230,8 +239,9 @@ public enum ClimateZone {
             }
             if (p < 0.28) return desertFamily(p, steep, v);
         }
-        // 暖温带（9.5..20.5 含过渡湿润林地）
+        // 暖温带（9.5..20.5 含过渡湿润林地与温带干草原）
         if (t >= 9.5) {
+            if (t < 15.0 && p >= 0.62 && v > 0.42) return REDWOOD_FOREST;
             if (p >= 0.72) return DARK_FOREST;
             if (p >= 0.44) {
                 if (v >= 0.26 && v <= 0.42 && topo < 0.22 && t >= 10.5) return FLOWER_FOREST;
@@ -243,11 +253,12 @@ public enum ClimateZone {
                 if (t < 15.0 || v > 0.46) return v < 0.16 ? OLD_GROWTH_BIRCH_FOREST : BIRCH_FOREST;
                 return PLAINS;
             }
-            return t >= 15.5 ? desertFamily(p, steep, v) : PLAINS;
+            return t >= 15.5 ? desertFamily(p, steep, v) : (p < 0.25 ? TEMPERATE_STEPPE : PLAINS);
         }
-        // 凉温带 / 泰加针叶林 → 疏林冻原 → 泥炭苔原过渡带（-5.5..9.5）
+        // 凉温带 / 泰加针叶林 / 温带红杉 / 干草原 → 疏林冻原 → 泥炭苔原过渡带（-5.5..9.5）
         if (t >= -5.5) {
             if (t >= -2.5) {
+                if (t >= 7.0 && p >= 0.62 && v > 0.42) return REDWOOD_FOREST;
                 if (p >= 0.50) {
                     if (topo > 0.45) return OLD_GROWTH_PINE_TAIGA;
                     if (topo < -0.45) return OLD_GROWTH_SPRUCE_TAIGA;
@@ -262,7 +273,7 @@ public enum ClimateZone {
                     if (p >= 0.08 && topo < 0.42 && slope < 0.62) return TUNDRA;
                     return PERIGLACIAL_BARRENS;
                 }
-                return PLAINS;
+                return (t >= 2.0 && p < 0.25) ? TEMPERATE_STEPPE : PLAINS;
             }
             if (p >= 0.36 && topo < 0.16 && v < 0.68) return SNOWY_TAIGA;
             if (p >= 0.22) return FOREST_TUNDRA;

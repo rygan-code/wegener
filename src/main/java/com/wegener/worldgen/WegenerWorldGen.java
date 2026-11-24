@@ -8,10 +8,12 @@ import com.wegener.terrain.macro.WegenerMacroDensity;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
 import net.minecraft.world.level.levelgen.placement.PlacementModifierType;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
-/** 世界生成注册入口（W0 底盘 + W2 气候群系源 + 地质放置过滤器）。 */
+/** 世界生成注册入口（W0 底盘 + W2 气候群系源 + 地质放置过滤器 + 模组树种）。 */
 public final class WegenerWorldGen {
 
     public static final DeferredRegister<MapCodec<? extends ChunkGenerator>> CHUNK_GENERATORS =
@@ -37,6 +39,18 @@ public final class WegenerWorldGen {
 
     public static final Supplier<PlacementModifierType<GeologyPlacementFilter>> GEOLOGY_FILTER =
         PLACEMENT_MODIFIER_TYPES.register("geology_filter", () -> GeologyPlacementFilter.TYPE);
+
+    public static final DeferredRegister<Feature<?>> FEATURES =
+        DeferredRegister.create(Registries.FEATURE, Wegener.MODID);
+
+    public static final Supplier<Feature<NoneFeatureConfiguration>> GIANT_REDWOOD =
+        FEATURES.register("giant_redwood", () -> new WegenerTreeFeatures.GiantRedwoodFeature(NoneFeatureConfiguration.CODEC));
+
+    public static final Supplier<Feature<NoneFeatureConfiguration>> YOUNG_REDWOOD =
+        FEATURES.register("young_redwood", () -> new WegenerTreeFeatures.YoungRedwoodFeature(NoneFeatureConfiguration.CODEC));
+
+    public static final Supplier<Feature<NoneFeatureConfiguration>> BOG_SPRUCE =
+        FEATURES.register("bog_spruce", () -> new WegenerTreeFeatures.BogSpruceFeature(NoneFeatureConfiguration.CODEC));
 
     private WegenerWorldGen() {}
 }

@@ -53,6 +53,7 @@ public final class WegenerSurfaceFeatures {
         alluvialAndDeltaSurface(chunk, x0, z0, bp, floorH, maxFloor);
         biomeHardBorderFeather(chunk, x0, z0, bp, floorH, maxFloor);
         headwaterSurface(chunk, x0, z0, bp, floorH, maxFloor);
+        WegenerBiomeLandforms.applySurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor);
     }
 
     /** {@code applyBiomeDecoration} 末尾执行的生物微装饰与热液烟囱气泡柱激活（严格局限本区块内）。 */
@@ -63,6 +64,7 @@ public final class WegenerSurfaceFeatures {
         decorateCoralAtoll(chunk, x0, z0, bp);
         decorateHeadwaters(chunk, x0, z0, bp);
         activateHydrothermalBubbles(level, chunk, x0, z0, bp);
+        WegenerBiomeLandforms.postDecoration(level, chunk, bp);
     }
 
     private static void saltPlayaSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp, int[][] floorH) {

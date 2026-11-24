@@ -2,6 +2,8 @@
   "replace": false,
   "values": [
     "wegener:arctic_lichen",
-    "wegener:reindeer_lichen"
+    "wegener:reindeer_lichen",
+    "wegener:feather_grass",
+    "wegener:cottongrass"
   ]
 }

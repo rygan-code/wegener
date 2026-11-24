@@ -134,6 +134,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
         WegenerSurfaceFeatures.applyAll(chunk, x0, z0, bp, floorH, minFloor, maxFloor);
         CoastalCarver.solidifyRoofAfterSurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor);
+        frozenOceanSurface(chunk, x0, z0, bp, floorH, minFloor);
         if (!any) return;   // 本区块无河湖水
         int yMax = level.getMaxBuildHeight() - 2, yMin = level.getMinBuildHeight();
         long seed = com.wegener.climate.MacroClimate.seed();
@@ -165,8 +166,64 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
     }
 
-    /**
-     * 0088 干谷河床（季节性干河道 / wadi）：干旱区（降水 &lt;~0.24）的谷底与干河床铺砂砾/沙。用户"空有河谷没有填水是对的吗"——
+    /** 极地冻洋分区海冰（固定冰与挤压冰脊、多边形浮冰盘+通航裂隙航道、桌状与斜棱冰山）覆写层。 */
+    private static void frozenOceanSurface(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
+                                           net.minecraft.core.BlockPos.MutableBlockPos bp,
+                                           int[][] floorH, int minFloor) {
+        if (minFloor >= 62) return;
+        int[] flat = new int[256];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                flat[(lz << 4) | lx] = floorH[lz][lx];
+            }
+        }
+        FrozenOceanPlanner.ChunkPlan plan = FrozenOceanPlanner.evaluateChunk(
+            com.wegener.climate.MacroClimate.seed(), x0, z0, flat);
+        if (plan == null) return;
+
+        var iceSt = net.minecraft.world.level.block.Blocks.ICE.defaultBlockState();
+        var packedSt = net.minecraft.world.level.block.Blocks.PACKED_ICE.defaultBlockState();
+        var blueSt = net.minecraft.world.level.block.Blocks.BLUE_ICE.defaultBlockState();
+        var snowSt = net.minecraft.world.level.block.Blocks.SNOW_BLOCK.defaultBlockState();
+        var waterSt = net.minecraft.world.level.block.Blocks.WATER.defaultBlockState();
+        var airSt = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = x0 + lx;
+                int colIdx = (lz << 4) | lx;
+                for (int y = plan.minY; y <= plan.maxY; y++) {
+                    byte act = plan.actionAt(lx, y, lz);
+                    if (act == FrozenOceanPlanner.ACT_NONE) continue;
+                    bp.set(wx, y, wz);
+                    var cur = chunk.getBlockState(bp);
+                    if (cur.is(net.minecraft.world.level.block.Blocks.BEDROCK)) continue;
+                    switch (act) {
+                        case FrozenOceanPlanner.ACT_ICE -> chunk.setBlockState(bp, iceSt, false);
+                        case FrozenOceanPlanner.ACT_PACKED_ICE -> chunk.setBlockState(bp, packedSt, false);
+                        case FrozenOceanPlanner.ACT_BLUE_ICE -> chunk.setBlockState(bp, blueSt, false);
+                        case FrozenOceanPlanner.ACT_SNOW_BLOCK -> chunk.setBlockState(bp, snowSt, false);
+                        case FrozenOceanPlanner.ACT_SNOW_LAYER -> {
+                            int layers = Math.max(1, Math.min(8, plan.snowLayers[colIdx]));
+                            chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.SNOW.defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS, layers), false);
+                        }
+                        case FrozenOceanPlanner.ACT_OPEN_WATER -> {
+                            chunk.setBlockState(bp, waterSt, false);
+                            bp.set(wx, y + 1, wz);
+                            if (chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.SNOW)
+                                    || chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.ICE)) {
+                                chunk.setBlockState(bp, airSt, false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** 0088 干谷河床（季节性干河道 / wadi）：干旱区（降水 &lt;~0.24）的谷底与干河床铺砂砾/沙。用户"空有河谷没有填水是对的吗"——
      * 干旱区山谷本就多是干谷，但谷底与坡上一样长草，看着像漏了水的河；真实干河道谷底是洪水带下来的砾石与沙。
      * 谷底 = 四个方向任一条轴上比两侧 10 格都低 ≥2.5 格（含山体侵蚀沟谷），或主河网干河床（wash）槽内。在地物之前，谷底不再长草。
      */
@@ -800,9 +857,19 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     : net.minecraft.world.level.block.Blocks.STONE)).defaultBlockState();
         }
         double bodyN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5110L, x + 0.25 * y, z - 0.25 * y, 26.0, 2, 0.5);
-        if (volc) return (bodyN < 0.28 ? net.minecraft.world.level.block.Blocks.TUFF
-            : bodyN < 0.72 ? net.minecraft.world.level.block.Blocks.BASALT
-            : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
+        if (volc) {
+            if (steepRock) {
+                int colCell = Math.floorMod((x * 73856093) ^ (z * 19349663), 17);
+                int tierBand = (com.wegener.terrain.Geology.strataBand(x, z, y) + Math.floorDiv(y, 12)) & 3;
+                if (tierBand == 1 && colCell < 10) return net.minecraft.world.level.block.Blocks.BASALT.defaultBlockState();
+                if (colCell < 5) return net.minecraft.world.level.block.Blocks.SMOOTH_BASALT.defaultBlockState();
+                if (colCell < 12) return net.minecraft.world.level.block.Blocks.BASALT.defaultBlockState();
+                return (colCell < 15 ? net.minecraft.world.level.block.Blocks.BLACKSTONE : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+            }
+            return (bodyN < 0.28 ? net.minecraft.world.level.block.Blocks.TUFF
+                : bodyN < 0.72 ? net.minecraft.world.level.block.Blocks.BASALT
+                : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
+        }
         return (bodyN < 0.56 ? net.minecraft.world.level.block.Blocks.STONE
             : bodyN < 0.88 ? net.minecraft.world.level.block.Blocks.ANDESITE
             : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();

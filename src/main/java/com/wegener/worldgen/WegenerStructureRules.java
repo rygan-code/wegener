@@ -593,7 +593,7 @@ public final class WegenerStructureRules {
 
     private static boolean isVillageBiome(ClimateZone z) {
         return switch (z) {
-            case PLAINS, MEADOW, DESERT, SAVANNA, TAIGA, SNOWY_PLAINS, FOREST_TUNDRA -> true;
+            case PLAINS, MEADOW, DESERT, SAVANNA, TAIGA, SNOWY_PLAINS, FOREST_TUNDRA, TEMPERATE_STEPPE -> true;
             default -> false;
         };
     }

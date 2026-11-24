@@ -5,6 +5,9 @@
     "wegener:forest_tundra",
     "wegener:periglacial_barrens",
     "wegener:geothermal_caldera",
-    "wegener:volcanic_island"
+    "wegener:volcanic_island",
+    "wegener:boreal_bog",
+    "wegener:temperate_steppe",
+    "wegener:redwood_forest"
   ]
 }
