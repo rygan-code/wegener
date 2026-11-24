@@ -32,8 +32,26 @@ public final class WegenerTreeEvents {
         boolean isMegaSpruce = featureHolder.is(TreeFeatures.MEGA_SPRUCE) || featureHolder.is(TreeFeatures.MEGA_PINE);
         boolean isSingleSpruce = featureHolder.is(TreeFeatures.SPRUCE);
         if (!isMegaSpruce && !isSingleSpruce) return;
-        if (!event.getLevel().getBiome(event.getPos()).is(REDWOOD_FOREST_KEY)) return;
+        var level = event.getLevel();
+        var pos = event.getPos();
+        boolean inRedwood = level.getBiome(pos).is(REDWOOD_FOREST_KEY);
+        if (!inRedwood && isMegaSpruce) {
+            for (int dz = -1; dz <= 1 && !inRedwood; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (dx == 0 && dz == 0) continue;
+                    if (level.getBiome(pos.offset(dx, 0, dz)).is(REDWOOD_FOREST_KEY)) {
+                        inRedwood = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!inRedwood) return;
 
-        event.setFeature(isMegaSpruce ? GIANT_REDWOOD_CF : YOUNG_REDWOOD_CF);
+        var targetKey = isMegaSpruce ? GIANT_REDWOOD_CF : YOUNG_REDWOOD_CF;
+        level.registryAccess()
+            .registryOrThrow(Registries.CONFIGURED_FEATURE)
+            .getHolder(targetKey)
+            .ifPresent(event::setFeature);
     }
 }

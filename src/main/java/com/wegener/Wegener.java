@@ -59,6 +59,7 @@ public final class Wegener {
                 com.wegener.worldgen.DeepCavernsPlanner.clearState();
                 com.wegener.worldgen.CoastalCarverPlanner.clearState();
                 com.wegener.worldgen.FrozenOceanPlanner.clearState();
+                com.wegener.worldgen.WegenerBiomeLandforms.clearState();
                 com.wegener.erosion.MacroErosion.clearState();
                 com.wegener.hydro.MacroHydro.clearState();
                 com.wegener.climate.MacroClimate.clearState();

@@ -9,9 +9,18 @@ import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.util.HashKeys;
+import com.wegener.util.SeedEpoch;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RotatedPillarBlock;
@@ -37,6 +46,47 @@ public final class WegenerBiomeLandforms {
     private static final double KETTLE_CELL = 80.0;
     private static final double ROCHE_CELL = 88.0;
     private static final double BOG_POOL_CELL = 64.0;
+    private static final int SITE_CACHE_MAX = 32_768;
+    private static final Site NO_SITE = new Site(0, 0, 0, 0, 1, 0, 64, -1, 64);
+
+    private static final ResourceKey<Biome> K_BOREAL_BOG =
+        ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wegener", "boreal_bog"));
+    private static final ResourceKey<Biome> K_TEMPERATE_STEPPE =
+        ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wegener", "temperate_steppe"));
+    private static final ResourceKey<Biome> K_REDWOOD_FOREST =
+        ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wegener", "redwood_forest"));
+
+    private static final class State {
+        final long seed, epoch;
+        final ConcurrentHashMap<Long, Site> sites = new ConcurrentHashMap<>();
+        State(long seed, long epoch) {
+            this.seed = seed;
+            this.epoch = epoch;
+        }
+    }
+
+    private static volatile State STATE;
+
+    private static State stateFor(long seed) {
+        long e = SeedEpoch.world();
+        State s = STATE;
+        if (s != null && s.seed == seed && s.epoch == e) return s;
+        if (!MacroTerrain.isBoundTo(seed)) return new State(seed, e);
+        synchronized (WegenerBiomeLandforms.class) {
+            e = SeedEpoch.world();
+            s = STATE;
+            if (s == null || s.seed != seed || s.epoch != e) {
+                s = new State(seed, e);
+                STATE = s;
+            }
+            return s;
+        }
+    }
+
+    /** 释放微地貌粗网格选址缓存，供关服或测试切换调用。 */
+    public static void clearState() {
+        STATE = null;
+    }
 
     private WegenerBiomeLandforms() {}
 
@@ -71,23 +121,26 @@ public final class WegenerBiomeLandforms {
 
     private static void paintBiomeSurfacesAndSwampHummocks(long seed, ChunkAccess chunk, int x0, int z0,
                                                             BlockPos.MutableBlockPos bp, int[][] floorH, int minFloor) {
+        byte[][] qTag = new byte[4][4];
+        int minBuildY = chunk.getMinBuildHeight();
         boolean hasBog = false, hasSteppe = false, hasRedwood = false, hasSwamp = false;
-        int[][] samplePts = {{0, 0}, {15, 0}, {0, 15}, {15, 15}, {8, 8}};
-        for (int[] sp : samplePts) {
-            ClimateZone z = MacroClimate.classify(x0 + sp[0], z0 + sp[1]);
-            switch (z) {
-                case BOREAL_BOG -> hasBog = true;
-                case TEMPERATE_STEPPE -> hasSteppe = true;
-                case REDWOOD_FOREST -> hasRedwood = true;
-                case SWAMP, MANGROVE_SWAMP -> hasSwamp = true;
-                default -> {}
+        for (int qz = 0; qz < 4; qz++) {
+            for (int qx = 0; qx < 4; qx++) {
+                int sy = Math.max(minBuildY, floorH[qz << 2][qx << 2]);
+                Holder<Biome> bh = chunk.getNoiseBiome((x0 >> 2) + qx, sy >> 2, (z0 >> 2) + qz);
+                byte t = 0;
+                if (bh.is(K_BOREAL_BOG)) { t = 1; hasBog = true; }
+                else if (bh.is(K_TEMPERATE_STEPPE)) { t = 2; hasSteppe = true; }
+                else if (bh.is(K_REDWOOD_FOREST)) { t = 3; hasRedwood = true; }
+                else if (bh.is(Biomes.SWAMP) || bh.is(Biomes.MANGROVE_SWAMP)) { t = 4; hasSwamp = true; }
+                qTag[qz][qx] = t;
             }
         }
         if (!hasBog && !hasSteppe && !hasRedwood && !hasSwamp) return;
 
         // 先扫描北方酸沼浅水池候选中心
         Site bogPool = hasBog ? findEligibleSite(seed, BOG_POOL_CELL, 0xB06901L, x0, z0, (cx, cz, rng) -> {
-            if (rng > 0.34) return null;
+            if (rng > 0.48) return null;
             if (MacroClimate.classify(cx, cz) != ClimateZone.BOREAL_BOG) return null;
             if (!isDryLandClear(cx, cz, 16.0)) return null;
             double r = 3.0 + 1.8 * hash01(seed, (int) cx, (int) cz, 0xB06911L);
@@ -114,10 +167,10 @@ public final class WegenerBiomeLandforms {
                 int x = x0 + lx;
                 int y0 = floorH[lz][lx];
                 int wTop = WaterFill.top(x, z);
-                ClimateZone zone = MacroClimate.classify(x, z);
+                byte tag = qTag[lz >> 2][lx >> 2];
 
                 // (a) 泛洪沼泽丛生泥炭土丘（平缓漫滩抬升 1 格泥炭苔藓丘，兼顾静止浅水沼池草墩，严避河道/溪沟）
-                if (hasSwamp && minFloor <= 67 && (zone == ClimateZone.SWAMP || zone == ClimateZone.MANGROVE_SWAMP)) {
+                if (hasSwamp && minFloor <= 67 && tag == 4) {
                     if (MacroHydro.riverEdgeDistance(x, z) > 15.0
                             && Drainage.creekSignedEdgeDistance(x, z) >= 12.0) {
                         if (wTop != WaterFill.NONE && y0 >= wTop - 2 && y0 < wTop) {
@@ -152,8 +205,8 @@ public final class WegenerBiomeLandforms {
                 BlockState cur = chunk.getBlockState(bp);
                 if (cur.isAir() || !cur.getFluidState().isEmpty()) continue;
 
-                // (b) 北方酸沼（mud + peat + roots + 凹沉池塘）
-                if (zone == ClimateZone.BOREAL_BOG && y0 <= 96) {
+                // (b) 北方酸沼（mud + peat + moss + podzol + grass + roots + 凹沉池塘）
+                if (tag == 1 && y0 <= 96) {
                     if (bogPool != null) {
                         double d = warpedDist(seed ^ 0xB06922L, x - bogPool.cx, z - bogPool.cz, 0.22);
                         if (d <= bogPool.r) {
@@ -174,12 +227,16 @@ public final class WegenerBiomeLandforms {
                     double slope = approxSlope(floorH, lx, lz, x, z, y0);
                     if (slope > 0.85) continue;
                     double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xB06501L, x, z, 15.0, 2, 0.5);
-                    BlockState surf = n < 0.46 ? peat : (n < 0.68 ? mud : (n < 0.84 ? mudRoots : (n < 0.94 ? moss : podzol)));
+                    BlockState surf = n < 0.30 ? peat
+                        : (n < 0.56 ? moss
+                        : (n < 0.74 ? podzol
+                        : (n < 0.84 ? grass
+                        : (n < 0.94 ? mud : mudRoots))));
                     chunk.setBlockState(bp.set(x, y0, z), surf, false);
                     if (surf == peat && y0 > 60) {
                         chunk.setBlockState(bp.set(x, y0 - 1, z), peat, false);
                     }
-                } else if (zone == ClimateZone.TEMPERATE_STEPPE && y0 <= 128) {
+                } else if (tag == 2 && y0 <= 128) {
                     // (c) 温带干草原风成黄土/板结泥土斑块
                     double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x57E901L, x, z, 24.0, 2, 0.5);
                     double slope = approxSlope(floorH, lx, lz, x, z, y0);
@@ -188,7 +245,7 @@ public final class WegenerBiomeLandforms {
                     } else if (n > 0.72) {
                         chunk.setBlockState(bp.set(x, y0, z), coarseDirt, false);
                     }
-                } else if (zone == ClimateZone.REDWOOD_FOREST && y0 <= 125) {
+                } else if (tag == 3 && y0 <= 125) {
                     // (d) 海岸红木林腐殖土与苔藓地被
                     double slope = approxSlope(floorH, lx, lz, x, z, y0);
                     if (slope > 1.15) continue;
@@ -519,8 +576,9 @@ public final class WegenerBiomeLandforms {
         int cx = x0 >> 4, cz = z0 >> 4;
         if (hash01(seed, cx, cz, 0x905E71L) >= 0.36) return;
 
-        ClimateZone zone = MacroClimate.classify(x0 + 8.0, z0 + 8.0);
-        Block logBlk = nurseLogForZone(zone, MacroClimate.temperature(x0 + 8.0, z0 + 8.0));
+        int yMid = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 8, 8);
+        Holder<Biome> bhMid = chunk.getNoiseBiome((x0 >> 2) + 2, Math.max(chunk.getMinBuildHeight(), yMid) >> 2, (z0 >> 2) + 2);
+        Block logBlk = nurseLogForBiome(bhMid, MacroClimate.temperature(x0 + 8.0, z0 + 8.0));
         if (logBlk == null) return;
 
         boolean xAxis = hash01(seed, cx, cz, 0x905E72L) < 0.5;
@@ -576,20 +634,32 @@ public final class WegenerBiomeLandforms {
     }
 
     private static void decorateBorealBog(long seed, ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
-        if (MacroClimate.classify(x0 + 8.0, z0 + 8.0) != ClimateZone.BOREAL_BOG) return;
+        int yMid = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 8, 8);
+        Holder<Biome> bhMid = chunk.getNoiseBiome((x0 >> 2) + 2, Math.max(chunk.getMinBuildHeight(), yMid) >> 2, (z0 >> 2) + 2);
+        if (!bhMid.is(K_BOREAL_BOG)) return;
         BlockState peat = WegenerBlocks.PEAT_BLOCK.get().defaultBlockState();
         BlockState lichen = WegenerBlocks.REINDEER_LICHEN.get().defaultBlockState();
+        BlockState mossCarpet = Blocks.MOSS_CARPET.defaultBlockState();
         for (int lz = 1; lz <= 14; lz++) {
             int z = z0 + lz;
             for (int lx = 1; lx <= 14; lx++) {
                 int x = x0 + lx;
-                if (hash01(seed, x, z, 0xB0631CL) >= 0.08) continue;
                 int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                if (y0 < 63 || y0 > 96 || WaterFill.top(x, z) != WaterFill.NONE) continue;
+                if (y0 < 61 || y0 > 96 || WaterFill.top(x, z) != WaterFill.NONE) continue;
                 BlockState floor = chunk.getBlockState(bp.set(x, y0, z));
-                if ((floor.is(peat.getBlock()) || floor.is(Blocks.PODZOL) || floor.is(Blocks.MOSS_BLOCK))
-                        && chunk.getBlockState(bp.set(x, y0 + 1, z)).isAir()) {
-                    chunk.setBlockState(bp.set(x, y0 + 1, z), lichen, false);
+                if (y0 >= 63 && (floor.is(peat.getBlock()) || floor.is(Blocks.PODZOL) || floor.is(Blocks.MOSS_BLOCK))) {
+                    double roll = hash01(seed, x, z, 0xB0631CL);
+                    if (roll < 0.10 && chunk.getBlockState(bp.set(x, y0 + 1, z)).isAir()) {
+                        chunk.setBlockState(bp.set(x, y0 + 1, z), (roll < 0.06 ? mossCarpet : lichen), false);
+                    }
+                } else if (hash01(seed, x, z, 0xB0632DL) < 0.16 && chunk.getBlockState(bp.set(x, y0 + 1, z)).is(Blocks.WATER)) {
+                    for (int wy = y0 + 1; wy <= y0 + 3; wy++) {
+                        if (chunk.getBlockState(bp.set(x, wy, z)).is(Blocks.WATER)
+                                && chunk.getBlockState(bp.set(x, wy + 1, z)).isAir()) {
+                            chunk.setBlockState(bp.set(x, wy + 1, z), Blocks.LILY_PAD.defaultBlockState(), false);
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -606,6 +676,7 @@ public final class WegenerBiomeLandforms {
                         double angle, int baseY, int waterY, int bedY) {}
 
     private static Site findEligibleSite(long seed, double cellSize, long salt, int x0, int z0, SiteFactory factory) {
+        State st = stateFor(seed);
         int gx0 = Math.floorDiv(x0 - 16, (int) cellSize);
         int gx1 = Math.floorDiv(x0 + 31, (int) cellSize);
         int gz0 = Math.floorDiv(z0 - 16, (int) cellSize);
@@ -622,8 +693,16 @@ public final class WegenerBiomeLandforms {
                 double cz = (gz + jz) * cellSize;
                 double d2 = (cx - midX) * (cx - midX) + (cz - midZ) * (cz - midZ);
                 if (d2 > 64.0 * 64.0 || d2 >= bestDist2) continue;
-                Site candidate = factory.create(cx, cz, rng);
-                if (candidate != null) {
+                long cacheKey = HashKeys.of(gx, gz) ^ (salt * 0x9E3779B97F4A7C15L);
+                Site candidate = st.sites.get(cacheKey);
+                if (candidate == null) {
+                    Site computed = factory.create(cx, cz, rng);
+                    candidate = computed != null ? computed : NO_SITE;
+                    if (st.sites.size() > SITE_CACHE_MAX) st.sites.clear();
+                    Site prev = st.sites.putIfAbsent(cacheKey, candidate);
+                    if (prev != null) candidate = prev;
+                }
+                if (candidate != NO_SITE) {
                     best = candidate;
                     bestDist2 = d2;
                 }
@@ -688,15 +767,15 @@ public final class WegenerBiomeLandforms {
         return Math.hypot(0.5 * (xp - xm), 0.5 * (zp - zm));
     }
 
-    private static Block nurseLogForZone(ClimateZone z, double temp) {
-        return switch (z) {
-            case REDWOOD_FOREST, OLD_GROWTH_PINE_TAIGA, OLD_GROWTH_SPRUCE_TAIGA -> Blocks.SPRUCE_LOG;
-            case OLD_GROWTH_BIRCH_FOREST -> Blocks.BIRCH_LOG;
-            case DARK_FOREST -> Blocks.DARK_OAK_LOG;
-            case JUNGLE, SPARSE_JUNGLE, BAMBOO_JUNGLE -> Blocks.JUNGLE_LOG;
-            case FOREST -> temp < 8.0 ? Blocks.SPRUCE_LOG : Blocks.OAK_LOG;
-            default -> null;
-        };
+    private static Block nurseLogForBiome(Holder<Biome> bh, double temp) {
+        if (bh.is(K_REDWOOD_FOREST) || bh.is(Biomes.OLD_GROWTH_PINE_TAIGA) || bh.is(Biomes.OLD_GROWTH_SPRUCE_TAIGA)) {
+            return Blocks.SPRUCE_LOG;
+        }
+        if (bh.is(Biomes.OLD_GROWTH_BIRCH_FOREST)) return Blocks.BIRCH_LOG;
+        if (bh.is(Biomes.DARK_FOREST)) return Blocks.DARK_OAK_LOG;
+        if (bh.is(Biomes.JUNGLE) || bh.is(Biomes.SPARSE_JUNGLE) || bh.is(Biomes.BAMBOO_JUNGLE)) return Blocks.JUNGLE_LOG;
+        if (bh.is(Biomes.FOREST)) return temp < 8.0 ? Blocks.SPRUCE_LOG : Blocks.OAK_LOG;
+        return null;
     }
 
     private static boolean isNurseGround(BlockState st) {

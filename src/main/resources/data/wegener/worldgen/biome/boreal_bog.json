@@ -43,10 +43,12 @@
     [
       "minecraft:patch_large_fern",
       "wegener:trees_bog_spruce",
+      "minecraft:flower_swamp",
       "wegener:patch_cottongrass",
       "minecraft:patch_grass_taiga_2",
       "minecraft:patch_waterlily",
       "minecraft:brown_mushroom_taiga",
+      "minecraft:red_mushroom_taiga",
       "minecraft:patch_berry_rare"
     ],
     [

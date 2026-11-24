@@ -6,10 +6,33 @@
         "type": "minecraft:simple_block",
         "config": {
           "to_place": {
-            "type": "minecraft:simple_state_provider",
-            "state": {
-              "Name": "wegener:cottongrass"
-            }
+            "type": "minecraft:weighted_state_provider",
+            "entries": [
+              {
+                "data": { "Name": "minecraft:fern" },
+                "weight": 4
+              },
+              {
+                "data": { "Name": "wegener:cottongrass" },
+                "weight": 3
+              },
+              {
+                "data": { "Name": "minecraft:short_grass" },
+                "weight": 3
+              },
+              {
+                "data": { "Name": "minecraft:moss_carpet" },
+                "weight": 2
+              },
+              {
+                "data": { "Name": "minecraft:brown_mushroom" },
+                "weight": 1
+              },
+              {
+                "data": { "Name": "minecraft:red_mushroom" },
+                "weight": 1
+              }
+            ]
           }
         }
       },
@@ -43,8 +66,8 @@
         }
       ]
     },
-    "tries": 36,
-    "xz_spread": 6,
+    "tries": 22,
+    "xz_spread": 5,
     "y_spread": 2
   }
 }

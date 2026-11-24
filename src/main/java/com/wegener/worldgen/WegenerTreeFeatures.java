@@ -28,7 +28,8 @@ public final class WegenerTreeFeatures {
 
     private static boolean canSoilSupportTree(BlockState st, boolean includeBogSoils) {
         if (st.is(Blocks.GRASS_BLOCK) || st.is(Blocks.DIRT) || st.is(Blocks.COARSE_DIRT)
-                || st.is(Blocks.PODZOL) || st.is(Blocks.ROOTED_DIRT) || st.is(Blocks.MOSS_BLOCK)) {
+                || st.is(Blocks.PODZOL) || st.is(Blocks.ROOTED_DIRT) || st.is(Blocks.MOSS_BLOCK)
+                || st.is(BlockTags.DIRT) || st.is(Blocks.FARMLAND)) {
             return true;
         }
         return includeBogSoils && (st.is(WegenerBlocks.PEAT_BLOCK.get())
@@ -37,7 +38,13 @@ public final class WegenerTreeFeatures {
 
     private static boolean canReplaceForWood(BlockState st) {
         return st.isAir() || st.canBeReplaced() || st.is(BlockTags.LEAVES) || st.is(BlockTags.SAPLINGS)
+            || st.is(BlockTags.REPLACEABLE_BY_TREES) || st.is(BlockTags.FLOWERS)
+            || st.is(Blocks.BROWN_MUSHROOM) || st.is(Blocks.RED_MUSHROOM) || st.is(Blocks.SWEET_BERRY_BUSH)
             || st.is(Blocks.SNOW) || st.is(Blocks.MOSS_CARPET) || st.is(WegenerBlocks.REINDEER_LICHEN.get());
+    }
+
+    private static boolean canPassUpperTrunk(BlockState st) {
+        return canReplaceForWood(st) || st.is(BlockTags.LOGS);
     }
 
     private static boolean canPlaceLeaf(WorldGenLevel level, BlockPos pos) {
@@ -94,14 +101,15 @@ public final class WegenerTreeFeatures {
                     if (!canReplaceForWood(cur)) return false;
                 }
             }
-            // 校验树干净空（y=1..height）
+            // 校验树干净空（y=1..height；下部禁止穿接地面主干，上部允许穿透邻树横向枝条）
             for (int y = 1; y <= height; y++) {
-                int rChk = y < 4 ? 0 : (y < height - 5 ? 1 : 0);
+                int rChk = y < 10 ? 1 : (y < height - 5 ? 1 : 0);
                 for (int dz = 0; dz <= rChk; dz++) {
                     for (int dx = 0; dx <= rChk; dx++) {
                         bp.set(ox + dx, oy + y, oz + dz);
                         BlockState cur = level.getBlockState(bp);
-                        if (!canReplaceForWood(cur)) return false;
+                        boolean ok = y < 10 ? canReplaceForWood(cur) : canPassUpperTrunk(cur);
+                        if (!ok) return false;
                     }
                 }
             }
@@ -286,7 +294,9 @@ public final class WegenerTreeFeatures {
             if (!canSoilSupportTree(level.getBlockState(bp), true)) return false;
             for (int y = 0; y <= height; y++) {
                 bp.set(ox, oy + y, oz);
-                if (!canReplaceForWood(level.getBlockState(bp))) return false;
+                BlockState cur = level.getBlockState(bp);
+                boolean ok = y < 6 ? canReplaceForWood(cur) : canPassUpperTrunk(cur);
+                if (!ok) return false;
             }
 
             BlockState log = Blocks.SPRUCE_LOG.defaultBlockState();

@@ -2,6 +2,8 @@ package com.wegener.block;
 
 import com.mojang.serialization.MapCodec;
 import com.wegener.Wegener;
+import com.wegener.worldgen.WegenerTreeEvents;
+import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.item.BlockItem;
@@ -16,7 +18,9 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.BushBlock;
 import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.level.block.GlowLichenBlock;
+import net.minecraft.world.level.block.SaplingBlock;
 import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.grower.TreeGrower;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.MapColor;
@@ -149,6 +153,25 @@ public final class WegenerBlocks {
             }
         });
 
+    public static final TreeGrower REDWOOD_TREE_GROWER = new TreeGrower(
+        Wegener.MODID + ":redwood",
+        Optional.of(WegenerTreeEvents.GIANT_REDWOOD_CF),
+        Optional.of(WegenerTreeEvents.YOUNG_REDWOOD_CF),
+        Optional.empty()
+    );
+
+    public static final DeferredBlock<SaplingBlock> REDWOOD_SAPLING = BLOCKS.register("redwood_sapling",
+        () -> new SaplingBlock(REDWOOD_TREE_GROWER, BlockBehaviour.Properties.of()
+            .mapColor(MapColor.PLANT)
+            .noCollission()
+            .randomTicks()
+            .instabreak()
+            .sound(SoundType.GRASS)
+            .pushReaction(PushReaction.DESTROY)));
+
+    public static final DeferredItem<BlockItem> REDWOOD_SAPLING_ITEM =
+        ITEMS.registerSimpleBlockItem(REDWOOD_SAPLING);
+
     private WegenerBlocks() {}
 
     public static void onBuildCreativeTab(BuildCreativeModeTabContentsEvent event) {
@@ -158,6 +181,7 @@ public final class WegenerBlocks {
             event.accept(FEATHER_GRASS.get());
             event.accept(COTTONGRASS.get());
             event.accept(PEAT_BLOCK.get());
+            event.accept(REDWOOD_SAPLING.get());
         }
     }
 }

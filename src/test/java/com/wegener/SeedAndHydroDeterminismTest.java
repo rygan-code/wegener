@@ -2410,30 +2410,60 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(bogHits > 0 && steppeHits > 0 && redwoodHits > 0,
             "3个新增自定义群系必须在主世界实际生成: bog=" + bogHits + ", steppe=" + steppeHits + ", redwood=" + redwoodHits);
 
-        // 3. 干燥高地地表天然洞口 sTop 贯通露天验证（打破 1 格土壤封闭顶盖，严避水面）
-        int surfaceOpenPortals = 0;
-        for (int z = -4000; z <= 4000 && surfaceOpenPortals < 40; z += 48) {
-            for (int x = -4000; x <= 4000 && surfaceOpenPortals < 40; x += 48) {
-                if (MacroErosion.finalHeight(x, z) < 72.0) continue;
-                int x0 = x & ~15, z0 = z & ~15;
+        // 3. 禁止在实心岩顶凿出不连通的 2–3 格封闭浅坑（校验 2115 (4850,-4939)）；同时干燥高地或干燥喀斯特洞口须真贯通深层洞穴
+        {
+            int px = 4850, pz = -4939;
+            int x0 = px & ~15, z0 = pz & ~15;
+            int[] sf = new int[256];
+            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                sf[(lz << 4) | lx] = (int) Math.floor(MacroErosion.finalHeight(x0 + lx, z0 + lz));
+            }
+            DeepCavernsPlanner.ChunkPlan pCheck = DeepCavernsPlanner.evaluateChunkActions(2115L, x0, z0, sf, -64);
+            int lx0 = px - x0, lz0 = pz - z0;
+            int sTopCheck = sf[(lz0 << 4) | lx0];
+            assertTrue(pCheck == null || pCheck.actionAt(lx0, sTopCheck, lz0) == DeepCavernsPlanner.ACT_KEEP,
+                "下方无贯通空腔时，(4850,-4939) 地表顶层不得孤立挖坑 sTop=" + sTopCheck);
+        }
+
+        // 干燥喀斯特溶洞入口（直通深层洞系、全过程零水且可确定性复位）
+        DeepCavernsPlanner.clearState();
+        double[] dryKarstLoc = DeepCavernsPlanner.findDryKarstCaveNear(2115L, -14000, -14000, 14000, 14000, -64);
+        assertNotNull(dryKarstLoc, "种子 2115 碳酸盐山区必须能检出直通深层的干燥喀斯特洞口");
+        int dkcCx0 = ((int) Math.floor(dryKarstLoc[0])) & ~15;
+        int dkcCz0 = ((int) Math.floor(dryKarstLoc[2])) & ~15;
+        int[] dryKarstMouth = null;
+        for (int dz = -16; dz <= 16 && dryKarstMouth == null; dz += 16) {
+            for (int dx = -16; dx <= 16 && dryKarstMouth == null; dx += 16) {
+                int x0 = dkcCx0 + dx, z0 = dkcCz0 + dz;
                 int[] sf = new int[256];
                 for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
                     sf[(lz << 4) | lx] = (int) Math.floor(MacroErosion.finalHeight(x0 + lx, z0 + lz));
                 }
-                DeepCavernsPlanner.ChunkPlan plan = DeepCavernsPlanner.evaluateChunkActions(2115L, x0, z0, sf, -64);
-                if (plan == null) continue;
-                for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
-                    int sTop = sf[(lz << 4) | lx];
-                    int wx = x0 + lx, wz = z0 + lz;
-                    if (sTop >= 68 && plan.actionAt(lx, sTop, lz) == DeepCavernsPlanner.ACT_AIR) {
-                        assertEquals(WaterFill.NONE, WaterFill.top(wx, wz),
-                            "露天地表洞口打破 sTop 处绝不能有表面水体 @(" + wx + "," + wz + ")");
-                        surfaceOpenPortals++;
+                DeepCavernsPlanner.ChunkPlan dk1 = DeepCavernsPlanner.evaluateDryKarstCaves(2115L, x0, z0, sf, -64);
+                if (dk1 == null) continue;
+                for (int lz = 2; lz <= 13 && dryKarstMouth == null; lz++) {
+                    for (int lx = 2; lx <= 13 && dryKarstMouth == null; lx++) {
+                        int sTop = sf[(lz << 4) | lx];
+                        if (sTop >= 70 && dk1.actionAt(lx, sTop, lz) == DeepCavernsPlanner.ACT_AIR
+                                && dk1.actionAt(lx, sTop - 1, lz) == DeepCavernsPlanner.ACT_AIR) {
+                            assertEquals(WaterFill.NONE, WaterFill.top(x0 + lx, z0 + lz),
+                                "干燥喀斯特洞口破空处不得邻接表面水体");
+                            for (int y = dk1.minY; y <= dk1.maxY; y++) {
+                                assertFalse(dk1.actionAt(lx, y, lz) == DeepCavernsPlanner.ACT_WATER,
+                                    "干燥喀斯特洞口计划列内不得生成水方格");
+                            }
+                            DeepCavernsPlanner.clearState();
+                            DeepCavernsPlanner.ChunkPlan dk2 = DeepCavernsPlanner.evaluateDryKarstCaves(2115L, x0, z0, sf, -64);
+                            assertNotNull(dk2, "DeepCavernsPlanner.clearState 后干燥喀斯特重算不得为空");
+                            assertArrayEquals(dk1.actions, dk2.actions, "干燥喀斯特洞口 actions 须逐字节一致");
+                            dryKarstMouth = new int[]{x0 + lx, sTop, z0 + lz};
+                        }
                     }
                 }
             }
         }
-        assertTrue(surfaceOpenPortals > 0, "干燥高地地表天然洞口必须实际穿透 sTop 敞开对空");
+        assertNotNull(dryKarstMouth, "干燥喀斯特洞口在定位锚点邻域必须存在可步入的山坡破空洞门");
+        auditDryKarstConnectedToDeepCaverns3D(2115L, dryKarstMouth[0], dryKarstMouth[1], dryKarstMouth[2]);
 
         // 4. 喀斯特溶洞入口全 3D 端到端连通常规洞穴与暗河校验（含 2115 (-9919,-7994) 与 (-9639,-7965)）
         int[][] nb6 = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, 1, 0}};
@@ -2453,6 +2483,43 @@ public final class SeedAndHydroDeterminismTest {
             }
             assertNotNull(bestHw, "应在参考坐标附近定位喀斯特涌泉溶洞: (" + kt[0] + "," + kt[1] + ")");
             auditKarstConnectedToDeepCaverns3D(2115L, bestHw, nb6);
+        }
+
+        // 5. 红杉人工种植（TreeGrower 关联红杉特征与红杉树苗配方/标签/战利品/模型/贴图资源完备性）
+        ClassLoader resCl = SeedAndHydroDeterminismTest.class.getClassLoader();
+        for (String resPath : new String[]{
+            "data/wegener/recipe/redwood_sapling.json",
+            "data/minecraft/tags/block/saplings.json",
+            "data/minecraft/tags/item/saplings.json",
+            "data/wegener/loot_table/blocks/redwood_sapling.json",
+            "data/wegener/worldgen/configured_feature/giant_redwood.json",
+            "data/wegener/worldgen/configured_feature/young_redwood.json",
+            "assets/wegener/blockstates/redwood_sapling.json",
+            "assets/wegener/models/block/redwood_sapling.json",
+            "assets/wegener/models/item/redwood_sapling.json",
+            "assets/wegener/textures/block/redwood_sapling.png"
+        }) {
+            assertNotNull(resCl.getResource(resPath), "红杉树苗必需资源缺失: " + resPath);
+        }
+        try (var inRecipe = resCl.getResourceAsStream("data/wegener/recipe/redwood_sapling.json");
+             var inTagBlk = resCl.getResourceAsStream("data/minecraft/tags/block/saplings.json");
+             var inTagItm = resCl.getResourceAsStream("data/minecraft/tags/item/saplings.json");
+             var inLoot = resCl.getResourceAsStream("data/wegener/loot_table/blocks/redwood_sapling.json");
+             var inPng = resCl.getResourceAsStream("assets/wegener/textures/block/redwood_sapling.png")) {
+            String recipeTxt = new String(inRecipe.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(recipeTxt.contains("minecraft:spruce_sapling") && recipeTxt.contains("minecraft:podzol")
+                && recipeTxt.contains("wegener:redwood_sapling"), "红杉树苗配方内容异常");
+            String tagBlkTxt = new String(inTagBlk.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String tagItmTxt = new String(inTagItm.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String lootTxt = new String(inLoot.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(tagBlkTxt.contains("wegener:redwood_sapling") && tagItmTxt.contains("wegener:redwood_sapling"),
+                "saplings 方块/物品标签须包含 wegener:redwood_sapling");
+            assertTrue(lootTxt.contains("wegener:redwood_sapling"), "红杉树苗掉落表须自掉落");
+            byte[] pngHead = inPng.readNBytes(4);
+            assertTrue(pngHead.length == 4 && pngHead[0] == (byte) 0x89 && pngHead[1] == 'P'
+                && pngHead[2] == 'N' && pngHead[3] == 'G', "redwood_sapling.png 须为合法 PNG 文件");
+        } catch (java.io.IOException e) {
+            throw new AssertionError("校验红杉树苗资源内容失败", e);
         }
     }
 
@@ -2564,6 +2631,97 @@ public final class SeedAndHydroDeterminismTest {
             }
         }
         assertTrue(reachedDeepCave, "喀斯特溶洞入口必须从地表水潭旁干燥通道直通深层 DeepCaverns 洞穴: hx=" + (int) hx + ", hz=" + (int) hz);
+    }
+
+    private static void auditDryKarstConnectedToDeepCaverns3D(long seed, int mx, int mouthTopY, int mz) {
+        int[][] nb6 = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, 1, 0}};
+        int minCX = Math.floorDiv(mx - 160, 16), maxCX = Math.floorDiv(mx + 160, 16);
+        int minCZ = Math.floorDiv(mz - 160, 16), maxCZ = Math.floorDiv(mz + 160, 16);
+        int X0 = minCX << 4, Z0 = minCZ << 4;
+        int NX = (maxCX - minCX + 1) << 4, NZ = (maxCZ - minCZ + 1) << 4;
+        int minY = -60, maxY = mouthTopY + 24, NY = maxY - minY + 1;
+        int[][] sFloor = new int[NZ][NX];
+        byte[][][] vox = new byte[NZ][NX][NY];
+        for (int z = 0; z < NZ; z++) for (int x = 0; x < NX; x++) {
+            int wx = X0 + x, wz = Z0 + z;
+            int ts = (int) Math.ceil(MacroErosion.finalHeight(wx, wz)) - 1;
+            sFloor[z][x] = ts;
+            int wt = WaterFill.top(wx, wz);
+            for (int yi = 0; yi < NY; yi++) {
+                int y = minY + yi;
+                if (y <= ts) vox[z][x][yi] = 1;
+                else if (wt != WaterFill.NONE && y <= wt) vox[z][x][yi] = 2;
+            }
+        }
+        for (int cz = minCZ; cz <= maxCZ; cz++) for (int cx = minCX; cx <= maxCX; cx++) {
+            int x0 = cx << 4, z0 = cz << 4;
+            int[] chunkSF = new int[256];
+            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                chunkSF[(lz << 4) | lx] = sFloor[(z0 + lz) - Z0][(x0 + lx) - X0];
+            }
+            DeepCavernsPlanner.ChunkPlan mainP = DeepCavernsPlanner.evaluateChunkActions(seed, x0, z0, chunkSF, -64);
+            DeepCavernsPlanner.ChunkPlan dryP = DeepCavernsPlanner.evaluateDryKarstCaves(seed, x0, z0, chunkSF, -64);
+            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                int gx = (x0 + lx) - X0, gz = (z0 + lz) - Z0;
+                for (int yi = 0; yi < NY; yi++) {
+                    int y = minY + yi;
+                    if (mainP != null) {
+                        byte a = mainP.actionAt(lx, y, lz);
+                        if (a == DeepCavernsPlanner.ACT_AIR) vox[gz][gx][yi] = 0;
+                        else if (a == DeepCavernsPlanner.ACT_WATER) vox[gz][gx][yi] = 2;
+                        else if ((a == DeepCavernsPlanner.ACT_SEAL || a == DeepCavernsPlanner.ACT_KARST_SEAL) && vox[gz][gx][yi] == 0) vox[gz][gx][yi] = 1;
+                    }
+                    if (dryP != null) {
+                        byte r = dryP.actionAt(lx, y, lz);
+                        assertFalse(r == DeepCavernsPlanner.ACT_WATER, "干燥喀斯特洞穴计划禁止含水");
+                        if (r == DeepCavernsPlanner.ACT_KARST_SEAL || r == DeepCavernsPlanner.ACT_KARST_WALL) vox[gz][gx][yi] = 1;
+                        else if (r == DeepCavernsPlanner.ACT_AIR) vox[gz][gx][yi] = 4;
+                    }
+                }
+            }
+        }
+        boolean[][][] vis = new boolean[NZ][NX][NY];
+        java.util.ArrayDeque<int[]> bfs = new java.util.ArrayDeque<>();
+        int sx0 = mx - X0, sz0 = mz - Z0;
+        for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) {
+            int sx = sx0 + dx, sz = sz0 + dz;
+            if (sx <= 0 || sx >= NX - 1 || sz <= 0 || sz >= NZ - 1) continue;
+            for (int y = Math.max(minY + 1, mouthTopY - 8); y <= Math.min(maxY - 2, mouthTopY + 1); y++) {
+                int syi = y - minY;
+                if (vox[sz][sx][syi] == 4 && (vox[sz][sx][syi + 1] == 4 || vox[sz][sx][syi + 1] == 0)) {
+                    vis[sz][sx][syi] = true;
+                    bfs.add(new int[]{sx, sz, syi});
+                }
+            }
+        }
+        boolean reachedDeepCave = false;
+        while (!bfs.isEmpty()) {
+            int[] cur = bfs.poll();
+            int gx = cur[0], gz = cur[1], yi = cur[2];
+            int y = minY + yi;
+            if (vox[gz][gx][yi] == 0 && y < mouthTopY - 8 && sFloor[gz][gx] >= y + 6) {
+                int rocks = 0;
+                for (int yy = y + 1; yy <= Math.min(maxY, sFloor[gz][gx]); yy++) {
+                    if (vox[gz][gx][yy - minY] == 1) rocks++;
+                }
+                if (rocks >= 2) {
+                    reachedDeepCave = true;
+                    break;
+                }
+            }
+            for (int[] d : nb6) {
+                int nx = gx + d[0], nyi = yi + d[1], nz = gz + d[2];
+                if (nx <= 0 || nx >= NX - 1 || nz <= 0 || nz >= NZ - 1 || nyi <= 0 || nyi >= NY - 1) continue;
+                if (vis[nz][nx][nyi]) continue;
+                byte vH = vox[nz][nx][nyi], vU = vox[nz][nx][nyi + 1];
+                if (!((vH == 0 || vH == 4) && (vU == 0 || vU == 4))) continue;
+                if (vH == 4 || vox[gz][gx][yi] == 4 || (minY + nyi < mouthTopY - 6 && vH == 0)) {
+                    vis[nz][nx][nyi] = true;
+                    bfs.add(new int[]{nx, nz, nyi});
+                }
+            }
+        }
+        assertTrue(reachedDeepCave, "干燥喀斯特洞口 (" + mx + "," + mouthTopY + "," + mz + ") 必须直通深层 DeepCaverns 洞穴");
     }
 
     private static void testPromoteInf(int W, int[][] wtProm, int[][] of) {

@@ -1,5 +1,6 @@
 package com.wegener.worldgen;
 
+import com.wegener.block.WegenerBlocks;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
@@ -8,6 +9,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -137,21 +139,57 @@ public final class DeepCaverns {
                             }
                         }
                         chunk.setBlockState(bp, caveAir, false);
+                        if (y >= sTop - 1) {
+                            clearFloatingCoverAbove(chunk, np, wx, y, wz, sTop);
+                        }
                     }
                 }
             }
         }
-        carveKarstResurgences(seed, chunk, surfFloor, minBuildY);
+        carveKarstPlan(seed, chunk, surfFloor, DeepCavernsPlanner.evaluateKarstResurgences(seed, x0, z0, surfFloor, minBuildY));
+        carveKarstPlan(seed, chunk, surfFloor, DeepCavernsPlanner.evaluateDryKarstCaves(seed, x0, z0, surfFloor, minBuildY));
     }
 
-    /** 雕刻喀斯特深层贯通伏流溶洞：石封涌水潭 + 伴生干燥溶道斜通深层暗河，并在拱顶生成钟乳石柱与发光地衣。 */
-    private static void carveKarstResurgences(long seed, ChunkAccess chunk, int[] surfFloor, int minBuildY) {
-        int x0 = chunk.getPos().getMinBlockX();
-        int z0 = chunk.getPos().getMinBlockZ();
-        DeepCavernsPlanner.ChunkPlan resPlan = DeepCavernsPlanner.evaluateKarstResurgences(seed, x0, z0, surfFloor, minBuildY);
+    /** 清理洞口地表削平后残留悬空在 {@code sTop+1..sTop+4} 的雪层、地衣、苔藓垫与松散砂砾。 */
+    private static void clearFloatingCoverAbove(ChunkAccess chunk, BlockPos.MutableBlockPos np,
+                                                int wx, int y, int wz, int sTop) {
+        int yMax = chunk.getMaxBuildHeight() - 1;
+        for (int dy = 1; dy <= 4 && y + dy <= yMax; dy++) {
+            int uy = y + dy;
+            np.set(wx, uy, wz);
+            BlockState up = chunk.getBlockState(np);
+            if (up.isAir() || !up.getFluidState().isEmpty()) {
+                break;
+            }
+            if (up.getBlock() instanceof FallingBlock) {
+                if (uy <= sTop + 1) {
+                    chunk.setBlockState(np, Blocks.AIR.defaultBlockState(), false);
+                    continue;
+                }
+                break;
+            }
+            if (!up.blocksMotion() || up.canBeReplaced()
+                    || up.is(Blocks.SNOW) || up.is(Blocks.MOSS_CARPET)
+                    || up.is(WegenerBlocks.REINDEER_LICHEN.get())
+                    || up.is(WegenerBlocks.ARCTIC_LICHEN.get())
+                    || up.is(WegenerBlocks.FEATHER_GRASS.get())
+                    || up.is(WegenerBlocks.COTTONGRASS.get())) {
+                chunk.setBlockState(np, Blocks.AIR.defaultBlockState(), false);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /** 写入喀斯特有水涌泉或干燥喀斯特山坡大洞体素，并在拱顶与底板生长钟乳石、石笋及发光地衣。 */
+    private static void carveKarstPlan(long seed, ChunkAccess chunk, int[] surfFloor,
+                                       DeepCavernsPlanner.ChunkPlan resPlan) {
         if (resPlan == null || resPlan.ySpan == 0) return;
 
+        int x0 = chunk.getPos().getMinBlockX();
+        int z0 = chunk.getPos().getMinBlockZ();
         BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos np = new BlockPos.MutableBlockPos();
         BlockState caveAir = Blocks.CAVE_AIR.defaultBlockState();
         BlockState water = Blocks.WATER.defaultBlockState();
         BlockState stone = Blocks.STONE.defaultBlockState();
@@ -164,6 +202,7 @@ public final class DeepCaverns {
             for (int lx = 0; lx < 16; lx++) {
                 int wx = x0 + lx;
                 int colIdx = (lz << 4) | lx;
+                int sTop = surfFloor[colIdx];
                 int baseOff = colIdx * resPlan.ySpan;
                 for (int iy = 0; iy < resPlan.ySpan; iy++) {
                     byte act = resPlan.actions[baseOff + iy];
@@ -190,6 +229,9 @@ public final class DeepCaverns {
                     } else if (act == DeepCavernsPlanner.ACT_AIR) {
                         if (!cur.isAir() && cur.getFluidState().isEmpty()) {
                             chunk.setBlockState(bp, caveAir, false);
+                        }
+                        if (y >= sTop - 1) {
+                            clearFloatingCoverAbove(chunk, np, wx, y, wz, sTop);
                         }
                     }
                 }

@@ -1,10 +1,12 @@
 package com.wegener.worldgen;
 
+import com.wegener.block.WegenerBlocks;
 import com.wegener.erosion.CoastalDynamics;
 import com.wegener.terrain.Geology;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -31,6 +33,7 @@ public final class CoastalCarver {
         if (plan == null || plan.ySpan == 0) return;
 
         BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos np = new BlockPos.MutableBlockPos();
         BlockState caveAir = Blocks.CAVE_AIR.defaultBlockState();
         BlockState water = Blocks.WATER.defaultBlockState();
 
@@ -38,6 +41,7 @@ public final class CoastalCarver {
             int wz = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
                 int wx = x0 + lx;
+                int sTop = surfFloor[(lz << 4) | lx];
                 double[] g = Geology.at(wx, wz);
                 BlockState solidRoof = roofRock(g);
                 for (int iy = 0; iy < plan.ySpan; iy++) {
@@ -50,14 +54,44 @@ public final class CoastalCarver {
 
                     if (act == CoastalCarverPlanner.ACT_AIR) {
                         if (!cur.isAir()) chunk.setBlockState(bp, caveAir, false);
+                        if (y >= sTop - 1) clearFloatingCoverAbove(chunk, np, wx, y, wz, sTop);
                     } else if (act == CoastalCarverPlanner.ACT_WATER) {
                         chunk.setBlockState(bp, water, false);
+                        if (y >= sTop - 1) clearFloatingCoverAbove(chunk, np, wx, y, wz, sTop);
                     } else if (act == CoastalCarverPlanner.ACT_SOLIDIFY_ROOF) {
                         if (isLooseCover(cur.getBlock())) {
                             chunk.setBlockState(bp, solidRoof, false);
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private static void clearFloatingCoverAbove(ChunkAccess chunk, BlockPos.MutableBlockPos np,
+                                                int wx, int y, int wz, int sTop) {
+        int yMax = chunk.getMaxBuildHeight() - 1;
+        for (int dy = 1; dy <= 3 && y + dy <= yMax; dy++) {
+            int uy = y + dy;
+            np.set(wx, uy, wz);
+            BlockState up = chunk.getBlockState(np);
+            if (up.isAir() || !up.getFluidState().isEmpty()) break;
+            if (up.getBlock() instanceof FallingBlock) {
+                if (uy <= sTop + 1) {
+                    chunk.setBlockState(np, Blocks.AIR.defaultBlockState(), false);
+                    continue;
+                }
+                break;
+            }
+            if (!up.blocksMotion() || up.canBeReplaced()
+                    || up.is(Blocks.SNOW) || up.is(Blocks.MOSS_CARPET)
+                    || up.is(WegenerBlocks.REINDEER_LICHEN.get())
+                    || up.is(WegenerBlocks.ARCTIC_LICHEN.get())
+                    || up.is(WegenerBlocks.FEATHER_GRASS.get())
+                    || up.is(WegenerBlocks.COTTONGRASS.get())) {
+                chunk.setBlockState(np, Blocks.AIR.defaultBlockState(), false);
+            } else {
+                break;
             }
         }
     }
