@@ -27,6 +27,11 @@ public final class WaterFill {
         // 水面下、块心却落在槽外不给水 → 水边一圈"低于水面的干坑"，装饰阶段再把它填到水面高 → 岸边全是与水面齐平的干列
         int[] cf = MacroErosion.craterFluid(x, z);   // 0082 死火山火山口湖（岩浆湖见 lavaTop）
         if (cf != null) return cf[1] == 0 ? cf[0] : NONE;
+        return topNoCrater(x, z);
+    }
+
+    /** 本列河湖水的水顶 y（含，跳过火山口湖检查，供无火山候选区块快路径使用），无水 {@link #NONE}。 */
+    public static int topNoCrater(int x, int z) {
         double hBed = MacroErosion.finalHeight(x, z);
         double wl = com.wegener.erosion.Drainage.surfaceWaterForBed(x, z, hBed);   // 0123 河 → 小湖 → 小溪 → 牛轭湖（统一入口）
         // 0066：有限性守卫（NaN/±∞ 不灌水）

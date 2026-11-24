@@ -92,17 +92,18 @@ public final class WegenerBiomeLandforms {
 
     /** 在 {@code buildSurface} 末尾、原水系灌水前绘制群系专属表层与地质地貌（更新 {@code floorH}）。 */
     public static void applySurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                    int[][] floorH, int minFloor, int maxFloor) {
+                                    int[][] floorH, int minFloor, int maxFloor,
+                                    int[][] waterTop, boolean[][] lava) {
         long seed = MacroClimate.seed();
         if (maxFloor >= 63) {
-            paintBiomeSurfacesAndSwampHummocks(seed, chunk, x0, z0, bp, floorH, minFloor);
+            paintBiomeSurfacesAndSwampHummocks(seed, chunk, x0, z0, bp, floorH, minFloor, waterTop, lava);
         }
         if (maxFloor >= 66) {
-            applyKopjes(seed, chunk, x0, z0, bp, floorH, minFloor, maxFloor);
-            applyGlacialLandforms(seed, chunk, x0, z0, bp, floorH, minFloor, maxFloor);
+            applyKopjes(seed, chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
+            applyGlacialLandforms(seed, chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
         }
         if (maxFloor >= 68) {
-            applyCenotes(seed, chunk, x0, z0, bp, floorH, minFloor);
+            applyCenotes(seed, chunk, x0, z0, bp, floorH, minFloor, waterTop, lava);
         }
     }
 
@@ -121,7 +122,8 @@ public final class WegenerBiomeLandforms {
     // ---------- 1. 新群系表层 + 泛洪沼泽丛生泥炭土丘 ----------
 
     private static void paintBiomeSurfacesAndSwampHummocks(long seed, ChunkAccess chunk, int x0, int z0,
-                                                            BlockPos.MutableBlockPos bp, int[][] floorH, int minFloor) {
+                                                            BlockPos.MutableBlockPos bp, int[][] floorH, int minFloor,
+                                                            int[][] waterTop, boolean[][] lava) {
         byte[][] qTag = new byte[4][4];
         int minBuildY = chunk.getMinBuildHeight();
         boolean hasBog = false, hasSteppe = false, hasRedwood = false, hasSwamp = false;
@@ -167,7 +169,7 @@ public final class WegenerBiomeLandforms {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx;
                 int y0 = floorH[lz][lx];
-                int wTop = WaterFill.top(x, z);
+                int wTop = lava[lz][lx] ? WaterFill.NONE : waterTop[lz][lx];
                 byte tag = qTag[lz >> 2][lx >> 2];
 
                 // (a) 泛洪沼泽丛生泥炭土丘（平缓漫滩抬升 1 格泥炭苔藓丘，兼顾静止浅水沼池草墩，严避河道/溪沟）
@@ -186,7 +188,7 @@ public final class WegenerBiomeLandforms {
                                 floorH[lz][lx] = wTop + 1;
                             }
                         } else if (wTop == WaterFill.NONE && y0 >= 62 && y0 <= 67
-                                && WaterFill.lavaTop(x, z) == WaterFill.NONE
+                                && !lava[lz][lx]
                                 && approxSlope(floorH, lx, lz, x, z, y0) <= 0.45) {
                             double hNoise = Relief.fbmPublic(seed ^ 0x5A9901L, x, z, 9.5, 2, 0.5);
                             if (hNoise > 0.36) {
@@ -201,7 +203,7 @@ public final class WegenerBiomeLandforms {
                     continue;
                 }
 
-                if (y0 < 63 || wTop != WaterFill.NONE || WaterFill.lavaTop(x, z) != WaterFill.NONE) continue;
+                if (y0 < 63 || waterTop[lz][lx] != WaterFill.NONE) continue;
                 bp.set(x, y0, z);
                 BlockState cur = chunk.getBlockState(bp);
                 if (cur.isAir() || !cur.getFluidState().isEmpty()) continue;
@@ -266,7 +268,8 @@ public final class WegenerBiomeLandforms {
     // ---------- 2. 花岗岩岛山 / 风化岩突（BASEMENT >= 0.45） ----------
 
     private static void applyKopjes(long seed, ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                    int[][] floorH, int minFloor, int maxFloor) {
+                                    int[][] floorH, int minFloor, int maxFloor,
+                                    int[][] waterTop, boolean[][] lava) {
         if (maxFloor > 160 || minFloor < 64) return;
         double pMid = MacroClimate.precipitation(x0 + 8.0, z0 + 8.0);
         double tMid = MacroClimate.temperature(x0 + 8.0, z0 + 8.0);
@@ -300,7 +303,7 @@ public final class WegenerBiomeLandforms {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx;
                 int y0 = floorH[lz][lx];
-                if (y0 < 64 || WaterFill.top(x, z) != WaterFill.NONE) continue;
+                if (y0 < 64 || (!lava[lz][lx] && waterTop[lz][lx] != WaterFill.NONE)) continue;
                 double dx = x - site.cx, dz = z - site.cz;
                 double u = (dx * cosA + dz * sinA) / (site.r * 1.15);
                 double v = (-dx * sinA + dz * cosA) / (site.r * 0.88);
@@ -334,7 +337,7 @@ public final class WegenerBiomeLandforms {
     // ---------- 3. 热带喀斯特天然井 / 天坑（CARBONATE >= 0.40, T >= 18, P >= 0.50） ----------
 
     private static void applyCenotes(long seed, ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                     int[][] floorH, int minFloor) {
+                                     int[][] floorH, int minFloor, int[][] waterTop, boolean[][] lava) {
         if (minFloor < 65) return;
         double tMid = MacroClimate.temperature(x0 + 8.0, z0 + 8.0);
         double pMid = MacroClimate.precipitation(x0 + 8.0, z0 + 8.0);
@@ -371,7 +374,7 @@ public final class WegenerBiomeLandforms {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx;
                 int y0 = floorH[lz][lx];
-                if (y0 < site.bedY || WaterFill.top(x, z) != WaterFill.NONE) continue;
+                if (y0 < site.bedY || (!lava[lz][lx] && waterTop[lz][lx] != WaterFill.NONE)) continue;
                 double d = warpedDist(seed ^ 0xCE9080L, x - site.cx, z - site.cz, 0.20);
                 if (d > site.r + 3.0) continue;
 
@@ -412,7 +415,8 @@ public final class WegenerBiomeLandforms {
     // ---------- 4. 第四纪冰蚀壶穴湖与羊背石 / 漂砾（T ∈ [-4, 8]） ----------
 
     private static void applyGlacialLandforms(long seed, ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                              int[][] floorH, int minFloor, int maxFloor) {
+                                              int[][] floorH, int minFloor, int maxFloor,
+                                              int[][] waterTop, boolean[][] lava) {
         if (maxFloor > 136 || minFloor < 64) return;
         double tMid = MacroClimate.temperature(x0 + 8.0, z0 + 8.0);
         if (tMid < -5.5 || tMid > 9.5) return;
@@ -463,7 +467,7 @@ public final class WegenerBiomeLandforms {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx;
                 int y0 = floorH[lz][lx];
-                if (y0 < 64 || WaterFill.top(x, z) != WaterFill.NONE) continue;
+                if (y0 < 64 || (!lava[lz][lx] && waterTop[lz][lx] != WaterFill.NONE)) continue;
 
                 if (kettle != null) {
                     double d = warpedDist(seed ^ 0x9E7722L, x - kettle.cx, z - kettle.cz, 0.16);

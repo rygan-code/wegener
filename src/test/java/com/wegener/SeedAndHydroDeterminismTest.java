@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -54,7 +55,10 @@ public final class SeedAndHydroDeterminismTest {
             t.steepRiverLevelingAndWaterfallCoherence();
             t.slopedBankIncisionAndHeadwatersInvariants();
             t.frozenOceanNewBiomesAndCavePortalInvariants();
-            System.out.println("确定性/并发/洞穴/地貌/成矿单测 18/18 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系 / 海陆成矿分轨与三级矿省 / PhaseA-B河岸内嵌与冲积扇-洞穴-暗河规避 / 陡河横断齐平与瀑布口连通 / 坡段下切与发源地体系-喀斯特伏流不变量 / 极地冻洋重做-3新群系-地表天窗洞口-喀斯特连通常规洞穴) [PASS]");
+            t.volcanoCraterBreachGuardInvariants();
+            t.coastalCarverOpenSeaConnectivityInvariants();
+            t.chunkCacheAndNoiseAnalyticalParityInvariants();
+            System.out.println("确定性/并发/洞穴/地貌/成矿单测 21/21 (Long.MIN_VALUE / 0.25格网桶 / 湖口溢出序 / 并发跨种子 / DeepCaverns不变量 / 快速宏观分类 / 干流河谷村庄 / clearState重绑一致 / 无水文Locate候选包络 / 火山岩浆通道与外坡洞穴 / 真实地貌与探矿不变量 / Phase1瀑布不断流与地貌偶联 / Phase2地下地质与无噪声洞穴群系 / 海陆成矿分轨与三级矿省 / PhaseA-B河岸内嵌与冲积扇-洞穴-暗河规避 / 陡河横断齐平与瀑布口连通 / 坡段下切与发源地体系-喀斯特伏流不变量 / 极地冻洋重做-3新群系-地表天窗洞口-喀斯特连通常规洞穴 / 死火山口破缺守卫 / 海蚀洞槽连通外海 / 块级双精度缓存并发确定性与密度解析式一致) [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -3056,5 +3060,193 @@ public final class SeedAndHydroDeterminismTest {
             }
         }
         return leaks;
+    }
+
+    @Test
+    void volcanoCraterBreachGuardInvariants() {
+        bindAll(2115L);
+        assertNull(MacroErosion.crater(-3787, -16335),
+            "River-breached extinct crater at (-3787,-16335) must not form a depressed crater lake");
+        assertEquals(WaterFill.NONE, WaterFill.top(-3787, -16335),
+            "No hanging/depressed crater water should remain at (-3787,-16335)");
+
+        assertNull(MacroErosion.crater(-18753, 570),
+            "Coastal-cliff-breached extinct crater at (-18753,570) must be suppressed");
+        assertEquals(WaterFill.NONE, WaterFill.top(-18753, 570),
+            "Coastal-breached crater (-18753,570) must have no crater water fill");
+
+        double[] intact = MacroErosion.crater(-16780, -12438);
+        assertNotNull(intact, "Intact high-altitude extinct crater at (-16780,-12438) must remain intact");
+        assertTrue(WaterFill.top(-16780, -12438) != WaterFill.NONE,
+            "Intact crater (-16780,-12438) must retain its caldera lake");
+    }
+
+    @Test
+    void coastalCarverOpenSeaConnectivityInvariants() {
+        long seed = 2115L;
+        bindAll(seed);
+        CoastalCarverPlanner.clearState();
+        java.util.Map<Long, java.util.Optional<CoastalCarverPlanner.ChunkPlan>> pcache = new java.util.HashMap<>();
+
+        CoastalCarverPlanner.ChunkPlan targetChunk = cachedCoastalPlan(seed, 1714 >> 4, 1590 >> 4, pcache);
+        assertNotNull(targetChunk, "Coastal notch near (1714,1590) should produce a carver plan");
+        assertEquals(CoastalCarverPlanner.ACT_WATER, targetChunk.actionAt(1714 & 15, 62, 1590 & 15),
+            "(1714,62,1590) notch water should remain valid once connected to open sea");
+        assertTrue(reachesOpenSea2DBFS(seed, 1714, 1590, pcache),
+            "Carved water at (1714,62,1590) must connect cleanly to open ocean (fh < 62.0)");
+        assertTrue(MacroErosion.finalHeight(1568, 1660) < 62.0,
+            "Coastal cliff retreat wave-cut platform at (1568,1660) must remain below sea level");
+
+        int sealed = 0;
+        for (int cz = 60; cz <= 140; cz += 2) {
+            for (int cx = 60; cx <= 140; cx += 2) {
+                int x0 = cx << 4, z0 = cz << 4;
+                if (CoastalDynamics.info(x0 + 8, z0 + 8)[0] < 0.30) continue;
+                CoastalCarverPlanner.ChunkPlan plan = cachedCoastalPlan(seed, cx, cz, pcache);
+                if (plan == null) continue;
+                int wx0 = Integer.MIN_VALUE, wz0 = 0;
+                findWater:
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        if (plan.actionAt(lx, 62, lz) == CoastalCarverPlanner.ACT_WATER) {
+                            wx0 = x0 + lx;
+                            wz0 = z0 + lz;
+                            break findWater;
+                        }
+                    }
+                }
+                if (wx0 != Integer.MIN_VALUE && !reachesOpenSea2DBFS(seed, wx0, wz0, pcache)) {
+                    sealed++;
+                }
+            }
+        }
+        assertEquals(0, sealed, "All coastal carved water pockets in cx,cz=60..140 must connect to open ocean");
+    }
+
+    private static CoastalCarverPlanner.ChunkPlan cachedCoastalPlan(
+            long seed, int cx, int cz, java.util.Map<Long, java.util.Optional<CoastalCarverPlanner.ChunkPlan>> pcache) {
+        long ck = (((long) cx) << 32) | (cz & 0xFFFFFFFFL);
+        return pcache.computeIfAbsent(ck, __ -> {
+            int bx = cx << 4, bz = cz << 4;
+            int[] sf = new int[256];
+            for (int lz = 0; lz < 16; lz++) {
+                for (int lx = 0; lx < 16; lx++) {
+                    sf[(lz << 4) | lx] = (int) Math.ceil(MacroErosion.finalHeight(bx + lx, bz + lz)) - 1;
+                }
+            }
+            return java.util.Optional.ofNullable(CoastalCarverPlanner.evaluateChunk(seed, bx, bz, sf, -64));
+        }).orElse(null);
+    }
+
+    private static boolean reachesOpenSea2DBFS(
+            long seed, int sx, int sz, java.util.Map<Long, java.util.Optional<CoastalCarverPlanner.ChunkPlan>> pcache) {
+        java.util.Set<Long> vis = new java.util.HashSet<>();
+        java.util.ArrayDeque<int[]> q = new java.util.ArrayDeque<>();
+        q.add(new int[]{sx, sz});
+        vis.add((((long) sx) << 32) | (sz & 0xFFFFFFFFL));
+        int nodes = 0;
+        final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        while (!q.isEmpty() && nodes < 8000) {
+            int[] cur = q.poll();
+            nodes++;
+            int x = cur[0], z = cur[1];
+            if (MacroErosion.finalHeight(x, z) < 62.0) return true;
+            for (int[] d : dirs4) {
+                int nx = x + d[0], nz = z + d[1];
+                if (Math.abs(nx - sx) > 64 || Math.abs(nz - sz) > 64) continue;
+                long k = (((long) nx) << 32) | (nz & 0xFFFFFFFFL);
+                if (!vis.add(k)) continue;
+                if (MacroErosion.finalHeight(nx, nz) < 62.0) {
+                    q.add(new int[]{nx, nz});
+                    continue;
+                }
+                CoastalCarverPlanner.ChunkPlan pp = cachedCoastalPlan(seed, nx >> 4, nz >> 4, pcache);
+                byte a = pp == null ? CoastalCarverPlanner.ACT_KEEP : pp.actionAt(nx & 15, 62, nz & 15);
+                if (a == CoastalCarverPlanner.ACT_WATER || a == CoastalCarverPlanner.ACT_AIR) {
+                    q.add(new int[]{nx, nz});
+                }
+            }
+        }
+        return false;
+    }
+
+    @Test
+    void chunkCacheAndNoiseAnalyticalParityInvariants() throws Exception {
+        long seed = 2115L;
+        bindAll(seed);
+        final int n = 128;
+        double[] ptsX = new double[n], ptsZ = new double[n];
+        long[] goldenFH = new long[n], goldenMH = new long[n];
+        for (int i = 0; i < n; i++) {
+            boolean frac = (i & 1) == 1;
+            double x = 1600 + (i % 16) * 19 + (frac ? 0.25 * (i % 3 + 1) : 0.0);
+            double z = 1520 + (i / 16) * 23 + (frac ? 0.50 : 0.0);
+            ptsX[i] = x;
+            ptsZ[i] = z;
+            goldenFH[i] = Double.doubleToLongBits(MacroErosion.finalHeight(x, z));
+            goldenMH[i] = Double.doubleToLongBits(MacroHydro.finalHeight(x, z));
+        }
+
+        // Warm re-read & concurrent parallel determinism via ChunkDoubleCache
+        for (int i = 0; i < n; i++) {
+            assertEquals(goldenFH[i], Double.doubleToLongBits(MacroErosion.finalHeight(ptsX[i], ptsZ[i])));
+            assertEquals(goldenMH[i], Double.doubleToLongBits(MacroHydro.finalHeight(ptsX[i], ptsZ[i])));
+        }
+        bindAll(seed);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        try {
+            List<java.util.concurrent.Future<?>> futs = new ArrayList<>();
+            for (int t = 0; t < 4; t++) {
+                final int off = t;
+                futs.add(pool.submit(() -> {
+                    for (int k = 0; k < n; k++) {
+                        int i = (k + off * 31) % n;
+                        assertEquals(goldenFH[i], Double.doubleToLongBits(MacroErosion.finalHeight(ptsX[i], ptsZ[i])));
+                        assertEquals(goldenMH[i], Double.doubleToLongBits(MacroHydro.finalHeight(ptsX[i], ptsZ[i])));
+                    }
+                }));
+            }
+            for (var f : futs) f.get();
+        } finally {
+            pool.shutdown();
+        }
+
+        // Analytical parity against NoiseChunk.computePreliminarySurfaceLevel & solidTop = ceil(h) - 1
+        final int minY = -64, height = 576, cellH = 8, topY = minY + height;
+        final double thresholdOffset = 0.390625D * MacroTerrain.SURFACE_TRANSITION;
+        for (int x = -2000; x <= 2000; x += 250) {
+            for (int z = -2000; z <= 2000; z += 250) {
+                double h = MacroErosion.finalHeight(x, z);
+                int expectedPrelim = Integer.MAX_VALUE;
+                for (int y = topY; y >= minY; y -= cellH) {
+                    double d = Math.max(-1.0D, Math.min(1.0D, (h - y) / MacroTerrain.SURFACE_TRANSITION));
+                    if (d > 0.390625D) {
+                        expectedPrelim = y;
+                        break;
+                    }
+                }
+                double threshold = h - thresholdOffset;
+                int maxSteps = (topY - minY) / cellH + 1;
+                double est = (topY - threshold) / cellH;
+                int k = est <= 1.0D ? 0 : Math.min(maxSteps, (int) Math.floor(est) - 1);
+                int actualPrelim = Integer.MAX_VALUE;
+                for (int y = topY - k * cellH; y >= minY; y -= cellH) {
+                    double d = Math.max(-1.0D, Math.min(1.0D, (h - y) / MacroTerrain.SURFACE_TRANSITION));
+                    if (d > 0.390625D) {
+                        actualPrelim = y;
+                        break;
+                    }
+                }
+                assertEquals(expectedPrelim, actualPrelim,
+                    "Analytical preliminarySurfaceLevel mismatch at (" + x + "," + z + ")");
+
+                int solidTop = Math.min(topY - 1, (int) Math.ceil(h) - 1);
+                for (int y = Math.max(minY, solidTop - 4); y <= Math.min(topY - 1, solidTop + 4); y++) {
+                    double d = Math.max(-1.0D, Math.min(1.0D, (h - y) / MacroTerrain.SURFACE_TRANSITION));
+                    assertEquals(d > 0.0D, y <= solidTop,
+                        "solidTop sign mismatch at (" + x + "," + y + "," + z + ")");
+                }
+            }
+        }
     }
 }

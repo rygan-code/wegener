@@ -71,7 +71,7 @@ public final class MacroHydro {
         }
     }
 
-    private static final int HCOL_CACHE_MAX = 96_000;
+    private static final int HCOL_FRAC_CACHE_MAX = 16_384;
     private static final int CHCOL_CACHE_MAX = 96_000;
 
     private static final class TileState {
@@ -91,7 +91,8 @@ public final class MacroHydro {
         final ConcurrentHashMap<Long, HCell> cells = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> q = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Boolean> fast = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, double[]> hcols = new ConcurrentHashMap<>();
+        final com.wegener.util.ChunkDoubleCache hcolsInt = new com.wegener.util.ChunkDoubleCache(2048);
+        final ConcurrentHashMap<Long, double[]> hcolsFrac = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> cellhp = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> cellp = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> rawH = new ConcurrentHashMap<>();
@@ -162,15 +163,27 @@ public final class MacroHydro {
         CMemo m = cmemo(st);
         int slot = slot128(qx, qz);
         if (m.fhOk[slot] && m.fhQx[slot] == qx && m.fhQz[slot] == qz) return m.fhV[slot];
-        long k = com.wegener.util.HashKeys.of(qx, qz);   // 0065 0.25 格网统一取样列缓存
-        double[] cached = st.hcols.get(k);
+        long lbx = qx >> 2, lbz = qz >> 2;
         double r;
-        if (cached != null) {
-            r = cached[0];
+        if ((qx & 3L) == 0L && (qz & 3L) == 0L && lbx == (int) lbx && lbz == (int) lbz) {
+            int bx = (int) lbx, bz = (int) lbz;
+            double cached = st.hcolsInt.get(bx, bz);
+            if (!Double.isNaN(cached)) {
+                r = cached;
+            } else {
+                r = finalHeightUncached(st, bx, bz);
+                st.hcolsInt.put(bx, bz, r);
+            }
         } else {
-            r = finalHeightUncached(st, qx * 0.25, qz * 0.25);
-            if (st.hcols.size() > HCOL_CACHE_MAX) st.hcols.clear();
-            st.hcols.put(k, new double[]{r});
+            long k = com.wegener.util.HashKeys.of(qx, qz);   // 0065 0.25 格网统一取样列缓存
+            double[] cached = st.hcolsFrac.get(k);
+            if (cached != null) {
+                r = cached[0];
+            } else {
+                r = finalHeightUncached(st, qx * 0.25, qz * 0.25);
+                if (st.hcolsFrac.size() > HCOL_FRAC_CACHE_MAX) st.hcolsFrac.clear();
+                st.hcolsFrac.put(k, new double[]{r});
+            }
         }
         m.fhQx[slot] = qx; m.fhQz[slot] = qz; m.fhV[slot] = r; m.fhOk[slot] = true;
         return r;

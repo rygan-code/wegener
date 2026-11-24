@@ -1,6 +1,7 @@
 package com.wegener.mixin;
 
 import com.wegener.worldgen.WegenerChunkGenerator;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
@@ -66,6 +67,25 @@ public abstract class PlacedFeatureMixin {
         ResourceLocation.fromNamespaceAndPath("wegener", "patch_cottongrass")
     );
 
+    private static volatile Registry<PlacedFeature> cachedRegistry;
+    private static volatile Set<PlacedFeature> cachedSuppressed = Set.of();
+
+    private static synchronized Set<PlacedFeature> resolveSuppressed(Registry<PlacedFeature> registry) {
+        if (cachedRegistry == registry) {
+            return cachedSuppressed;
+        }
+        ReferenceOpenHashSet<PlacedFeature> set = new ReferenceOpenHashSet<>(SUPPRESSED_IN_WEGENER.size() * 2);
+        for (ResourceLocation key : SUPPRESSED_IN_WEGENER) {
+            PlacedFeature feature = registry.get(key);
+            if (feature != null) {
+                set.add(feature);
+            }
+        }
+        cachedSuppressed = set;
+        cachedRegistry = registry;
+        return set;
+    }
+
     @Inject(method = "placeWithBiomeCheck", at = @At("HEAD"), cancellable = true)
     private void wegener$suppressVanillaOresAndSurfaceLava(WorldGenLevel level, ChunkGenerator generator,
                                                           RandomSource random, BlockPos pos,
@@ -74,8 +94,8 @@ public abstract class PlacedFeatureMixin {
             return;
         }
         Registry<PlacedFeature> registry = level.registryAccess().registryOrThrow(Registries.PLACED_FEATURE);
-        ResourceLocation key = registry.getKey((PlacedFeature) (Object) this);
-        if (key != null && SUPPRESSED_IN_WEGENER.contains(key)) {
+        Set<PlacedFeature> suppressed = cachedRegistry == registry ? cachedSuppressed : resolveSuppressed(registry);
+        if (suppressed.contains((PlacedFeature) (Object) this)) {
             cir.setReturnValue(false);
         }
     }

@@ -41,19 +41,20 @@ public final class WegenerSurfaceFeatures {
 
     /** {@code buildSurface} 末尾、灌水之前执行的表层方块涂装（复用预采高度阵并含极速区块级早退）。 */
     public static void applyAll(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                int[][] floorH, int minFloor, int maxFloor) {
+                                int[][] floorH, int minFloor, int maxFloor,
+                                int[][] waterTop, boolean[][] lava) {
         if (maxFloor >= 64) {
             saltPlayaSurface(chunk, x0, z0, bp, floorH);
-            aridHamadaSurface(chunk, x0, z0, bp, floorH);
-            aridErgSurface(chunk, x0, z0, bp, floorH);
+            aridHamadaSurface(chunk, x0, z0, bp, floorH, waterTop, lava);
+            aridErgSurface(chunk, x0, z0, bp, floorH, waterTop, lava);
         }
         coralAtollSurface(chunk, x0, z0, bp, floorH, minFloor);
-        alpineGlacierSurface(chunk, x0, z0, bp, floorH, maxFloor);
+        alpineGlacierSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop);
         midOceanHydrothermalVents(chunk, x0, z0, bp, floorH, minFloor);
-        alluvialAndDeltaSurface(chunk, x0, z0, bp, floorH, maxFloor);
-        biomeHardBorderFeather(chunk, x0, z0, bp, floorH, maxFloor);
-        headwaterSurface(chunk, x0, z0, bp, floorH, maxFloor);
-        WegenerBiomeLandforms.applySurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor);
+        alluvialAndDeltaSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
+        biomeHardBorderFeather(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
+        headwaterSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
+        WegenerBiomeLandforms.applySurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
     }
 
     /** {@code applyBiomeDecoration} 末尾执行的生物微装饰与热液烟囱气泡柱激活（严格局限本区块内）。 */
@@ -154,7 +155,8 @@ public final class WegenerSurfaceFeatures {
         }
     }
 
-    private static void aridHamadaSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp, int[][] floorH) {
+    private static void aridHamadaSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp, int[][] floorH,
+                                          int[][] waterTop, boolean[][] lava) {
         double pMin = Math.min(MacroClimate.precipitation(x0 + 8.0, z0 + 8.0),
             Math.min(Math.min(MacroClimate.precipitation(x0, z0), MacroClimate.precipitation(x0 + 15.0, z0)),
                      Math.min(MacroClimate.precipitation(x0, z0 + 15.0), MacroClimate.precipitation(x0 + 15.0, z0 + 15.0))));
@@ -171,7 +173,7 @@ public final class WegenerSurfaceFeatures {
                 int x = x0 + lx;
                 double erg = Relief.aridErgFactor(x, z);
                 if (erg < 0.0 || erg > 0.45) continue;
-                if (WaterFill.top(x, z) != WaterFill.NONE
+                if ((!lava[lz][lx] && waterTop[lz][lx] != WaterFill.NONE)
                         || MacroHydro.valleyNorm(x, z) < 1.25
                         || Drainage.creekSignedEdgeDistance(x, z) < 4.0) continue;
                 if (MacroErosion.saltPlayaInfo(x, z) != null) continue;
@@ -240,7 +242,7 @@ public final class WegenerSurfaceFeatures {
             int ox = x0 + lx, oz = z0 + lz;
             double erg = Relief.aridErgFactor(ox, oz);
             if (erg >= 0.0 && erg <= 0.36
-                    && WaterFill.top(ox, oz) == WaterFill.NONE
+                    && (lava[lz][lx] || waterTop[lz][lx] == WaterFill.NONE)
                     && MacroHydro.valleyNorm(ox, oz) >= 1.25
                     && Drainage.creekSignedEdgeDistance(ox, oz) >= 4.0
                     && MacroErosion.saltPlayaInfo(ox, oz) == null
@@ -281,7 +283,8 @@ public final class WegenerSurfaceFeatures {
     }
 
     /** 撒哈拉式沙海表层净化：90%+ 保持纯净连贯沙面，仅在极少数平坦丘间风蚀硬底平滑露出同色系磨砂砂岩。 */
-    private static void aridErgSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp, int[][] floorH) {
+    private static void aridErgSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp, int[][] floorH,
+                                       int[][] waterTop, boolean[][] lava) {
         double pMin = Math.min(MacroClimate.precipitation(x0 + 8.0, z0 + 8.0),
             Math.min(Math.min(MacroClimate.precipitation(x0, z0), MacroClimate.precipitation(x0 + 15.0, z0)),
                      Math.min(MacroClimate.precipitation(x0, z0 + 15.0), MacroClimate.precipitation(x0 + 15.0, z0 + 15.0))));
@@ -297,7 +300,7 @@ public final class WegenerSurfaceFeatures {
                 int x = x0 + lx;
                 double erg = Relief.aridErgFactor(x, z);
                 if (erg < 0.48) continue;
-                if (WaterFill.top(x, z) != WaterFill.NONE
+                if ((!lava[lz][lx] && waterTop[lz][lx] != WaterFill.NONE)
                         || MacroHydro.valleyNorm(x, z) < 1.25
                         || Drainage.creekSignedEdgeDistance(x, z) < 4.0) continue;
                 if (MacroErosion.saltPlayaInfo(x, z) != null) continue;
@@ -674,7 +677,7 @@ public final class WegenerSurfaceFeatures {
     }
 
     private static void alpineGlacierSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                             int[][] h, int maxH) {
+                                             int[][] h, int maxH, int[][] waterTop) {
         if (maxH < 148) return;
 
         double minT = Math.min(MacroClimate.temperature(x0 + 8.0, z0 + 8.0),
@@ -689,7 +692,7 @@ public final class WegenerSurfaceFeatures {
                 int y0 = h[lz][lx];
                 if (y0 < 148) continue;
                 int x = x0 + lx;
-                if (WaterFill.top(x, z) != WaterFill.NONE || WaterFill.lavaTop(x, z) != WaterFill.NONE) continue;
+                if (waterTop[lz][lx] != WaterFill.NONE) continue;
                 if (MacroTerrain.inActiveVolcanoCore(x, z, 32.0)) continue;
 
                 bp.set(x, y0, z);
@@ -969,7 +972,7 @@ public final class WegenerSurfaceFeatures {
 
     /** 冲积扇（扇顶粗砾→扇中卵石粗土）与三角洲泛滥平原（水道/低洼分选泥沙黏土）克制表层分选。 */
     private static void alluvialAndDeltaSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                                int[][] floorH, int maxFloor) {
+                                                int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava) {
         if (maxFloor < 62) return;
         double[] cFan = MacroErosion.alluvialFanInfo(x0 + 8.0, z0 + 8.0);
         double cDu = MacroErosion.deltaU(x0 + 8.0, z0 + 8.0);
@@ -982,7 +985,7 @@ public final class WegenerSurfaceFeatures {
                 int y0 = floorH[lz][lx];
                 if (y0 < 62) continue;
                 int x = x0 + lx;
-                if (WaterFill.top(x, z) != WaterFill.NONE) continue;
+                if (!lava[lz][lx] && waterTop[lz][lx] != WaterFill.NONE) continue;
                 if (localFloorSlope(floorH, lx, lz, y0) > 2) continue;
                 bp.set(x, y0, z);
                 BlockState cur = chunk.getBlockState(bp);
@@ -1048,7 +1051,7 @@ public final class WegenerSurfaceFeatures {
 
     /** Sand↔Grass、Badlands↔Grass/Sand、Snow↔Grass 的 3–5 格干燥缓坡边界轻度交错羽化（带极速同质区块早退）。 */
     private static void biomeHardBorderFeather(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                               int[][] floorH, int maxFloor) {
+                                               int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava) {
         if (maxFloor < 64) return;
         byte[][] fam = new byte[16][16]; // 1=GRASS, 2=SAND, 3=BADLANDS, 4=SNOW
         int famMask = 0;
@@ -1107,7 +1110,7 @@ public final class WegenerSurfaceFeatures {
                 int y0 = floorH[lz][lx];
                 if (localFloorSlope(floorH, lx, lz, y0) > 2) continue;
                 int x = x0 + lx;
-                if (WaterFill.top(x, z) != WaterFill.NONE) continue;
+                if (!lava[lz][lx] && waterTop[lz][lx] != WaterFill.NONE) continue;
                 if (MacroHydro.valleyNorm(x, z) < 1.35 || Drainage.creekSignedEdgeDistance(x, z) < 6.0) continue;
                 if (y0 <= 68 && MacroClimate.coastalBeachInfo(x, z)[0] > 0.05) continue;
 
@@ -1198,7 +1201,7 @@ public final class WegenerSurfaceFeatures {
      * 采用 12–16 格连续 {@code fbm} 斑块而非逐格椒盐噪声，并按高度护栏跳过洞顶高脊表层。
      */
     private static void headwaterSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                         int[][] floorH, int maxFloor) {
+                                         int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava) {
         if (maxFloor < 64) return;
         var heads = Drainage.styledHeadwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 20.0);
         if (heads.isEmpty()) return;
@@ -1241,7 +1244,7 @@ public final class WegenerSurfaceFeatures {
                 if (cur.isAir() || cur.is(Blocks.BEDROCK) || !cur.getFluidState().isEmpty()) continue;
                 Block cb = cur.getBlock();
 
-                boolean isWet = WaterFill.top(x, z) != WaterFill.NONE;
+                boolean isWet = !lava[lz][lx] && waterTop[lz][lx] != WaterFill.NONE;
                 double dx0 = hw[2], dz0 = hw[3];
                 double uBack = -(rx * dx0 + rz * dz0);
                 double p1 = Relief.fbmPublic(seed ^ 0x4EAD01L, x, z, 12.0, 2, 0.5);

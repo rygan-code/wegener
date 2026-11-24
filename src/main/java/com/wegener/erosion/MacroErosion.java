@@ -55,8 +55,10 @@ public final class MacroErosion {
 
     private static final class State {
         final long epoch;
-        final java.util.concurrent.ConcurrentHashMap<Long, double[]> cols = new java.util.concurrent.ConcurrentHashMap<>();
-        final java.util.concurrent.ConcurrentHashMap<Long, double[]> bcols = new java.util.concurrent.ConcurrentHashMap<>();   // 0080j 刻溪前
+        final com.wegener.util.ChunkDoubleCache colsInt = new com.wegener.util.ChunkDoubleCache(2048);
+        final java.util.concurrent.ConcurrentHashMap<Long, double[]> colsFrac = new java.util.concurrent.ConcurrentHashMap<>();
+        final com.wegener.util.ChunkDoubleCache bcolsInt = new com.wegener.util.ChunkDoubleCache(2048);
+        final java.util.concurrent.ConcurrentHashMap<Long, double[]> bcolsFrac = new java.util.concurrent.ConcurrentHashMap<>();   // 0080j 刻溪前
         final java.util.concurrent.ConcurrentHashMap<Long, java.util.List<double[]>> fans = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.ConcurrentHashMap<Long, double[][]> depCells = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.ConcurrentHashMap<Long, Double> talusNodes = new java.util.concurrent.ConcurrentHashMap<>();
@@ -64,7 +66,7 @@ public final class MacroErosion {
         State(long epoch) { this.epoch = epoch; }
     }
 
-    private static final int COL_CACHE_MAX = 96_000;
+    private static final int FRAC_CACHE_MAX = 16_384;
     private static final double[] TALUS_DX = {BASE, -BASE, 0.0, 0.0};
     private static final double[] TALUS_DZ = {0.0, 0.0, BASE, -BASE};
 
@@ -169,12 +171,19 @@ public final class MacroErosion {
         int slot = memoSlot1024(qx, qz);
         if (wm.fhOk[slot] && wm.fhQx[slot] == qx && wm.fhQz[slot] == qz) return wm.fhV[slot];
         long k = com.wegener.util.HashKeys.of(qx, qz);   // 0.25 格网统一取样点：跨线程/跨调用同桶位完全序无关
-        double[] cached = st.cols.get(k);
+        long lbx = qx >> 2, lbz = qz >> 2;
+        boolean intCol = (qx & 3L) == 0L && (qz & 3L) == 0L && lbx == (int) lbx && lbz == (int) lbz;
         double result;
-        if (cached != null) {
-            result = cached[0];
+        double cInt = intCol ? st.colsInt.get((int) lbx, (int) lbz) : Double.NaN;
+        if (!Double.isNaN(cInt)) {
+            result = cInt;
         } else {
-            double sx = qx * 0.25, sz = qz * 0.25;
+            double[] fracCached = intCol ? null : st.colsFrac.get(k);
+            if (fracCached != null) {
+                result = fracCached[0];
+            } else {
+                double sx = intCol ? (double) (int) lbx : qx * 0.25;
+                double sz = intCol ? (double) (int) lbz : qz * 0.25;
             result = preTarnHeight(sx, sz);
             result = liftShallowInlandSag(sx, sz, result);
             result = CoralAtolls.apply(sx, sz, result);
@@ -187,8 +196,13 @@ public final class MacroErosion {
                 double d = result - TOP_SOFT, span = TOP_MAX - TOP_SOFT;
                 result = TOP_SOFT + span * d / Math.sqrt(span * span + d * d);
             }
-            if (st.cols.size() > COL_CACHE_MAX) st.cols.clear();
-            st.cols.put(k, new double[]{result});
+                if (intCol) {
+                    st.colsInt.put((int) lbx, (int) lbz, result);
+                } else {
+                    if (st.colsFrac.size() > FRAC_CACHE_MAX) st.colsFrac.clear();
+                    st.colsFrac.put(k, new double[]{result});
+                }
+            }
         }
         wm.fhQx[slot] = qx; wm.fhQz[slot] = qz; wm.fhV[slot] = result; wm.fhOk[slot] = true;
         return result;
@@ -288,14 +302,35 @@ public final class MacroErosion {
         if (lv == null) {
             lv = Double.NaN;
             if (j == 0 || com.wegener.terrain.macro.MacroTerrain.volcanoShare(vo) >= 0.45) {
+                boolean breached = j >= 1 && com.wegener.hydro.MacroHydro.isRiverWetColumn(vo[0], vo[1]);
                 double mn = Double.MAX_VALUE;
+                double maxRimDrop = 0.0;
                 double rc0 = com.wegener.terrain.macro.MacroTerrain.craterRadius(vk, j) * vo[2];
-                for (int k = 0; k < 36; k++) {
-                    double a = k * Math.PI / 18, rr = 1.15 * rc0 * com.wegener.terrain.macro.MacroTerrain.craterShape(vk, j, a);
-                    mn = Math.min(mn, finalNoCrater(vo[0] + rr * Math.cos(a), vo[1] + rr * Math.sin(a)));
+                if (!breached) {
+                    for (int k = 0; k < 36; k++) {
+                        double a = k * Math.PI / 18, rr = 1.15 * rc0 * com.wegener.terrain.macro.MacroTerrain.craterShape(vk, j, a);
+                        double rx = vo[0] + rr * Math.cos(a), rz = vo[1] + rr * Math.sin(a);
+                        double fhR = CoastalDynamics.apply(rx, rz, finalNoCrater(rx, rz));
+                        mn = Math.min(mn, fhR);
+                        if (j >= 1) {
+                            if (com.wegener.hydro.MacroHydro.isRiverWetColumn(rx, rz)) {
+                                breached = true;
+                                break;
+                            }
+                            double drop = com.wegener.terrain.macro.MacroTerrain.height(rx, rz) - fhR;
+                            if (drop > maxRimDrop) maxRimDrop = drop;
+                        }
+                    }
                 }
-                double l = Math.floor(mn - 2) + 0.5;   // 半格：水顶/岩浆顶整格落在液面下
-                if (l >= 66) lv = l;
+                if (!breached && j >= 1) {
+                    double fhC = CoastalDynamics.apply(vo[0], vo[1], finalNoCrater(vo[0], vo[1]));
+                    double centerDrop = com.wegener.terrain.macro.MacroTerrain.height(vo[0], vo[1]) - fhC;
+                    if (maxRimDrop > 18.0 || centerDrop > 18.0) breached = true;
+                }
+                if (!breached) {
+                    double l = Math.floor(mn - 2) + 0.5;   // 半格：水顶/岩浆顶整格落在液面下
+                    if (l >= 66) lv = l;
+                }
             }
             if (cache.size() > 48_000) cache.clear();
             cache.put(key, lv);
@@ -413,15 +448,27 @@ public final class MacroErosion {
         WorkMemo wm = workMemo(st);
         int slot = memoSlot1024(qx, qz);
         if (wm.bfOk[slot] && wm.bfQx[slot] == qx && wm.bfQz[slot] == qz) return wm.bfV[slot];
-        long k = com.wegener.util.HashKeys.of(qx, qz);
-        double[] cached = st.bcols.get(k);
+        long lbx = qx >> 2, lbz = qz >> 2;
         double result;
-        if (cached != null) {
-            result = cached[0];
+        if ((qx & 3L) == 0L && (qz & 3L) == 0L && lbx == (int) lbx && lbz == (int) lbz) {
+            int bx = (int) lbx, bz = (int) lbz;
+            double cached = st.bcolsInt.get(bx, bz);
+            if (!Double.isNaN(cached)) {
+                result = cached;
+            } else {
+                result = compute(st, bx, bz);
+                st.bcolsInt.put(bx, bz, result);
+            }
         } else {
-            result = compute(st, qx * 0.25, qz * 0.25);
-            if (st.bcols.size() > COL_CACHE_MAX) st.bcols.clear();
-            st.bcols.put(k, new double[]{result});
+            long k = com.wegener.util.HashKeys.of(qx, qz);
+            double[] cached = st.bcolsFrac.get(k);
+            if (cached != null) {
+                result = cached[0];
+            } else {
+                result = compute(st, qx * 0.25, qz * 0.25);
+                if (st.bcolsFrac.size() > FRAC_CACHE_MAX) st.bcolsFrac.clear();
+                st.bcolsFrac.put(k, new double[]{result});
+            }
         }
         wm.bfQx[slot] = qx; wm.bfQz[slot] = qz; wm.bfV[slot] = result; wm.bfOk[slot] = true;
         return result;

@@ -72,15 +72,15 @@ public final class CoastalDynamics {
         if (er > 0.01) {
             double platW = 12.0 + 16.0 * er;
             double micro = 0.35 * Relief.fbmPublic(s ^ 0x91A7L, x, z, 20.0, 2, 0.5);
-            double platH = 60.6 + 1.2 * sstep(-platW, 1.5 + retreat, d) + micro;
+            double platH = 60.4 + 1.1 * sstep(-platW, 1.5 + retreat, d) + micro;
             double cliffTop = out;
-            if (cliffTop > platH + 3.0) {
+            if (cliffTop > platH) {
                 double cliffSpan = 6.0 + 0.32 * Math.max(0.0, cliffTop - platH - 12.0);
                 double target = platH + (cliffTop - platH) * sstep(0.5, 0.5 + cliffSpan, dEff);
                 double env = sstep(-platW - 14.0, -platW + 2.0, d)
                     * (1.0 - sstep(0.5 + cliffSpan + 2.0, 0.5 + cliffSpan + 22.0, dEff));
                 if (target < out) {
-                    double strength = Math.min(1.0, er * 1.45 * env);
+                    double strength = sstep(0.08, 0.36, er) * env;
                     out = out + (target - out) * strength;
                 }
             }

@@ -11,7 +11,9 @@
     "RandomSpreadStructurePlacementMixin",
     "StructureMixin",
     "BiomeMixin",
-    "PlacedFeatureMixin"
+    "PlacedFeatureMixin",
+    "BeardifierAccessor",
+    "NoiseChunkMixin"
   ],
   "injectors": {
     "defaultRequire": 1

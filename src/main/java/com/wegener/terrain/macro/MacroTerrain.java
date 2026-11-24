@@ -36,7 +36,7 @@ public final class MacroTerrain {
     // 0094 8 → 32：密度只在过零处定地表（final_density 只有 macro_height 一项，地表位置不变）；它的斜率决定原版结构地形适配
     //（Beardifier 往密度上加 ±0.8 量级：村庄/前哨站底下垫地基、嵌进山的部分削开）。斜率 1/8 时 1 格就到 ±0.125，2–3 格外垫不动 →
     // 斜坡上的村庄房屋悬空 3–5 格。原版地表附近斜率 ~0.03/格，取 1/32 与之相当
-    static final double SURFACE_TRANSITION = 32.0;
+    public static final double SURFACE_TRANSITION = 32.0;
 
     // ===== 板块镶嵌（0076：层级——细胞并板）=====
     // 细胞 = 3000 格抖动格点 Voronoi；板块 = 细胞按"最近加权板块中心"合并（巨板 + 少量微板块）。

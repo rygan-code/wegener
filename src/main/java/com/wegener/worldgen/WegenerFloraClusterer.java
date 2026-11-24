@@ -86,8 +86,10 @@ public final class WegenerFloraClusterer {
             for (int lx = 0; lx < 16; lx++) {
                 int wx = x0 + lx;
                 int y0 = surfH[lz][lx];
-                hasWater[lz][lx] = WaterFill.top(wx, wz) != WaterFill.NONE
-                    || (y0 + 1 < maxBuildY && chunk.getBlockState(bp.set(wx, y0 + 1, wz)).is(Blocks.WATER));
+                var st0 = y0 >= minBuildY ? chunk.getBlockState(bp.set(wx, y0, wz)) : Blocks.AIR.defaultBlockState();
+                var st1 = y0 + 1 < maxBuildY ? chunk.getBlockState(bp.set(wx, y0 + 1, wz)) : Blocks.AIR.defaultBlockState();
+                hasWater[lz][lx] = st1.is(Blocks.WATER) || st1.is(Blocks.ICE)
+                    || !st1.getFluidState().isEmpty() || st0.is(Blocks.ICE);
             }
         }
 

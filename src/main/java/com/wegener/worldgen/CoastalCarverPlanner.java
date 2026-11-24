@@ -145,7 +145,7 @@ public final class CoastalCarverPlanner {
                         && MacroErosion.deltaU(wx, wz) > 1.8) {
                     double nWave = Relief.fbmPublic(seed ^ 0x407C4L, wx, wz, 22.0, 2, 0.5);
                     double notchReach = 5.5 + 3.5 * cd[0] * (0.65 + 0.35 * cd[8]) + 1.4 * nWave;
-                    if (dEff <= notchReach) {
+                    if (dEff <= notchReach && connectsNotchToOpenSea(seed, wx, wz, cd[6], cd[7])) {
                         if (sTop <= 67 && dEff <= notchReach - 1.5) {
                             if (plan == null) plan = new ChunkPlan(x0, z0, hardMin, hardMax);
                             for (int y = Math.max(hardMin, 61); y <= Math.min(hardMax, sTop); y++) {
@@ -295,13 +295,17 @@ public final class CoastalCarverPlanner {
             if (dPlus >= 6 && dMinus >= 6 && dPlus + dMinus <= 38) {
                 double sx0 = midNeckX - (dMinus + 5.0) * tx, sz0 = midNeckZ - (dMinus + 5.0) * tz;
                 double sx1 = midNeckX + (dPlus + 5.0) * tx, sz1 = midNeckZ + (dPlus + 5.0) * tz;
-                double hw = 2.5 + 1.6 * hash01(seed, gx, gz, 4);
-                double archH = 5.5 + 4.5 * hash01(seed, gx, gz, 5);
-                double floorY = 58.8 + 1.6 * hash01(seed, gx, gz, 6);
-                double phase = 6.28318 * hash01(seed, gx, gz, 8);
-                double tilt = -0.22 + 0.44 * hash01(seed, gx, gz, 9);
-                double skew = -0.18 + 0.36 * hash01(seed, gx, gz, 10);
-                return new Site(true, sx0, sz0, sx1, sz1, hw, archH, floorY, phase, tilt, skew);
+                if (MacroErosion.finalHeight(sx0, sz0) < 62.0 && MacroErosion.finalHeight(sx1, sz1) < 62.0
+                        && (hasSeawardOpening(sx0, sz0, seaNx, seaNz, 24) || hasSeawardOpening(sx0, sz0, -tx, -tz, 24))
+                        && (hasSeawardOpening(sx1, sz1, seaNx, seaNz, 24) || hasSeawardOpening(sx1, sz1, tx, tz, 24))) {
+                    double hw = 2.5 + 1.6 * hash01(seed, gx, gz, 4);
+                    double archH = 5.5 + 4.5 * hash01(seed, gx, gz, 5);
+                    double floorY = 58.8 + 1.6 * hash01(seed, gx, gz, 6);
+                    double phase = 6.28318 * hash01(seed, gx, gz, 8);
+                    double tilt = -0.22 + 0.44 * hash01(seed, gx, gz, 9);
+                    double skew = -0.18 + 0.36 * hash01(seed, gx, gz, 10);
+                    return new Site(true, sx0, sz0, sx1, sz1, hw, archH, floorY, phase, tilt, skew);
+                }
             }
         }
 
@@ -322,6 +326,7 @@ public final class CoastalCarverPlanner {
         if (actualDepth < 14.0) return NO_SITE;
 
         double sx0 = mx - 6.0 * inX, sz0 = mz - 6.0 * inZ;
+        if (!hasSeawardOpening(sx0, sz0, seaNx, seaNz, 28)) return NO_SITE;
         double sx1 = mx + actualDepth * inX, sz1 = mz + actualDepth * inZ;
         double hw = 2.4 + 1.8 * hash01(seed, gx, gz, 4);
         double archH = 5.5 + 4.5 * hash01(seed, gx, gz, 5);
@@ -330,6 +335,59 @@ public final class CoastalCarverPlanner {
         double tilt = -0.28 + 0.56 * hash01(seed, gx, gz, 9);
         double skew = -0.18 + 0.36 * hash01(seed, gx, gz, 10);
         return new Site(false, sx0, sz0, sx1, sz1, hw, archH, floorY, phase, tilt, skew);
+    }
+
+    private static boolean connectsNotchToOpenSea(long seed, double wx, double wz, double seaNx, double seaNz) {
+        double hLen = Math.hypot(seaNx, seaNz);
+        if (hLen < 1e-6) return false;
+        double nx = seaNx / hLen, nz = seaNz / hLen;
+        int prevX = (int) Math.floor(wx), prevZ = (int) Math.floor(wz);
+        for (int t = 1; t <= 28; t++) {
+            int px = (int) Math.round(wx + t * nx);
+            int pz = (int) Math.round(wz + t * nz);
+            if (px == prevX && pz == prevZ) continue;
+            prevX = px;
+            prevZ = pz;
+            double fh = MacroErosion.finalHeight(px, pz);
+            if (fh < 62.0) return true;
+            if (!notchCarvesWaterAtSeaLevel(seed, px, pz, fh)) return false;
+        }
+        return false;
+    }
+
+    private static boolean notchCarvesWaterAtSeaLevel(long seed, double wx, double wz, double fh) {
+        int sTop = (int) Math.ceil(fh) - 1;
+        if (sTop < 61) return true;
+        double[] cd = CoastalDynamics.info(wx, wz);
+        double dEff = cd[5] - cd[10];
+        if (cd[0] < 0.40 || dEff < -1.5 || dEff > 12.5) return false;
+        if (MacroHydro.inlandSea(wx, wz) || MacroHydro.isRiverWetColumn(wx, wz)) return false;
+        if (Drainage.creekSignedEdgeDistance(wx, wz) <= 8.0 || MacroErosion.deltaU(wx, wz) <= 1.8) return false;
+        double nWave = Relief.fbmPublic(seed ^ 0x407C4L, wx, wz, 22.0, 2, 0.5);
+        double notchReach = 5.5 + 3.5 * cd[0] * (0.65 + 0.35 * cd[8]) + 1.4 * nWave;
+        if (dEff > notchReach) return false;
+        if (sTop <= 67) return dEff <= notchReach - 1.5;
+        double frac = Math.max(0.0, Math.min(1.0, (dEff - 1.0) / Math.max(2.0, notchReach - 1.0)));
+        double archCurve = Math.sqrt(Math.max(0.0, 1.0 - frac * frac));
+        int rawNotchTop = 63 + (int) Math.round((3.0 + 1.8 * cd[8]) * archCurve);
+        return Math.min(sTop - 4, rawNotchTop) >= 63;
+    }
+
+    private static boolean hasSeawardOpening(double startX, double startZ, double dirX, double dirZ, int maxSteps) {
+        double hLen = Math.hypot(dirX, dirZ);
+        if (hLen < 1e-6) return false;
+        double nx = dirX / hLen, nz = dirZ / hLen;
+        boolean foundSea = false;
+        for (int t = 0; t <= maxSteps; t += 2) {
+            double fh = MacroErosion.finalHeight(startX + t * nx, startZ + t * nz);
+            if (!foundSea) {
+                if (fh < 62.0) foundSea = true;
+                else if (t >= 6) return false;
+            } else if (fh >= 62.0 && t <= 16) {
+                return false;
+            }
+        }
+        return foundSea;
     }
 
     private static double sstep01(double v) {
