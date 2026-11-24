@@ -49,7 +49,21 @@ public abstract class PlacedFeatureMixin {
         ResourceLocation.withDefaultNamespace("amethyst_geode"),
         ResourceLocation.withDefaultNamespace("iceberg_packed"),
         ResourceLocation.withDefaultNamespace("iceberg_blue"),
-        ResourceLocation.withDefaultNamespace("blue_ice")
+        ResourceLocation.withDefaultNamespace("blue_ice"),
+        ResourceLocation.withDefaultNamespace("patch_grass_plain"),
+        ResourceLocation.withDefaultNamespace("patch_grass_forest"),
+        ResourceLocation.withDefaultNamespace("patch_grass_normal"),
+        ResourceLocation.withDefaultNamespace("patch_grass_savanna"),
+        ResourceLocation.withDefaultNamespace("patch_grass_taiga"),
+        ResourceLocation.withDefaultNamespace("patch_grass_taiga_2"),
+        ResourceLocation.withDefaultNamespace("patch_taiga_grass"),
+        ResourceLocation.withDefaultNamespace("patch_grass_jungle"),
+        ResourceLocation.withDefaultNamespace("patch_grass_badlands"),
+        ResourceLocation.withDefaultNamespace("patch_tall_grass"),
+        ResourceLocation.withDefaultNamespace("patch_tall_grass_2"),
+        ResourceLocation.withDefaultNamespace("patch_large_fern"),
+        ResourceLocation.fromNamespaceAndPath("wegener", "patch_feather_grass"),
+        ResourceLocation.fromNamespaceAndPath("wegener", "patch_cottongrass")
     );
 
     @Inject(method = "placeWithBiomeCheck", at = @At("HEAD"), cancellable = true)

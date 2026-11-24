@@ -11,6 +11,7 @@ import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.worldgen.CoastalCarverPlanner;
 import com.wegener.worldgen.DeepCavernsPlanner;
+import com.wegener.worldgen.FloraClusterField;
 import com.wegener.worldgen.FrozenOceanPlanner;
 import com.wegener.worldgen.WaterFill;
 import com.wegener.worldgen.WegenerClimateState;
@@ -2117,7 +2118,16 @@ public final class SeedAndHydroDeterminismTest {
                                             carverAirCells++;
                                             chunkAir++;
                                             if (sTop >= 68 && y < sTop) {
-                                                assertTrue(sTop >= y + 3, "海蚀洞/悬崖凹槽洞顶覆岩厚须 >= 3 格: sTop=" + sTop + ", y=" + y);
+                                                boolean hasRoof = false;
+                                                for (int ry = y + 1; ry <= Math.min(sTop, cp1.maxY); ry++) {
+                                                    if (cp1.actionAt(lx, ry, lz) != CoastalCarverPlanner.ACT_AIR) {
+                                                        hasRoof = true;
+                                                        break;
+                                                    }
+                                                }
+                                                if (hasRoof) {
+                                                    assertTrue(sTop >= y + 3, "海蚀洞/悬崖凹槽洞顶覆岩厚须 >= 3 格: sTop=" + sTop + ", y=" + y);
+                                                }
                                             }
                                         }
                                     }
@@ -2485,41 +2495,99 @@ public final class SeedAndHydroDeterminismTest {
             auditKarstConnectedToDeepCaverns3D(2115L, bestHw, nb6);
         }
 
-        // 5. 红杉人工种植（TreeGrower 关联红杉特征与红杉树苗配方/标签/战利品/模型/贴图资源完备性）
+        // 5. 红杉人工种植（移除独立树苗后，保留红杉配置特征供 redwood_forest 内云杉苗事件转化）
         ClassLoader resCl = SeedAndHydroDeterminismTest.class.getClassLoader();
         for (String resPath : new String[]{
-            "data/wegener/recipe/redwood_sapling.json",
-            "data/minecraft/tags/block/saplings.json",
-            "data/minecraft/tags/item/saplings.json",
-            "data/wegener/loot_table/blocks/redwood_sapling.json",
             "data/wegener/worldgen/configured_feature/giant_redwood.json",
-            "data/wegener/worldgen/configured_feature/young_redwood.json",
-            "assets/wegener/blockstates/redwood_sapling.json",
-            "assets/wegener/models/block/redwood_sapling.json",
-            "assets/wegener/models/item/redwood_sapling.json",
-            "assets/wegener/textures/block/redwood_sapling.png"
+            "data/wegener/worldgen/configured_feature/young_redwood.json"
         }) {
-            assertNotNull(resCl.getResource(resPath), "红杉树苗必需资源缺失: " + resPath);
+            assertNotNull(resCl.getResource(resPath), "红杉世界特征缺失: " + resPath);
         }
-        try (var inRecipe = resCl.getResourceAsStream("data/wegener/recipe/redwood_sapling.json");
-             var inTagBlk = resCl.getResourceAsStream("data/minecraft/tags/block/saplings.json");
-             var inTagItm = resCl.getResourceAsStream("data/minecraft/tags/item/saplings.json");
-             var inLoot = resCl.getResourceAsStream("data/wegener/loot_table/blocks/redwood_sapling.json");
-             var inPng = resCl.getResourceAsStream("assets/wegener/textures/block/redwood_sapling.png")) {
-            String recipeTxt = new String(inRecipe.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-            assertTrue(recipeTxt.contains("minecraft:spruce_sapling") && recipeTxt.contains("minecraft:podzol")
-                && recipeTxt.contains("wegener:redwood_sapling"), "红杉树苗配方内容异常");
-            String tagBlkTxt = new String(inTagBlk.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-            String tagItmTxt = new String(inTagItm.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-            String lootTxt = new String(inLoot.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-            assertTrue(tagBlkTxt.contains("wegener:redwood_sapling") && tagItmTxt.contains("wegener:redwood_sapling"),
-                "saplings 方块/物品标签须包含 wegener:redwood_sapling");
-            assertTrue(lootTxt.contains("wegener:redwood_sapling"), "红杉树苗掉落表须自掉落");
-            byte[] pngHead = inPng.readNBytes(4);
-            assertTrue(pngHead.length == 4 && pngHead[0] == (byte) 0x89 && pngHead[1] == 'P'
-                && pngHead[2] == 'N' && pngHead[3] == 'G', "redwood_sapling.png 须为合法 PNG 文件");
+        assertTrue(resCl.getResource("data/wegener/recipe/redwood_sapling.json") == null,
+            "redwood_sapling 不应再存在");
+
+        // 6. 方案 A 海蚀崖向内后退切挖回归（2115 (1568,1660) 前方波切台接后方原生高崖，不超陡壁阈值）
+        double[] cliffCd = CoastalDynamics.info(1568.0, 1660.0);
+        assertEquals(11, cliffCd.length, "CoastalDynamics.info 须返回 11 元参数(含 cliffRetreat)");
+        assertTrue(cliffCd[10] > 6.0, "2115 (1568,1660) 外低内高坡段必须启用向内后退切挖: retreat=" + cliffCd[10]);
+        double inX = -cliffCd[6], inZ = -cliffCd[7];
+        double minBenchH = Double.MAX_VALUE, maxCliffTop = -Double.MAX_VALUE, maxStepDrop = 0.0, prevCliffH = Double.NaN;
+        for (int s = -16; s <= 48; s++) {
+            double fh = MacroErosion.finalHeight(1568.0 + s * inX, 1660.0 + s * inZ);
+            if (fh < minBenchH) minBenchH = fh;
+            if (fh > maxCliffTop) maxCliffTop = fh;
+            if (!Double.isNaN(prevCliffH)) maxStepDrop = Math.max(maxStepDrop, Math.abs(fh - prevCliffH));
+            prevCliffH = fh;
+        }
+        assertTrue(minBenchH <= 62.5 && maxCliffTop >= 75.0 && maxStepDrop < 10.0,
+            "海蚀崖后退剖面须具水下波切台与原生高崖且平滑不过陡: bench=" + minBenchH
+                + ", top=" + maxCliffTop + ", drop1=" + maxStepDrop);
+
+        // 7. 方案 V1 死火山/老火山年龄分化 & 消除 extinct_volcano 表层玄武岩/岩盖土倒置
+        int seenAct = 0, seenExt = 0, seenOld = 0;
+        for (int z = -16000; z <= 16000 && (seenAct == 0 || seenExt == 0 || seenOld == 0); z += 192) {
+            for (int x = -16000; x <= 16000 && (seenAct == 0 || seenExt == 0 || seenOld == 0); x += 192) {
+                double[] vo = MacroTerrain.volcanoAt(x, z);
+                if (vo == null || vo[7] == 2) continue;
+                int j = (int) Math.round(vo[4]);
+                if (j == 0) seenAct++;
+                else if (j == 1) seenExt++;
+                else if (j >= 2) seenOld++;
+            }
+        }
+        assertTrue(seenAct > 0 && seenExt > 0 && seenOld > 0,
+            "种子 2115 须检出 j=0 活火山 / j=1 轻侵蚀死火山 / j>=2 老死火山: "
+                + seenAct + "/" + seenExt + "/" + seenOld);
+        try (var inOw = resCl.getResourceAsStream("data/wegener/worldgen/noise_settings/overworld.json")) {
+            assertNotNull(inOw, "overworld.json 不得为空");
+            String owTxt = new String(inOw.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            int extStart = owTxt.indexOf("\"wegener:extinct_volcano\"");
+            int calStart = owTxt.indexOf("\"wegener:geothermal_caldera\"");
+            assertTrue(extStart > 0 && calStart > extStart, "overworld.json 须包含 extinct_volcano 规则段");
+            String extRule = owTxt.substring(extStart, calStart);
+            assertFalse(extRule.contains("minecraft:basalt"), "extinct_volcano 表层规则不得再生成玄武岩覆盖泥土");
         } catch (java.io.IOException e) {
-            throw new AssertionError("校验红杉树苗资源内容失败", e);
+            throw new AssertionError("读取 overworld.json 失败", e);
+        }
+
+        // 8. 方案 G1 草本双尺度团簇空间自相关与确定性校验
+        int fn = 128, fHits = 0, fCore = 0, fAdjPairs = 0, fAdjHits = 0;
+        boolean[][] fHas = new boolean[fn][fn];
+        int[][] fZones1 = new int[fn][fn];
+        for (int z = 0; z < fn; z++) {
+            double[] wind = MacroClimate.windUpwindPublic(z);
+            for (int x = 0; x < fn; x++) {
+                double sc = FloraClusterField.clusterScore(2115L, 2000 + x, -1000 + z, wind[0], wind[1], 0.0, 0.0);
+                int zn = FloraClusterField.clusterZone(2115L, 2000 + x, -1000 + z, sc, 0.54);
+                fZones1[z][x] = zn;
+                if (zn > 0) {
+                    fHas[z][x] = true;
+                    fHits++;
+                    if (zn == 3) fCore++;
+                }
+            }
+        }
+        for (int z = 0; z < fn; z++) {
+            for (int x = 0; x < fn - 1; x++) {
+                if (fHas[z][x]) {
+                    fAdjPairs++;
+                    if (fHas[z][x + 1]) fAdjHits++;
+                }
+            }
+        }
+        double fCov = (double) fHits / (fn * fn);
+        double fNb = fAdjPairs > 0 ? (double) fAdjHits / fAdjPairs : 0.0;
+        double fCoreFrac = fHits > 0 ? (double) fCore / fHits : 0.0;
+        assertTrue(fCov >= 0.20 && fCov <= 0.65, "草本团簇覆盖率须处于自然生态区间 [0.20, 0.65]: cov=" + fCov);
+        assertTrue(fNb >= fCov + 0.22, "草本邻格共现率须显著高于随机撒点 (+0.22): pNb=" + fNb + ", cov=" + fCov);
+        assertTrue(fCoreFrac >= 0.05 && fCoreFrac <= 0.45, "高草团簇核心比例须处于 [0.05, 0.45]: coreFrac=" + fCoreFrac);
+        for (int z = 0; z < fn; z += 7) {
+            double[] wind = MacroClimate.windUpwindPublic(z);
+            for (int x = 0; x < fn; x += 7) {
+                double sc2 = FloraClusterField.clusterScore(2115L, 2000 + x, -1000 + z, wind[0], wind[1], 0.0, 0.0);
+                assertEquals(fZones1[z][x], FloraClusterField.clusterZone(2115L, 2000 + x, -1000 + z, sc2, 0.54),
+                    "FloraClusterField 须严格确定性可重现");
+            }
         }
     }
 

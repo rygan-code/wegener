@@ -114,6 +114,7 @@ public final class WegenerBiomeLandforms {
         long seed = MacroClimate.seed();
         decorateCenotes(seed, chunk, x0, z0, bp);
         decorateNurseLogs(seed, level, chunk, x0, z0, bp);
+        WegenerFloraClusterer.decorate(seed, chunk, x0, z0, bp);
         decorateBorealBog(seed, chunk, x0, z0, bp);
     }
 

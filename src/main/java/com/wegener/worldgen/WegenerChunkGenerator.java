@@ -524,10 +524,11 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 int x = x0 + lx;
                 double[] cd = com.wegener.erosion.CoastalDynamics.info(x, z);
                 double er = cd[0], bar = cd[1], spt = cd[2], bdn = cd[3], tfl = cd[4], dCoast = cd[5];
+                double dEff = dCoast - cd[10];
                 if (er <= 0.35 && bar <= 0.28 && spt <= 0.28 && bdn <= 0.28 && tfl <= 0.35) continue;
 
                 double[] g = com.wegener.terrain.Geology.at(x, z);
-                if (er > 0.35 && dCoast >= -28.0 && dCoast <= 30.0) {
+                if (er > 0.35 && dCoast >= -28.0 && dEff <= 26.0) {
                     int yBot = Math.max(58, yTop - 3);
                     for (int y = yTop; y >= yBot; y--) {
                         bp.set(x, y, z);
@@ -578,6 +579,22 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         return seaCount >= 5 && maxLandH >= 67.5;
     }
 
+    /**
+     * 火山岩性演化阶段码（与 {@code MacroHydro}/{@code Relief.youngVolcanoFade} 的 {@code j} 年龄轴对齐）：
+     * 0=背景古火山残余，3=破火山口；10/11=活火山(热点/岛弧)；20/21=轻侵蚀死火山(热点/岛弧)；30/31=深度侵蚀老死火山(外坡/中央火山颈)。
+     */
+    private static int volcanoLithologyStage(int x, int z) {
+        double[] vo = MacroTerrain.volcanoAt(x, z);
+        if (vo == null) return 0;
+        if (vo[7] == 2) return 3;
+        int j = (int) Math.round(vo[4]);
+        boolean isArc = vo[7] == 1;
+        double q = vo[9];
+        if (j == 0) return isArc ? 11 : 10;
+        if (j == 1) return isArc ? 21 : 20;
+        return (!isArc && q < 0.28) ? 31 : 30;
+    }
+
     private static net.minecraft.world.level.block.state.BlockState reefBlock(
             long seed, int x, int y, int z, boolean topFace, boolean volc, boolean carb, double temp) {
         double r = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x2EEFB1L, x + y * 0.5, z - y * 0.5, 10.0, 2, 0.5);
@@ -585,9 +602,18 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             return net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE.defaultBlockState();
         }
         if (volc) {
-            return (r < 0.42 ? net.minecraft.world.level.block.Blocks.BLACKSTONE
-                : r < 0.78 ? net.minecraft.world.level.block.Blocks.BASALT
-                : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+            int vStage = volcanoLithologyStage(x, z);
+            if (vStage == 10 || vStage == 11 || vStage == 20) {
+                return (r < 0.42 ? net.minecraft.world.level.block.Blocks.BLACKSTONE
+                    : r < 0.78 ? net.minecraft.world.level.block.Blocks.BASALT
+                    : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+            }
+            if (temp >= 2.0 && y <= 63 && r < 0.24) {
+                return net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE.defaultBlockState();
+            }
+            return (r < 0.46 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                : r < 0.80 ? net.minecraft.world.level.block.Blocks.TUFF
+                : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
         }
         if (carb) {
             return (r < 0.48 ? net.minecraft.world.level.block.Blocks.CALCITE
@@ -826,11 +852,26 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         boolean volc = g[com.wegener.terrain.Geology.VOLC] >= 0.35;
         boolean carbonate = !volc && g[com.wegener.terrain.Geology.CARBONATE] >= 0.35;
         boolean sedOrArid = g[com.wegener.terrain.Geology.SED] >= 0.45 || g[com.wegener.terrain.Geology.ARID] >= 0.55;
+        int vStage = volc ? volcanoLithologyStage(x, z) : -1;
         if (!steepRock) {
             double rockN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x510FL, x, z, 18.0, 2, 0.5);
-            if (volc) return (rockN < 0.48 ? net.minecraft.world.level.block.Blocks.TUFF
-                : rockN < 0.82 ? net.minecraft.world.level.block.Blocks.BASALT
-                : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
+            if (volc) {
+                if (vStage == 10) {
+                    return (rockN < 0.42 ? net.minecraft.world.level.block.Blocks.TUFF
+                        : rockN < 0.82 ? net.minecraft.world.level.block.Blocks.BASALT
+                        : net.minecraft.world.level.block.Blocks.BLACKSTONE).defaultBlockState();
+                }
+                if (vStage == 11 || vStage == 20) {
+                    return (rockN < 0.40 ? net.minecraft.world.level.block.Blocks.TUFF
+                        : rockN < 0.68 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                        : rockN < 0.88 ? net.minecraft.world.level.block.Blocks.BASALT
+                        : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
+                }
+                return (rockN < 0.45 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                    : rockN < 0.72 ? net.minecraft.world.level.block.Blocks.TUFF
+                    : rockN < 0.90 ? net.minecraft.world.level.block.Blocks.STONE
+                    : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
+            }
             if (carbonate) return (rockN < 0.52 ? net.minecraft.world.level.block.Blocks.STONE
                 : rockN < 0.84 ? net.minecraft.world.level.block.Blocks.CALCITE
                 : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
@@ -858,17 +899,28 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
         double bodyN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5110L, x + 0.25 * y, z - 0.25 * y, 26.0, 2, 0.5);
         if (volc) {
-            if (steepRock) {
-                int colCell = Math.floorMod((x * 73856093) ^ (z * 19349663), 17);
-                int tierBand = (com.wegener.terrain.Geology.strataBand(x, z, y) + Math.floorDiv(y, 12)) & 3;
+            int colCell = Math.floorMod((x * 73856093) ^ (z * 19349663), 17);
+            int tierBand = (com.wegener.terrain.Geology.strataBand(x, z, y) + Math.floorDiv(y, 12)) & 3;
+            if (vStage == 10 || vStage == 20 || vStage == 31) {
                 if (tierBand == 1 && colCell < 10) return net.minecraft.world.level.block.Blocks.BASALT.defaultBlockState();
                 if (colCell < 5) return net.minecraft.world.level.block.Blocks.SMOOTH_BASALT.defaultBlockState();
                 if (colCell < 12) return net.minecraft.world.level.block.Blocks.BASALT.defaultBlockState();
-                return (colCell < 15 ? net.minecraft.world.level.block.Blocks.BLACKSTONE : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+                if (vStage == 10) {
+                    return (colCell < 15 ? net.minecraft.world.level.block.Blocks.BLACKSTONE : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+                }
+                return (colCell < 15 ? net.minecraft.world.level.block.Blocks.TUFF : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
             }
-            return (bodyN < 0.28 ? net.minecraft.world.level.block.Blocks.TUFF
-                : bodyN < 0.72 ? net.minecraft.world.level.block.Blocks.BASALT
-                : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
+            if (vStage == 11) {
+                return (bodyN < 0.45 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                    : bodyN < 0.78 ? net.minecraft.world.level.block.Blocks.BASALT
+                    : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+            }
+            if (vStage == 21 && colCell < 2) {
+                return net.minecraft.world.level.block.Blocks.SMOOTH_BASALT.defaultBlockState();
+            }
+            return (bodyN < 0.44 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                : bodyN < 0.74 ? net.minecraft.world.level.block.Blocks.TUFF
+                : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
         }
         return (bodyN < 0.56 ? net.minecraft.world.level.block.Blocks.STONE
             : bodyN < 0.88 ? net.minecraft.world.level.block.Blocks.ANDESITE
@@ -1007,14 +1059,21 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         boolean volc = g[com.wegener.terrain.Geology.VOLC] >= 0.35;
         boolean carbonate = !volc && g[com.wegener.terrain.Geology.CARBONATE] >= 0.35;
         if (volc) {
-            if (highDark) {
-                return (macroTone < 0.35 ? net.minecraft.world.level.block.Blocks.BLACKSTONE
-                    : macroTone < 0.78 ? net.minecraft.world.level.block.Blocks.BASALT
-                    : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+            int vStage = volcanoLithologyStage(x, z);
+            if (vStage == 10 || vStage == 11 || vStage == 20 || vStage == 31) {
+                if (highDark) {
+                    return (macroTone < 0.35 ? net.minecraft.world.level.block.Blocks.BLACKSTONE
+                        : macroTone < 0.78 ? net.minecraft.world.level.block.Blocks.BASALT
+                        : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+                }
+                return (macroTone < 0.52 ? net.minecraft.world.level.block.Blocks.BASALT
+                    : macroTone < 0.84 ? net.minecraft.world.level.block.Blocks.TUFF
+                    : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
             }
-            return (macroTone < 0.52 ? net.minecraft.world.level.block.Blocks.BASALT
-                : macroTone < 0.84 ? net.minecraft.world.level.block.Blocks.TUFF
-                : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
+            return (macroTone < 0.42 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                : macroTone < 0.74 ? net.minecraft.world.level.block.Blocks.TUFF
+                : macroTone < 0.90 ? net.minecraft.world.level.block.Blocks.DEEPSLATE
+                : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
         }
         if (carbonate) {
             int layer = Math.floorMod(Math.floorDiv(y + (int) Math.round(band * 5.0), 5), 4);

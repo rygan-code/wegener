@@ -102,7 +102,7 @@ public final class CoastalCarver {
      */
     public static void solidifyRoofAfterSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                                 int[][] floorH, int minFloor, int maxFloor) {
-        if (minFloor > 74 || maxFloor < 63) return;
+        if (minFloor > 84 || maxFloor < 63) return;
         double maxEr = Math.max(CoastalDynamics.info(x0 + 8.0, z0 + 8.0)[0],
             Math.max(Math.max(CoastalDynamics.info(x0, z0)[0], CoastalDynamics.info(x0 + 15.0, z0)[0]),
                      Math.max(CoastalDynamics.info(x0, z0 + 15.0)[0], CoastalDynamics.info(x0 + 15.0, z0 + 15.0)[0])));

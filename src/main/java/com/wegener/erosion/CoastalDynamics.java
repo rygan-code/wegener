@@ -27,7 +27,7 @@ public final class CoastalDynamics {
     static final double SEA = 63.0;
     private static final int CELL = 32;
     private static final int CACHE_MAX = 64_000;
-    private static final double[] NO_COAST = new double[10];
+    private static final double[] NO_COAST = new double[11];
 
     private static final class State {
         final long seed;
@@ -47,7 +47,7 @@ public final class CoastalDynamics {
 
     /**
      * 查询 {@code (x, z)} 处连续海岸动力学参数：{@code {erosionW, barrierW, spitW, beachDuneW, tidalFlatW,
-     * signedCoastDist, seaNx, seaNz, waveEnergy, rockHard}}。内陆及深海返回全 0 数组。
+     * signedCoastDist, seaNx, seaNz, waveEnergy, rockHard, cliffRetreat}}。内陆及深海返回全 0 数组。
      */
     public static double[] info(double x, double z) {
         return evalRawInfo(STATE, x, z, true);
@@ -55,30 +55,33 @@ public final class CoastalDynamics {
 
     /** 在连续侵蚀面 {@code h} 上施加风浪海岸侵蚀与沉积地貌塑形。 */
     static double apply(double x, double z, double h) {
-        if (h <= 34.0 || h >= 108.0) return h;
-        double hEnv = sstep(34.0, 52.0, h) * (1.0 - sstep(80.0, 106.0, h));
+        if (h <= 34.0 || h >= 112.0) return h;
+        double hEnv = sstep(34.0, 52.0, h) * (1.0 - sstep(84.0, 110.0, h));
         if (hEnv <= 1e-4) return h;
         State st = STATE;
         double[] c = evalRawInfo(st, x, z, true);
         double er = c[0] * hEnv, bar = c[1] * hEnv, spt = c[2] * hEnv, bdn = c[3] * hEnv, tfl = c[4] * hEnv;
         if (er <= 1e-4 && bar <= 1e-4 && spt <= 1e-4 && bdn <= 1e-4 && tfl <= 1e-4) return h;
 
-        double d = c[5], seaNx = c[6], seaNz = c[7];
+        double d = c[5], seaNx = c[6], seaNz = c[7], retreat = c[10];
+        double dEff = d - retreat;
         long s = st.seed;
         double out = h;
 
-        // 1. 侵蚀海岸（严格只削不垫）：仅当原生高地/岬角存在明显海陆落差时向陆侵蚀成波切岩台与陡壁，绝不垫高平滩或矮岛
+        // 1. 侵蚀海岸（严格只削不垫，支持方案 A 向内后退切挖）：波浪从水下平台后退削入原生高坡并立起自然高崖
         if (er > 0.01) {
             double platW = 12.0 + 16.0 * er;
             double micro = 0.35 * Relief.fbmPublic(s ^ 0x91A7L, x, z, 20.0, 2, 0.5);
-            double platH = 60.6 + 1.2 * sstep(-platW, 1.5, d) + micro;
+            double platH = 60.6 + 1.2 * sstep(-platW, 1.5 + retreat, d) + micro;
             double cliffTop = out;
             if (cliffTop > platH + 3.0) {
-                double cliffSpan = 5.5 + 0.28 * Math.max(0.0, cliffTop - platH - 12.0);
-                double target = platH + (cliffTop - platH) * sstep(0.5, 0.5 + cliffSpan, d);
-                double env = sstep(-platW - 14.0, -platW + 2.0, d) * (1.0 - sstep(0.5 + cliffSpan + 2.0, 0.5 + cliffSpan + 22.0, d));
+                double cliffSpan = 6.0 + 0.32 * Math.max(0.0, cliffTop - platH - 12.0);
+                double target = platH + (cliffTop - platH) * sstep(0.5, 0.5 + cliffSpan, dEff);
+                double env = sstep(-platW - 14.0, -platW + 2.0, d)
+                    * (1.0 - sstep(0.5 + cliffSpan + 2.0, 0.5 + cliffSpan + 22.0, dEff));
                 if (target < out) {
-                    out = out + (target - out) * Math.min(1.0, er * env);
+                    double strength = Math.min(1.0, er * 1.45 * env);
+                    out = out + (target - out) * strength;
                 }
             }
         }
@@ -183,7 +186,7 @@ public final class CoastalDynamics {
             localMask = sstep(1.05, 1.85, du) * af * rrf * crkMask;
             if (localMask <= 1e-4) return NO_COAST;
         }
-        double[] out = new double[10];
+        double[] out = new double[11];
         out[0] = e0 * localMask;
         out[1] = e1 * localMask;
         out[2] = e2 * localMask;
@@ -192,13 +195,14 @@ public final class CoastalDynamics {
         out[8] = c00[8] * w00 + c10[8] * w10 + c01[8] * w01 + c11[8] * w11;
         out[9] = c00[9] * w00 + c10[9] * w10 + c01[9] * w01 + c11[9] * w11;
 
-        double gSum = 0.0, dSum = 0.0, nxSum = 0.0, nzSum = 0.0;
-        if (c00 != NO_COAST) { gSum += w00; dSum += c00[5] * w00; nxSum += c00[6] * w00; nzSum += c00[7] * w00; }
-        if (c10 != NO_COAST) { gSum += w10; dSum += c10[5] * w10; nxSum += c10[6] * w10; nzSum += c10[7] * w10; }
-        if (c01 != NO_COAST) { gSum += w01; dSum += c01[5] * w01; nxSum += c01[6] * w01; nzSum += c01[7] * w01; }
-        if (c11 != NO_COAST) { gSum += w11; dSum += c11[5] * w11; nxSum += c11[6] * w11; nzSum += c11[7] * w11; }
+        double gSum = 0.0, dSum = 0.0, nxSum = 0.0, nzSum = 0.0, rSum = 0.0;
+        if (c00 != NO_COAST) { gSum += w00; dSum += c00[5] * w00; nxSum += c00[6] * w00; nzSum += c00[7] * w00; rSum += c00[10] * w00; }
+        if (c10 != NO_COAST) { gSum += w10; dSum += c10[5] * w10; nxSum += c10[6] * w10; nzSum += c10[7] * w10; rSum += c10[10] * w10; }
+        if (c01 != NO_COAST) { gSum += w01; dSum += c01[5] * w01; nxSum += c01[6] * w01; nzSum += c01[7] * w01; rSum += c01[10] * w01; }
+        if (c11 != NO_COAST) { gSum += w11; dSum += c11[5] * w11; nxSum += c11[6] * w11; nzSum += c11[7] * w11; rSum += c11[10] * w11; }
         if (gSum > 1e-6) {
             out[5] = dSum / gSum;
+            out[10] = rSum / gSum;
             double nl = Math.hypot(nxSum, nzSum);
             if (nl > 1e-6) {
                 out[6] = nxSum / nl;
@@ -228,7 +232,7 @@ public final class CoastalDynamics {
 
     private static double[] evalCell(State st, double gx, double gz) {
         double h0 = Relief.macroHeightApprox(gx, gz);
-        if (h0 < 24.0 || h0 > 106.0) return NO_COAST;
+        if (h0 < 24.0 || h0 > 112.0) return NO_COAST;
 
         double hE = Relief.macroHeightApprox(gx + 128.0, gz);
         double hW = Relief.macroHeightApprox(gx - 128.0, gz);
@@ -290,13 +294,13 @@ public final class CoastalDynamics {
             }
         }
 
-        double domainFade = sstep(-128.0, -96.0, signedD) * (1.0 - sstep(42.0, 72.0, signedD));
+        double domainFade = sstep(-128.0, -96.0, signedD) * (1.0 - sstep(58.0, 88.0, signedD));
         if (domainFade <= 1e-4) {
-            if (signedD <= -159.9 || signedD >= 105.0) return NO_COAST;
-            return new double[]{0, 0, 0, 0, 0, signedD, seaNx, seaNz, 0, 0.5};
+            if (signedD <= -159.9 || signedD >= 115.0) return NO_COAST;
+            return new double[]{0, 0, 0, 0, 0, signedD, seaNx, seaNz, 0, 0.5, 0.0};
         }
         if (MacroHydro.inlandSea(gx, gz)) {
-            return new double[]{0, 0, 0, 0, 0, signedD, seaNx, seaNz, 0, 0.5};
+            return new double[]{0, 0, 0, 0, 0, signedD, seaNx, seaNz, 0, 0.5, 0.0};
         }
 
         double sx = gx + seaNx * signedD, sz = gz + seaNz * signedD;
@@ -349,6 +353,19 @@ public final class CoastalDynamics {
         double erScore = 0.45 * waveEnergy + 0.30 * Math.max(0.0, convexity)
             + 0.25 * activeMargin + 0.18 * (rockHard - 0.45) + erNoise;
         double erRaw = sstep(0.42, 0.70, erScore) * highlandGate;
+        double cliffRetreat = 0.0;
+        if (erRaw > 0.01) {
+            double prevH = SEA;
+            for (int r = 4; r <= 36; r += 4) {
+                double rh = Relief.macroHeightApprox(sx - r * seaNx, sz - r * seaNz);
+                if (rh >= 72.5) {
+                    double rHit = (r - 4.0) + 4.0 * ((72.5 - prevH) / Math.max(0.1, rh - prevH));
+                    cliffRetreat = clamp(0.0, 30.0, rHit - 4.0) * sstep(0.15, 0.55, erRaw);
+                    break;
+                }
+                prevH = rh;
+            }
+        }
         double erosionW = erRaw * domainFade;
 
         double depoRoom = (1.0 - sstep(0.15, 0.55, erRaw)) * domainFade;
@@ -364,7 +381,7 @@ public final class CoastalDynamics {
         double beachDuneW = depoRoom * (1.0 - 0.85 * tidalFlatW) * sstep(0.12, 0.48, sedSupply)
             * sstep(-3.0, 1.0, temp) * (1.0 - 0.55 * rockHard);
 
-        return new double[]{erosionW, barrierW, spitW, beachDuneW, tidalFlatW, signedD, seaNx, seaNz, waveEnergy, rockHard};
+        return new double[]{erosionW, barrierW, spitW, beachDuneW, tidalFlatW, signedD, seaNx, seaNz, waveEnergy, rockHard, cliffRetreat};
     }
 
     private static double sstep(double a, double b, double v) {
