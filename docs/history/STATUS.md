@@ -25,7 +25,7 @@
 
 ## 1. 接手先知道的六件事
 
-1. **主工作仓在 `<workspace>/wegener`。** 当前聊天挂载的 WSL 目录是旧副本，不能在那里继续开发后误以为更新了主仓。
+1. **主工作仓在 `早期原型归档`。** 当前聊天挂载的 WSL 目录是旧副本，不能在那里继续开发后误以为更新了主仓。
 2. **R1–R3 地形基线已验收并冻结；当前主攻 R4 水文以及与 R5 侵蚀／材料的耦合。** 新版完整 R4、真实区域和 Minecraft 验收尚未完成。
 3. **当前路线是 Streams 风格的有限对象直接生成。** 不再把全域共同水头 QP／LP／精确 KKT 当作新生成器的必经前置步骤。
 4. **最新实验在 `preview/p4-continuous-source-integration-20261017/`。** JH1 已解决此前 SC1 的原人工完整端口水头问题；现在卡在累计侵蚀上界的保守选择，不能继续把 SC1 端口失败写成当前瓶颈。
@@ -153,10 +153,10 @@ flowchart LR
 | 路径 | 用途与地位 |
 | --- | --- |
 | `<workspace>` | Windows项目容器，含外层 `AGENTS.md`／`tools` 和真正代码仓 |
-| **`<workspace>/wegener`** | **唯一默认主工作仓**；源码、Gradle、规范与实验均从这里定位 |
-| `<workspace>/wegener\preview\p4-continuous-source-integration-20261017` | 最新隔离交付包；已封存，下一轮应版本化新目录，保留本包字节与旧失败 |
-| `<legacy-wsl-workspace>` | 旧WSL工作区；Linux路径 `<workspace>`。当前聊天仍挂这里 |
-| `<local-build-dir>` | 早期Windows Gradle验证镜像，实际含源码及wrapper；不是当前主仓，也不是纯缓存 |
+| **`早期原型归档`** | **唯一默认主工作仓**；源码、Gradle、规范与实验均从这里定位 |
+| `preview\p4-continuous-source-integration-20261017` | 最新隔离交付包；已封存，下一轮应版本化新目录，保留本包字节与旧失败 |
+| `<wsl-workspace>` | 旧WSL工作区；当前聊天仍挂这里 |
+| `<local-mirror>` | 早期Windows Gradle验证镜像，实际含源码及wrapper；不是当前主仓，也不是纯缓存 |
 
 Java生产查询已核对：`WorldgenPipeline.prototype(seed)` 创建 `GeneratedHydrologyService`，经 `GeneratedRegionalSnapshotBuilder`、`GeneratedHydrology`、`GeneratedHydrologyColumns` 提供生成水文。**生产采用了 Generated 服务入口，不等于当前 Python SC1／JH1／连续真床候选已移植并验收。** 旧 `RegionalSnapshotBuilder` 等代码仍用于已有实现与回归，不应仅按旧名字删除。
 
@@ -196,8 +196,8 @@ Java生产查询已核对：`WorldgenPipeline.prototype(seed)` 创建 `Generated
 | `archive/` | 保留、只读 | [归档规则](history/archive/README.md)明确保留完整历史、不删除 |
 | 主仓 `build/`、`.gradle/`、`__pycache__/`、`*.pyc` | **可重建，属于可清理项** | 先停止占用；独有构建诊断、临时存档或需保留jar先另存；`.gradle`重建可能需联网 |
 | 普通预览PNG和根部旧图片 | 可列清理候选，需逐项确认 | 先核对报告引用、唯一性及能否重现；不能等同整个 `preview/` |
-| `<local-build-dir>\build`／`.gradle` | 缓存候选 | 与主仓同样先保留独有诊断 |
-| 整个 `<local-build-dir>` | 可退役候选，**当前不能直接删** | 它含源码／wrapper，先比对独有修改和脚本依赖 |
+| `<local-mirror>\build`／`.gradle` | 缓存候选 | 与主仓同样先保留独有诊断 |
+| 整个 `<local-mirror>` | 可退役候选，**当前不能直接删** | 它含源码／wrapper，先比对独有修改和脚本依赖 |
 | 整个旧WSL项目 | 可退役候选，**当前不能直接删** | 旧副本仍有脚本M、外层文件与origin用途，未完成差异及依赖清点 |
 | `=`、异常 `Task…`、嵌套 `wsl.localhost/` 等 | 疑似路径／命令残留，待核查 | 名字异常不证明内容无用，本次未判定可删 |
 | 与本项目迁移无关的 `minecraft.tar.gz` | 不纳入清理 | 旧迁移记录明确要求保留 |
@@ -214,7 +214,7 @@ Java生产查询已核对：`WorldgenPipeline.prototype(seed)` 创建 `Generated
 4. 通过后补一般非线性湿界、真床非海端口、材料与事务验收；最后扩大到seed7真实湖河、原7/42跨区、顺序／缓存及Minecraft。
 5. 从同次完整冷输入记录统一费用、时间、内存与覆盖，给出独立结果后再审正式生产采用。人工例、组件通过、暖重放和拒绝全部对象均不能替代该里程碑。
 
-主仓常规Gradle命令使用Windows本地目录和wrapper，例如 `Set-Location <workspace>/早期原型` 后运行 `./gradlew.bat offlineCheck`。Java21及依赖需就绪；本次未执行该命令。历史UNC路径的FileHasher故障及本地验证盘经验只作环境背景，不能推断本次环境已完整重验。
+主仓常规Gradle命令使用Windows本地目录和wrapper，例如 `Set-Location 早期原型归档` 后运行 `./gradlew.bat offlineCheck`。Java21及依赖需就绪；本次未执行该命令。历史UNC路径的FileHasher故障及本地验证盘经验只作环境背景，不能推断本次环境已完整重验。
 
 ## 12. 当前交付包的定位表
 

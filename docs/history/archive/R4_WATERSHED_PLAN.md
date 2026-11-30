@@ -494,7 +494,7 @@ LakeNetworkBalanceCheck 38255, UpperLakeNetworkCheck 271, TransportedHydrologyCh
 DrainageShapingCheck 15, BasinSolveScopeCheck 25, MacroEnvelopeCheck 863470, HydrologyClimateCheck 325052, ContinentalProfileCheck 19974. R1-R3 frozen on R3 identity. R4-R7 gates green via javac direct.
 
 ## Gradle fixed 2026-10-09 local disk online
-WSL network path breaks FileHasher. <local-build-dir> online Gradle green: finalColumnContractCheck 13, singlePassCouplingCheck 9, plateDomainCheck 1103. R1-R3 frozen.
+WSL network path breaks FileHasher. <local-mirror> online Gradle green: finalColumnContractCheck 13, singlePassCouplingCheck 9, plateDomainCheck 1103. R1-R3 frozen.
 
 ## Gradle cross-region green 2026-10-09 local disk
-regionalSnapshotBuilderCheck PASSED, crossRegionHandoffCheck spill 34352.12670893463, regionalPartitionContractCheck upstream 1666 complete 4605, pipelineCheck 186, regionalErodedTerrainCheck 15. All Gradle green on <local-build-dir>. R1-R3 frozen.
+regionalSnapshotBuilderCheck PASSED, crossRegionHandoffCheck spill 34352.12670893463, regionalPartitionContractCheck upstream 1666 complete 4605, pipelineCheck 186, regionalErodedTerrainCheck 15. All Gradle green on <local-mirror>. R1-R3 frozen.

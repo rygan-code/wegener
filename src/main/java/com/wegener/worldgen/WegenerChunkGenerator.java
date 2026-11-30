@@ -569,29 +569,33 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     double sh = pr[5];
                     double uSand = sstep01((sh - 0.36) / 0.50);
                     if (uSand > 0.0) {
-                        double jit = 0.85 + 0.25 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5A2DL, x, z, 18, 2, 0.5);
-                        double sandReach = (5.2 + 0.85 * pr[1]) * uSand * jit;
+                        double jit = 0.80 + 0.30 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5A2DL, x, z, 14.0, 2, 0.5);
+                        double sandReach = (2.6 + 0.45 * pr[1]) * uSand * jit;
                         double rem = sandReach - (pr[0] - pr[1]);
                         if (rem > 0.0) {
                             h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
                             double hDiff = h0 - pr[2];
-                            if (hDiff <= 2.2) {
-                                pSand = sstep01(rem / 1.6) * (1.0 - sstep01((hDiff - 1.1) / 1.1));
+                            if (hDiff <= 1.45) {
+                                pSand = sstep01(rem / 1.4) * (1.0 - sstep01((hDiff - 0.65) / 0.80));
                             }
                         }
                     }
                 }
                 boolean pointBar = false;
+                boolean pointBarFringe = false;
                 if (pSand > 0.0) {
-                    double edgeN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5A2EL, x, z, 12.0, 2, 0.5);
-                    pointBar = pSand >= 0.85 || (pSand + 0.28 * (edgeN - 0.5) >= 0.48);
+                    double edgeN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5A2EL, x, z, 10.0, 2, 0.5);
+                    double score = pSand + 0.28 * (edgeN - 0.5);
+                    pointBar = pSand >= 0.85 || score >= 0.52;
+                    pointBarFringe = !pointBar && score >= 0.26;
                 }
                 boolean oxMarsh = false;
-                if (!bar && !pointBar && com.wegener.hydro.MacroHydro.valleyNorm(x, z) < 1.35) {
+                if (!bar && !pointBar && !pointBarFringe && com.wegener.hydro.MacroHydro.valleyNorm(x, z) < 1.35) {
                     oxMarsh = com.wegener.erosion.MacroErosion.oxbowBiomeHint(x, z) == 2;
                 }
-                if (!bar && !pointBar && !oxMarsh) continue;
+                if (!bar && !pointBar && !pointBarFringe && !oxMarsh) continue;
                 if (Double.isNaN(h0)) h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+                double hDiffSafe = (pr != null) ? (h0 - pr[2]) : 1.0;
                 double tLoc = com.wegener.climate.MacroClimate.temperature(x, z);
                 double pLoc = com.wegener.climate.MacroClimate.precipitation(x, z);
                 boolean badlandsEnv = com.wegener.terrain.Relief.badlands(x, z) > 0.35;
@@ -609,14 +613,36 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         barBlock = net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState();
                     }
                 } else if (pointBar) {
+                    double mc = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xB4A1EL, x, z, 10.0, 2, 0.5);
                     if (badlandsEnv) {
-                        barBlock = net.minecraft.world.level.block.Blocks.RED_SAND.defaultBlockState();
-                    } else if (tLoc < 0.0) {
-                        double mc = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xB4A1EL, x, z, 12.0, 2, 0.5);
-                        barBlock = (mc < 0.60 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                        barBlock = (mc < 0.25 ? net.minecraft.world.level.block.Blocks.TERRACOTTA
+                            : net.minecraft.world.level.block.Blocks.RED_SAND).defaultBlockState();
+                    } else if (tLoc < 2.0) {
+                        barBlock = (mc < 0.65 ? net.minecraft.world.level.block.Blocks.GRAVEL
                             : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
+                    } else if (pLoc >= 0.45) {
+                        if (hDiffSafe < 0.45 && mc > 0.68) {
+                            barBlock = net.minecraft.world.level.block.Blocks.CLAY.defaultBlockState();
+                        } else {
+                            barBlock = (mc < 0.34 ? net.minecraft.world.level.block.Blocks.SAND
+                                : mc < 0.64 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                                : mc < 0.84 ? net.minecraft.world.level.block.Blocks.MUD
+                                : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
+                        }
                     } else {
-                        barBlock = net.minecraft.world.level.block.Blocks.SAND.defaultBlockState();
+                        barBlock = ((pLoc < 0.25 || mc < 0.78)
+                            ? net.minecraft.world.level.block.Blocks.SAND
+                            : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
+                    }
+                } else if (pointBarFringe) {
+                    double mf = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xF12A6EL, x, z, 8.0, 2, 0.5);
+                    if (pLoc >= 0.45 && tLoc >= 2.0) {
+                        barBlock = (mf < 0.45 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
+                            : mf < 0.80 ? net.minecraft.world.level.block.Blocks.MUD
+                            : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
+                    } else {
+                        barBlock = (mf < 0.70 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
+                            : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
                     }
                 } else {
                     double mOx = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x0B0C1L, x, z, 16.0, 2, 0.5);
@@ -640,6 +666,38 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         || st.is(net.minecraft.world.level.block.Blocks.COARSE_DIRT)
                         || st.is(net.minecraft.world.level.block.Blocks.PODZOL) || st.is(net.minecraft.world.level.block.Blocks.MUD)) {
                         chunk.setBlockState(bp, barBlock, false);
+                        if (bar || pointBar) {
+                            int ySub = y - 1;
+                            if (ySub >= chunk.getMinBuildHeight() + 2) {
+                                bp.set(x, ySub, z);
+                                var sub = chunk.getBlockState(bp);
+                                if (sub.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
+                                    || sub.is(net.minecraft.world.level.block.Blocks.DIRT)
+                                    || sub.is(net.minecraft.world.level.block.Blocks.SAND)
+                                    || sub.is(net.minecraft.world.level.block.Blocks.RED_SAND)
+                                    || sub.is(net.minecraft.world.level.block.Blocks.TERRACOTTA)
+                                    || sub.is(net.minecraft.world.level.block.Blocks.COARSE_DIRT)
+                                    || sub.is(net.minecraft.world.level.block.Blocks.PODZOL)
+                                    || sub.is(net.minecraft.world.level.block.Blocks.MUD)
+                                    || sub.is(net.minecraft.world.level.block.Blocks.GRAVEL)) {
+                                    bp.set(x, y - 2, z);
+                                    var base2 = chunk.getBlockState(bp);
+                                    boolean overhang = !base2.blocksMotion() || !base2.getFluidState().isEmpty();
+                                    var subBlock = barBlock;
+                                    if (overhang) {
+                                        if (barBlock.is(net.minecraft.world.level.block.Blocks.SAND)) {
+                                            subBlock = net.minecraft.world.level.block.Blocks.SANDSTONE.defaultBlockState();
+                                        } else if (barBlock.is(net.minecraft.world.level.block.Blocks.RED_SAND)) {
+                                            subBlock = net.minecraft.world.level.block.Blocks.RED_SANDSTONE.defaultBlockState();
+                                        } else if (barBlock.is(net.minecraft.world.level.block.Blocks.GRAVEL)) {
+                                            subBlock = net.minecraft.world.level.block.Blocks.COARSE_DIRT.defaultBlockState();
+                                        }
+                                    }
+                                    bp.set(x, ySub, z);
+                                    chunk.setBlockState(bp, subBlock, false);
+                                }
+                            }
+                        }
                     }
                     break;
                 }

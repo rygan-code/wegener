@@ -730,7 +730,7 @@
 
 
 
-cd <workspace>/wegener
+cd 早期原型归档
 
 
 
@@ -758,7 +758,7 @@ git branch --show-current   # hydrology/reflow-redesign
 
 
 
-# 往届结论：本地盘 <local-build-dir> 上 Gradle 才可用。
+# 往届结论：本地盘 <local-mirror> 上 Gradle 才可用。
 
 
 

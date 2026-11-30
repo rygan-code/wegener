@@ -41,7 +41,7 @@
 ## 离线校验与构建
 
 ```powershell
-Set-Location <workspace>/wegener
+# 在仓库根目录执行
 .\gradlew.bat offlineCheck --offline
 ```
 

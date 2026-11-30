@@ -154,7 +154,7 @@ DSAE 第一轮实现已落盘：
 跑法（无需注册 gradle task）：
 
 ```bash
-cd <workspace>/wegener
+cd 早期原型归档
 JAVA_HOME=$HOME/.jdks/jdk-21.0.12.1+1 ./gradlew --offline --no-daemon --console=plain coreTestClasses
 $HOME/.jdks/jdk-21.0.12.1+1/bin/java -cp build/classes/java/main:build/classes/java/coreTest \
     com.wegener.terrain.geology.plates.VoronoiPlateProbe

@@ -294,7 +294,7 @@ Tier 3  以上：UNRESOLVED 硬失败，保持现有失败语义不变。
 ## 7. 复现命令
 
 ```bash
-cd <workspace>/早期原型
+cd 早期原型归档
 # 结构（多种子）
 SEEDS=7,42,12345,-1 OUT=preview/p241-wet-census-macro-structure.log ./tools/run_macro_structure.sh
 # 水体普查（seed 中心X 中心Z 半径 步长 [refs]）

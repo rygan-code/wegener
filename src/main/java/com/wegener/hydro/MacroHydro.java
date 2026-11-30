@@ -2909,11 +2909,15 @@ public final class MacroHydro {
      * @param side 本点在河道哪一侧（左正）
      */
     static double shoalFactor(State st, double side, double kap, double ptx, double ptz, double lv) {
-        double s = 0;
-        if (side * kap > 0) s = Math.min(1, Math.abs(kap) * SHOAL_R);        // 弯道内侧（0080n：按蜿蜒折线的真实曲率）
-        double n = 0.5 + 0.5 * valueNoise(st.seed ^ 0x5A0AL, ptx, ptz, SHOAL_WL);
-        s = Math.max(s, sstep01((n - 0.55) / 0.2));                          // 浅滩斑块
-        if (lv < SEA + 5.0) s = Math.max(s, 0.8 * sstep01((SEA + 5.0 - lv) / 4.0));   // 低平近海随水位连续渐变，免硬台阶断滩
+        double bend = Math.min(1.0, Math.abs(kap) * SHOAL_R);
+        double s = (side * kap > 0) ? bend : 0.0;                            // 弯道内侧凸岸堆积（0080n：按蜿蜒折线的真实曲率）
+        double cutSuppress = (side * kap < 0) ? (1.0 - 0.85 * bend) : 1.0;   // 凹岸深槽侵蚀，压制边滩斑块
+        long bankSalt = (side >= 0) ? 0x5A0AL : 0x5A0BL;                     // 左右两岸独立噪声盐，避免双岸对称出滩
+        double n = 0.5 + 0.5 * valueNoise(st.seed ^ bankSalt, ptx, ptz, SHOAL_WL);
+        s = Math.max(s, cutSuppress * sstep01((n - 0.58) / 0.22));           // 浅滩斑块
+        if (lv < SEA + 2.5) {
+            s = Math.max(s, cutSuppress * 0.65 * sstep01((SEA + 2.5 - lv) / 2.2));   // 仅近海低平处缓增，免中游全线强行铺滩
+        }
         return s;
     }
 

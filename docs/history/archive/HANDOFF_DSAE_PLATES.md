@@ -239,7 +239,7 @@ FinalHalfEdgePlateGraph
 ## 7. 环境与命令
 
 ```bash
-cd <workspace>/wegener
+cd 早期原型归档
 
 JAVA_HOME=$HOME/.jdks/jdk-21.0.12.1+1 \
 ./gradlew --offline --no-daemon --console=plain coreTestClasses

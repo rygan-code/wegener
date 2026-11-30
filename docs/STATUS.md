@@ -123,7 +123,7 @@
 | [design/](design/) | 专题设计库 | 设计层知识继续有效 |
 | [history/](history/) | 早期原型 状态/计划/交接归档（2026-10-21 起 STATUS/ROADMAP/IMPLEMENTATION/RESTRUCTURE_PLAN 也在其中） | 只读 |
 
-**断链约定**：现行文档中的 `../preview/…`、`../research/…` 路径指 早期原型归档（`<workspace>/早期原型`）的对应位置，不在本仓内。
+**断链约定**：现行文档中的 `../preview/…`、`../research/…` 路径指 早期原型归档（`早期原型归档`）的对应位置，不在本仓内。
 
 ## 待用户决定
 
