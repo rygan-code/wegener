@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "dive_trench": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "abyssal_trench"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.abyssal_trench.description"
+    },
+    "frame": "challenge",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:glow_ink_sac"
+    },
+    "title": {
+      "translate": "advancements.wegener.abyssal_trench.title"
+    }
+  }
+}

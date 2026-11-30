@@ -29,22 +29,38 @@ public final class Geology {
     static final int N = 12;
     static final double GRID = 64;
 
-    static final int STRATA_OFFSET = 128, STRATA_LEN = 640;
+    static final int STRATA_OFFSET = 160, STRATA_LEN = 720, STRATA_PROFILES = 16;
+    static final double BASIN_GRID = 4096.0;
+
+    public static final int ROCK_STONE = 0, ROCK_DEEPSLATE = 1, ROCK_GRANITE = 2, ROCK_DIORITE = 3,
+        ROCK_ANDESITE = 4, ROCK_TUFF = 5, ROCK_BASALT = 6, ROCK_SMOOTH_BASALT = 7, ROCK_BLACKSTONE = 8,
+        ROCK_CALCITE = 9, ROCK_DRIPSTONE = 10, ROCK_SANDSTONE = 11, ROCK_RED_SANDSTONE = 12,
+        ROCK_TERRACOTTA = 13, ROCK_LIGHT_GRAY_TERRACOTTA = 14, ROCK_PACKED_MUD = 15;
+
+    private static final String[] ROCK_CODE_NAMES = {
+        "stone", "deepslate", "granite", "diorite", "andesite", "tuff", "basalt", "smooth_basalt",
+        "blackstone", "calcite", "dripstone_block", "sandstone", "red_sandstone", "terracotta",
+        "light_gray_terracotta", "packed_mud"
+    };
 
     private static final class State {
-        final long epoch, seed;
+        final long epoch, seed, gen;
         final ConcurrentHashMap<Long, double[]> nodes = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> baseCells = new ConcurrentHashMap<>();
-        final float[] strataBenchDelta = new float[STRATA_LEN];
-        final float[] strataHardness = new float[STRATA_LEN];
-        final byte[] strataBand = new byte[STRATA_LEN];
+        final float[][] strataBenchDelta = new float[STRATA_PROFILES][STRATA_LEN];
+        final float[][] strataHardness = new float[STRATA_PROFILES][STRATA_LEN];
+        final byte[][] strataBand = new byte[STRATA_PROFILES][STRATA_LEN];
 
-        State(long epoch, long seed) {
+        State(long epoch, long seed, long gen) {
             this.epoch = epoch;
             this.seed = seed;
-            buildStrataTable(seed, strataBenchDelta, strataHardness, strataBand);
+            this.gen = gen;
+            for (int p = 0; p < STRATA_PROFILES; p++) {
+                buildStrataTable(seed ^ mixHash(0x57A7B451L, p), strataBenchDelta[p], strataHardness[p], strataBand[p]);
+            }
         }
     }
+    private static final java.util.concurrent.atomic.AtomicLong STATE_GEN = new java.util.concurrent.atomic.AtomicLong();
     private static volatile State STATE;
 
     private static void buildStrataTable(long seed, float[] benchDelta, float[] hardness, byte[] band) {
@@ -127,6 +143,7 @@ public final class Geology {
 
     /** 释放静态地质缓存，供关服或测试切换调用。 */
     public static void clearState() {
+        STATE_GEN.incrementAndGet();
         STATE = null;
     }
 
@@ -140,7 +157,7 @@ public final class Geology {
                 sd = MacroClimate.isBound() ? MacroClimate.seed() : 0L;
                 s = STATE;
                 if (s == null || s.epoch != e || s.seed != sd) {
-                    s = new State(e, sd);
+                    s = new State(e, sd, STATE_GEN.incrementAndGet());
                     STATE = s;
                 }
             }
@@ -149,7 +166,7 @@ public final class Geology {
     }
 
     private static final class GMemo {
-        long epoch = 0L;
+        long epoch = -1L;
         final long[] k = new long[64];
         final double[][] v = new double[64][];
     }
@@ -158,11 +175,11 @@ public final class Geology {
     private static double[] fastNode(int i, int j) {
         State st = state();
         GMemo m = MEMO.get();
-        if (m.epoch != st.epoch) {
+        if (m.epoch != st.gen) {
             java.util.Arrays.fill(m.v, null);
-            m.epoch = st.epoch;
+            m.epoch = st.gen;
         }
-        long key = ((long) i << 32) ^ (j & 0xFFFFFFFFL);
+        long key = com.wegener.util.HashKeys.of(i, j);
         int slot = (i * 31 + j) & 63;
         if (m.v[slot] != null && m.k[slot] == key) return m.v[slot];
         double[] v = node(st, i, j);
@@ -202,7 +219,7 @@ public final class Geology {
     }
 
     private static double[] node(State st, int i, int j) {
-        long key = ((long) i << 32) ^ (j & 0xFFFFFFFFL);
+        long key = com.wegener.util.HashKeys.of(i, j);
         double[] v = st.nodes.get(key);
         if (v != null) return v;
         double[] rn = Relief.geologyNodeBase(i, j);
@@ -223,14 +240,19 @@ public final class Geology {
         double arcVolc = g.length > 16 ? g[16] : 0;
         double marineSed = g.length > 17 ? g[17] : sed;
         double suture = g.length > 18 ? g[18] : 0;
+        double foldEnv = g.length > 19 ? g[19] : Math.abs(fold);
         double up = Math.max(0, mtn) + Math.max(0, plateau) + Math.max(0, dome) + 28 * crat;
-        // 岩性：火山（热点 + 岛弧喷发覆盖）→ 沉积盆地（含温暖陆棚/台地碳酸盐）→ 褶皱带 → 余下为结晶基底
+        // 岩性：火山（热点 + 岛弧喷发覆盖）→ 沉积盆地（海平面温度重构 + 构造抬升保留灰岩，平坦极寒低地维持碎屑沉积）→ 褶皱带（取带包络防向斜反转成基底）→ 结晶基底
         double wVolc = clamp01(Math.max(hot, arcVolc));
         double rem = 1 - wVolc;
-        double warmCarb = clamp01(marineSed) * (0.25 + 0.75 * Relief.sstep(-2, 16, t));
+        double tSea = t + 0.055 * up;
+        double upliftPreserve = Relief.sstep(20.0, 75.0, up);
+        double carbFactor = Math.max(0.25 + 0.75 * Relief.sstep(-2.0, 16.0, tSea), 0.78 * upliftPreserve);
+        double warmCarb = clamp01(marineSed) * carbFactor;
         double sedCover = clamp01(Math.max(sed, warmCarb));
         double wSed = rem * sedCover;
-        double wFold = rem * (1 - sedCover) * Relief.sstep(0.01, 0.5, Math.abs(fold));   // 褶皱增量是有正负的波（宏观幅 <10 格），取包络
+        double foldSignal = Math.max(Math.abs(fold), foldEnv);
+        double wFold = rem * (1 - sedCover) * Relief.sstep(0.05, 0.85, foldSignal);
         double wBase = Math.max(0, 1 - wVolc - wSed - wFold);
         double wCarb = rem * warmCarb;
         double soft = Math.max(0, wSed - 0.20 * wCarb) + 0.6 * wFold + 0.4 * wVolc + 0.15 * wBase;
@@ -248,7 +270,7 @@ public final class Geology {
 
     private static double[] baseWindow(int cx, int cz) {
         State st = state();
-        long key = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        long key = com.wegener.util.HashKeys.of(cx, cz);
         double[] cached = st.baseCells.get(key);
         if (cached != null) return cached;
         double[] buf = new double[(2 * B_SEARCH + 1) * (2 * B_SEARCH + 1) * 3];
@@ -314,11 +336,12 @@ public final class Geology {
             case "carbonate_contact" -> g[CARBONATE]
                 * Math.max(0.28, 0.35 + 0.65 * Math.max(g[VOLC], Math.max(g[FOLDBELT], g[SUTURE])));
             case "ridge_vms" -> {
-                if (rg[8] >= 0.62 || rg[9] > 420.0) yield 0.0;
+                if (rg[8] >= 0.62) yield 0.0;
                 double[] tg = com.wegener.terrain.macro.MacroTerrain.geology(x, z);
                 int kind = (int) Math.round(tg[8]);
-                double ridge = kind == 2 ? (1.0 - Relief.sstep(80.0, 380.0, tg[7])) : 0.0;
-                double arc = tg[16] > 0.0 ? 0.85 : (tg[9] > 0.0 ? 0.70 : 0.0);
+                double ridge = (kind == 2 && rg[9] <= 420.0) ? (1.0 - Relief.sstep(80.0, 380.0, tg[7])) : 0.0;
+                double arc = tg[16] > 0.0 ? 0.85 * Relief.sstep(0.10, 0.45, tg[16])
+                    : (tg[9] >= 0.35 ? 0.72 * Relief.sstep(0.35, 0.70, tg[9]) : 0.0);
                 yield Math.max(ridge, arc) * (1.0 - Relief.sstep(0.48, 0.62, rg[8]));
             }
             case "hydrothermal_active" -> Math.max(
@@ -331,6 +354,68 @@ public final class Geology {
         };
     }
 
+    private static double placerGoldSource(double x, double z) {
+        double[] g = at(x, z);
+        double[] rg = Relief.geology(x, z);
+        return Math.max(g[VOLC], Math.max(0.85 * rg[1] * g[BASEMENT], Math.max(g[SUTURE], 0.75 * g[FOLDBELT])));
+    }
+
+    /** 三维成矿地质潜力评分（便捷重载，不限定层带与埋深）。 */
+    public static double provinceScore3D(String province, double x, int y, double z) {
+        return provinceScore3D(province, x, y, z, -1, -1, -1);
+    }
+
+    /** 三维成矿地质潜力评分：支持冲积砂金（谷底/冲积扇 + 上游金源 + 近地表埋深）、限定地层带与绝对埋深门控。 */
+    public static double provinceScore3D(String province, double x, int y, double z,
+                                         int reqStrataBand, int minDepth, int maxDepth) {
+        if ("placer_gold".equals(province)) {
+            double surfY = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+            if (surfY < 63.0) return 0.0;
+            int effMin = minDepth >= 0 ? minDepth : 1;
+            int effMax = maxDepth >= 0 ? maxDepth : 14;
+            double depth = surfY - y;
+            if (depth < effMin || depth > effMax) return 0.0;
+            double vNorm = com.wegener.hydro.MacroHydro.valleyNorm(x, z);
+            double[] fan = com.wegener.erosion.MacroErosion.alluvialFanInfo(x, z);
+            double depW = Math.max(
+                1.0 - Relief.sstep(0.65, 1.30, vNorm),
+                fan != null ? (1.0 - Relief.sstep(0.30, 1.15, fan[0])) : 0.0
+            );
+            if (depW <= 0.01) return 0.0;
+            double src = placerGoldSource(x, z);
+            src = Math.max(src, placerGoldSource(x + 512.0, z));
+            src = Math.max(src, placerGoldSource(x - 512.0, z));
+            src = Math.max(src, placerGoldSource(x, z + 512.0));
+            src = Math.max(src, placerGoldSource(x, z - 512.0));
+            return depW * Relief.sstep(0.18, 0.55, src)
+                * Relief.sstep(0.0, 1.5, depth) * (1.0 - Relief.sstep(10.0, 15.0, depth));
+        }
+        if (minDepth >= 0 || maxDepth >= 0) {
+            double depth = com.wegener.erosion.MacroErosion.finalHeight(x, z) - y;
+            if (minDepth >= 0 && depth < minDepth) return 0.0;
+            if (maxDepth >= 0 && depth > maxDepth) return 0.0;
+        }
+        double base = provinceScore(province, x, z);
+        if (base <= 0.0) return 0.0;
+        if (reqStrataBand >= 0 && strataWeight(x, z) >= 0.25 && strataBand(x, z, y) != reqStrataBand) {
+            return 0.0;
+        }
+        return base;
+    }
+
+    private static int basinProfile(long seed, int bi, int bj) {
+        long h = mixHash(seed ^ 0xB45170L, ((long) bi * 0x9E3779B97F4A7C15L) ^ ((long) bj * 0xBF58476D1CE4E5B9L));
+        return (int) (h >>> 60) & (STRATA_PROFILES - 1);
+    }
+
+    /** 所属宏观沉积盆地的独立地层柱剖面编号 ∈ [0, 15]。 */
+    public static int strataProfileId(double x, double z) {
+        State st = state();
+        int bi = (int) Math.floor(x / BASIN_GRID + 0.5);
+        int bj = (int) Math.floor(z / BASIN_GRID + 0.5);
+        return basinProfile(st.seed, bi, bj);
+    }
+
     private static double sampleFloat(float[] arr, double idx) {
         if (idx <= 0.0) return arr[0];
         if (idx >= STRATA_LEN - 1) return arr[STRATA_LEN - 1];
@@ -339,7 +424,7 @@ public final class Geology {
         return arr[i] + (arr[i + 1] - arr[i]) * f;
     }
 
-    /** 大尺度沉积层理平缓起伏偏移（格），在 Relief 64 格节点复用，无额外逐列噪声开销。 */
+    /** 大尺度沉积层理平缓起伏与构造倾伏/穹隆拱曲偏移（格），在 Relief 64 格节点复用，无额外逐列噪声开销。 */
     public static double strataWarp(double x, double z) {
         return Relief.bedWarpAt(x, z);
     }
@@ -360,30 +445,177 @@ public final class Geology {
         return strataWeightFrom(g[SED], g[CARBONATE], g[FOLDBELT], g[VOLC], rg[0]);
     }
 
-    /** 非等距沉积岩层垂直台阶响应位移（格，∈ [-3.2, +3.2]，严格单调保坡、供峡谷/恶地共用）。 */
+    /** 分盆地独立沉积岩层垂直台阶响应位移（格，∈ [-3.2, +3.2]，盆界双线性平滑过渡且严格单调保坡）。 */
     public static double strataBenchDelta(double x, double z, double y) {
         State st = state();
         double idx = y + strataWarp(x, z) + STRATA_OFFSET;
-        return sampleFloat(st.strataBenchDelta, idx);
+        double fx = x / BASIN_GRID, fz = z / BASIN_GRID;
+        int bi = (int) Math.floor(fx), bj = (int) Math.floor(fz);
+        double ux = Relief.sstep(0.0, 1.0, fx - bi), uz = Relief.sstep(0.0, 1.0, fz - bj);
+        int p00 = basinProfile(st.seed, bi, bj);
+        int p10 = basinProfile(st.seed, bi + 1, bj);
+        int p01 = basinProfile(st.seed, bi, bj + 1);
+        int p11 = basinProfile(st.seed, bi + 1, bj + 1);
+        double v00 = sampleFloat(st.strataBenchDelta[p00], idx);
+        double v10 = sampleFloat(st.strataBenchDelta[p10], idx);
+        double v01 = sampleFloat(st.strataBenchDelta[p01], idx);
+        double v11 = sampleFloat(st.strataBenchDelta[p11], idx);
+        double h0 = v00 + (v10 - v00) * ux;
+        double h1 = v01 + (v11 - v01) * ux;
+        return h0 + (h1 - h0) * uz;
     }
 
-    /** 地层抗蚀硬度 ∈ [0, 1]（陡崖硬岩阶 ≥0.65，软泥页岩平台 ≤0.35；地形与崖壁涂装同源）。 */
+    /** 分盆地地层抗蚀硬度 ∈ [0, 1]（陡崖硬岩阶 ≥0.65，软泥页岩平台 ≤0.35；地形与崖壁涂装同源）。 */
     public static double strataHardness(double x, double z, double y) {
         State st = state();
         double yw = y + strataWarp(x, z) + STRATA_OFFSET;
-        double inv = yw - 0.60 * sampleFloat(st.strataBenchDelta, yw);
-        return sampleFloat(st.strataHardness, inv);
+        double inv = yw - 0.60 * strataBenchDelta(x, z, y);
+        double fx = x / BASIN_GRID, fz = z / BASIN_GRID;
+        int bi = (int) Math.floor(fx), bj = (int) Math.floor(fz);
+        double ux = Relief.sstep(0.0, 1.0, fx - bi), uz = Relief.sstep(0.0, 1.0, fz - bj);
+        int p00 = basinProfile(st.seed, bi, bj);
+        int p10 = basinProfile(st.seed, bi + 1, bj);
+        int p01 = basinProfile(st.seed, bi, bj + 1);
+        int p11 = basinProfile(st.seed, bi + 1, bj + 1);
+        double v00 = sampleFloat(st.strataHardness[p00], inv);
+        double v10 = sampleFloat(st.strataHardness[p10], inv);
+        double v01 = sampleFloat(st.strataHardness[p01], inv);
+        double v11 = sampleFloat(st.strataHardness[p11], inv);
+        double h0 = v00 + (v10 - v00) * ux;
+        double h1 = v01 + (v11 - v01) * ux;
+        return h0 + (h1 - h0) * uz;
     }
 
-    /** 露岩岩性层带索引（0=硬帽岩/厚砂岩/灰岩，1=中硬层，2=软泥页岩，3=薄硬夹层），对齐实际台阶高度。 */
+    /** 露岩岩性层带索引（0=硬帽岩/厚砂岩/灰岩，1=中硬层，2=软泥页岩，3=薄硬夹层），对齐分盆地实际台阶高度。 */
     public static int strataBand(double x, double z, int y) {
         State st = state();
         double yw = y + strataWarp(x, z) + STRATA_OFFSET;
-        double inv = yw - 0.60 * sampleFloat(st.strataBenchDelta, yw);
+        double inv = yw - 0.60 * strataBenchDelta(x, z, y);
         int idx = (int) Math.round(inv);
         if (idx < 0) idx = 0;
         else if (idx >= STRATA_LEN) idx = STRATA_LEN - 1;
-        return st.strataBand[idx];
+        return st.strataBand[strataProfileId(x, z)][idx];
+    }
+
+    /** 构造-地壳耦合动态深板岩顶面高度 Y（克拉通/缝合带较高、厚沉积与薄洋壳显著压深）。 */
+    public static double deepslateTopY(double x, double z) {
+        return deepslateTopYFrom(at(x, z), Relief.geology(x, z), strataWarp(x, z));
+    }
+
+    /** 按已采样地质/地壳量计算动态深板岩顶面 Y（区块柱预处理共用）。 */
+    public static double deepslateTopYFrom(double[] g, double[] rg, double warp) {
+        double y = 2.0
+            + 26.0 * rg[1] * g[BASEMENT]
+            + 16.0 * g[SUTURE]
+            + 10.0 * Relief.sstep(60.0, 180.0, rg[0])
+            - 24.0 * Math.max(g[SED], 0.85 * g[CARBONATE])
+            - 18.0 * (1.0 - Relief.sstep(0.25, 0.55, rg[8]))
+            + Math.max(-6.0, Math.min(6.0, warp * 0.25));
+        return Math.max(-32.0, Math.min(34.0, y));
+    }
+
+    /** 返回地下岩性标准编码（对齐 {@code wegener.subrock.*} 本地化键）。 */
+    public static String subsurfaceRockCode(int rockId) {
+        return rockId >= 0 && rockId < ROCK_CODE_NAMES.length ? ROCK_CODE_NAMES[rockId] : "stone";
+    }
+
+    /** 计算指定三维坐标 (x, y, z) 的地下围岩编号（单点勘探/测试用便捷入口）。 */
+    public static int subsurfaceRockId(long seed, int x, int y, int z, int surfaceY) {
+        double[] g = at(x, z);
+        double[] rg = Relief.geology(x, z);
+        double warp = strataWarp(x, z);
+        double deepTop = deepslateTopYFrom(g, rg, warp);
+        int bedOff = (int) Math.round(warp - 0.60 * strataBenchDelta(x, z, y));
+        int profileId = strataProfileId(x, z);
+        double plutonN = Relief.fbmPublic(seed ^ 0x91070L, x, z, 96.0, 2, 0.5);
+        return subsurfaceRockIdCol(seed, x, y, z, surfaceY, g, rg, deepTop, bedOff, profileId, plutonN);
+    }
+
+    /** 高速区块列级地下围岩编号（零每格 Perlin，保留 ≥28% 标准圆石供给主岩 {@code ROCK_STONE}）。 */
+    public static int subsurfaceRockIdCol(long seed, int x, int y, int z, int surfaceY,
+                                          double[] g, double[] rg, double deepTop,
+                                          int bedOff, int profileId, double plutonN) {
+        double uDeep = patch01(seed, x, y, z, 0xDEE91L);
+        if (y <= deepTop + 4.0 && y < deepTop + 4.0 * (uDeep * 2.0 - 1.0)) {
+            double u = patch01(seed, x, y, z, 0x70C42L);
+            if (rg[8] < 0.48 || g[VOLC] >= 0.40) {
+                return u < 0.68 ? ROCK_DEEPSLATE : (u < 0.86 ? ROCK_BLACKSTONE : ROCK_TUFF);
+            }
+            if (g[BASEMENT] >= 0.35 || g[FOLDBELT] >= 0.30 || g[SUTURE] >= 0.30) {
+                return u < 0.74 ? ROCK_DEEPSLATE : (u < 0.90 ? ROCK_TUFF : (u < 0.96 ? ROCK_DIORITE : ROCK_ANDESITE));
+            }
+            return u < 0.82 ? ROCK_DEEPSLATE : ROCK_TUFF;
+        }
+        double u = patch01(seed, x, y, z, 0x70C41L);
+        int depth = surfaceY - y;
+        if (g[VOLC] >= 0.35) {
+            double uv = patch01(seed, x, y + bedOff, z, 0x701C0L);
+            if (uv < 0.34) return ROCK_STONE;
+            int flowMod = Math.floorMod((y + bedOff) >> 3, 3);
+            if (flowMod == 0) {
+                return uv < 0.56 ? ROCK_BASALT : (uv < 0.75 ? ROCK_ANDESITE : (uv < 0.91 ? ROCK_TUFF : ROCK_SMOOTH_BASALT));
+            }
+            if (flowMod == 1) {
+                return uv < 0.58 ? ROCK_ANDESITE : (uv < 0.76 ? ROCK_TUFF : (uv < 0.91 ? ROCK_BASALT : ROCK_SMOOTH_BASALT));
+            }
+            return uv < 0.54 ? ROCK_TUFF : (uv < 0.74 ? ROCK_SMOOTH_BASALT : (uv < 0.89 ? ROCK_BASALT : ROCK_ANDESITE));
+        }
+        if (rg[8] < 0.45 && g[CARBONATE] < 0.45) {
+            if (depth <= 12) {
+                return u < 0.35 ? ROCK_STONE : (u < 0.68 ? ROCK_BASALT : (u < 0.86 ? ROCK_SMOOTH_BASALT : ROCK_TUFF));
+            }
+            return u < 0.38 ? ROCK_STONE : (u < 0.68 ? ROCK_BASALT : (u < 0.86 ? ROCK_ANDESITE : ROCK_TUFF));
+        }
+        State st = state();
+        int idx = y + bedOff + STRATA_OFFSET;
+        if (idx < 0) idx = 0;
+        else if (idx >= STRATA_LEN) idx = STRATA_LEN - 1;
+        int band = st.strataBand[profileId][idx];
+        boolean clasticSed = g[SED] >= 0.35 && (g[ARID] >= 0.55 || g[CARBONATE] < 0.35);
+        if (!clasticSed && g[CARBONATE] >= 0.35) {
+            return switch (band) {
+                case 0 -> u < 0.55 ? ROCK_STONE : (u < 0.85 ? ROCK_CALCITE : ROCK_LIGHT_GRAY_TERRACOTTA);
+                case 1 -> u < 0.40 ? ROCK_STONE : (u < 0.75 ? ROCK_DRIPSTONE : ROCK_CALCITE);
+                case 2 -> u < 0.45 ? ROCK_STONE : (u < 0.80 ? ROCK_LIGHT_GRAY_TERRACOTTA : ROCK_TUFF);
+                default -> u < 0.45 ? ROCK_STONE : ROCK_CALCITE;
+            };
+        }
+        if (g[SED] >= 0.35) {
+            boolean arid = g[ARID] >= 0.55;
+            return switch (band) {
+                case 0 -> u < 0.45 ? ROCK_STONE : (arid ? ROCK_RED_SANDSTONE : ROCK_SANDSTONE);
+                case 1 -> u < 0.55 ? ROCK_STONE : (u < 0.80 ? ROCK_SANDSTONE : ROCK_TUFF);
+                case 2 -> {
+                    if (u < 0.45) yield ROCK_STONE;
+                    yield depth <= 24 ? ROCK_PACKED_MUD : (arid ? ROCK_TERRACOTTA : ROCK_TUFF);
+                }
+                default -> u < 0.55 ? ROCK_STONE : ROCK_TERRACOTTA;
+            };
+        }
+        if (g[FOLDBELT] >= 0.30 || g[SUTURE] >= 0.30) {
+            double uf = patch01(seed, x, y + bedOff, z, 0xF01D5L);
+            if (uf < 0.42) return ROCK_STONE;
+            if (uf < 0.66) return ROCK_ANDESITE;
+            if (uf < 0.84) return ROCK_TUFF;
+            return (uf >= 0.86 && g[SUTURE] >= 0.45 && y < 32) ? ROCK_DEEPSLATE : ROCK_DIORITE;
+        }
+        if (u < 0.48) return ROCK_STONE;
+        double ub = patch01(seed, x >> 1, y >> 2, z >> 1, 0xBA740L);
+        double bath = 0.5 + 0.5 * Math.max(-1.0, Math.min(1.0, plutonN)) + 0.35 * (ub - 0.5);
+        return bath < 0.36 ? ROCK_DIORITE : (bath < 0.68 ? ROCK_ANDESITE : ROCK_GRANITE);
+    }
+
+    private static double patch01(long seed, int x, int y, int z, long salt) {
+        long h = seed ^ salt;
+        h += (long) (x >> 2) * 0x9E3779B97F4A7C15L;
+        h ^= h >>> 30;
+        h += (long) (y >> 2) * 0xBF58476D1CE4E5B9L;
+        h ^= h >>> 27;
+        h += (long) (z >> 2) * 0x94D049BB133111EBL;
+        h ^= h >>> 31;
+        h *= 0xD6E8FEB86659FD93L;
+        h ^= h >>> 29;
+        return ((h >>> 11) & 0xFFFFL) / 65536.0;
     }
 
     private static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }

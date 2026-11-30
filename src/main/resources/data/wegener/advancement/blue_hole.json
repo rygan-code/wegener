@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "enter_blue_hole": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "blue_hole"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.blue_hole.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:prismarine_shard"
+    },
+    "title": {
+      "translate": "advancements.wegener.blue_hole.title"
+    }
+  }
+}

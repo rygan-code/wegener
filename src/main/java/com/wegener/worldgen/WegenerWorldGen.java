@@ -2,7 +2,9 @@ package com.wegener.worldgen;
 
 import com.mojang.serialization.MapCodec;
 import com.wegener.Wegener;
+import com.wegener.advancement.WegenerTrigger;
 import java.util.function.Supplier;
+import net.minecraft.advancements.CriterionTrigger;
 import net.minecraft.core.registries.Registries;
 import com.wegener.terrain.macro.WegenerMacroDensity;
 import net.minecraft.world.level.biome.BiomeSource;
@@ -51,6 +53,12 @@ public final class WegenerWorldGen {
 
     public static final Supplier<Feature<NoneFeatureConfiguration>> BOG_SPRUCE =
         FEATURES.register("bog_spruce", () -> new WegenerTreeFeatures.BogSpruceFeature(NoneFeatureConfiguration.CODEC));
+
+    public static final DeferredRegister<CriterionTrigger<?>> TRIGGER_TYPES =
+        DeferredRegister.create(Registries.TRIGGER_TYPE, Wegener.MODID);
+
+    public static final Supplier<WegenerTrigger> GEOLOGY_EVENT_TRIGGER =
+        TRIGGER_TYPES.register("geology_event", WegenerTrigger::new);
 
     private WegenerWorldGen() {}
 }

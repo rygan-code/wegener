@@ -12,6 +12,12 @@
       "sound": "minecraft:ambient.cave",
       "tick_delay": 6000
     },
+    "music": {
+      "max_delay": 24000,
+      "min_delay": 12000,
+      "replace_current_music": false,
+      "sound": "minecraft:music.overworld.frozen_peaks"
+    },
     "sky_color": 8561407,
     "water_color": 3825533,
     "water_fog_color": 329011
@@ -29,12 +35,7 @@
     [],
     [],
     [
-      "minecraft:ore_dirt",
-      "minecraft:ore_gravel",
-      "minecraft:underwater_magma",
-      "minecraft:disk_sand",
-      "minecraft:disk_clay",
-      "minecraft:disk_gravel"
+      "minecraft:underwater_magma"
     ],
     [],
     [
@@ -138,7 +139,9 @@
         "weight": 10
       }
     ],
-    "water_ambient": [],
+    "water_ambient": [
+      { "type": "minecraft:salmon", "maxCount": 5, "minCount": 1, "weight": 5 }
+    ],
     "water_creature": []
   },
   "temperature": 0.03

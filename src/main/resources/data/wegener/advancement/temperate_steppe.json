@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "enter_steppe": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "temperate_steppe"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.temperate_steppe.description"
+    },
+    "frame": "task",
+    "icon": {
+      "count": 1,
+      "id": "wegener:feather_grass"
+    },
+    "title": {
+      "translate": "advancements.wegener.temperate_steppe.title"
+    }
+  }
+}

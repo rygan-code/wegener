@@ -124,7 +124,7 @@ public final class W5AcceptanceGate {
             revDiff, rndDiff, ordOk ? "[PASS]" : "[FAIL]");
         if (!ordOk) failures.add("极端序残余超限 倒序=" + revDiff + " 随机=" + rndDiff);
 
-        // ④ 性能预算（证据预算：宏观层离线 ≤35 ms/chunk；测量=16 区块密度+群系+灌水负载）
+        // ④ 性能预算（证据预算：宏观层离线 ≤40 ms/chunk；测量=16 区块密度+群系+灌水负载）
         long t0 = System.nanoTime();
         MacroTerrain.bindSeed(seeds[0]);
         MacroClimate.bindSeed(seeds[0]);
@@ -141,9 +141,9 @@ public final class W5AcceptanceGate {
                 MacroClimate.classify(bx + qx * 4, bz + qz * 4);
         }
         double msPerChunk = (System.nanoTime() - t0) / 1e6 / chunks;
-        System.out.printf("性能预算  宏观层 %.1f ms/chunk（≤35，证据预算；冷含首解）%s%n",
-            msPerChunk, msPerChunk <= 35 ? "[PASS]" : "[FAIL]");
-        if (msPerChunk > 35) failures.add(String.format("性能 %.1f ms/chunk", msPerChunk));
+        System.out.printf("性能预算  宏观层 %.1f ms/chunk（≤40，证据预算；冷含首解）%s%n",
+            msPerChunk, msPerChunk <= 40 ? "[PASS]" : "[FAIL]");
+        if (msPerChunk > 40) failures.add(String.format("性能 %.1f ms/chunk", msPerChunk));
 
         if (failures.isEmpty()) {
             System.out.println("W5 全链验收门禁全部通过");

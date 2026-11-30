@@ -1,0 +1,14 @@
+{
+  "replace": false,
+  "values": [
+    "minecraft:calcite",
+    "minecraft:dripstone_block",
+    "minecraft:sandstone",
+    "minecraft:red_sandstone",
+    "minecraft:terracotta",
+    "minecraft:light_gray_terracotta",
+    "minecraft:packed_mud",
+    "minecraft:basalt",
+    "minecraft:smooth_basalt"
+  ]
+}

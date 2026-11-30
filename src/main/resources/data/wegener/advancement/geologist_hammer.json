@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "sample_rock": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "geologist_hammer"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.geologist_hammer.description"
+    },
+    "frame": "task",
+    "icon": {
+      "count": 1,
+      "id": "wegener:geologist_hammer"
+    },
+    "title": {
+      "translate": "advancements.wegener.geologist_hammer.title"
+    }
+  }
+}

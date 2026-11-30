@@ -1,0 +1,12 @@
+{
+  "replace": false,
+  "values": [
+    "wegener:arctic_lichen",
+    "wegener:reindeer_lichen",
+    "wegener:feather_grass",
+    "wegener:cottongrass",
+    "wegener:peat_block",
+    "wegener:geologist_hammer",
+    "wegener:geology_handbook"
+  ]
+}

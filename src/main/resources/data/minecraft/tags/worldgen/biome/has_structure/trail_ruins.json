@@ -1,0 +1,9 @@
+{
+  "replace": false,
+  "values": [
+    "wegener:redwood_forest",
+    "wegener:temperate_steppe",
+    "wegener:tundra",
+    "wegener:forest_tundra"
+  ]
+}

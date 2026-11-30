@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "visit_kelp_forest": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "kelp_forest_ocean"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.kelp_forest_ocean.description"
+    },
+    "frame": "task",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:kelp"
+    },
+    "title": {
+      "translate": "advancements.wegener.kelp_forest_ocean.title"
+    }
+  }
+}

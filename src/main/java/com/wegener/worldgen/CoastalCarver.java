@@ -1,7 +1,6 @@
 package com.wegener.worldgen;
 
 import com.wegener.block.WegenerBlocks;
-import com.wegener.erosion.CoastalDynamics;
 import com.wegener.terrain.Geology;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
@@ -23,12 +22,7 @@ public final class CoastalCarver {
         int x0 = chunk.getPos().getMinBlockX();
         int z0 = chunk.getPos().getMinBlockZ();
         int minBuildY = chunk.getMinBuildHeight();
-        int[] surfFloor = new int[256];
-        for (int lz = 0; lz < 16; lz++) {
-            for (int lx = 0; lx < 16; lx++) {
-                surfFloor[(lz << 4) | lx] = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-            }
-        }
+        int[] surfFloor = DeepCaverns.resolveTrueTerrainFloor(chunk, x0, z0);
         CoastalCarverPlanner.ChunkPlan plan = CoastalCarverPlanner.evaluateChunk(seed, x0, z0, surfFloor, minBuildY);
         if (plan == null || plan.ySpan == 0) return;
 
@@ -36,32 +30,90 @@ public final class CoastalCarver {
         BlockPos.MutableBlockPos np = new BlockPos.MutableBlockPos();
         BlockState caveAir = Blocks.CAVE_AIR.defaultBlockState();
         BlockState water = Blocks.WATER.defaultBlockState();
+        boolean[] colCarved = new boolean[256];
 
         for (int lz = 0; lz < 16; lz++) {
             int wz = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
                 int wx = x0 + lx;
-                int sTop = surfFloor[(lz << 4) | lx];
+                int colIdx = (lz << 4) | lx;
+                int sTop = surfFloor[colIdx];
                 double[] g = Geology.at(wx, wz);
                 BlockState solidRoof = roofRock(g);
                 for (int iy = 0; iy < plan.ySpan; iy++) {
-                    byte act = plan.actions[((lz << 4) | lx) * plan.ySpan + iy];
+                    byte act = plan.actions[colIdx * plan.ySpan + iy];
                     if (act == CoastalCarverPlanner.ACT_KEEP) continue;
                     int y = plan.minY + iy;
                     bp.set(wx, y, wz);
                     BlockState cur = chunk.getBlockState(bp);
                     if (cur.is(Blocks.BEDROCK)) continue;
 
-                    if (act == CoastalCarverPlanner.ACT_AIR) {
-                        if (!cur.isAir()) chunk.setBlockState(bp, caveAir, false);
-                        if (y >= sTop - 1) clearFloatingCoverAbove(chunk, np, wx, y, wz, sTop);
-                    } else if (act == CoastalCarverPlanner.ACT_WATER) {
-                        chunk.setBlockState(bp, water, false);
+                    if (act == CoastalCarverPlanner.ACT_AIR || act == CoastalCarverPlanner.ACT_WATER) {
+                        if (cur.is(Blocks.ICE) || cur.is(Blocks.PACKED_ICE) || cur.is(Blocks.BLUE_ICE)) continue;
+                        if (act == CoastalCarverPlanner.ACT_AIR) {
+                            if (!cur.isAir() && cur.getFluidState().isEmpty()) {
+                                chunk.setBlockState(bp, caveAir, false);
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            chunk.setBlockState(bp, water, false);
+                            if (iy == 0 && y - 1 > minBuildY) {
+                                BlockState below = chunk.getBlockState(np.set(wx, y - 1, wz));
+                                if (!below.is(Blocks.BEDROCK) && !below.blocksMotion() && below.getFluidState().isEmpty()) {
+                                    chunk.setBlockState(np, solidRoof, false);
+                                }
+                            }
+                        }
+                        colCarved[colIdx] = true;
                         if (y >= sTop - 1) clearFloatingCoverAbove(chunk, np, wx, y, wz, sTop);
                     } else if (act == CoastalCarverPlanner.ACT_SOLIDIFY_ROOF) {
                         if (isLooseCover(cur.getBlock())) {
                             chunk.setBlockState(bp, solidRoof, false);
                         }
+                    } else if (act == CoastalCarverPlanner.ACT_SEAL_WATER) {
+                        if (cur.is(Blocks.CAVE_AIR) || (!cur.blocksMotion() && cur.getFluidState().isEmpty() && y < sTop)) {
+                            chunk.setBlockState(bp, solidRoof, false);
+                        }
+                    }
+                }
+            }
+        }
+        solidifyCarvedRoofs(chunk, x0, z0, bp, surfFloor, colCarved);
+    }
+
+    private static void solidifyCarvedRoofs(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
+                                            int[] surfFloor, boolean[] colCarved) {
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int colIdx = (lz << 4) | lx;
+                if (!colCarved[colIdx]) continue;
+                int yTop = surfFloor[colIdx];
+                if (yTop < 65 || yTop > 180) continue;
+                int wx = x0 + lx;
+                BlockState solidRoof = roofRock(Geology.at(wx, wz));
+                int maxY = Math.min(84, yTop);
+                for (int y = 63; y <= maxY; y++) {
+                    bp.set(wx, y, wz);
+                    BlockState cur = chunk.getBlockState(bp);
+                    if (!isLooseCover(cur.getBlock())) continue;
+                    boolean nearCaveAir = false;
+                    int solidBelow = 0;
+                    for (int dy = 1; dy <= 3 && y - dy >= 60; dy++) {
+                        bp.set(wx, y - dy, wz);
+                        BlockState belowSt = chunk.getBlockState(bp);
+                        if (belowSt.is(Blocks.CAVE_AIR)) {
+                            nearCaveAir = true;
+                            break;
+                        }
+                        if (!belowSt.isAir() && belowSt.getFluidState().isEmpty() && !isLooseCover(belowSt.getBlock())) {
+                            solidBelow++;
+                        }
+                    }
+                    if (nearCaveAir && (!cur.is(Blocks.GRASS_BLOCK) || solidBelow < 3)) {
+                        bp.set(wx, y, wz);
+                        chunk.setBlockState(bp, solidRoof, false);
                     }
                 }
             }
@@ -92,53 +144,6 @@ public final class CoastalCarver {
                 chunk.setBlockState(np, Blocks.AIR.defaultBlockState(), false);
             } else {
                 break;
-            }
-        }
-    }
-
-    /**
-     * 在 {@code buildSurface} 后二次加固海蚀洞顶直接悬于 {@code CAVE_AIR} 之上的砂/砾表土，
-     * 消除后置地表沙砾铺设引发的垮塌。
-     */
-    public static void solidifyRoofAfterSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                                int[][] floorH, int minFloor, int maxFloor) {
-        if (minFloor > 84 || maxFloor < 63) return;
-        double maxEr = Math.max(CoastalDynamics.info(x0 + 8.0, z0 + 8.0)[0],
-            Math.max(Math.max(CoastalDynamics.info(x0, z0)[0], CoastalDynamics.info(x0 + 15.0, z0)[0]),
-                     Math.max(CoastalDynamics.info(x0, z0 + 15.0)[0], CoastalDynamics.info(x0 + 15.0, z0 + 15.0)[0])));
-        if (maxEr < 0.25) return;
-
-        for (int lz = 0; lz < 16; lz++) {
-            int wz = z0 + lz;
-            for (int lx = 0; lx < 16; lx++) {
-                int yTop = floorH[lz][lx];
-                if (yTop < 65 || yTop > 90) continue;
-                int wx = x0 + lx;
-                double[] g = Geology.at(wx, wz);
-                BlockState solidRoof = roofRock(g);
-                int maxY = Math.min(88, yTop);
-                for (int y = 63; y <= maxY; y++) {
-                    bp.set(wx, y, wz);
-                    BlockState cur = chunk.getBlockState(bp);
-                    if (!isLooseCover(cur.getBlock())) continue;
-                    boolean nearCaveAir = false;
-                    int solidBelow = 0;
-                    for (int dy = 1; dy <= 3 && y - dy >= 60; dy++) {
-                        bp.set(wx, y - dy, wz);
-                        BlockState belowSt = chunk.getBlockState(bp);
-                        if (belowSt.is(Blocks.CAVE_AIR)) {
-                            nearCaveAir = true;
-                            break;
-                        }
-                        if (!belowSt.isAir() && belowSt.getFluidState().isEmpty() && !isLooseCover(belowSt.getBlock())) {
-                            solidBelow++;
-                        }
-                    }
-                    if (nearCaveAir && (!cur.is(Blocks.GRASS_BLOCK) || solidBelow < 3)) {
-                        bp.set(wx, y, wz);
-                        chunk.setBlockState(bp, solidRoof, false);
-                    }
-                }
             }
         }
     }

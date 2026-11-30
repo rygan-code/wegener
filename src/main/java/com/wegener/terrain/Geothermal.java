@@ -42,14 +42,19 @@ public final class Geothermal {
     private static final class State {
         final long seed, epoch;
         final ConcurrentHashMap<Long, double[]> springs = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, double[]> outflow = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, double[][]> outflow = new ConcurrentHashMap<>();
         State(long seed, long epoch) { this.seed = seed; this.epoch = epoch; }
     }
     private static volatile State STATE;
 
     /** 释放静态地热弹簧与溢出缓存，供关服或测试切换调用。 */
     public static void clearState() {
+        State old = STATE;
         STATE = null;
+        if (old != null) {
+            old.springs.clear();
+            old.outflow.clear();
+        }
     }
 
     private static State stateFor(long seed) {
@@ -58,7 +63,7 @@ public final class Geothermal {
         if (s != null && s.seed == seed && s.epoch == e) {
             return s;
         }
-        if (seed != com.wegener.climate.MacroClimate.seed()) {
+        if (!com.wegener.climate.MacroClimate.isBound() || seed != com.wegener.climate.MacroClimate.seed()) {
             return new State(seed, e);
         }
         synchronized (Geothermal.class) {
@@ -70,6 +75,20 @@ public final class Geothermal {
             }
             return s;
         }
+    }
+
+    /** 快速判定 (x, z) 附近是否具备地热活动潜势（破火山口 / 大陆裂谷断裂 / 活动岛弧或裂谷火山山麓），供区块装饰阶段低成本初筛。 */
+    public static boolean hasGeothermalPotential(double x, double z) {
+        if (MacroTerrain.calderaAt(x, z) != null) return true;
+        double[] rg = Relief.geology(x, z);
+        if (rg[7] >= 6.0 && rg[8] >= 0.50) return true;
+        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
+            if (vo.length > 7 && (vo[7] == 1 || vo[7] == 3) && vo[5] < 0.5 && vo[4] <= 1.0) {
+                double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
+                if (q >= 0.40 && q <= 1.20) return true;
+            }
+        }
+        return false;
     }
 
     /** 热泉候选（全局格点，跨区块一致）：{x, z, r, 泥泉, -, 硅华裙宽, 优先哈希, 间歇泉}；无 null。按格点缓存（每个候选要被 9 个邻格查重叠）。 */
@@ -92,7 +111,31 @@ public final class Geothermal {
         double u1 = ((h >>> 11) & 0xFFFF) / 65536.0, u2 = ((h >>> 27) & 0xFFFF) / 65536.0, u3 = ((h >>> 43) & 0xFFFF) / 65536.0;
         double sx = Math.floor((gi + 0.2 + 0.6 * u1) * HS_G), sz = Math.floor((gj + 0.2 + 0.6 * u2) * HS_G);
         double[] ca = MacroTerrain.calderaAt(sx, sz);
-        if (ca == null) return null;
+        if (ca == null) {
+            if (u3 >= 0.30) return null;
+            double[] rg = Relief.geology(sx, sz);
+            double riftG = (rg[8] >= 0.50 && rg[7] >= 6.0) ? sstep01((rg[7] - 6.0) / 14.0) : 0.0;
+            double volcG = 0.0;
+            for (double[] vo : MacroTerrain.volcanoCandidates(sx, sz)) {
+                if (vo.length > 7 && (vo[7] == 1 || vo[7] == 3) && vo[5] < 0.5 && vo[4] <= 1.0) {
+                    double q = Math.hypot(sx - vo[0], sz - vo[1]) / vo[2];
+                    if (q >= 0.45 && q <= 1.15) {
+                        volcG = Math.max(volcG, Math.exp(-sq((q - 0.78) / 0.22)));
+                    }
+                }
+            }
+            double nonCalG = Math.max(0.80 * riftG, 0.90 * volcG);
+            if (nonCalG <= 0.25) return null;
+            double hydro = sstep01((valley(sx, sz, 40) + 1) / 5);
+            double wetB = sstep01((nonCalG * hydro - 0.28) / 0.35);
+            double dryB = sstep01((nonCalG * (1 - hydro) - 0.42) / 0.35);
+            double basin = Math.max(wetB, 0.55 * dryB);
+            if (u3 >= 0.28 * basin) return null;
+            boolean mud = dryB > wetB;
+            double ur = (h & 0x7FF) / 2048.0;
+            double r = Math.min(mud ? 2.5 : 3.8, 1.0 + 3.2 * ur * ur);
+            return new double[] {sx, sz, r, mud ? 1 : 0, 0, 1.5 + 2.5 * basin, (h >>> 3) & 0xFFFFF, 0};
+        }
         // 0110 按破火山口类型：火山口湖型无（被湖淹）、草原穹隆型稀少、中央锥型少量
         int ctype = (int) ca[5];
         double tf = ctype == 0 ? 1.0 : ctype == 1 ? 0.0 : ctype == 2 ? 0.12 : 0.3;
@@ -123,50 +166,127 @@ public final class Geothermal {
     static final int OUT_N = 48;
 
     /**
-     * 破火山口外坡的出流口方位（弧度，最多 3 个）：出流环上 48 向地面的局部最低点（比左右各 3 向都低）里最低的 3 个——热水从断裂带最低处溢出。按破火山口缓存。
+     * 破火山口外坡的顺坡钙华出流折线（最多 3 条）：在出流环 48 向地面取局部最低点作为溢出泉眼，
+     * 再沿 {@link MacroErosion#finalHeight} 最陡下坡追踪最多 28 步（每步 16 格），形成弯曲顺坡钙华折线。按破火山口缓存。
      */
-    static double[] outflows(double cx, double cz, double plateauR) {
-        State st = stateFor(com.wegener.climate.MacroClimate.seed());
+    static double[][] outflowPaths(long seed, double cx, double cz, double plateauR) {
+        State st = stateFor(seed);
         long key = Double.doubleToLongBits(cx) * 31 + Double.doubleToLongBits(cz);
-        double[] v = st.outflow.get(key);
+        double[][] v = st.outflow.get(key);
         if (v != null) return v;
         double[] hs = new double[OUT_N];
+        double[] ventX = new double[OUT_N], ventZ = new double[OUT_N];
         for (int k = 0; k < OUT_N; k++) {
             double a = 2 * Math.PI * k / OUT_N, ca = Math.cos(a), sa = Math.sin(a);
             double r = OUT_RE * MacroTerrain.CAL_RC * plateauR;
             double[] c0 = MacroTerrain.calderaAt(cx + r * ca, cz + r * sa);   // 不规则轮廓：同方位上 re ∝ 距离，一步换算到出流环
             if (c0 != null && c0[1] > 0) r *= OUT_RE / c0[1];
-            hs[k] = MacroErosion.finalHeight(cx + r * ca, cz + r * sa);
+            double px = cx + r * ca, pz = cz + r * sa;
+            ventX[k] = px;
+            ventZ[k] = pz;
+            hs[k] = MacroErosion.finalHeight(px, pz);
         }
-        java.util.List<double[]> mins = new java.util.ArrayList<>();
+        java.util.List<int[]> mins = new java.util.ArrayList<>();
         for (int k = 0; k < OUT_N; k++) {
             boolean low = true;
             for (int d = 1; d <= 3 && low; d++) low = hs[k] < hs[(k + d) % OUT_N] && hs[k] < hs[(k - d + OUT_N) % OUT_N];
-            if (low) mins.add(new double[] {hs[k], 2 * Math.PI * k / OUT_N});
+            if (low) mins.add(new int[] {k});
         }
-        mins.sort((p, q) -> Double.compare(p[0], q[0]));
-        v = new double[Math.min(3, mins.size())];
-        for (int i = 0; i < v.length; i++) v[i] = mins.get(i)[1];
+        mins.sort((p, q) -> Double.compare(hs[p[0]], hs[q[0]]));
+        int cnt = Math.min(3, mins.size());
+        v = new double[cnt][];
+        final double ds = 16.0;
+        final int maxSteps = 28;
+        for (int m = 0; m < cnt; m++) {
+            int k0 = mins.get(m)[0];
+            double a0 = 2 * Math.PI * k0 / OUT_N;
+            double px = ventX[k0], pz = ventZ[k0], curH = hs[k0];
+            double prevDx = Math.cos(a0), prevDz = Math.sin(a0);
+            double[] tmp = new double[(maxSteps + 1) * 2];
+            int pts = 0;
+            tmp[pts++] = px;
+            tmp[pts++] = pz;
+            for (int step = 0; step < maxSteps; step++) {
+                double bestH = curH, bestUx = 0.0, bestUz = 0.0;
+                for (int d = 0; d < 8; d++) {
+                    double da = 2 * Math.PI * d / 8.0;
+                    double ux = Math.cos(da), uz = Math.sin(da);
+                    double nh = MacroErosion.finalHeight(px + ds * ux, pz + ds * uz);
+                    if (nh < bestH) {
+                        bestH = nh;
+                        bestUx = ux;
+                        bestUz = uz;
+                    }
+                }
+                if (bestH >= curH - 0.15 || bestH <= 64.0) break;
+                double rxOut = px - cx, rzOut = pz - cz;
+                double rl = Math.hypot(rxOut, rzOut);
+                double rux = rl > 1e-6 ? rxOut / rl : prevDx;
+                double ruz = rl > 1e-6 ? rzOut / rl : prevDz;
+                double mx = 0.65 * bestUx + 0.35 * prevDx + 0.15 * rux;
+                double mz = 0.65 * bestUz + 0.35 * prevDz + 0.15 * ruz;
+                double ml = Math.hypot(mx, mz);
+                if (ml < 1e-6) break;
+                mx /= ml;
+                mz /= ml;
+                double nx = px + ds * mx, nz = pz + ds * mz;
+                double[] cNext = MacroTerrain.calderaAt(nx, nz);
+                double nRe = cNext != null ? cNext[1] : (Math.hypot(nx - cx, nz - cz) / (MacroTerrain.CAL_RC * plateauR));
+                double nhActual = MacroErosion.finalHeight(nx, nz);
+                if (nRe > 1.98 || nhActual > curH + 0.5) break;
+                tmp[pts++] = nx;
+                tmp[pts++] = nz;
+                px = nx;
+                pz = nz;
+                curH = nhActual;
+                prevDx = mx;
+                prevDz = mz;
+            }
+            v[m] = java.util.Arrays.copyOf(tmp, pts);
+        }
         if (st.outflow.size() > 10_000) st.outflow.clear();
         st.outflow.put(key, v);
         return v;
     }
 
     /**
-     * 钙华扇区度（&gt;0.5 成阶地；坡度另判）：出流口方位上的扇形——半角 0.10 rad（出流口）→ 0.30 rad（re 1.9），re 1.15→1.9 渐淡；
+     * 钙华扇区度（&gt;0.5 成阶地；坡度另判）：沿顺坡出流折线的扇形沉积区——随沿程弧长展宽半宽 10→36 格，尾部渐淡；
      * 扇缘加 λ22/λ45 小噪声抖动（形态细节）。ca = calderaAt(x, z)。
      */
     public static double travertineZone(long seed, double x, double z, double[] ca) {
         if (ca == null || (int) ca[5] != MacroTerrain.CAL_YELLOWSTONE) return 0;
         double reLo = OUT_RE + 0.10 * (vnoise(seed ^ 0x7EA9L, x, z, 45) - 0.5);
-        if (ca[1] < reLo || ca[1] > 1.9) return 0;
-        double th = Math.atan2(z - ca[3], x - ca[2]);
-        double w = 0.10 + 0.20 * (ca[1] - OUT_RE) / (1.9 - OUT_RE), fan = 0;
-        for (double a : outflows(ca[2], ca[3], ca[4])) {
-            double d = Math.atan2(Math.sin(th - a), Math.cos(th - a));
-            fan = Math.max(fan, Math.exp(-sq(d / w)));
+        if (ca[1] < reLo || ca[1] > 1.95) return 0;
+        double fan = 0.0;
+        for (double[] path : outflowPaths(seed, ca[2], ca[3], ca[4])) {
+            int nPts = path.length / 2;
+            if (nPts == 0) continue;
+            double minD2, bestS;
+            if (nPts == 1) {
+                minD2 = sq(x - path[0]) + sq(z - path[1]);
+                bestS = 0.0;
+            } else {
+                minD2 = Double.MAX_VALUE;
+                bestS = 0.0;
+                int nSeg = nPts - 1;
+                for (int k = 0; k < nSeg; k++) {
+                    double ax = path[2 * k], az = path[2 * k + 1];
+                    double bx = path[2 * k + 2], bz = path[2 * k + 3];
+                    double vx = bx - ax, vz = bz - az;
+                    double len2 = vx * vx + vz * vz;
+                    double proj = len2 > 1e-9 ? Math.max(0.0, Math.min(1.0, ((x - ax) * vx + (z - az) * vz) / len2)) : 0.0;
+                    double d2 = sq(x - (ax + proj * vx)) + sq(z - (az + proj * vz));
+                    if (d2 < minD2) {
+                        minD2 = d2;
+                        bestS = (k + proj) / nSeg;
+                    }
+                }
+            }
+            double halfW = 10.0 + 26.0 * bestS;
+            double contrib = Math.exp(-minD2 / (halfW * halfW)) * (1.0 - 0.45 * sstep01((bestS - 0.65) / 0.35));
+            fan = Math.max(fan, contrib);
         }
-        double raw = fan * (1 - 0.5 * sstep01((ca[1] - 1.5) / 0.4)) + 0.12 * (vnoise(seed ^ 0x7EA8L, x, z, 22) - 0.5);
+        double raw = fan + 0.12 * (vnoise(seed ^ 0x7EA8L, x, z, 22) - 0.5);
         // 碳酸盐基岩调控钙华沉积：灰岩/台地覆盖区钙华扇更充分，纯结晶岩地盾略收缩（猛犸温泉富集于灰岩基盘之上）
         double carb = Geology.at(x, z)[Geology.CARBONATE];
         return raw * (0.60 + 0.55 * Math.min(1.0, carb * 1.6));

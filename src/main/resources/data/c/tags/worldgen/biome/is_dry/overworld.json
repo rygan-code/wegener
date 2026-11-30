@@ -1,0 +1,8 @@
+{
+  "replace": false,
+  "values": [
+    "wegener:temperate_steppe",
+    "wegener:periglacial_barrens",
+    "wegener:active_volcano"
+  ]
+}

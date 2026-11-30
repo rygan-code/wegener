@@ -28,6 +28,22 @@ public final class FloraClusterField {
         return 0.42 * macro + 0.58 * meso + 0.14 * conc + 0.16 * moist;
     }
 
+    /** 含局部坡度剔除与南北向阳/背阴坡微调的生态团簇适生度评分（slope >= 1.15 陡崖直接拒绝返回 -1）。 */
+    public static double clusterScore(long seed, double x, double z,
+                                      double windX, double windZ,
+                                      double concavity, double moistureBoost,
+                                      double slope, double aspectEffect) {
+        if (slope >= 1.15) return -1.0;
+        double base = clusterScore(seed, x, z, windX, windZ, concavity, moistureBoost);
+        double slopePen = 0.0;
+        if (slope > 0.60) {
+            double t = Math.min(1.0, (slope - 0.60) / 0.55);
+            slopePen = 0.38 * t * t * (3.0 - 2.0 * t);
+        }
+        double asp = Math.max(-0.08, Math.min(0.08, aspectEffect));
+        return base - slopePen + asp;
+    }
+
     /**
      * 依据适生度与群系门槛判定单格所属团簇带：
      * 0=空隙留白，1=外缘羽化稀环（~24%），2=内环较密带（~64%），3=高株团簇核心（~88%）。

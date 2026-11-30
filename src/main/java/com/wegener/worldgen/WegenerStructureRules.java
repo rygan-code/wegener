@@ -59,7 +59,9 @@ public final class WegenerStructureRules {
     public static final int VILLAGE_SALT = 10387312;
 
     private static final int CACHE_MAX = 48_000;
-    private static final ChunkPos SUPPRESSED = new ChunkPos(Integer.MIN_VALUE, Integer.MIN_VALUE);
+    private static final class Sentinels {
+        static final ChunkPos SUPPRESSED = new ChunkPos(Integer.MIN_VALUE, Integer.MIN_VALUE);
+    }
     private static final Set<ChunkGeneratorStructureState> WEGENER_STATES =
         Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final ThreadLocal<Integer> LOCATE_DEPTH = ThreadLocal.withInitial(() -> 0);
@@ -145,12 +147,12 @@ public final class WegenerStructureRules {
         ConcurrentHashMap<Long, ChunkPos> cacheMap = st.cache;
         long key = HashKeys.of(rx, rz);
         ChunkPos cached = cacheMap.get(key);
-        if (cached != null) return cached == SUPPRESSED ? null : cached;
+        if (cached != null) return cached == Sentinels.SUPPRESSED ? null : cached;
 
         ChunkPos res;
         synchronized (st.regionLocks[(rx * 31 + rz) & 63]) {
             cached = cacheMap.get(key);
-            if (cached != null) return cached == SUPPRESSED ? null : cached;
+            if (cached != null) return cached == Sentinels.SUPPRESSED ? null : cached;
 
             int minCx = Math.max(rx * VILLAGE_SPACING, vanillaPos.x - 16);
             int maxCx = Math.min(rx * VILLAGE_SPACING + (VILLAGE_SPACING - VILLAGE_SEPARATION - 1), vanillaPos.x + 16);
@@ -194,10 +196,10 @@ public final class WegenerStructureRules {
                     && !MacroHydro.isRiverWetColumn(wx0, wz0)
                     && isFlatDryNeighborhood(wx0, wz0, h0);
                 if (!humidPlain) {
-                    best = SUPPRESSED;
+                    best = Sentinels.SUPPRESSED;
                 } else {
                     double keepProb = 0.62 + 0.15 * Geology.at(wx0, wz0)[Geology.SED];
-                    best = suppHash01(seed, rx, rz) < keepProb ? vanillaPos : SUPPRESSED;
+                    best = suppHash01(seed, rx, rz) < keepProb ? vanillaPos : Sentinels.SUPPRESSED;
                 }
             }
 
@@ -205,7 +207,7 @@ public final class WegenerStructureRules {
             ChunkPos prev = cacheMap.putIfAbsent(key, best);
             res = prev != null ? prev : best;
         }
-        return res == SUPPRESSED ? null : res;
+        return res == Sentinels.SUPPRESSED ? null : res;
     }
 
     /**
@@ -246,9 +248,7 @@ public final class WegenerStructureRules {
             return Optional.of(stub);
         }
         if (structure instanceof MineshaftStructure) {
-            if (MacroErosion.finalHeight(sx, sz) < 58.0
-                    || MacroTerrain.inActiveVolcanoCore(sx, sz, 36.0)
-                    || MacroTerrain.inActiveCalderaMagma(sx, sz)) {
+            if (!SiteRules.allowMineshaft(context.seed(), sx, sz)) {
                 return Optional.empty();
             }
             return Optional.of(stub);
@@ -276,7 +276,8 @@ public final class WegenerStructureRules {
         }
         if (structure instanceof OceanMonumentStructure) {
             double[] tg = MacroTerrain.geology(sx, sz);
-            if (MacroErosion.finalHeight(sx, sz) < -28.0
+            if (MacroErosion.finalHeight(sx, sz) < -44.5
+                    || MacroClimate.classify(sx, sz) == ClimateZone.ABYSSAL_TRENCH_OCEAN
                     || MacroTerrain.inActiveVolcanoCore(sx, sz, 64.0)
                     || ((int) Math.round(tg[8]) == 2 && tg[7] < 220.0)) {
                 return Optional.empty();
@@ -315,21 +316,24 @@ public final class WegenerStructureRules {
         if (MacroTerrain.activeVolcanoWithin(sx, sz, 220.0)) {
             return Optional.empty();
         }
-        if (localHeightSpan(sx, sz, 8) > 14.0) {
+        if (localHeightSpan(sx, sz, 8) > 9.0) {
             return Optional.empty();
         }
 
         if ("minecraft:pillager_outpost".equals(id)) {
+            if (!isOutpostSiteClearOfWaterAndCliffs(sx, sz)) {
+                return Optional.empty();
+            }
             boolean favored = hSurf >= 78.0 || localHeightSpan(sx, sz, 24) >= 5.0;
             if (!favored && suppHash01(context.seed() ^ 0x0079057L, sx >> 4, sz >> 4) >= 0.35) {
                 return Optional.empty();
             }
         }
         if (structure instanceof WoodlandMansionStructure) {
-            return validateFullFootprint(stub, 16.0);
+            return validateFullFootprint(stub, 10.0);
         }
         if (structure instanceof DesertPyramidStructure || structure instanceof JungleTempleStructure) {
-            return validateFullFootprint(stub, 12.0);
+            return validateFullFootprint(stub, 8.0);
         }
         if (structure instanceof JigsawStructure && pos.getY() >= 58) {
             return pruneJigsawPieces(stub, hSurf, id);
@@ -339,6 +343,7 @@ public final class WegenerStructureRules {
 
     private static Optional<Structure.GenerationStub> validateFullFootprint(Structure.GenerationStub stub, double maxSpan) {
         StructurePiecesBuilder builder = stub.getPiecesBuilder();
+        if (builder.isEmpty()) return Optional.empty();
         BoundingBox bb = builder.getBoundingBox();
         int minX = bb.minX(), maxX = bb.maxX(), minZ = bb.minZ(), maxZ = bb.maxZ();
         if (minX <= maxX && minZ <= maxZ) {
@@ -399,21 +404,114 @@ public final class WegenerStructureRules {
         return "";
     }
 
-    private static boolean isPieceDryAndLevel(BoundingBox bb, double anchorH, double maxCornerSpan) {
+    /** 纯 Java 结构选址与水体净空判定（无 Minecraft 类依赖，供离线单测与运行期规则共用）。 */
+    public static final class SiteRules {
+        private SiteRules() {}
+
+        public static boolean isPointClearOfWater(int px, int pz, double h, double waterClearance) {
+            if (h < 62.0) return false;
+            if (!Double.isNaN(Drainage.surfaceWaterForBed(px, pz, h))) return false;
+            if (MacroHydro.isRiverWetColumn(px, pz)) return false;
+            if (Drainage.creekSignedEdgeDistance(px, pz) <= waterClearance) return false;
+            return MacroHydro.riverEdgeDistance(px, pz) > waterClearance;
+        }
+
+        public static double localHeightSpan(int x, int z, int r) {
+            double h0 = MacroErosion.finalHeight(x, z);
+            double h1 = MacroErosion.finalHeight(x + r, z);
+            double h2 = MacroErosion.finalHeight(x - r, z);
+            double h3 = MacroErosion.finalHeight(x, z + r);
+            double h4 = MacroErosion.finalHeight(x, z - r);
+            double min = Math.min(h0, Math.min(Math.min(h1, h2), Math.min(h3, h4)));
+            double max = Math.max(h0, Math.max(Math.max(h1, h2), Math.max(h3, h4)));
+            return max - min;
+        }
+
+        /** 计算指定点在废弃矿井关联成矿省（造山铜/缝合带/深部热液/碳酸盐接触带/克拉通/金伯利岩/沉积层）的最高矿藏潜能评分。 */
+        public static double mineshaftProvinceScore(int sx, int sz) {
+            double ore = Math.max(
+                Math.max(Geology.provinceScore("orogenic_copper", sx, sz),
+                         Geology.provinceScore("collision_suture", sx, sz)),
+                Math.max(Geology.provinceScore("hydrothermal_deep", sx, sz),
+                         Math.max(Geology.provinceScore("carbonate_contact", sx, sz),
+                                  Math.max(Geology.provinceScore("craton", sx, sz),
+                                           Geology.provinceScore("kimberlite", sx, sz)))));
+            double sed = 0.65 * Geology.provinceScore("sedimentary", sx, sz);
+            return Math.max(ore, sed);
+        }
+
+        /** 废弃矿井选址规则：排除洋壳深谷与活跃火山心部，并耦合地质成矿省潜力。 */
+        public static boolean allowMineshaft(long seed, int sx, int sz) {
+            if (MacroErosion.finalHeight(sx, sz) < 58.0
+                    || MacroTerrain.inActiveVolcanoCore(sx, sz, 36.0)
+                    || MacroTerrain.inActiveCalderaMagma(sx, sz)) {
+                return false;
+            }
+            double score = mineshaftProvinceScore(sx, sz);
+            if (score < 0.20) return false;
+            if (score >= 0.55) return true;
+            double t = (score - 0.20) / 0.35;
+            double keepProb = 0.22 + 0.78 * (t * t * (3.0 - 2.0 * t));
+            return hash01(seed ^ 0x4D1E5AL, sx >> 4, sz >> 4) < keepProb;
+        }
+
+        private static double hash01(long seed, int rx, int rz) {
+            long h = seed * 0x9E3779B97F4A7C15L ^ (rx * 0xBF58476D1CE4E5B9L) ^ (rz * 0x94D049BB133111EBL) ^ 0xA11A9E5L;
+            h ^= h >>> 30;
+            h *= 0xBF58476D1CE4E5B9L;
+            h ^= h >>> 27;
+            h *= 0x94D049BB133111EBL;
+            h ^= h >>> 31;
+            return (h >>> 11) * (1.0 / (1L << 53));
+        }
+
+        /** 掠夺者前哨站选址净空判定：避开陡崖峭壁与穿行河溪（含外围 20–24 格环带）。 */
+        public static boolean isOutpostSiteClearOfWaterAndCliffs(int sx, int sz) {
+            double h0 = MacroErosion.finalHeight(sx, sz);
+            if (h0 < 62.5 || !isPointClearOfWater(sx, sz, h0, 18.0)) return false;
+            if (localHeightSpan(sx, sz, 12) > 11.0 || localHeightSpan(sx, sz, 24) > 16.0) return false;
+            int[][] rings = {
+                {14, 0}, {-14, 0}, {0, 14}, {0, -14}, {10, 10}, {10, -10}, {-10, 10}, {-10, -10},
+                {24, 0}, {-24, 0}, {0, 24}, {0, -24}, {17, 17}, {17, -17}, {-17, 17}, {-17, -17}
+            };
+            for (int[] off : rings) {
+                int px = sx + off[0], pz = sz + off[1];
+                double ph = MacroErosion.finalHeight(px, pz);
+                if (!isPointClearOfWater(px, pz, ph, 4.0) || Math.abs(ph - h0) > 9.5) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    private static boolean isPointClearOfWater(int px, int pz, double h, double waterClearance) {
+        return SiteRules.isPointClearOfWater(px, pz, h, waterClearance);
+    }
+
+    /** 掠夺者前哨站选址净空判定：避开陡崖峭壁与穿行河溪（含外围 20–24 格环带）。 */
+    public static boolean isOutpostSiteClearOfWaterAndCliffs(int sx, int sz) {
+        return SiteRules.isOutpostSiteClearOfWaterAndCliffs(sx, sz);
+    }
+
+    private static boolean isPieceDryAndLevel(BoundingBox bb, double anchorH, double maxCornerSpan, double waterClearance) {
         BlockPos c = bb.getCenter();
         int cx = c.getX(), cz = c.getZ();
         double ch = MacroErosion.finalHeight(cx, cz);
-        double wl = Drainage.surfaceWaterForBed(cx, cz, ch);
-        if (ch < 62.0 || (!Double.isNaN(wl) && wl - ch > 1.5)) return false;
-        if (MacroHydro.isRiverWetColumn(cx, cz)) return false;
-        if (Math.abs(ch - anchorH) > 10.0) return false;
-        double h00 = MacroErosion.finalHeight(bb.minX(), bb.minZ());
-        double h10 = MacroErosion.finalHeight(bb.maxX(), bb.minZ());
-        double h01 = MacroErosion.finalHeight(bb.minX(), bb.maxZ());
-        double h11 = MacroErosion.finalHeight(bb.maxX(), bb.maxZ());
-        double minC = Math.min(Math.min(h00, h10), Math.min(h01, h11));
-        double maxC = Math.max(Math.max(h00, h10), Math.max(h01, h11));
-        return maxC - minC <= maxCornerSpan;
+        if (Math.abs(ch - anchorH) > 7.0) return false;
+        int[][] pts = {
+            {cx, cz},
+            {bb.minX(), bb.minZ()}, {bb.maxX(), bb.minZ()}, {bb.minX(), bb.maxZ()}, {bb.maxX(), bb.maxZ()},
+            {cx, bb.minZ()}, {cx, bb.maxZ()}, {bb.minX(), cz}, {bb.maxX(), cz}
+        };
+        double minH = Double.POSITIVE_INFINITY, maxH = Double.NEGATIVE_INFINITY;
+        for (int[] pt : pts) {
+            double h = MacroErosion.finalHeight(pt[0], pt[1]);
+            if (!isPointClearOfWater(pt[0], pt[1], h, waterClearance)) return false;
+            if (h < minH) minH = h;
+            if (h > maxH) maxH = h;
+        }
+        return maxH - minH <= maxCornerSpan;
     }
 
     /** 纯 Java Jigsaw 组件存活与孤立节点清理逻辑（无 Minecraft 类依赖，供离线单测与运行期规则共用）。 */
@@ -465,11 +563,18 @@ public final class WegenerStructureRules {
         StructurePiecesBuilder builder = stub.getPiecesBuilder();
         List<StructurePiece> pieces = ((StructurePiecesBuilderAccessor) builder).wegener$getPieces();
         int n = pieces.size();
-        if (n <= 1) {
+        if (n == 0) {
+            return Optional.empty();
+        }
+        boolean isOutpost = "minecraft:pillager_outpost".equals(structureId);
+        double rootMaxSpan = isOutpost ? 10.0 : 11.0;
+        double rootClearance = isOutpost ? 10.0 : 4.0;
+        if (n == 1) {
+            if (isOutpost || !isPieceDryAndLevel(pieces.get(0).getBoundingBox(), anchorH, rootMaxSpan, rootClearance)) {
+                return Optional.empty();
+            }
             return Optional.of(new Structure.GenerationStub(stub.position(), Either.right(builder)));
         }
-
-        boolean isOutpost = "minecraft:pillager_outpost".equals(structureId);
         List<String> tags = new ArrayList<>(n);
         List<Boolean> validList = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
@@ -477,8 +582,7 @@ public final class WegenerStructureRules {
             validList.add(Boolean.FALSE);
         }
 
-        double rootMaxSpan = isOutpost ? 14.0 : 16.0;
-        if (!isPieceDryAndLevel(pieces.get(0).getBoundingBox(), anchorH, rootMaxSpan)) {
+        if (!isPieceDryAndLevel(pieces.get(0).getBoundingBox(), anchorH, rootMaxSpan, rootClearance)) {
             return Optional.empty();
         }
         validList.set(0, Boolean.TRUE);
@@ -486,8 +590,9 @@ public final class WegenerStructureRules {
         for (int i = 1; i < n; i++) {
             String tag = tags.get(i);
             boolean isTower = isOutpost && tag.contains("watchtower");
-            double spanLim = isTower ? 14.0 : 11.0;
-            validList.set(i, isPieceDryAndLevel(pieces.get(i).getBoundingBox(), anchorH, spanLim));
+            double spanLim = isTower ? 10.0 : 8.0;
+            double waterClearance = isOutpost ? 10.0 : (tag.contains("street") ? 1.5 : 4.0);
+            validList.set(i, isPieceDryAndLevel(pieces.get(i).getBoundingBox(), anchorH, spanLim, waterClearance));
         }
 
         if (isOutpost) {
@@ -650,23 +755,10 @@ public final class WegenerStructureRules {
     }
 
     private static double localHeightSpan(int x, int z, int r) {
-        double h0 = MacroErosion.finalHeight(x, z);
-        double h1 = MacroErosion.finalHeight(x + r, z);
-        double h2 = MacroErosion.finalHeight(x - r, z);
-        double h3 = MacroErosion.finalHeight(x, z + r);
-        double h4 = MacroErosion.finalHeight(x, z - r);
-        double min = Math.min(h0, Math.min(Math.min(h1, h2), Math.min(h3, h4)));
-        double max = Math.max(h0, Math.max(Math.max(h1, h2), Math.max(h3, h4)));
-        return max - min;
+        return SiteRules.localHeightSpan(x, z, r);
     }
 
     private static double suppHash01(long seed, int rx, int rz) {
-        long h = seed * 0x9E3779B97F4A7C15L ^ (rx * 0xBF58476D1CE4E5B9L) ^ (rz * 0x94D049BB133111EBL) ^ 0xA11A9E5L;
-        h ^= h >>> 30;
-        h *= 0xBF58476D1CE4E5B9L;
-        h ^= h >>> 27;
-        h *= 0x94D049BB133111EBL;
-        h ^= h >>> 31;
-        return (h >>> 11) * (1.0 / (1L << 53));
+        return SiteRules.hash01(seed, rx, rz);
     }
 }

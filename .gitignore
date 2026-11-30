@@ -28,3 +28,7 @@ __pycache__/
 /preview/
 /lab-archive/
 /artifacts/
+
+# Local agent worktrees & planning state
+.claude/
+.planning/

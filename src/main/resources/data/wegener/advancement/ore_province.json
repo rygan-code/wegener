@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:geologist_hammer",
+  "criteria": {
+    "find_province": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "ore_province"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.ore_province.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:emerald"
+    },
+    "title": {
+      "translate": "advancements.wegener.ore_province.title"
+    }
+  }
+}

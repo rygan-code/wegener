@@ -1,14 +1,14 @@
 {
   "feature": "minecraft:ore_emerald",
   "placement": [
-    { "type": "minecraft:count", "count": 90 },
+    { "type": "minecraft:count", "count": 130 },
     { "type": "minecraft:in_square" },
     {
       "type": "minecraft:height_range",
       "height": {
         "type": "minecraft:trapezoid",
         "min_inclusive": { "absolute": -16 },
-        "max_inclusive": { "absolute": 260 }
+        "max_inclusive": { "absolute": 446 }
       }
     },
     { "type": "wegener:geology_filter", "province": "collision_suture", "min_score": 0.26 },

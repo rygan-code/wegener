@@ -1,14 +1,14 @@
 {
   "feature": "minecraft:ore_copper_small",
   "placement": [
-    { "type": "minecraft:count", "count": 36 },
+    { "type": "minecraft:count", "count": 64 },
     { "type": "minecraft:in_square" },
     {
       "type": "minecraft:height_range",
       "height": {
         "type": "minecraft:trapezoid",
         "min_inclusive": { "absolute": -16 },
-        "max_inclusive": { "absolute": 144 }
+        "max_inclusive": { "absolute": 380 }
       }
     },
     { "type": "wegener:geology_filter", "province": "orogenic_copper", "min_score": 0.20 },

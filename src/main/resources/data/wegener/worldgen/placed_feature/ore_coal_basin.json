@@ -1,17 +1,17 @@
 {
   "feature": "minecraft:ore_coal_buried",
   "placement": [
-    { "type": "minecraft:count", "count": 44 },
+    { "type": "minecraft:count", "count": 80 },
     { "type": "minecraft:in_square" },
     {
       "type": "minecraft:height_range",
       "height": {
         "type": "minecraft:trapezoid",
         "min_inclusive": { "absolute": -8 },
-        "max_inclusive": { "absolute": 144 }
+        "max_inclusive": { "absolute": 240 }
       }
     },
-    { "type": "wegener:geology_filter", "province": "sedimentary", "min_score": 0.36 },
+    { "type": "wegener:geology_filter", "province": "sedimentary", "min_score": 0.36, "strata_band": 2 },
     { "type": "minecraft:biome" }
   ]
 }

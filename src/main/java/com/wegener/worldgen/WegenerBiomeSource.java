@@ -9,16 +9,22 @@ import com.wegener.terrain.macro.MacroTerrain;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.RegistryCodecs;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.biome.Biome;
@@ -34,16 +40,43 @@ public final class WegenerBiomeSource extends BiomeSource {
 
     public static final MapCodec<WegenerBiomeSource> CODEC = RecordCodecBuilder.mapCodec(
         instance -> instance.group(
-            RegistryCodecs.homogeneousList(Registries.BIOME).fieldOf("biomes").forGetter(s -> s.biomes)
-        ).apply(instance, instance.stable(WegenerBiomeSource::new))
+            RegistryCodecs.homogeneousList(Registries.BIOME).fieldOf("biomes").forGetter(s -> s.biomes),
+            RegistryOps.retrieveGetter(Registries.BIOME)
+        ).apply(instance, instance.stable(WegenerBiomeSource::fromCodec))
     );
 
     private final HolderSet<Biome> biomes;
     private final Map<ClimateZone, Holder<Biome>> byZone = new EnumMap<>(ClimateZone.class);
+    private final Map<ClimateZone, Holder<Biome>> resolvedByZone = new EnumMap<>(ClimateZone.class);
     private final Holder<Biome> lushCaves;
     private final Holder<Biome> dripstoneCaves;
     private final Holder<Biome> deepDark;
     private final Holder<Biome> fallback;
+
+    private static WegenerBiomeSource fromCodec(HolderSet<Biome> biomes, HolderGetter<Biome> biomeGetter) {
+        Map<ResourceLocation, Holder<Biome>> byId = new LinkedHashMap<>();
+        for (Holder<Biome> holder : biomes) {
+            holder.unwrapKey().ifPresent(k -> byId.putIfAbsent(k.location(), holder));
+        }
+        int initialCount = byId.size();
+        for (ClimateZone zone : ClimateZone.values()) {
+            addIfMissing(byId, biomeGetter, zone.biomeKey);
+        }
+        addIfMissing(byId, biomeGetter, "minecraft:lush_caves");
+        addIfMissing(byId, biomeGetter, "minecraft:dripstone_caves");
+        addIfMissing(byId, biomeGetter, "minecraft:deep_dark");
+        HolderSet<Biome> effective = byId.size() == initialCount
+            ? biomes
+            : HolderSet.direct(List.copyOf(byId.values()));
+        return new WegenerBiomeSource(effective);
+    }
+
+    private static void addIfMissing(Map<ResourceLocation, Holder<Biome>> byId,
+                                     HolderGetter<Biome> biomeGetter, String id) {
+        ResourceLocation rl = ResourceLocation.parse(id);
+        if (byId.containsKey(rl)) return;
+        biomeGetter.get(ResourceKey.create(Registries.BIOME, rl)).ifPresent(ref -> byId.put(rl, ref));
+    }
 
     public WegenerBiomeSource(HolderSet<Biome> biomes) {
         this.biomes = biomes;
@@ -65,6 +98,34 @@ public final class WegenerBiomeSource extends BiomeSource {
         this.dripstoneCaves = drip;
         this.deepDark = deep;
         this.fallback = byZone.getOrDefault(ClimateZone.PLAINS, biomes.iterator().next());
+        for (ClimateZone zone : ClimateZone.values()) {
+            resolvedByZone.put(zone, resolveHolder(zone));
+        }
+    }
+
+    private Holder<Biome> resolveHolder(ClimateZone zone) {
+        Holder<Biome> direct = byZone.get(zone);
+        if (direct != null) return direct;
+        ClimateZone[] alts = switch (zone) {
+            case KELP_FOREST_OCEAN -> new ClimateZone[]{ClimateZone.COLD_OCEAN, ClimateZone.OCEAN};
+            case HYDROTHERMAL_RIDGE_OCEAN -> new ClimateZone[]{ClimateZone.DEEP_OCEAN, ClimateZone.OCEAN};
+            case ABYSSAL_TRENCH_OCEAN -> new ClimateZone[]{ClimateZone.DEEP_COLD_OCEAN, ClimateZone.DEEP_OCEAN, ClimateZone.OCEAN};
+            case FROZEN_RIVER -> new ClimateZone[]{ClimateZone.RIVER};
+            case FOREST_TUNDRA, TUNDRA, PERIGLACIAL_BARRENS -> new ClimateZone[]{ClimateZone.SNOWY_PLAINS, ClimateZone.SNOWY_TAIGA};
+            case BOREAL_BOG -> new ClimateZone[]{ClimateZone.TAIGA, ClimateZone.SWAMP};
+            case REDWOOD_FOREST -> new ClimateZone[]{ClimateZone.OLD_GROWTH_SPRUCE_TAIGA, ClimateZone.TAIGA};
+            case ACTIVE_VOLCANO, EXTINCT_VOLCANO, GEOTHERMAL_CALDERA, VOLCANIC_ISLAND -> new ClimateZone[]{ClimateZone.STONY_PEAKS};
+            default -> isOceanZone(zone) ? new ClimateZone[]{ClimateZone.OCEAN} : new ClimateZone[0];
+        };
+        for (ClimateZone alt : alts) {
+            Holder<Biome> h = byZone.get(alt);
+            if (h != null) return h;
+        }
+        return fallback;
+    }
+
+    public Holder<Biome> holderForZone(ClimateZone zone) {
+        return resolvedByZone.getOrDefault(zone, fallback);
     }
 
     @Override
@@ -74,42 +135,48 @@ public final class WegenerBiomeSource extends BiomeSource {
 
     private record ColumnBiomes(ClimateZone surface, byte caveKind, int caveMaxQ, int deepMaxQ) {}
 
-    // 0065 列记忆（+ 地下洞穴深度分层）：每列一次计算并按 (x, z) 缓存；查询 y 只做两次整数比较，保住 W5 性能
-    private record ColCache(long epoch, java.util.concurrent.ConcurrentHashMap<Long, ColumnBiomes> cols) {}
-    private static volatile ColCache COL_CACHE;
+    // 0065 列记忆（+ 地下洞穴深度分层）：每线程 64×64 quart（256×256 格）无锁直接映射缓存；
+    // 消除多线程（Worker-Main / DH / DH Turbo）下全局 ConcurrentHashMap 装箱、锁竞争与超限全清风暴。
+    private static final int COL_CACHE_DIM = 64;
+    private static final int COL_CACHE_MASK = COL_CACHE_DIM - 1;
+    private static final int COL_CACHE_SIZE = COL_CACHE_DIM * COL_CACHE_DIM;
 
-    public static void clearState() {
-        COL_CACHE = null;
+    private static final class ThreadColCache {
+        long climateEpoch = Long.MIN_VALUE;
+        long clearGen = Long.MIN_VALUE;
+        final long[] keys = new long[COL_CACHE_SIZE];
+        final ColumnBiomes[] vals = new ColumnBiomes[COL_CACHE_SIZE];
     }
 
-    private static java.util.concurrent.ConcurrentHashMap<Long, ColumnBiomes> colCache() {
-        long epoch = MacroClimate.epoch();
-        ColCache c = COL_CACHE;
-        if (c == null || c.epoch != epoch) {
-            synchronized (WegenerBiomeSource.class) {
-                c = COL_CACHE;
-                if (c == null || c.epoch != epoch) {
-                    c = new ColCache(epoch, new java.util.concurrent.ConcurrentHashMap<>());
-                    COL_CACHE = c;
-                }
-            }
-        }
-        return c.cols;
+    private static final java.util.concurrent.atomic.AtomicLong CLEAR_GEN = new java.util.concurrent.atomic.AtomicLong(1L);
+    private static final ThreadLocal<ThreadColCache> COL_CACHE = ThreadLocal.withInitial(ThreadColCache::new);
+
+    public static void clearState() {
+        CLEAR_GEN.incrementAndGet();
     }
 
     private ColumnBiomes columnAt(int qx, int qz) {
-        var cols = colCache();
-        long k = com.wegener.util.HashKeys.of(qx, qz);
-        ColumnBiomes col = cols.get(k);
-        if (col == null) {
-            double wx = qx * 4.0, wz = qz * 4.0;
-            Object[] spec = MacroClimate.columnSpec(wx, wz);
-            ClimateZone zone = (ClimateZone) spec[0];
-            int[] cs = (int[]) spec[1];
-            col = new ColumnBiomes(zone, (byte) cs[0], cs[1], cs[2]);
-            if (cols.size() > 96_000) cols.clear();
-            cols.put(k, col);
+        long ep = MacroClimate.epoch();
+        long gen = CLEAR_GEN.get();
+        ThreadColCache cache = COL_CACHE.get();
+        if (cache.climateEpoch != ep || cache.clearGen != gen) {
+            java.util.Arrays.fill(cache.vals, null);
+            cache.climateEpoch = ep;
+            cache.clearGen = gen;
         }
+        int slot = (qx & COL_CACHE_MASK) | ((qz & COL_CACHE_MASK) << 6);
+        long k = com.wegener.util.HashKeys.of(qx, qz);
+        ColumnBiomes col = cache.vals[slot];
+        if (col != null && cache.keys[slot] == k) {
+            return col;
+        }
+        double wx = qx * 4.0, wz = qz * 4.0;
+        Object[] spec = MacroClimate.columnSpec(wx, wz);
+        ClimateZone zone = (ClimateZone) spec[0];
+        int[] cs = (int[]) spec[1];
+        col = new ColumnBiomes(zone, (byte) cs[0], cs[1], cs[2]);
+        cache.keys[slot] = k;
+        cache.vals[slot] = col;
         return col;
     }
 
@@ -121,7 +188,7 @@ public final class WegenerBiomeSource extends BiomeSource {
             if (col.caveKind() == 1 && y >= -4 && lushCaves != null) return lushCaves;
             if (col.caveKind() == 2 && dripstoneCaves != null) return dripstoneCaves;
         }
-        return byZone.getOrDefault(col.surface(), fallback);
+        return holderForZone(col.surface());
     }
 
     @Override
@@ -298,7 +365,8 @@ public final class WegenerBiomeSource extends BiomeSource {
     private static boolean isOceanZone(ClimateZone z) {
         return switch (z) {
             case WARM_OCEAN, LUKEWARM_OCEAN, OCEAN, COLD_OCEAN, FROZEN_OCEAN,
-                 DEEP_LUKEWARM_OCEAN, DEEP_OCEAN, DEEP_COLD_OCEAN, DEEP_FROZEN_OCEAN -> true;
+                 DEEP_LUKEWARM_OCEAN, DEEP_OCEAN, DEEP_COLD_OCEAN, DEEP_FROZEN_OCEAN,
+                 KELP_FOREST_OCEAN, HYDROTHERMAL_RIDGE_OCEAN, ABYSSAL_TRENCH_OCEAN -> true;
             default -> false;
         };
     }
@@ -329,9 +397,12 @@ public final class WegenerBiomeSource extends BiomeSource {
         return switch (z) {
             case WARM_OCEAN, MANGROVE_SWAMP -> 18.0;
             case BAMBOO_JUNGLE, JUNGLE, SPARSE_JUNGLE -> 15.5;
-            case DESERT, TEMPERATE_STEPPE -> 14.5;
+            case DESERT -> 14.5;
+            case TEMPERATE_STEPPE -> 1.5;
             case SUNFLOWER_PLAINS -> 12.5;
             case SAVANNA, SAVANNA_PLATEAU, WINDSWEPT_SAVANNA, LUKEWARM_OCEAN, DEEP_LUKEWARM_OCEAN -> 11.5;
+            case KELP_FOREST_OCEAN -> 0.5;
+            case HYDROTHERMAL_RIDGE_OCEAN -> -3.5;
             case REDWOOD_FOREST -> 6.5;
             case FLOWER_FOREST -> 10.0;
             default -> Double.NEGATIVE_INFINITY;
@@ -349,8 +420,9 @@ public final class WegenerBiomeSource extends BiomeSource {
             case FROZEN_OCEAN, DEEP_FROZEN_OCEAN, SNOWY_BEACH -> -1.5;
             case BOREAL_BOG -> 8.5;
             case PERIGLACIAL_BARRENS, FROZEN_RIVER -> 0.5;
-            case TUNDRA, FOREST_TUNDRA -> 2.0;
+            case TUNDRA, FOREST_TUNDRA -> 4.0;
             case COLD_OCEAN, DEEP_COLD_OCEAN -> 4.5;
+            case KELP_FOREST_OCEAN -> 14.5;
             case WINDSWEPT_HILLS, WINDSWEPT_GRAVELLY_HILLS, WINDSWEPT_FOREST -> 8.5;
             case REDWOOD_FOREST -> 15.5;
             case TEMPERATE_STEPPE -> 16.0;
@@ -362,17 +434,21 @@ public final class WegenerBiomeSource extends BiomeSource {
         return switch (z) {
             case FROZEN_PEAKS, JAGGED_PEAKS, GROVE, STONY_PEAKS -> 120.0;
             case CHERRY_GROVE -> 100.0;
+            case KELP_FOREST_OCEAN -> 10.0;
             default -> Double.NEGATIVE_INFINITY;
         };
     }
 
     private static double zoneMaxHeightBound(ClimateZone z) {
         return switch (z) {
+            case KELP_FOREST_OCEAN -> 72.0;
+            case HYDROTHERMAL_RIDGE_OCEAN -> 60.0;
+            case ABYSSAL_TRENCH_OCEAN -> -15.0;
             case BEACH, SNOWY_BEACH -> 74.0;
-            case STONY_SHORE -> 90.0;
+            case STONY_SHORE -> 215.0;
             case SWAMP, MANGROVE_SWAMP -> 155.0;
             case BOREAL_BOG -> 120.0;
-            case REDWOOD_FOREST, TEMPERATE_STEPPE -> 185.0;
+            case REDWOOD_FOREST -> 185.0;
             default -> Double.POSITIVE_INFINITY;
         };
     }
@@ -401,13 +477,15 @@ public final class WegenerBiomeSource extends BiomeSource {
         if (!findClosest && hasSurface) {
             evalBudget[0]--;
             ClimateZone fastZone = MacroClimate.classifyMacroFast(wx, wz);
-            Holder<Biome> sh = byZone.getOrDefault(fastZone, fallback);
+            Holder<Biome> sh = holderForZone(fastZone);
             if (targets.contains(sh)) {
                 int rawSurfY = Math.max(64, (int) Math.ceil(MacroTerrain.height(wx, wz)) + 1);
                 int ySurf = Math.max(minYBlock, Math.min(maxYBlock, rawSurfY));
                 return Pair.of(new BlockPos(wx, ySurf, wz), sh);
             }
-            return null;
+            if (!hasHydroWater && !hasShore && !hasBadlands && !hasMushroom && !hasUnknownSurface && !hasCave) {
+                return null;
+            }
         }
 
         if (!hasCave && !hasUnknownSurface && hasSurface) {
@@ -437,8 +515,11 @@ public final class WegenerBiomeSource extends BiomeSource {
             if (hasCave && MacroClimate.caveCandidateNoHydro(wx, wz, hasLush, hasDrip, hasDeep)) {
                 candidate = true;
             }
-            if (!candidate && hasShore && MacroTerrain.height(wx, wz) < 82.0 && MacroClimate.isNearCoastFast(wx, wz)) {
-                candidate = true;
+            if (!candidate && hasShore) {
+                double shoreMaxH = targetZones.contains(ClimateZone.STONY_SHORE) ? 215.0 : 82.0;
+                if (MacroTerrain.height(wx, wz) < shoreMaxH && MacroClimate.isNearCoastFast(wx, wz)) {
+                    candidate = true;
+                }
             }
             if (!candidate && hasBadlands && com.wegener.terrain.Relief.badlandsPreGate(wx, wz, MacroTerrain.height(wx, wz))) {
                 candidate = true;
@@ -461,7 +542,7 @@ public final class WegenerBiomeSource extends BiomeSource {
         evalBudget[0]--;
         ColumnBiomes col = columnAt(QuartPos.fromBlock(wx), QuartPos.fromBlock(wz));
         if (hasSurface) {
-            Holder<Biome> sh = byZone.getOrDefault(col.surface(), fallback);
+            Holder<Biome> sh = holderForZone(col.surface());
             if (targets.contains(sh)) {
                 int rawSurfY = Math.max(64, (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(wx, wz)) + 1);
                 int ySurf = Math.max(minYBlock, Math.min(maxYBlock, rawSurfY));
@@ -476,8 +557,11 @@ public final class WegenerBiomeSource extends BiomeSource {
                     return Pair.of(new BlockPos(wx, y, wz), deepDark);
                 }
             }
+            int deepExclLo = (deepDark != null && col.deepMaxQ() != Integer.MIN_VALUE)
+                ? (col.deepMaxQ() + 1) * 4
+                : minYBlock;
             if (hasLush && col.caveKind() == 1 && col.caveMaxQ() >= -4 && lushCaves != null && targets.contains(lushCaves)) {
-                int lo = Math.max(minYBlock, -16), hi = Math.min(maxYBlock, col.caveMaxQ() * 4);
+                int lo = Math.max(Math.max(minYBlock, -16), deepExclLo), hi = Math.min(maxYBlock, col.caveMaxQ() * 4);
                 if (lo <= hi) {
                     int y = Math.max(lo, Math.min(hi, oy));
                     return Pair.of(new BlockPos(wx, y, wz), lushCaves);
@@ -485,9 +569,9 @@ public final class WegenerBiomeSource extends BiomeSource {
             }
             if (hasDrip && col.caveKind() == 2 && col.caveMaxQ() != Integer.MIN_VALUE
                     && dripstoneCaves != null && targets.contains(dripstoneCaves)) {
-                int hi = Math.min(maxYBlock, col.caveMaxQ() * 4);
-                if (minYBlock <= hi) {
-                    int y = Math.max(minYBlock, Math.min(hi, oy));
+                int lo = Math.max(minYBlock, deepExclLo), hi = Math.min(maxYBlock, col.caveMaxQ() * 4);
+                if (lo <= hi) {
+                    int y = Math.max(lo, Math.min(hi, oy));
                     return Pair.of(new BlockPos(wx, y, wz), dripstoneCaves);
                 }
             }

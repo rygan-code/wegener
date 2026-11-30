@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "find_atoll": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "coral_atoll"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.coral_atoll.description"
+    },
+    "frame": "task",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:brain_coral_block"
+    },
+    "title": {
+      "translate": "advancements.wegener.coral_atoll.title"
+    }
+  }
+}

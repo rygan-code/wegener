@@ -63,6 +63,14 @@ public final class MacroTerrain {
 
     // ===== 板块运动（0076：欧拉极刚体旋转）=====
     static final double SPEED_MIN = 0.35, SPEED_MAX = 1.0;     // 板块中心处速度
+    static final double PLATE_VEL_CAP = 1.45 * SPEED_MAX;      // 球面欧拉旋转速度饱和上限（防大板块边缘发散至 2.5–3× SPEED_MAX）
+
+    private static double plateVelSat(double vx, double vz) {
+        double v2 = vx * vx + vz * vz;
+        double c2 = PLATE_VEL_CAP * PLATE_VEL_CAP;
+        double r = v2 / c2;
+        return 1.0 / Math.sqrt(Math.sqrt(1.0 + r * r));        // C∞ 四阶饱和：v≤0.85 保持 >97% 线性，极远点严格 < PLATE_VEL_CAP
+    }
     static final double POLE_DIST_MIN = 1.2, POLE_DIST_MAX = 4.0;   // 欧拉极离板块中心（×板块格距）
     static final double OCEAN_SPEED_FAR = 0.35, OCEAN_SPEED_DIST = 16000;   // 洋板速度随离大陆距离递减（板片拉力）
     static final double CONT_PLATE_SLOW = 0.42;
@@ -194,8 +202,8 @@ public final class MacroTerrain {
     static final double ERO_SHARE = 0.28;          // 沟谷切深占山体包络的比例
     static final double ERO_PEAK_SHARE = 0.12;     // 峰群起伏（各向同性纹理）占比（0086 0.10→0.12）
     static final double ERO_PLATEAU_SHARE = 0.24;  // 高原起伏参与侵蚀的比例（保真内陆高原台面平坦感）
-    static final double ERO_DECAY = 0.38;          // 下一级沟谷切深 / 本级（保持中尺度次谷与鞍部）
-    static final double ERO_CAP = 40;              // 单级切深上限（格）
+    static final double ERO_DECAY = 0.31;          // 下一级沟谷切深 / 本级（保持中尺度次谷与鞍部）
+    static final double ERO_CAP = 28;              // 单级切深上限（格）
     static final double ERO_FEED = 0.18;
     static final double ERO_AXIS_K = 30;              // 备用轴归一常数（山体包络 ≫30 格时≈满强度）
     static final double ERO_COH_K = 0.0018 * 6.25;    // 走向场强度门 κ（|A| 量纲：坡度²）。0086 随备用轴 ε² 同比放大（0.06²→0.15²）：坡向轴与备用轴正交相消处走向急转（种子 42 单格 18 格尖刺）
@@ -301,7 +309,7 @@ public final class MacroTerrain {
         return h;
     }
 
-    private static final int MEMO = 16384;
+    private static final int MEMO = 32768;
 
     /** 宏观高程：构造骨架（板块/山体包络/褶皱/横断山列/盆岭/丘陵包络/高原/热点/海陆）与 height 完全相同，
      *  但跳过细节纹理（侵蚀沟谷、峰群、细丘陵、深海丘陵）。供本来就做平滑的粗粒度消费方用
@@ -416,7 +424,7 @@ public final class MacroTerrain {
         long kx = Double.doubleToLongBits(x), kz = Double.doubleToLongBits(z);
         int slot = (int) (mix(mix(seed, kx), kz) & (MEMO - 1));
         w.memoX[slot] = kx; w.memoZ[slot] = kz; w.memoEpoch[slot] = st.epoch; w.memoH[slot] = h;
-        return new double[] {d.mountain, d.crat, d.sed, d.hillProv, d.plateau, d.basinRange, d.crust, d.e1, d.kind, d.hotspot, d.fold, d.conv, d.dome, d.domeW, d.rift, d.core, d.arcVolc, d.marineSed, d.suture};
+        return new double[] {d.mountain, d.crat, d.sed, d.hillProv, d.plateau, d.basinRange, d.crust, d.e1, d.kind, d.hotspot, d.fold, d.conv, d.dome, d.domeW, d.rift, d.core, d.arcVolc, d.marineSed, d.suture, d.foldEnv};
     }
 
     /** 0126 第 8 步板内起伏（陆上部分；从 eval 拆出——eval 字节码须留在 JVM 8000 字节 JIT 上限以内）。 */
@@ -432,7 +440,7 @@ public final class MacroTerrain {
             // 0080b：内陆基面降低后（92→76），−26 的区域洼地会压到海平面下成内陆积水斑。负向软饱和到"基面−66"深
             //（零点两侧斜率都为 1 → C1）
             double rLim = Math.max(0.5, base - 66);
-            regional = -rLim * (1 - StrictMath.exp(regional / rLim));
+            regional = -rLim * (1 - Math.exp(regional / rLim));
         }
         double coastRise = smoothstep(0.58, 0.88, c);   // 离岸渐起（地壳值门控，同上）
         // 阶段 1 收敛：HILL_AMP 与 hillProv 同在 λ1100，避让丘陵省与活跃造山带以免同频段重复叠加（归档 ② 未模拟板内拱穹）
@@ -499,7 +507,7 @@ public final class MacroTerrain {
         double core;          // 0121 陆核深度（陆核形状场，中心 ~1、海岸 ~0）
         double vbx, vbz;      // 0082 混合板块速度（火山链规范中心用）
         double side;   // 主导边界的有向坐标（仰冲/陆壳侧为正）
-        double fold;   // 褶皱带高度增量
+        double fold, foldEnv;   // 褶皱带高度增量 / 褶皱冲断带包络
         double hd, br, hillProv;   // 压扭平行山系 / 盆岭 / 丘陵省 权重
         double plateau, hillRel, conv, basinRange, crat, sed, marineSed, suture;
     }
@@ -526,35 +534,37 @@ public final class MacroTerrain {
 
     /** 细胞块：13×13 邻域细胞 + 块内板块表（只随块坐标变化）。 */
     private static final class Block {
-        boolean valid;
+        boolean valid, singlePlate;
         long seed, gx, gz;
         final Fine[] fine = new Fine[FINE_N];
         final double[] fx = new double[FINE_N], fz = new double[FINE_N];   // 连续存放（距离热循环）
         final int[] fineB = new int[FINE_N];          // 细胞 → 块内板块下标
         final long[] bPid = new long[FINE_N];
         final double[][] bPr = new double[FINE_N][];
-        int bn;
+        int bn, kn, rbn, singleCellIdx;
+        final double[] kFx = new double[FINE_N], kFz = new double[FINE_N];
+        final int[] kFineB = new int[FINE_N], kOrig = new int[FINE_N];
+        final long[] rPid = new long[FINE_N];
+        final double[][] rPr = new double[FINE_N][];
     }
 
-    private static final int MAX_CBLK_LOBES = 320;
+    private static final int MAX_CBLK_LOBES = 512;
+    private static final int CBLK_STRIDE = 14;
+    private static final int SUB_STRIDE = 15;
+    private static final double[] EMPTY_SUB_DATA = new double[0];
 
-    /** 古陆核块：7×7 格点的全部瓣（连续数组）。 */
+    /** 古陆核块：9×9 格点的全部瓣（紧凑扁平数组）。 */
     private static final class ContBlock {
         boolean valid;
         long seed;
         int n;
-        final double[] lx = new double[MAX_CBLK_LOBES], lz = new double[MAX_CBLK_LOBES], lr = new double[MAX_CBLK_LOBES];
-        final double[] lc = new double[MAX_CBLK_LOBES], ls = new double[MAX_CBLK_LOBES], le = new double[MAX_CBLK_LOBES], lreach2 = new double[MAX_CBLK_LOBES];
-        final double[] lk = new double[MAX_CBLK_LOBES], lref = new double[MAX_CBLK_LOBES], lqMax = new double[MAX_CBLK_LOBES], lperpScale = new double[MAX_CBLK_LOBES];
-        final double[] lqMaxR2 = new double[MAX_CBLK_LOBES], linvR = new double[MAX_CBLK_LOBES], linvEl = new double[MAX_CBLK_LOBES], lelRref = new double[MAX_CBLK_LOBES];
-        // 0080f：16×16 子格索引——每个子格列出影响椭圆与之相交的瓣（按原序号升序 → 求和顺序不变，结果逐位不变）
-        final int[][] sub = new int[SUB * SUB][];   // 按需建立（随机访问时只建用到的子格）
+        double[] data = EMPTY_SUB_DATA;
+        // 0080f：32×32 子格紧凑数组——每个子格直接复制影响椭圆与之相交的瓣参数（按原序号升序 → 结果逐位不变）
+        final double[][] sub = new double[SUB * SUB][];   // 按需建立（随机访问时只建用到的子格）
         long gx0, gz0;
-        final boolean[] lsea = new boolean[MAX_CBLK_LOBES];
     }
 
-    private static final int SUB = 16;
-    private static final int[] EMPTY_SUB = new int[0];
+    private static final int SUB = 32;
 
     private static final class SiteCache {
         final long[] hsKey = new long[HS_CACHE];
@@ -591,7 +601,7 @@ public final class MacroTerrain {
         final double[] sc = new double[2];
         final double[] pairE = new double[MAX_PLATES * (MAX_PLATES - 1) / 2];
         double mtn, plateau, trench, ridge, rift, shoulder, transform, dCrust, foreland, forearc;
-        double fold, hdW, brAcc, brW, mgx, mgz, axC, axS, axN;
+        double fold, foldEnv, hdW, brAcc, brW, mgx, mgz, axC, axS, axN;
         double e1, e2, cvPt, bestW, bestSide;
         int bestKind;
         final double[] bD = new double[FINE_N];
@@ -600,7 +610,12 @@ public final class MacroTerrain {
         final int[] bSlot = new int[FINE_N];
         final double[] bS = new double[FINE_N];
         final double[] lobeV = new double[MAX_CBLK_LOBES];
-        final int[] subIdx = new int[MAX_CBLK_LOBES];
+        final int[] subOrd = new int[MAX_CBLK_LOBES];
+        final double[] cblkTmp = new double[MAX_CBLK_LOBES * CBLK_STRIDE];
+        final double[] subTmp = new double[MAX_CBLK_LOBES * SUB_STRIDE];
+        final boolean[] eroValid = new boolean[ERO_OCT];
+        final long[] eroSeed = new long[ERO_OCT], eroGx0 = new long[ERO_OCT], eroGz0 = new long[ERO_OCT];
+        final double[][] eroCx = new double[ERO_OCT][25], eroCz = new double[ERO_OCT][25];
         // 候选板块
         final long[] pid = new long[MAX_PLATES];
         final double[][] pr = new double[MAX_PLATES][];
@@ -613,7 +628,7 @@ public final class MacroTerrain {
         final double[] cs = new double[6];   // 0126 cratonSed 输出（[5]=浅海/台地碳酸盐潜势）   // 0121 最大瓣与次大瓣之差 / 次大瓣值（古缝合线）
         double lastGap, lastSec;
         final boolean[] cont = new boolean[MAX_PLATES], crustDone = new boolean[MAX_PLATES];
-        final ContBlock[] cblk = new ContBlock[16];
+        final ContBlock[] cblk = new ContBlock[32];
         // 参数缓存（键含 epoch → 换种子自动失效；纯函数记忆，不影响结果；仅主 WORK 分配以节省嵌套栈内存）
         final long[] memoX, memoZ, memoEpoch;
         final double[] memoH;
@@ -657,10 +672,10 @@ public final class MacroTerrain {
     private static final double CRUST_SKIP_EXACT = CRUST_TAU * 11.512926;   // −τ·ln(1e-5)：高于此值 exp 必 < 1e-5
 
     /** 候选板块在查询点携带的地壳（大陆漂移：按板块在此处的速度回溯取样；按需计算并记忆）。 */
-    private static double candCrust(Work w, long seed, int a, double wx, double wz, double coastN) {
+    private static double candCrust(Work w, long seed, int a, double wx, double wz, double coastN, boolean needSec) {
         if (w.crustDone[a]) return w.crust[a];
         double fx = wx - DRIFT * w.vx[a], fz = wz - DRIFT * w.vz[a];
-        double f = pangaea(w, seed, fx, fz, 0.0) - PANGAEA_THRESHOLD;
+        double f = pangaea(w, seed, fx, fz, 0.0, needSec) - PANGAEA_THRESHOLD;
         w.fRaw[a] = f;
         w.gapRaw[a] = w.lastGap;
         w.secRaw[a] = w.lastSec;
@@ -672,7 +687,7 @@ public final class MacroTerrain {
 
     /** 候选板块 a 若位于 (x,z) 时携带的地壳（不记忆；前陆褶皱回溯取样用）。 */
     private static double crustAt(Work w, long seed, int a, double x, double z, double coastN) {
-        double f = pangaea(w, seed, x - DRIFT * w.vx[a], z - DRIFT * w.vz[a], 0.0) - PANGAEA_THRESHOLD;
+        double f = pangaea(w, seed, x - DRIFT * w.vx[a], z - DRIFT * w.vz[a], 0.0, false) - PANGAEA_THRESHOLD;
         return smoothstep(-PANGAEA_RAMP, PANGAEA_RAMP, f + coastN);
     }
 
@@ -684,7 +699,7 @@ public final class MacroTerrain {
         if (w.plateVal[slot + 1] != null && w.plateKeyC[slot + 1] == key) return w.plateVal[slot + 1];
         // 陆块板 = 板心在陆上，或携带了某个陆核（陆核中心归本板）。只看板心会把"背着大陆、板心在洋里"
         // 的板当成洋板：快速冲向最近的大陆（往往就是自己背着的那块），陆-陆碰撞被系统性高估
-        double cont = pangaea(w, seed, cx, cz, 0.0) - PANGAEA_THRESHOLD > 0 || carriesCore(w, seed, id, cx, cz) ? 1 : 0;
+        double cont = pangaea(w, seed, cx, cz, 0.0, false) - PANGAEA_THRESHOLD > 0 || carriesCore(w, seed, id, cx, cz) ? 1 : 0;
         double sp = lerp(SPEED_MIN, SPEED_MAX, hash01(seed, id, 22)) * (cont > 0 ? CONT_PLATE_SLOW : 1.0);
         double rp = lerp(POLE_DIST_MIN, POLE_DIST_MAX, hash01(seed, id, 24)) * PLATE_GRID;
         double sgn = hash01(seed, id, 25) < 0.5 ? -1 : 1;
@@ -960,6 +975,8 @@ public final class MacroTerrain {
     private static final ThreadLocal<boolean[]> ARC_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
     private static final ThreadLocal<Work> WORK_CAL = ThreadLocal.withInitial(() -> new Work(WORK.get().sites, false));
     private static final ThreadLocal<boolean[]> CAL_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
+    private static final ThreadLocal<Work> WORK_VEL = ThreadLocal.withInitial(() -> new Work(WORK.get().sites, false));
+    private static final ThreadLocal<boolean[]> VEL_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
 
     // ===== 核心求值 =====
 
@@ -973,7 +990,7 @@ public final class MacroTerrain {
             + WARP_C_AMP * noise(seed ^ 0xA3D07L, x, z, WARP_C_WL, 1);
 
         // 2. 邻域细胞（块缓存）与距离
-        Work w = CAL_GUARD.get()[0] ? WORK_CAL.get() : ARC_GUARD.get()[0] ? WORK_NESTED.get() : WORK.get();   // 0082：岛弧火山选址的嵌套求值用独立缓存；0124 破火山口地质另一份
+        Work w = VEL_GUARD.get()[0] ? WORK_VEL.get() : CAL_GUARD.get()[0] ? WORK_CAL.get() : ARC_GUARD.get()[0] ? WORK_NESTED.get() : WORK.get();   // 0082：岛弧火山选址的嵌套求值用独立缓存；0124 破火山口地质另一份
         long gx0 = (long) Math.floor(wx / FINE_GRID), gz0 = (long) Math.floor(wz / FINE_GRID);
         // 细胞块：8×8 直接映射缓存（按需懒分配，覆盖 floodTile 7×7 细胞块窗口不抖动）
         int bslot = (((int) gx0 & 7) << 3) | ((int) gz0 & 7);
@@ -995,12 +1012,79 @@ public final class MacroTerrain {
                     k++;
                 }
             }
+            double x0 = gx0 * FINE_GRID, x1 = x0 + FINE_GRID;
+            double z0 = gz0 * FINE_GRID, z1 = z0 + FINE_GRID;
+            int bw = 2 * FINE_SEARCH + 1;
+            double maxDmin = Double.MAX_VALUE;
+            for (int r = FINE_SEARCH - 1; r <= FINE_SEARCH + 1; r++) {
+                for (int c = FINE_SEARCH - 1; c <= FINE_SEARCH + 1; c++) {
+                    int idx = r * bw + c;
+                    double mx = Math.max(Math.abs(B.fx[idx] - x0), Math.abs(B.fx[idx] - x1));
+                    double mz = Math.max(Math.abs(B.fz[idx] - z0), Math.abs(B.fz[idx] - z1));
+                    double dc = Math.sqrt(mx * mx + mz * mz);
+                    if (dc < maxDmin) maxDmin = dc;
+                }
+            }
+            double maxLim = maxDmin + 2 * E_CUT + SOFT_D + 16.0;
+            double maxLim2 = (maxLim + 1.0) * (maxLim + 1.0);
+            double maxReach = maxLim + NORMAL_REACH + 2.0;
+            double maxReach2 = maxReach * maxReach;
+            double[] boxD2 = w.q2;
+            double[] plateMinBoxD2 = w.bD2;
+            int[] oldToNew = w.bSlot;
+            for (int b = 0; b < B.bn; b++) plateMinBoxD2[b] = Double.MAX_VALUE;
+            for (int kk = 0; kk < FINE_N; kk++) {
+                double bdx = B.fx[kk] < x0 ? x0 - B.fx[kk] : (B.fx[kk] > x1 ? B.fx[kk] - x1 : 0.0);
+                double bdz = B.fz[kk] < z0 ? z0 - B.fz[kk] : (B.fz[kk] > z1 ? B.fz[kk] - z1 : 0.0);
+                double d2 = bdx * bdx + bdz * bdz;
+                boxD2[kk] = d2;
+                int b = B.fineB[kk];
+                if (d2 < plateMinBoxD2[b]) plateMinBoxD2[b] = d2;
+            }
+            B.rbn = 0;
+            for (int b = 0; b < B.bn; b++) {
+                if (plateMinBoxD2[b] < maxLim2) {
+                    oldToNew[b] = B.rbn;
+                    B.rPid[B.rbn] = B.bPid[b];
+                    B.rPr[B.rbn] = B.bPr[b];
+                    B.rbn++;
+                } else {
+                    oldToNew[b] = -1;
+                }
+            }
+            if (B.rbn == 1) {
+                B.singlePlate = true;
+                int scIdx = 0;
+                for (int kk = 0; kk < FINE_N; kk++) {
+                    if (oldToNew[B.fineB[kk]] == 0) { scIdx = kk; break; }
+                }
+                B.singleCellIdx = scIdx;
+                B.kn = 0;
+            } else {
+                B.singlePlate = false;
+                int kn = 0;
+                for (int kk = 0; kk < FINE_N; kk++) {
+                    int nb = oldToNew[B.fineB[kk]];
+                    if (nb >= 0 && boxD2[kk] < maxReach2) {
+                        B.kFx[kn] = B.fx[kk];
+                        B.kFz[kn] = B.fz[kk];
+                        B.kFineB[kn] = nb;
+                        B.kOrig[kn] = kk;
+                        kn++;
+                    }
+                }
+                B.kn = kn;
+            }
             B.seed = seed;
             B.gx = gx0;
             B.gz = gz0;
             B.valid = true;
         }
         if (diag != null && diag.mode == 5) {
+            if (B.singlePlate) {
+                diag.plate = B.rPid[0];
+                return 0.0;
+            }
             double dmin2 = Double.MAX_VALUE;
             int imin = 0;
             int bw = 2 * FINE_SEARCH + 1;
@@ -1015,16 +1099,21 @@ public final class MacroTerrain {
             diag.plate = B.fine[imin].plate;
             return 0.0;
         }
-        // 第一遍（纯乘法加法，无 sqrt）：遍历 121 格求最近细胞 dmin2/imin 与各块内板块最小平方距离 bD2
-        double[] fx = B.fx, fz = B.fz;
-        int[] fineB = B.fineB;
-        int bn = B.bn;
+        if (B.singlePlate) {
+            w.pid[0] = B.rPid[0];
+            w.pr[0] = B.rPr[0];
+            return evalSinglePlate(w, seed, x, z, wx, wz, B, B.singleCellIdx, diag, fine);
+        }
+        // 第一遍（纯乘法加法，无 sqrt）：遍历紧缩后格点求最近细胞 dmin2/imin 与各块内板块最小平方距离 bD2
+        double[] fx = B.kFx, fz = B.kFz;
+        int[] fineB = B.kFineB;
+        int kn = B.kn, bn = B.rbn;
         double[] q2Arr = w.q2, bD2 = w.bD2, bLim2 = w.bLim2, bD = w.bD, bS = w.bS;
         int[] bSlot = w.bSlot;
         for (int b = 0; b < bn; b++) { bD2[b] = Double.MAX_VALUE; bSlot[b] = -1; bS[b] = 0; }
         double dmin2 = Double.MAX_VALUE;
         int imin = 0;
-        for (int k = 0; k < FINE_N; k++) {
+        for (int k = 0; k < kn; k++) {
             double ddx = wx - fx[k], ddz = wz - fz[k];
             double q2 = ddx * ddx + ddz * ddz;
             q2Arr[k] = q2;
@@ -1033,7 +1122,7 @@ public final class MacroTerrain {
             if (q2 < bD2[b]) bD2[b] = q2;
         }
         double dminHard = Math.sqrt(dmin2);
-        double lim = dminHard + 2 * E_CUT;
+        double lim = dminHard + 2 * E_CUT + SOFT_D + 16.0;
         double limGuard2 = (lim + 1.0) * (lim + 1.0);
         int m = 0;
         for (int b = 0; b < bn; b++) {   // 候选 = d_P < lim 的板块（按块内顺序 → 与查询历史无关）
@@ -1042,8 +1131,8 @@ public final class MacroTerrain {
                 double bd = Math.sqrt(bd2);
                 bD[b] = bd;
                 if (bd < lim && m < MAX_PLATES) {
-                    w.pid[m] = B.bPid[b];
-                    w.pr[m] = B.bPr[b];
+                    w.pid[m] = B.rPid[b];
+                    w.pr[m] = B.rPr[b];
                     bSlot[b] = m;
                     double bl = bd + NORMAL_REACH + 1.0;
                     bLim2[b] = bl * bl;
@@ -1056,14 +1145,14 @@ public final class MacroTerrain {
             }
         }
         if (m == 1) {
-            return evalSinglePlate(w, seed, x, z, wx, wz, B, imin, diag, fine);
+            return evalSinglePlate(w, seed, x, z, wx, wz, B, B.kOrig[imin], diag, fine);
         }
         double softLim = dminHard + SOFT_D;
         double softLim2 = (softLim + 1e-6) * (softLim + 1e-6);
         double sAll = 0;
         int na = 0;
         // 第二遍：只对距最近细胞 < SOFT_D 或距所属候选板块最小距离 < NORMAL_REACH 的细胞开方
-        for (int k = 0; k < FINE_N; k++) {
+        for (int k = 0; k < kn; k++) {
             double q2 = q2Arr[k];
             int b = fineB[k];
             if (q2 >= bLim2[b] && q2 >= softLim2) continue;
@@ -1104,8 +1193,11 @@ public final class MacroTerrain {
             w.delta[a] = (w.dP[a] - dmin) * 0.5;
             double[] pr = w.pr[a];
             // 欧拉极刚体旋转：v = ω × (x − pole)
-            w.vx[a] = -pr[PR_OMEGA] * (wz - pr[PR_POLE_Z]);
-            w.vz[a] = pr[PR_OMEGA] * (wx - pr[PR_POLE_X]);
+            double rvx = -pr[PR_OMEGA] * (wz - pr[PR_POLE_Z]);
+            double rvz = pr[PR_OMEGA] * (wx - pr[PR_POLE_X]);
+            double vsat = plateVelSat(rvx, rvz);
+            w.vx[a] = rvx * vsat;
+            w.vz[a] = rvz * vsat;
             w.crustDone[a] = false;
         }
         if (diag != null && diag.mode == 1) {
@@ -1124,7 +1216,7 @@ public final class MacroTerrain {
                 double jit = CRUST_JITTER * noise(mix(seed, w.pid[a]), wx, wz, CRUST_JITTER_WL, 2);
                 double dj = w.delta[a] + jit;
                 if (dj > CRUST_SKIP_EXACT) continue;
-                double om = StrictMath.exp(-dj / CRUST_TAU);
+                double om = Math.exp(-dj / CRUST_TAU);
                 if (om < NEGLIGIBLE) continue;
                 vxV += om * w.vx[a];
                 vzV += om * w.vz[a];
@@ -1136,7 +1228,7 @@ public final class MacroTerrain {
         }
         if (diag != null && diag.mode == 3) {
             double e1Pre = computeE1(w, m);
-            if (e1Pre <= 200.0 || e1Pre >= 1400.0) {
+            if (e1Pre >= 1400.0) {
                 diag.kind = -1;
                 diag.e1 = e1Pre;
                 return 0.0;
@@ -1154,7 +1246,7 @@ public final class MacroTerrain {
         if (cands == 1) {
             w.om[lastA] = 1.0;
             cw = 1.0;
-            crust = candCrust(w, seed, lastA, wx, wz, coastN);
+            crust = candCrust(w, seed, lastA, wx, wz, coastN, true);
             core = w.fRaw[lastA];
             gap = w.gapRaw[lastA];
             sec = w.secRaw[lastA];
@@ -1166,10 +1258,10 @@ public final class MacroTerrain {
                 double jit = CRUST_JITTER * noise(mix(seed, w.pid[a]), wx, wz, CRUST_JITTER_WL, 2);
                 double dj = w.delta[a] + jit;
                 if (dj > CRUST_SKIP_EXACT) continue;
-                double om = StrictMath.exp(-dj / CRUST_TAU);
+                double om = Math.exp(-dj / CRUST_TAU);
                 if (om < NEGLIGIBLE) continue;
                 w.om[a] = om;
-                crust += om * candCrust(w, seed, a, wx, wz, coastN);
+                crust += om * candCrust(w, seed, a, wx, wz, coastN, true);
                 core += om * w.fRaw[a];   // 0121 陆核深度（陆核形状场 1−r/R，中心 ~1、海岸 ~0）——克拉通 = 大陆古老核心
                 gap += om * w.gapRaw[a];
                 sec += om * w.secRaw[a];
@@ -1188,16 +1280,12 @@ public final class MacroTerrain {
         double suture = bell(gap / SUTURE_W) * smoothstep(0.0, 0.15, sec);
         double sutureWide = bell(gap / (SUTURE_WIDE * SUTURE_W)) * smoothstep(0.0, 0.15, sec);
         if (diag != null) { diag.vbx = vbx; diag.vbz = vbz; diag.suture = suture; }
-        if (diag != null && diag.mode == 4) {
-            diag.crust = crust;
-            diag.core = core;
-            return 0.0;
-        }
 
         // 5. 板块对边界作用（软最小加权，全部连续）
         evalPairs(w, seed, wx, wz, coastN, m, diag);
-        if (diag != null && diag.mode == 2) {
+        if (diag != null && (diag.mode == 2 || diag.mode == 4)) {
             diag.crust = clamp01(crust + w.dCrust);
+            diag.core = core;
             return 0.0;
         }
         if (diag != null && diag.mode == 3) {
@@ -1209,15 +1297,18 @@ public final class MacroTerrain {
         }
 
         // 6. 地壳 → 基面
-        return evalRelief(w, seed, x, z, wx, wz, B, imin, coastN, vbx, vbz, crust, cw, core, suture, sutureWide, m, diag, fine);
+        return evalRelief(w, seed, x, z, wx, wz, B, B.kOrig[imin], coastN, vbx, vbz, crust, cw, core, suture, sutureWide, m, diag, fine);
     }
 
     private static double evalSinglePlate(Work w, long seed, double x, double z, double wx, double wz,
             Block B, int imin, Diag diag, boolean fine) {
         w.delta[0] = 0.0;
         double[] pr = w.pr[0];
-        double vbx = -pr[PR_OMEGA] * (wz - pr[PR_POLE_Z]);
-        double vbz = pr[PR_OMEGA] * (wx - pr[PR_POLE_X]);
+        double rvx = -pr[PR_OMEGA] * (wz - pr[PR_POLE_Z]);
+        double rvz = pr[PR_OMEGA] * (wx - pr[PR_POLE_X]);
+        double vsat = plateVelSat(rvx, rvz);
+        double vbx = rvx * vsat;
+        double vbz = rvz * vsat;
         w.vx[0] = vbx;
         w.vz[0] = vbz;
         w.crustDone[0] = false;
@@ -1227,7 +1318,7 @@ public final class MacroTerrain {
         }
         double coastN = PANGAEA_SHAPE * perlinFbm(seed ^ 0x9A27L, wx, wz, PANGAEA_SHAPE_WL, PANGAEA_SHAPE_OCT);
         w.om[0] = 1.0;
-        double crust = candCrust(w, seed, 0, wx, wz, coastN);
+        double crust = candCrust(w, seed, 0, wx, wz, coastN, true);
         double core = w.fRaw[0], gap = w.gapRaw[0], sec = w.secRaw[0];
         double suture = bell(gap / SUTURE_W) * smoothstep(0.0, 0.15, sec);
         double sutureWide = bell(gap / (SUTURE_WIDE * SUTURE_W)) * smoothstep(0.0, 0.15, sec);
@@ -1245,7 +1336,7 @@ public final class MacroTerrain {
     private static void clearPairAccum(Work w) {
         w.mtn = 0; w.plateau = 0; w.trench = 0; w.forearc = 0; w.ridge = 0;
         w.rift = 0; w.shoulder = 0; w.transform = 0; w.dCrust = 0; w.foreland = 0;
-        w.mgx = 0; w.mgz = 0; w.fold = 0; w.hdW = 0; w.brAcc = 0; w.brW = 0;
+        w.mgx = 0; w.mgz = 0; w.fold = 0; w.foldEnv = 0; w.hdW = 0; w.brAcc = 0; w.brW = 0;
         w.axC = 0; w.axS = 0; w.axN = 0;
         w.cvPt = Double.NaN; w.bestKind = -1; w.bestSide = 0;
     }
@@ -1287,7 +1378,7 @@ public final class MacroTerrain {
         int bestKind = -1;
         double mgx = 0, mgz = 0;   // 山体包络的坡度矢量（解析：Σ dpm/ds · ∇s），侵蚀沟谷的起始坡向
         double axC = 0, axS = 0, axN = 0;   // 板界法向的倍角轴（按山体加权）——坡度为 0 的主脊上沟谷的备用走向
-        double fold = 0;           // 褶皱冲断带
+        double fold = 0, foldEnv = 0;           // 褶皱冲断带 / 带包络
         double hdW = 0, brAcc = 0, brW = 0;   // 压扭平行山系权重 / 盆岭起伏 / 盆岭权重
         double hdWl = Double.NaN, hdPh = 0, brPh = 0, brSeg = 0;   // 按需
         double[] fd = w.fd;
@@ -1298,7 +1389,7 @@ public final class MacroTerrain {
                 if (e >= E_CUT) continue;
                 double fade = 1.0 - smoothstep(0.6 * E_CUT, E_CUT, e);
                 if (fade <= 0) continue;
-                double wt = (e == e1 ? 1.0 : StrictMath.exp(-(e - e1) / tau)) * fade;
+                double wt = (e == e1 ? 1.0 : Math.exp(-(e - e1) / tau)) * fade;
                 sumW += wt;
                 if (wt < NEGLIGIBLE) continue;   // 归一后贡献 < 1e-5×幅度，省去地壳求值
                 // 规范方向：A = id 较小者（两侧求值得到同一对、同一方向）
@@ -1316,8 +1407,8 @@ public final class MacroTerrain {
                 double conv = rvx * nx + rvz * nz + strikeVar;        // >0 汇聚
                 double shear = Math.abs(rvx * nz - rvz * nx);
                 double sA = (w.dP[ib] - w.dP[ia]) * 0.5;                // A 侧为正的边界坐标
-                double cA = smoothstep(0.20, 0.75, candCrust(w, seed, ia, wx, wz, coastN));   // 两侧陆性（连续）
-                double cB = smoothstep(0.20, 0.75, candCrust(w, seed, ib, wx, wz, coastN));
+                double cA = smoothstep(0.20, 0.75, candCrust(w, seed, ia, wx, wz, coastN, false));   // 两侧陆性（连续）
+                double cB = smoothstep(0.20, 0.75, candCrust(w, seed, ib, wx, wz, coastN, false));
                 double convW = smoothstep(0.05, 0.45, conv);
                 double divA = Math.max(0, -conv);
                 double divW = smoothstep(0.05, 0.35, divA);
@@ -1334,7 +1425,7 @@ public final class MacroTerrain {
                 double wTrans = smoothstep(0.3, 0.8, shear) * (1 - convW) * (1 - divW);
 
                 double pm = 0, pmD = 0, pp = 0, ppD = 0, pt = 0, pr = 0, pg = 0, pgs = 0, px = 0, pc = 0, pf = 0;
-                double pfold = 0, phd = 0, pbr = 0, pbrW = 0, pfa = 0;
+                double pfold = 0, pfoldEnv = 0, phd = 0, pbr = 0, pbrW = 0, pfa = 0;
                 // 褶皱冲断带只在强汇聚造山带前发育（弱汇聚边界前没有山，也不该有前陆褶皱）
                 // 0080：陆块板变慢后陆陆汇聚多在 0.2–0.6；褶皱冲断带在中等汇聚下就普遍发育（扎格罗斯/侏罗/谷岭区）
                 double orogeny = smoothstep(0.28, 0.52, conv) * smoothstep(0.50, 0.88, convW);
@@ -1379,7 +1470,7 @@ public final class MacroTerrain {
                             double cDown = side == 0 ? cB : cA;
                             if (band > 0 && convW * sw * cDown > 0) {   // 0080f：系数为 0 或 Lipschitz 上下界已饱和时不做回溯取样（pangaea 很贵）
                                 int over = side == 0 ? ia : ib;
-                                double maxD = 0.0016 * (t + 300.0), fH = w.fRaw[over];
+                                double maxD = 0.0026 * (t + 300.0), fH = w.fRaw[over];
                                 double fTop = coastN > 0 ? fH + coastN : fH, fBot = coastN < 0 ? fH + coastN : fH;
                                 double cOver;
                                 if (fTop + maxD <= -0.07) {
@@ -1389,11 +1480,14 @@ public final class MacroTerrain {
                                 } else {
                                     double sg = side == 0 ? -1 : 1;   // 法向 n 由 A 指向 B；回到仰冲侧 = 朝 −n（A 仰冲）或 +n（B 仰冲）
                                     double bx = wx + sg * nx * (t + 300), bz = wz + sg * nz * (t + 300);
-                                    fOpp300 = pangaea(w, seed, bx - DRIFT * w.vx[over], bz - DRIFT * w.vz[over], 0.0) - PANGAEA_THRESHOLD;
+                                    fOpp300 = pangaea(w, seed, bx - DRIFT * w.vx[over], bz - DRIFT * w.vz[over], 0.0, false) - PANGAEA_THRESHOLD;
                                     cOver = smoothstep(0.20, 0.75, smoothstep(-PANGAEA_RAMP, PANGAEA_RAMP, fOpp300 + coastN));
                                 }
                                 double wf = convW * sw * cDown * cOver;
-                                if (wf > 0) pfold += wf * foldDev * band * foldWave(seed, wx, wz, t, fd, w.sc);
+                                if (wf > 0) {
+                                    pfold += wf * foldDev * band * foldWave(seed, wx, wz, t, fd, w.sc);
+                                    pfoldEnv += wf * foldDev * band;
+                                }
                             }
                         }
                         // 碰撞高原：仰冲侧板内 300–3800 格。同前陆褶皱——俯冲板的陆壳延伸不到这里，cA·cB 会把高原抹掉
@@ -1406,7 +1500,7 @@ public final class MacroTerrain {
                                 cDownBack = smoothstep(0.20, 0.75, smoothstep(-PANGAEA_RAMP, PANGAEA_RAMP, fOpp300 + coastN));
                             } else {
                                 int down = side == 0 ? ib : ia;
-                                double maxD = 0.0016 * (s + 300.0), fH = w.fRaw[down];
+                                double maxD = 0.0026 * (s + 300.0), fH = w.fRaw[down];
                                 double fTop = coastN > 0 ? fH + coastN : fH, fBot = coastN < 0 ? fH + coastN : fH;
                                 if (fTop + maxD <= -0.07) {
                                     cDownBack = 0.0;
@@ -1415,7 +1509,7 @@ public final class MacroTerrain {
                                 } else {
                                     double sg = side == 0 ? 1 : -1;   // 朝俯冲侧：A 仰冲 → +n
                                     double bx = wx + sg * nx * (s + 300), bz = wz + sg * nz * (s + 300);
-                                    fOpp300 = pangaea(w, seed, bx - DRIFT * w.vx[down], bz - DRIFT * w.vz[down], 0.0) - PANGAEA_THRESHOLD;
+                                    fOpp300 = pangaea(w, seed, bx - DRIFT * w.vx[down], bz - DRIFT * w.vz[down], 0.0, false) - PANGAEA_THRESHOLD;
                                     cDownBack = smoothstep(0.20, 0.75, smoothstep(-PANGAEA_RAMP, PANGAEA_RAMP, fOpp300 + coastN));
                                 }
                             }
@@ -1428,7 +1522,7 @@ public final class MacroTerrain {
                                        - smoothstep(PLATEAU_START, PLATEAU_IN, s) * smootherD(PLATEAU_FADE_LO, PLATEAU_FADE_HI, s));
                             }
                         }
-                        if (s <= -3050.0 || s >= 4000.0) continue;
+                        if (s <= -3900.0 || s >= 4000.0) continue;
                         double ww = collWeight(w, seed, ia, ib, cA, cB, wx, wz, nx, nz, side, s, convW, sw, fOpp300);
                         if (ww <= 0) continue;
                         if ((side == 0) == (s >= 0.0)) collUsedA += ww; else collUsedB += ww;
@@ -1458,6 +1552,7 @@ public final class MacroTerrain {
                                 * orogeny;
                             if (band > 0) {
                                 pfold += ww * foldDev * band * foldWave(seed, wx, wz, s, fd, w.sc);
+                                pfoldEnv += ww * foldDev * band;
                             }
                         }
                         pp += ww * platDev * ALTIPLANO_H * strength * smoothstep(ALTIPLANO_START, ALTIPLANO_IN, s) * (1 - smoothstep(ALTIPLANO_FADE_LO, ALTIPLANO_FADE_HI, s));
@@ -1484,8 +1579,13 @@ public final class MacroTerrain {
                     }
                 }
                 if (wRidge > 0) {
-                    double crest = 0.45 * bell(e / RIDGE_CREST_W) + 0.55 * (1 - smoothstep(0, RIDGE_FLANK, e));
-                    pr += wRidge * (RIDGE_H * crest - RIDGE_AXIAL_D * bell(e / RIDGE_AXIAL_W));
+                    double fastRate = smoothstep(0.35, 1.05, divA);
+                    double flankW = lerp(2400.0, 3600.0, fastRate);
+                    double crestW = lerp(620.0, 880.0, fastRate);
+                    double axialD = lerp(12.5, 1.5, fastRate);
+                    double axialW = lerp(145.0, 105.0, fastRate);
+                    double crest = 0.45 * bell(e / crestW) + 0.55 * (1.0 - smoothstep(0.0, flankW, e));
+                    pr += wRidge * (RIDGE_H * crest - axialD * bell(e / axialW));
                 }
                 if (wOpen > 0) {
                     double openW = 500 + 2200 * open;
@@ -1578,6 +1678,7 @@ public final class MacroTerrain {
                     mgz += wt * g * dTot * 0.5 * (w.gz[ib] - w.gz[ia]);
                 }
                 fold += wt * g * pfold;
+                foldEnv += wt * g * pfoldEnv;
                 hdW += wt * g * phd;
                 brAcc += wt * g * pbr;
                 brW += wt * g * pbrW;
@@ -1596,7 +1697,11 @@ public final class MacroTerrain {
                     diag.conv = conv;
                     double best = 0.15;
                     bestKind = -1;
-                    double[] ks = {wColl, wAndesA + wAndesB, wRidge * (1 - Math.max(cA, cB)), wTrans, 0, wRift + wRidge * Math.min(cA, cB), 0, wArc};
+                    double pcThin = Math.min(0.0, pc);
+                    double cDivMean = 0.5 * (Math.max(0.0, cA + pcThin) + Math.max(0.0, cB + pcThin));
+                    double wRidgeEff = wRidge * (1.0 - smoothstep(0.28, 0.58, cDivMean));
+                    double wRiftEff = Math.max(wRift, wRidge * smoothstep(0.28, 0.58, cDivMean));
+                    double[] ks = {wColl, wAndesA + wAndesB, wRidgeEff, wTrans, 0, wRiftEff, 0, wArc};
                     for (int k = 0; k < ks.length; k++) {
                         if (ks[k] > best) { best = ks[k]; bestKind = k; }
                     }
@@ -1609,11 +1714,11 @@ public final class MacroTerrain {
         double denom = Math.max(sumW, Double.MIN_NORMAL);
         mtn /= denom; plateau /= denom; trench /= denom; forearc /= denom; ridge /= denom;
         rift /= denom; shoulder /= denom; transform /= denom; dCrust /= denom; foreland /= denom;
-        mgx /= denom; mgz /= denom; fold /= denom;
+        mgx /= denom; mgz /= denom; fold /= denom; foldEnv /= denom;
         hdW /= denom; brAcc /= denom; brW /= denom;
         w.mtn = mtn; w.plateau = plateau; w.trench = trench; w.forearc = forearc; w.ridge = ridge;
         w.rift = rift; w.shoulder = shoulder; w.transform = transform; w.dCrust = dCrust; w.foreland = foreland;
-        w.mgx = mgx; w.mgz = mgz; w.fold = fold; w.hdW = hdW; w.brAcc = brAcc; w.brW = brW;
+        w.mgx = mgx; w.mgz = mgz; w.fold = fold; w.foldEnv = foldEnv; w.hdW = hdW; w.brAcc = brAcc; w.brW = brW;
         w.axC = axC; w.axS = axS; w.axN = axN;
         w.cvPt = cvPt; w.bestKind = bestKind; w.bestSide = bestSide;
     }
@@ -1732,11 +1837,12 @@ public final class MacroTerrain {
             //（实测山体边缘上千处单格台阶），分母加常数使其在山体边缘连续归零
             double an = 1 / (axN + ERO_AXIS_K);
             // 横断型带内山列-峡谷本身就是主排水格局，支沟切深减半（否则平行山列被沟谷纹理冲淡）
-            mountain += land * erosionGullies(seed, wx, wz, mgx * along + hgx, mgz * along + hgz,
-                axC * an, axS * an, relief * (1 - HD_ERO_DAMP * Math.min(1, hdW)), w.sc);
+            mountain += land * erosionGullies(w, seed, wx, wz, mgx * along + hgx, mgz * along + hgz,
+                axC * an, axS * an, relief * (1 - HD_ERO_DAMP * Math.min(1, hdW)));
         }
         if (diag != null) {
             diag.fold = folds;
+            diag.foldEnv = w.foldEnv * FOLD_H * smoothstep(0.72, 0.92, c);
             diag.hd = hdW;
             diag.br = brW;
             diag.hillProv = hillProv;
@@ -1759,13 +1865,14 @@ public final class MacroTerrain {
         }
         // 裂谷肩只在陆上隆起（浅水里会成细长针岛）
         // 洋中脊=把洋底抬向脊顶深度（只抬比脊顶深的洋底；陆架/新生洋盆边的浅水不被顶出水面）
-        double ridgeLift = Math.max(0, softMax(base, ABYSS + ridge, 6.0) - base);
+        double kR = 6.0 * smoothstep(0.0, 12.0, ridge);
+        double ridgeLift = kR > 1e-9 ? Math.max(0, softMax(base, ABYSS + ridge, kR) - base)
+            : Math.max(0, ABYSS + ridge - base);
         // 热点链：地幔固定热点 + 板块（混合）速度 → 由新到老、逐个下沉的火山链
         // 洋上 = 火山岛/海山链；陆上 = 盾状火山（0081b：锥体放宽 1.5 倍、幅度 0.75；原 2.2 倍、0.35 的宽缓火山高原远看不出是山）
         // 0082：热点火山改在世界坐标（原在板块扭曲坐标）——火山口液面要按每座火山的确定中心算，扭曲坐标反解不稳
         double vHi = 1 - 0.78 * smoothstep(185, 340, base + mountain + plateau);   // 陆上火山生于高造山带之上时按高程余量收敛，海洋与常规高原火山不减
-        double hs = (ocean > 0 ? ocean * hotspots(w, seed, x, z, vbx, vbz, 1.0) : 0)
-            + (ocean < 1 ? (1 - ocean) * HS_LAND_AMP * hotspots(w, seed, x, z, vbx, vbz, HS_LAND_WIDEN) * vHi : 0);
+        double hs = hotspots(w, seed, x, z, vHi);
         // 弧前陡坡只加深水下部分（cs 低于海岸值处）：活动陆缘离岸即陡降，陆架窄（地球 ~30 km）
         double faGate = 1 - smoothstep(0.48, 0.56, cs);
         // 离板界 600–1800 格渐起并锚定在克拉通核心、受动力地形弱调制（② 未模拟地幔柱定位）
@@ -1774,7 +1881,7 @@ public final class MacroTerrain {
         if (diag != null) { diag.dome = dome; diag.domeW = domeW; diag.rift = Math.max(0, -rift); }
         // 0082 俯冲带层状火山。0084：离板界 >3500 格的点跳过（火山前缘带 ≤1400 + 锥半径 ≤450 + 站点格内偏移 ≤1000，再留余量；
         // 站点处的板界距离与本点相差不超过两点距离）——岛弧火山查表占冷启动 ~15%，绝大多数点离俯冲带很远
-        double arcV = (ARC_GUARD.get()[0] || e1 > 3500 ? 0 : arcVolcanoes(w, seed, x, z)) * vHi;
+        double arcV = (ARC_GUARD.get()[0] || e1 > 4200 ? 0 : arcVolcanoes(w, seed, x, z)) * vHi;
         double tect = mountain + folds + basinRange + hillRel + cratH + plateau - trench - forearc * faGate + ridgeLift * ocean + rift + shoulder * land + transform - foreland + hs + dome + arcV;
 
         // 8. 板内起伏：区域台地/盆地、丘陵、古造山带、深海丘陵（全部连续门控）
@@ -1804,7 +1911,12 @@ public final class MacroTerrain {
             diag.plateCont = B.fine[imin].pr[PR_CONT] > 0.5;
             diag.hotspot = hs > 5 ? 1 : 0;
             diag.arcVolc = arcV > 5 ? 1 : 0;
-            diag.kind = e1 < 3500 ? bestKind : -1;
+            int dk = e1 < 3500 ? bestKind : -1;
+            if (dk < 0) {
+                if (passive >= 0.45 && c >= 0.15 && c <= 0.80) dk = KIND_PASSIVE;
+                else if (land > 0.5 && suture >= 0.30 && e1 >= 1200) dk = KIND_REMNANT;
+            }
+            diag.kind = dk;
             diag.e1 = e1;
             diag.e2 = e2;
             diag.crust = c;
@@ -1881,8 +1993,7 @@ public final class MacroTerrain {
      *       之间黄石型 / 中央锥型按站点键 70/30——取决于岩浆房现今状态（热液活动强弱 vs 口内再喷发成锥），未模拟，保留随机。</li>
      * </ul>
      */
-    static int calderaKind(long seed, long key, double hx, double hz) {
-        double[] g = calGeo(seed, key, hx, hz);
+    private static int calderaKindFromGeo(long key, double[] g) {
         double p = smoothstep(CAL_CORE_LO, CAL_CORE_HI, g[1]) * smoothstep(CAL_CRUST_LO, CAL_CRUST_HI, g[0]);
         if (u01(mix(key, 0xCA1DL)) >= p) return -1;
         double wet = g[2] * (1 - 0.5 * Math.max(0, g[1]));   // 纬度带降水 × 大陆度（陆核越深离海越远越干，同降水场的陆上耗水）
@@ -1895,16 +2006,163 @@ public final class MacroTerrain {
         return (z >>> 11) * (1.0 / (1L << 53)) < 0.70 ? CAL_YELLOWSTONE : CAL_CONES;
     }
 
+    static int calderaKind(long seed, long key, double hx, double hz) {
+        return calderaKindFromGeo(key, calGeo(seed, mix(key, 0xC6E0L), hx, hz));
+    }
+
     /** 0090 (x,z) 所在黄石型破火山口：{高原归一距离 rr, 破火山口归一距离 re（&lt;1 口内）, 中心 x, z, 高原半径, 0110 类型}；不在任何破火山口高原上 null。 */
     public static double[] calderaAt(double x, double z) {
         for (double[] vo : volcanoCandidates(x, z)) {
             if (vo.length < 8 || vo[7] != 2) continue;
-            double d = Math.hypot(x - vo[0], z - vo[1]), rr = d / vo[2];
+            double dx = x - vo[0], dz = z - vo[1];
+            double rr = Math.sqrt(dx * dx + dz * dz) / vo[2];
             if (rr >= 1) continue;
-            double shp = craterShape(volcanoKey(vo), 0, Math.atan2(z - vo[1], x - vo[0]));
+            double shp = craterShape(volcanoKey(vo), 0, Math.atan2(dz, dx));
             return new double[] {rr, rr / (1 + 0.6 * (shp - 1)) / CAL_RC, vo[0], vo[1], vo[2], calderaType(vo)};
         }
         return null;
+    }
+
+    /** 多火山连续遮罩 1 − ∏(1 − coneW)：在活/年轻火山锥（vo[4] &lt;= 1.5 且非破火山口）内平滑接近 1，防止单胜者切换留断层。 */
+    public static double youngVolcanoMask(double x, double z) {
+        double retain = 1.0;
+        for (double[] vo : volcanoCandidates(x, z)) {
+            if (vo[4] > 1.5 || (vo.length > 7 && vo[7] == 2)) continue;
+            double dx = x - vo[0], dz = z - vo[1];
+            double q = Math.sqrt(dx * dx + dz * dz) / vo[2];
+            if (q >= 0.85) continue;
+            double ageW = vo[4] <= 0.5 ? 1.0 : 0.55;
+            double coneW = ageW * (1.0 - smoothstep(0.50, 0.85, q));
+            retain *= (1.0 - coneW);
+        }
+        return 1.0 - retain;
+    }
+
+    /** 多火山连续保留系数 ∏ smoothstep(qLo, qHi, q)：按所有重叠年轻火山锥共同平滑渐隐。 */
+    public static double youngVolcanoFade(double x, double z, double qLo, double qHi, boolean includeCaldera) {
+        double f = 1.0;
+        for (double[] vo : volcanoCandidates(x, z)) {
+            if (vo[4] > 1.5 || (!includeCaldera && vo.length > 7 && vo[7] == 2)) continue;
+            double dx = x - vo[0], dz = z - vo[1];
+            double q = Math.sqrt(dx * dx + dz * dz) / vo[2];
+            if (q >= qHi) continue;
+            f *= smoothstep(qLo, qHi, q);
+        }
+        return f;
+    }
+
+    /** 任意活跃非破火山口火山锥是否覆盖 (x, z) 在归一距离 maxQ 内（独立遍历候选，避免邻近老锥抢走最近胜者）。 */
+    public static boolean hasActiveVolcanoConeWithinQ(double x, double z, double maxQ) {
+        for (double[] vo : volcanoCandidates(x, z)) {
+            if (vo[4] <= 0.5 && !(vo.length > 7 && vo[7] == 2)) {
+                double dx = x - vo[0], dz = z - vo[1], lim = maxQ * vo[2];
+                if (dx * dx + dz * dz < lim * lim) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 粗格原始高程多火山锥包络抬升（对所有 vo[4] &lt;= 1.5 且非破火山口锥分别求抬升后取 max）。 */
+    public static double rawVolcanoPeakHeight(double x, double z, double baseR, double sm) {
+        State st = requireState();
+        long seed = st.seed;
+        Work w = WORK.get();
+        long ax0 = (long) Math.floor(x / ARC_GRID), az0 = (long) Math.floor(z / ARC_GRID);
+        double cxCell = (ax0 + 0.5) * ARC_GRID, czCell = (az0 + 0.5) * ARC_GRID;
+        long gx0 = (long) Math.floor(cxCell / HS_GRID), gz0 = (long) Math.floor(czCell / HS_GRID);
+        double out = baseR;
+        double vh0 = Double.NaN;
+        for (long gz = gz0 - 2; gz <= gz0 + 2; gz++) {
+            for (long gx = gx0 - 2; gx <= gx0 + 2; gx++) {
+                double[] hsr = hotspotSite(w, seed, gx, gz);
+                if (hsr.length == 1) continue;
+                double ox = x - hsr[0], oz = z - hsr[1], reachH = hsr[3 + 2 * HS_VOLCANOES] + 608.0;
+                if (ox * ox + oz * oz >= reachH * reachH) continue;
+                double dx0 = x - hsr[3], dz0 = z - hsr[4];
+                double dx1 = x - hsr[5], dz1 = z - hsr[6];
+                if (dx0 * dx0 + dz0 * dz0 >= 608.0 * 608.0 && dx1 * dx1 + dz1 * dz1 >= 608.0 * 608.0) continue;
+                for (double[] vo : volcanoChain(gx, gz)) {
+                    if (vo[4] > 1.5 || (vo.length > 7 && vo[7] == 2)) continue;
+                    double dx = x - vo[0], dz = z - vo[1], lim = 0.85 * vo[2];
+                    double d2 = dx * dx + dz * dz;
+                    if (d2 >= lim * lim) continue;
+                    double q = Math.sqrt(d2) / vo[2];
+                    double ageW = vo[4] <= 0.5 ? 1.0 : 0.45;
+                    double coneW = ageW * (1.0 - smoothstep(0.50, 0.85, q));
+                    if (Double.isNaN(vh0)) vh0 = heightMacro(x, z);
+                    double vh = vh0;
+                    if (q < 0.50) {
+                        vh = Math.max(vh, heightMacro(vo[0], vo[1]) * (1.0 - 0.35 * q));
+                    }
+                    out = Math.max(out, sm + Math.max(0.0, vh - sm) * coneW);
+                }
+            }
+        }
+        for (long gz = az0 - 1; gz <= az0 + 1; gz++) {
+            for (long gx = ax0 - 1; gx <= ax0 + 1; gx++) {
+                long k = mix(mix(seed ^ 0xA2C0L, gx), gz);
+                if (u01(mix(k, 3)) >= 0.75) continue;
+                double vx = (gx + 0.2 + 0.6 * u01(mix(k, 1))) * ARC_GRID;
+                double vz = (gz + 0.2 + 0.6 * u01(mix(k, 2))) * ARC_GRID;
+                double dx = x - vx, dz = z - vz;
+                if (dx * dx + dz * dz >= 391.0 * 391.0) continue;
+                double[] vo = arcSite(seed, gx, gz);
+                if (vo.length <= 1 || vo[4] > 1.5 || (vo.length > 7 && vo[7] == 2)) continue;
+                double lim = 0.85 * vo[2], d2 = dx * dx + dz * dz;
+                if (d2 >= lim * lim) continue;
+                double q = Math.sqrt(d2) / vo[2];
+                double ageW = vo[4] <= 0.5 ? 1.0 : 0.45;
+                double coneW = ageW * (1.0 - smoothstep(0.50, 0.85, q));
+                if (Double.isNaN(vh0)) vh0 = heightMacro(x, z);
+                double vh = vh0;
+                if (q < 0.50) {
+                    vh = Math.max(vh, heightMacro(vo[0], vo[1]) * (1.0 - 0.35 * q));
+                }
+                out = Math.max(out, sm + Math.max(0.0, vh - sm) * coneW);
+            }
+        }
+        return out;
+    }
+
+    /** 破火山口底多口连续保留系数 ∏(keep + (1 − keep) * smoothstep(reLo, reHi, re))。 */
+    public static double calderaFloorFade(double x, double z, double reLo, double reHi, double keep) {
+        double f = 1.0;
+        for (double[] vo : volcanoCandidates(x, z)) {
+            if (vo.length < 8 || vo[7] != 2) continue;
+            double dx = x - vo[0], dz = z - vo[1];
+            double rr = Math.sqrt(dx * dx + dz * dz) / vo[2];
+            if (rr >= 1.0) continue;
+            double shp = craterShape(volcanoKey(vo), 0, Math.atan2(dz, dx));
+            double re = rr / (1.0 + 0.6 * (shp - 1.0)) / CAL_RC;
+            if (re >= reHi) continue;
+            f *= keep + (1.0 - keep) * smoothstep(reLo, reHi, re);
+        }
+        return f;
+    }
+
+    /** 火山口内壁与破火山口环形断崖豁免权重 ∈ [0, 1]（供 {@code SlopeLimiter} 保留陡峭火山口壁，同时允许外坡平滑）。 */
+    public static double volcanoCliffMask(double x, double z) {
+        double best = 0.0;
+        for (double[] vo : volcanoCandidates(x, z)) {
+            if (vo.length > 7 && vo[7] == 2) {
+                double re = calderaRe(vo[0], vo[1], vo[2], volcanoKey(vo), x, z);
+                double w = smoothstep(0.55, 0.80, re) * (1.0 - smoothstep(1.25, 1.50, re));
+                if (w > best) best = w;
+                continue;
+            }
+            long vk = volcanoKey(vo);
+            int j = (int) vo[4];
+            double rc = craterRadius(vk, j) * vo[2];
+            if (rc <= 0.0) continue;
+            double dx = x - vo[0], dz = z - vo[1], lim = 2.25 * rc;
+            double d2 = dx * dx + dz * dz;
+            if (d2 >= lim * lim) continue;
+            double d = Math.sqrt(d2);
+            rc *= craterShape(vk, j, Math.atan2(dz, dx));
+            double w = 1.0 - smoothstep(1.20 * rc, 1.70 * rc, d);
+            if (w > best) best = w;
+        }
+        return best;
     }
 
     /** 0090 破火山口高原剖面（以高原高为 1）：rr = 距中心 / 高原半径，re = rr / 轮廓（不规则）。 */
@@ -1945,12 +2203,10 @@ public final class MacroTerrain {
         return an;
     }
 
-    private static double hotspots(Work w, long seed, double x, double z, double vx, double vz, double widen) {
-        double maxRScale = Math.max(widen * CAL_W, widen == 1.0 ? HS_ISL_W : widen);
+    private static double hotspots(Work w, long seed, double x, double z, double vHi) {
+        double maxRScale = Math.max(HS_LAND_WIDEN * CAL_W, HS_ISL_W);
         double maxRm = 1.19 * HS_R * maxRScale;
-        double reach = HS_TRAIL * Math.sqrt(vx * vx + vz * vz) + maxRm;
-        double maxRm2 = maxRm * maxRm;
-        double tx = vx * HS_TRAIL, tz = vz * HS_TRAIL, tl2 = tx * tx + tz * tz;
+        double reach = HS_TRAIL * SPEED_MAX * 1.45 + maxRm;
         int rad = (int) Math.ceil(reach / HS_GRID) + 1;
         long gx0 = (long) Math.floor(x / HS_GRID), gz0 = (long) Math.floor(z / HS_GRID);
         double sum = 0;
@@ -1961,7 +2217,7 @@ public final class MacroTerrain {
         long[] activeVkeys;
         int activeN;
         if (rad <= 5) {
-            int hsSlot = widen == 1.0 ? 0 : 1;
+            int hsSlot = 0;
             if (!w.hsGridValid[hsSlot] || w.hsGridSeed[hsSlot] != seed || w.hsGx0[hsSlot] != gx0 || w.hsGz0[hsSlot] != gz0 || w.hsGridRad[hsSlot] != rad) {
                 w.hsActiveN[hsSlot] = collectHotspotSites(w, seed, gx0, gz0, rad, w.hsActive[hsSlot], w.hsActiveVkey[hsSlot]);
                 w.hsGridSeed[hsSlot] = seed;
@@ -1984,31 +2240,36 @@ public final class MacroTerrain {
             long vkey = activeVkeys[si];
             double hx = hsr[0], hz = hsr[1];
             double ox = x - hx, oz = z - hz;
-            if (ox * ox + oz * oz > reach * reach) continue;
-            double proj = tl2 > 0.0 ? Math.max(0.0, Math.min(1.0, (ox * tx + oz * tz) / tl2)) : 0.0;
-            double sdx = ox - proj * tx, sdz = oz - proj * tz;
-            if (sdx * sdx + sdz * sdz >= maxRm2) continue;
+            double siteReach = hsr[3 + 2 * HS_VOLCANOES] + maxRm;
+            if (ox * ox + oz * oz > siteReach * siteReach) continue;
             double amp = hsr[2];
             for (int j = 0; j < HS_VOLCANOES; j++) {
                 double t = j / (double) (HS_VOLCANOES - 1);
-                double cx = hx + tx * t, cz = hz + tz * t;
-                boolean oceanIsl = widen == 1.0 && j <= 2;
+                double cx = hsr[3 + 2 * j], cz = hsr[3 + 2 * j + 1];
                 double dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
-                double rmFactor = widen != 1.0 && j == 0 ? CAL_W : (oceanIsl ? HS_ISL_W : 1.0);
-                double rbBase = HS_R * widen * (1 - 0.3 * t);
-                double rmUpper = rbBase * 1.19 * rmFactor;
-                if (d2 >= rmUpper * rmUpper) continue;
+                double rbMax = HS_R * (1.0 - 0.3 * t);
+                double maxScaleJ = Math.max(j <= 2 ? HS_ISL_W : 1.0, HS_LAND_WIDEN * (j == 0 ? CAL_W : 1.0));
+                double rmMaxUpper = rbMax * 1.19 * maxScaleJ;
+                if (d2 >= rmMaxUpper * rmMaxUpper) continue;
                 double sz = volcSize(vkey, j);
-                double rb = rbBase * Math.sqrt(sz);
+                double rmMax = rbMax * Math.sqrt(sz) * maxScaleJ;
+                if (d2 >= rmMax * rmMax) continue;
+                double[] cg = calGeo(seed, mix(vkey, 0xC6E0L + j), cx, cz);
+                boolean isOcean = 1.0 - smoothstep(0.30, 0.50, cg[0]) > 0.5;
+                double widen = isOcean ? 1.0 : HS_LAND_WIDEN;
+                boolean oceanIsl = isOcean && j <= 2;
+                double rmFactor = !isOcean && j == 0 ? CAL_W : (oceanIsl ? HS_ISL_W : 1.0);
+                double rb = rbMax * widen * Math.sqrt(sz);
                 double rm = rb * rmFactor;
                 if (d2 >= rm * rm) continue;
                 double dist = Math.sqrt(d2);
-                int ck = widen != 1.0 && j == 0 ? calderaKind(seed, vkey, hx, hz) : -1;   // 0124 由地质定（站点即 j=0 火山中心）
+                double ampScale = isOcean ? 1.0 : HS_LAND_AMP * vHi;
+                int ck = !isOcean && j == 0 ? calderaKindFromGeo(vkey, cg) : -1;   // 0124 由地质定（按当前火山中心）
                 if (ck >= 0) {
                     // 0090 黄石型：高原 + 破火山口（不挖锥体火山口）
                     double rr = dist / (rb * CAL_W);
                     if (rr < 1) {
-                        double a = amp * (1 - HS_SUBSIDE * t) * sz * CAL_H;
+                        double a = amp * ampScale * (1 - HS_SUBSIDE * t) * sz * CAL_H;
                         double shp = craterShape(vkey, j, Math.atan2(z - cz, x - cx));
                         double cr = rb * CAL_W;
                         sum += a * calderaShape(rr, rr / (1 + 0.6 * (shp - 1)), ck, (x - cx) / cr, (z - cz) / cr, vkey);
@@ -2016,7 +2277,7 @@ public final class MacroTerrain {
                     continue;
                 }
                 if (oceanIsl) {
-                    double a = amp * (1 - HS_SUBSIDE * t) * sz;
+                    double a = amp * ampScale * (1 - HS_SUBSIDE * t) * sz;
                     double thOff = 6.2831853 * u01(mix(vkey, 0x151A0L + j));
                     double dOff = (0.20 + 0.16 * u01(mix(vkey, 0x151A1L + j))) * rb;
                     double px = cx + dOff * Math.cos(thOff), pz = cz + dOff * Math.sin(thOff);
@@ -2024,7 +2285,8 @@ public final class MacroTerrain {
                     double islLobe = 1.0 + 0.20 * Math.sin(2 * angP + 6.2831853 * u01(mix(vkey, 0x151A2L + j)))
                         + 0.12 * Math.sin(3 * angP + 6.2831853 * u01(mix(vkey, 0x151A3L + j)))
                         + 0.06 * Math.sin(4 * angP + 6.2831853 * u01(mix(vkey, 0x151A4L + j)));
-                    double rP = Math.hypot(x - px, z - pz) / (1.12 * rb * islLobe);
+                    double pdx = x - px, pdz = z - pz;
+                    double rP = Math.sqrt(pdx * pdx + pdz * pdz) / (1.12 * rb * islLobe);
                     double ped = 0;
                     if (rP < 1.0) {
                         double bP = bell(rP);
@@ -2033,15 +2295,15 @@ public final class MacroTerrain {
                         pedSum4 += p2 * p2;
                     }
                     double r = dist / rb;
-                    double rCone = r / 0.46;
+                    double rCone = r / 0.60;
                     if (rCone < 1.0) {
-                        double cone = 0.44 * a * (0.55 * bell(rCone) + 0.45 * Math.pow(1.0 - rCone, 2.2));
+                        double cone = 0.44 * a * (0.55 * bell(rCone) + 0.45 * Math.pow(1.0 - rCone, 1.65));
                         double ang = Math.atan2(z - cz, x - cx);
                         double shp = craterShape(vkey, j, ang), re = r / shp, rcj = craterRadius(vkey, j);
                         if (re < rcj) {
                             double shpC = 1 + (shp - 1) * smoothstep(0, 0.6 * rcj, r);
-                            double rRim = Math.min(0.99, (rcj * shpC) / 0.46);
-                            double rimH = 0.44 * a * (0.55 * bell(rRim) + 0.45 * Math.pow(1.0 - rRim, 2.2));
+                            double rRim = Math.min(0.99, (rcj * shpC) / 0.60);
+                            double rimH = 0.44 * a * (0.55 * bell(rRim) + 0.45 * Math.pow(1.0 - rRim, 1.65));
                             cone = Math.min(cone, rimH);
                         }
                         sum += cone;
@@ -2059,11 +2321,11 @@ public final class MacroTerrain {
                 }
                 double r = dist / rb;
                 if (r < 1) {
-                    double a = amp * (1 - HS_SUBSIDE * t) * sz, cone = a * hsShape(r, widen);
+                    double a = amp * ampScale * (1 - HS_SUBSIDE * t) * sz, cone = a * hsShape(r, widen);
                     sum += cone;
                     double ang = Math.atan2(z - cz, x - cx);
                     double shp = craterShape(vkey, j, ang), re = r / shp, rcj = craterRadius(vkey, j);   // 0082 火山口轮廓不规则
-                    if (re < rcj && widen != 1.0) {
+                    if (re < rcj && !isOcean) {
                         // 0084 陆上锥（含凹形分量）先在口沿高度截平再挖（同岛弧层状火山），火山口才有深度
                         // 口沿截平高度随方向（不规则轮廓），往中心渐变到平均口沿高度——否则各方向的截平高度在中心汇成一个点状深坑/尖刺（0085 构造探针墙）
                         double shpC = 1 + (shp - 1) * smoothstep(0, 0.6 * rcj, r);
@@ -2073,10 +2335,8 @@ public final class MacroTerrain {
                     }
                     if (re < 1.6 * rcj) {   // 含缺口
                         if (crat == null) crat = new double[32];
-                        // 0100 口深上限按最终高度算：陆上整体再 ×HS_LAND_AMP（调用方），原上限没算这一倍——火山口缩小后口深达 0.8×半径×1.9，
-                        // 口壁成墙（构造探针 seed 7 (8225,6204) 4 格落差 26.9）
-                        double fin = a * (widen != 1.0 ? HS_LAND_AMP : 1);
-                        if (nc < 8) { crat[nc * 4] = cone; crat[nc * 4 + 1] = a * craterDepth(vkey, j, re, ang, 0.8 * rcj * rb / Math.max(1, fin)); crat[nc * 4 + 2] = j; nc++; }
+                        // 0100 口深上限按最终高度算：a 已含陆上 HS_LAND_AMP * vHi 缩放
+                        if (nc < 8) { crat[nc * 4] = cone; crat[nc * 4 + 1] = a * craterDepth(vkey, j, re, ang, 0.8 * rcj * rb / Math.max(1, a)); crat[nc * 4 + 2] = j; nc++; }
                     }
                 }
             }
@@ -2099,12 +2359,26 @@ public final class MacroTerrain {
         nx /= l; nz /= l;
         double avx = -a[PR_OMEGA] * (a[PR_CZ] - a[PR_POLE_Z]), avz = a[PR_OMEGA] * (a[PR_CX] - a[PR_POLE_X]);
         double bvx = -b[PR_OMEGA] * (b[PR_CZ] - b[PR_POLE_Z]), bvz = b[PR_OMEGA] * (b[PR_CX] - b[PR_POLE_X]);
+        double asat = plateVelSat(avx, avz), bsat = plateVelSat(bvx, bvz);
+        avx *= asat; avz *= asat;
+        bvx *= bsat; bvz *= bsat;
         return (avx * nx + avz * nz) + (bvx * nx + bvz * nz);   // pushA − pushB，pushB = −vB·n
     }
 
     private static final double[] NO_HOTSPOT = {Double.NaN};
 
-    /** 热点格点 {x, z, 幅度}；无热点 {NaN}（缓存）。 */
+    private static double[] plateVelocityIsolated(Work callerW, long seed, double x, double z) {
+        boolean[] g = VEL_GUARD.get();
+        boolean was = g[0];
+        g[0] = true;
+        try {
+            return plateVelocity(seed, x, z);
+        } finally {
+            g[0] = was;
+        }
+    }
+
+    /** 热点格点 {x, z, 幅度, cx0, cz0, ..., cx5, cz5, maxChainDist}；无热点 {NaN}（缓存）。 */
     private static double[] hotspotSite(Work w, long seed, long gx, long gz) {
         long id = mix(mix(seed ^ 0x407590L, gx), gz);
         int slot = (int) (id & (HS_CACHE - 1));
@@ -2113,9 +2387,31 @@ public final class MacroTerrain {
         if (hash01(seed, id, 1) >= HS_PROB) {
             v = NO_HOTSPOT;
         } else {
-            v = new double[] {(gx + 0.5 + 0.8 * (hash01(seed, id, 2) - 0.5)) * HS_GRID,
-                (gz + 0.5 + 0.8 * (hash01(seed, id, 3) - 0.5)) * HS_GRID,
-                lerp(0.7, 1.0, hash01(seed, id, 4)) * HS_H};
+            double hx = (gx + 0.5 + 0.8 * (hash01(seed, id, 2) - 0.5)) * HS_GRID;
+            double hz = (gz + 0.5 + 0.8 * (hash01(seed, id, 3) - 0.5)) * HS_GRID;
+            double amp = lerp(0.7, 1.0, hash01(seed, id, 4)) * HS_H;
+            v = new double[3 + 2 * HS_VOLCANOES + 1];
+            v[0] = hx;
+            v[1] = hz;
+            v[2] = amp;
+            double maxChainDist = 0.0;
+            for (int j = 0; j < HS_VOLCANOES; j++) {
+                double t = j / (double) (HS_VOLCANOES - 1);
+                double cx = hx, cz = hz;
+                if (j > 0) {
+                    for (int it = 0; it < 3; it++) {
+                        double[] vel = plateVelocityIsolated(w, seed, cx, cz);
+                        cx = hx + vel[0] * HS_TRAIL * t;
+                        cz = hz + vel[1] * HS_TRAIL * t;
+                    }
+                }
+                v[3 + 2 * j] = cx;
+                v[3 + 2 * j + 1] = cz;
+                double dx = cx - hx, dz = cz - hz;
+                double cd = Math.sqrt(dx * dx + dz * dz);
+                if (cd > maxChainDist) maxChainDist = cd;
+            }
+            v[3 + 2 * HS_VOLCANOES] = maxChainDist;
         }
         w.hsKey[slot] = id;
         w.hsVal[slot] = v;
@@ -2168,8 +2464,8 @@ public final class MacroTerrain {
         long gx0 = (long) Math.floor(x / PANGAEA_GRID), gz0 = (long) Math.floor(z / PANGAEA_GRID);
         double best = PANGAEA_CORE_FLOOR, bestCx = 0, bestCz = 0;
         boolean found = false;
-        for (long gz = gz0 - 3; gz <= gz0 + 3; gz++) {
-            for (long gx = gx0 - 3; gx <= gx0 + 3; gx++) {
+        for (long gz = gz0 - 4; gz <= gz0 + 4; gz++) {
+            for (long gx = gx0 - 4; gx <= gx0 + 4; gx++) {
                 double[] c = contSite(w, seed, gx, gz);
                 if (c.length == 1) continue;
                 for (int o = 0; o < c.length; o += LOBE_STRIDE) {
@@ -2185,25 +2481,25 @@ public final class MacroTerrain {
     }
 
     /** 古大陆场：max_k(1 − r_k/R_k) + 轮廓扰动；>0 为陆核内。连续（max 与噪声均连续）。 */
-    private static double pangaea(Work w, long seed, double x, double z, double shape) {
+    private static double pangaea(Work w, long seed, double x, double z, double shape, boolean needSec) {
         long gx0 = (long) Math.floor(x / PANGAEA_GRID), gz0 = (long) Math.floor(z / PANGAEA_GRID);
         // 下限 PANGAEA_FLOOR：低于它时 f+扰动 必在陆核边缘之外（地壳恒 0），取 max 不改变结果，
         // 却允许按距离下界剪掉远处陆核（椭圆距离 ≥ 0.75×欧氏距离）
-        double best = PANGAEA_FLOOR;
-        // 7×7 陆核块，16 槽（4×4）直接映射按需懒分配（覆盖极扁长半岛 1.98 格距外伸；块边界紧包剪枝防数组越界）
-        int cslot = (((int) gx0 & 3) << 2) | ((int) gz0 & 3);
+        // 32×32 陆核块，32 槽（8×4）直接映射按需懒分配（覆盖极扁长半岛与簇聚位移最远 3.28 格距外伸；块边界紧包剪枝防数组越界）
+        int cslot = (((int) gx0 & 7) << 2) | ((int) gz0 & 3);
         ContBlock blk = w.cblk[cslot];
         if (blk == null) {
             blk = new ContBlock();
             w.cblk[cslot] = blk;
         }
         if (!blk.valid || blk.seed != seed || blk.gx0 != gx0 || blk.gz0 != gz0) {
-            blk.n = 0;
+            double[] tmp = w.cblkTmp;
+            int bn = 0;
             double bx0 = gx0 * PANGAEA_GRID, bx1 = bx0 + PANGAEA_GRID;
             double bz0 = gz0 * PANGAEA_GRID, bz1 = bz0 + PANGAEA_GRID;
             double hbw = 0.5 * PANGAEA_GRID, bcx = bx0 + hbw, bcz = bz0 + hbw;
-            for (long gz = gz0 - 3; gz <= gz0 + 3; gz++) {
-                for (long gx = gx0 - 3; gx <= gx0 + 3; gx++) {
+            for (long gz = gz0 - 4; gz <= gz0 + 4; gz++) {
+                for (long gx = gx0 - 4; gx <= gx0 + 4; gx++) {
                     double[] c = contSite(w, seed, gx, gz);
                     if (c.length == 1) continue;
                     for (int o = 0; o < c.length; o += LOBE_STRIDE) {   // 瓣连续存放 + 预计算倒数与单调收尖旋转椭圆裁剪
@@ -2244,20 +2540,18 @@ public final class MacroTerrain {
                         }
                         double vMin = perpMinAbs * vScale;
                         if (uMinAbs * uMinAbs + vMin * vMin >= qMaxR2Sub * 1.00001) continue;
-                        int i = blk.n++;
-                        blk.lx[i] = c[o]; blk.lz[i] = c[o + 1]; blk.lr[i] = lr;
-                        blk.lc[i] = cs; blk.ls[i] = sn; blk.le[i] = el;
-                        blk.lk[i] = tk; blk.lsea[i] = isSea; blk.lref[i] = rref;
-                        blk.lperpScale[i] = ps;
-                        blk.lqMax[i] = qm;
-                        blk.lqMaxR2[i] = qMaxR2;
-                        blk.linvR[i] = invR;
-                        blk.linvEl[i] = invEl;
-                        blk.lelRref[i] = elRref;
-                        blk.lreach2[i] = reach2;
+                        int off = bn * CBLK_STRIDE;
+                        tmp[off] = c[o]; tmp[off + 1] = c[o + 1]; tmp[off + 2] = reach2;
+                        tmp[off + 3] = cs; tmp[off + 4] = sn; tmp[off + 5] = el;
+                        tmp[off + 6] = lr; tmp[off + 7] = ps; tmp[off + 8] = qMaxR2;
+                        tmp[off + 9] = invR; tmp[off + 10] = tk; tmp[off + 11] = invEl;
+                        tmp[off + 12] = isSea ? -1.0 : elRref; tmp[off + 13] = qm;
+                        bn++;
                     }
                 }
             }
+            blk.n = bn;
+            blk.data = bn == 0 ? EMPTY_SUB_DATA : java.util.Arrays.copyOf(tmp, bn * CBLK_STRIDE);
             blk.seed = seed;
             blk.gx0 = gx0;
             blk.gz0 = gz0;
@@ -2265,98 +2559,162 @@ public final class MacroTerrain {
             blk.valid = true;
         }
         // 两遍：先硬最大，再按 SOFT_PANGAEA 宽度软化（瓣交界处海岸/陆坡不留折痕）；下限本身也算一个元素
+        double best = PANGAEA_FLOOR, secSoFar = PANGAEA_FLOOR;
         int nv = 0;
         double sea = 0;
         double swq = PANGAEA_GRID / SUB;
         int qsx = (int) Math.min(SUB - 1, Math.max(0, Math.floor((x - blk.gx0 * PANGAEA_GRID) / swq)));
         int qsz = (int) Math.min(SUB - 1, Math.max(0, Math.floor((z - blk.gz0 * PANGAEA_GRID) / swq)));
         int qs = qsz * SUB + qsx;
-        int[] list = blk.sub[qs];
-        if (list == null) {
-            // 子格列表：圆盘剪枝 + 单调收尖旋转椭圆边界剪枝，仅把有效瓣按原序号升序存入精确长度索引数组
+        double[] sub = blk.sub[qs];
+        if (sub == null) {
+            // 子格紧凑列表：圆盘剪枝 + 单调收尖旋转椭圆边界剪枝 + 瓣值上下界静态支配剪枝，按原序号升序存入紧凑扁平数组
             double rx0 = blk.gx0 * PANGAEA_GRID + qsx * swq, rz0 = blk.gz0 * PANGAEA_GRID + qsz * swq;
             double hsw = 0.5 * swq, mcx = rx0 + hsw, mcz = rz0 + hsw;
-            int[] tmp = w.subIdx;
+            double[] bd = blk.data, stmp = w.subTmp;
             int cnt = 0;
-            for (int i = 0; i < blk.n; i++) {
-                double ddx = Math.max(0, Math.max(rx0 - blk.lx[i], blk.lx[i] - (rx0 + swq)));
-                double ddz = Math.max(0, Math.max(rz0 - blk.lz[i], blk.lz[i] - (rz0 + swq)));
-                if (ddx * ddx + ddz * ddz >= blk.lreach2[i]) continue;
-                double cs = blk.lc[i], sn = blk.ls[i], el = blk.le[i], tk = blk.lk[i];
-                double invR = blk.linvR[i], invEl = blk.linvEl[i];
+            double top1Min = PANGAEA_FLOOR, top2Min = PANGAEA_FLOOR;
+            for (int o = 0, oEnd = blk.n * CBLK_STRIDE; o < oEnd; o += CBLK_STRIDE) {
+                double lx = bd[o], lz = bd[o + 1];
+                double ddx = Math.max(0, Math.max(rx0 - lx, lx - (rx0 + swq)));
+                double ddz = Math.max(0, Math.max(rz0 - lz, lz - (rz0 + swq)));
+                if (ddx * ddx + ddz * ddz >= bd[o + 2]) continue;
+                double cs = bd[o + 3], sn = bd[o + 4], el = bd[o + 5], lr = bd[o + 6];
+                double qMaxR2 = bd[o + 8], invR = bd[o + 9], tk = bd[o + 10], invEl = bd[o + 11], elRref = bd[o + 12];
+                boolean isSea = elRref < 0.0;
                 double csum = (Math.abs(cs) + Math.abs(sn)) * (1.0 + 1e-6);
-                double dxC = mcx - blk.lx[i], dzC = mcz - blk.lz[i];
+                double dxC = mcx - lx, dzC = mcz - lz;
                 double uC = (dxC * cs + dzC * sn) * el;
                 double duMax = hsw * csum * el + 1e-6;
                 double uMinAbs = Math.max(0.0, Math.abs(uC) - duMax);
                 double perpC = -dxC * sn + dzC * cs;
                 double perpMinAbs = Math.max(0.0, Math.abs(perpC) - (hsw * csum + 1e-6));
-                double vScale, qMaxR2Sub;
+                double wfMax, wfMin, vScale, qMaxR2Sub;
                 if (tk > 0.0) {
                     double tLo = (uC - duMax) * invR;
-                    double wfMax = 1.0 - tk * tLo / Math.sqrt(1.0 + tLo * tLo);
+                    wfMax = 1.0 - tk * tLo / Math.sqrt(1.0 + tLo * tLo);
                     vScale = invEl / wfMax;
-                    if (blk.lsea[i]) {
-                        qMaxR2Sub = blk.lqMaxR2[i];
+                    double tHi = (uC + duMax) * invR;
+                    wfMin = 1.0 - tk * tHi / Math.sqrt(1.0 + tHi * tHi);
+                    if (isSea) {
+                        qMaxR2Sub = qMaxR2;
                     } else {
-                        double tHi = (uC + duMax) * invR;
-                        double wfMin = 1.0 - tk * tHi / Math.sqrt(1.0 + tHi * tHi);
-                        double m0Min = blk.lelRref[i] * wfMin;
+                        double m0Min = elRref * wfMin;
                         double mMinSub = Math.sqrt(m0Min * m0Min + LOBE_M_MIN * LOBE_M_MIN);
                         double qMaxSub = 1.0 - LOBE_KINK / mMinSub + (LOBE_KINK - PANGAEA_FLOOR + SOFT_PANGAEA);
-                        double qMaxRSub = qMaxSub * blk.lr[i];
+                        double qMaxRSub = qMaxSub * lr;
                         qMaxR2Sub = qMaxRSub * qMaxRSub * 1.000002;
                     }
                 } else {
+                    wfMax = 1.0;
+                    wfMin = 1.0;
                     vScale = invEl;
-                    qMaxR2Sub = blk.lqMaxR2[i];
+                    qMaxR2Sub = qMaxR2;
                 }
                 double vMin = perpMinAbs * vScale;
                 if (uMinAbs * uMinAbs + vMin * vMin >= qMaxR2Sub * 1.00001) continue;
-                tmp[cnt++] = i;
+                int soff = cnt * SUB_STRIDE;
+                System.arraycopy(bd, o, stmp, soff, CBLK_STRIDE);
+                if (isSea) {
+                    stmp[soff + 14] = Double.POSITIVE_INFINITY;
+                } else {
+                    double uMaxAbs = Math.abs(uC) + duMax;
+                    double perpMaxAbs = Math.abs(perpC) + (hsw * csum + 1e-6);
+                    double qMin = Math.sqrt(uMinAbs * uMinAbs + vMin * vMin) * invR;
+                    double vMax = perpMaxAbs * (invEl / wfMin);
+                    double qMax = Math.sqrt(uMaxAbs * uMaxAbs + vMax * vMax) * invR;
+                    double m0Min = elRref * wfMin, m0Max = elRref * wfMax;
+                    double mMin = Math.sqrt(m0Min * m0Min + LOBE_M_MIN * LOBE_M_MIN);
+                    double mMax = Math.sqrt(m0Max * m0Max + LOBE_M_MIN * LOBE_M_MIN);
+                    double maxA = qMin <= 1.0 ? mMax * (1.0 - qMin) : mMin * (1.0 - qMin);
+                    double minA = qMax <= 1.0 ? mMin * (1.0 - qMax) : mMax * (1.0 - qMax);
+                    double u1Max = qMin < 1.0 ? 1.0 - qMin : 0.0;
+                    double maxB = (qMin < 1.0 && mMin < 1.0) ? (1.0 - Math.max(0.35, mMin)) * smoothstep(0.35, 0.6, mMax) * u1Max * u1Max * u1Max : 0.0;
+                    double minB = (qMin < 1.0 && mMax > 1.0) ? (1.0 - mMax) * u1Max * u1Max * u1Max : 0.0;
+                    double val0Max = maxA + maxB, val0Min = minA + minB;
+                    double kinkMax = LOBE_KINK - (qMin - (1.0 - LOBE_KINK / mMin));
+                    double kinkMin = LOBE_KINK - (qMax - (1.0 - LOBE_KINK / mMax));
+                    double maxValSub = (val0Max < LOBE_KINK ? kinkMax : val0Max) + 1e-6;
+                    double minValSub = (val0Min >= LOBE_KINK ? val0Min : Math.min(val0Min, kinkMin)) - 1e-6;
+                    stmp[soff + 14] = maxValSub;
+                    if (minValSub > top1Min) {
+                        top2Min = top1Min;
+                        top1Min = minValSub;
+                    } else if (minValSub > top2Min) {
+                        top2Min = minValSub;
+                    }
+                }
+                cnt++;
             }
-            list = cnt == 0 ? EMPTY_SUB : java.util.Arrays.copyOf(tmp, cnt);
-            blk.sub[qs] = list;
+            double subCut = Math.min(top2Min, top1Min - SOFT_PANGAEA) - 1e-6;
+            if (cnt > 1 && subCut > PANGAEA_FLOOR - SOFT_PANGAEA) {
+                int keep = 0;
+                for (int i = 0; i < cnt; i++) {
+                    int soff = i * SUB_STRIDE;
+                    if (stmp[soff + 12] < 0.0 || stmp[soff + 14] >= subCut) {
+                        if (keep != i) System.arraycopy(stmp, soff, stmp, keep * SUB_STRIDE, SUB_STRIDE);
+                        keep++;
+                    }
+                }
+                cnt = keep;
+            }
+            if (cnt == 0) {
+                sub = EMPTY_SUB_DATA;
+            } else {
+                int[] ord = w.subOrd;
+                for (int i = 0; i < cnt; i++) {
+                    double mv = stmp[i * SUB_STRIDE + 14];
+                    int j = i;
+                    while (j > 0 && stmp[ord[j - 1] * SUB_STRIDE + 14] < mv) {
+                        ord[j] = ord[j - 1];
+                        j--;
+                    }
+                    ord[j] = i;
+                }
+                sub = new double[cnt * SUB_STRIDE];
+                for (int i = 0; i < cnt; i++) {
+                    System.arraycopy(stmp, ord[i] * SUB_STRIDE, sub, i * SUB_STRIDE, SUB_STRIDE);
+                }
+            }
+            blk.sub[qs] = sub;
         }
-        double[] blx = blk.lx, blz = blk.lz, blreach2 = blk.lreach2, blc = blk.lc, bls = blk.ls, ble = blk.le;
-        double[] blperpScale = blk.lperpScale, blqMaxR2 = blk.lqMaxR2, blr = blk.lr, blkk = blk.lk;
-        double[] blqMax = blk.lqMax, blinvR = blk.linvR, blinvEl = blk.linvEl, blelRref = blk.lelRref;
-        boolean[] blsea = blk.lsea;
-        for (int k = 0, kEnd = list.length; k < kEnd; k++) {
-            int i = list[k];
-            double dx = x - blx[i], dz = z - blz[i];
-            if (dx * dx + dz * dz >= blreach2[i]) continue;
-            double cs = blc[i], sn = bls[i], el = ble[i], lr = blr[i];
+        double cut = PANGAEA_FLOOR - SOFT_PANGAEA;
+        for (int o = 0, oEnd = sub.length; o < oEnd; o += SUB_STRIDE) {
+            if (sub[o + 14] < cut) break;
+            double dx = x - sub[o], dz = z - sub[o + 1];
+            if (dx * dx + dz * dz >= sub[o + 2]) continue;
+            double cs = sub[o + 3], sn = sub[o + 4], el = sub[o + 5], lr = sub[o + 6];
             double u = (dx * cs + dz * sn) * el;
             double perp = -dx * sn + dz * cs;
-            double vLower = perp * blperpScale[i];
-            double qMaxR2 = blqMaxR2[i];
+            double vLower = perp * sub[o + 7];
+            double qMaxR2 = sub[o + 8];
             if (u * u + vLower * vLower >= qMaxR2) continue;
-            double invR = blinvR[i], tk = blkk[i];
+            double invR = sub[o + 9], tk = sub[o + 10], invEl = sub[o + 11];
             double wf = 1.0, v;
             if (tk > 0.0) {
                 double t = u * invR;
                 wf = 1.0 - tk * t / Math.sqrt(1.0 + t * t);
-                v = (perp * blinvEl[i]) / wf;
+                v = (perp * invEl) / wf;
             } else {
-                v = perp * blinvEl[i];
+                v = perp * invEl;
             }
             double q2 = u * u + v * v;
             if (tk > 0.0 && q2 >= qMaxR2) continue;
-            if (blsea[i]) {   // 内海：负瓣（bell 光滑归零）
+            double elRref = sub[o + 12];
+            if (elRref < 0.0) {   // 内海：负瓣（bell 光滑归零）
                 if (q2 < lr * lr * 1.000002) {
                     double q = Math.sqrt(q2) * invR;
                     if (q < 1) sea += SEA_DEPTH * bell(q);
                 }
                 continue;
             }
-            double m0 = blelRref[i] * wf;
+            double m0 = elRref * wf;
             if (tk > 0.0) {
                 double qLim = (1.0 - LOBE_KINK / Math.max(m0, LOBE_M_MIN) + (LOBE_KINK - PANGAEA_FLOOR + SOFT_PANGAEA)) * lr;
                 if (q2 >= qLim * qLim * 1.000002) continue;
             }
             double q = Math.sqrt(q2) * invR;
-            if (q >= blqMax[i] + 1e-9) continue;
+            if (q >= sub[o + 13] + 1e-9) continue;
             double m = Math.sqrt(m0 * m0 + LOBE_M_MIN * LOBE_M_MIN);
             double val = m * (1 - q);
             if (q < 1) {
@@ -2366,7 +2724,14 @@ public final class MacroTerrain {
             if (val < LOBE_KINK) val = LOBE_KINK - (q - (1 - LOBE_KINK / m));
             if (val > PANGAEA_FLOOR - SOFT_PANGAEA) {
                 w.lobeV[nv++] = val;
-                if (val > best) best = val;
+                if (val > best) {
+                    secSoFar = best;
+                    best = val;
+                    cut = needSec ? Math.min(secSoFar, best - SOFT_PANGAEA) : (best - SOFT_PANGAEA);
+                } else if (val > secSoFar) {
+                    secSoFar = val;
+                    if (needSec) cut = Math.min(secSoFar, best - SOFT_PANGAEA);
+                }
             }
         }
         if (nv == 0) {
@@ -2374,18 +2739,17 @@ public final class MacroTerrain {
             w.lastSec = PANGAEA_FLOOR;
             return PANGAEA_FLOOR - sea + shape;
         }
-        double sp = softTerm(best - PANGAEA_FLOOR, SOFT_PANGAEA);
-        // 0121 次大瓣：陆块由陆核瓣拼成，相邻两瓣的接缝 = 古缝合线（古造山带：阿巴拉契亚/乌拉尔型）
-        double sec = PANGAEA_FLOOR;
-        boolean skipped = false;
-        for (int i = 0; i < nv; i++) {
-            double v = w.lobeV[i];
-            sp += softTerm(best - v, SOFT_PANGAEA);
-            if (!skipped && v == best) { skipped = true; continue; }
-            if (v > sec) sec = v;
+        if (nv == 1) {
+            w.lastGap = best - secSoFar;
+            w.lastSec = secSoFar;
+            return best + SOFT_PANGAEA * softTerm(Math.abs(w.lobeV[0] - PANGAEA_FLOOR), SOFT_PANGAEA) / 6 - sea + shape;
         }
-        w.lastGap = best - sec;
-        w.lastSec = sec;
+        double sp = softTerm(best - PANGAEA_FLOOR, SOFT_PANGAEA);
+        for (int i = 0; i < nv; i++) {
+            sp += softTerm(best - w.lobeV[i], SOFT_PANGAEA);
+        }
+        w.lastGap = best - secSoFar;
+        w.lastSec = secSoFar;
         return best + SOFT_PANGAEA * (sp - 1) / 6 - sea + shape;
     }
 
@@ -2493,8 +2857,8 @@ public final class MacroTerrain {
      *  （沟谷顺坡而下），按距离核加权平均；本级条纹的坡度回加到坡向上，下一级（半波长）
      *  的沟谷就沿"大沟谷的谷坡"走向主谷——逐级汇入，形成枝状水系的外观。
      *  g = 起始坡度矢量（山体包络的解析坡度，格/格）；返回高度增量（格），切深 ∝ 山高。 */
-    private static double erosionGullies(long seed, double x, double z, double gx, double gz,
-                                         double fallC, double fallS, double env, double[] sc) {
+    private static double erosionGullies(Work w, long seed, double x, double z, double gx, double gz,
+                                         double fallC, double fallS, double env) {
         double h = 0, L = ERO_WL, amp = ERO_SHARE * env, capDecay = 1;
         for (int o = 0; o < ERO_OCT; o++) {
             double gl = Math.sqrt(gx * gx + gz * gz);
@@ -2518,26 +2882,53 @@ public final class MacroTerrain {
             double R = ERO_KERNEL * L, R2 = R * R;   // 核小 → 方向转动引起的相位飞转小（相位 ∝ |q|）
             long gx0 = (long) Math.floor(x / L), gz0 = (long) Math.floor(z / L);
             double C = 0, S = 0, W = 0;
-            long os = mix(seed ^ 0xE705AL, o);
             double jh = 0.5 * ERO_JITTER * L;   // 格点在格内的最大偏移
-            for (long j = gz0 - 2; j <= gz0 + 2; j++) {
+            double invL = 1.0 / L, invR2 = 1.0 / R2, span = R + jh + 1e-6;
+            double jScale = ERO_JITTER * (1.0 / (1 << 26)) * L, jOff = (0.5 - 0.5 * ERO_JITTER) * L;
+            double[] ecx = w.eroCx[o], ecz = w.eroCz[o];
+            if (!w.eroValid[o] || w.eroSeed[o] != seed || w.eroGx0[o] != gx0 || w.eroGz0[o] != gz0) {
+                long os = mix(seed ^ 0xE705AL, o);
+                int idx = 0;
+                for (long jj = gz0 - 2; jj <= gz0 + 2; jj++) {
+                    double czBase = jj * L + jOff;
+                    for (long ii = gx0 - 2; ii <= gx0 + 2; ii++) {
+                        long hv = mix(mix(os, ii), jj);   // 一次混合出两个抖动（高/低 26 位）
+                        ecx[idx] = ii * L + jOff + ((hv >>> 38) & 0x3FFFFFF) * jScale;
+                        ecz[idx] = czBase + ((hv >>> 6) & 0x3FFFFFF) * jScale;
+                        idx++;
+                    }
+                }
+                w.eroSeed[o] = seed;
+                w.eroGx0[o] = gx0;
+                w.eroGz0[o] = gz0;
+                w.eroValid[o] = true;
+            }
+            long jLo = Math.max(gz0 - 2, (long) Math.ceil((z - span) * invL - 0.5));
+            long jHi = Math.min(gz0 + 2, (long) Math.floor((z + span) * invL - 0.5));
+            for (long j = jLo; j <= jHi; j++) {
                 // 包围盒剔除：格点可能落在 [格心 ± jh] 内，盒到查询点距离 ≥ R 的格子不可能进核（结果不变）
                 double bz = Math.max(0, Math.abs(z - (j + 0.5) * L) - jh);
                 if (bz >= R) continue;
-                for (long i = gx0 - 2; i <= gx0 + 2; i++) {
-                    double bx = Math.max(0, Math.abs(x - (i + 0.5) * L) - jh);
-                    if (bx * bx + bz * bz >= R2) continue;
-                    long hv = mix(mix(os, i), j);   // 一次混合出两个抖动（高/低 26 位）
-                    double cx = (i + 0.5 + ERO_JITTER * (((hv >>> 38) & 0x3FFFFFF) * (1.0 / (1 << 26)) - 0.5)) * L;
-                    double cz = (j + 0.5 + ERO_JITTER * (((hv >>> 6) & 0x3FFFFFF) * (1.0 / (1 << 26)) - 0.5)) * L;
-                    double qx = x - cx, qz = z - cz;
-                    double r2 = (qx * qx + qz * qz) / R2;
-                    if (r2 >= 1) continue;
+                double remR2 = R2 - bz * bz;
+                double bxSpan = Math.sqrt(remR2) + jh + 1e-6;
+                long iLo = Math.max(gx0 - 2, (long) Math.ceil((x - bxSpan) * invL - 0.5));
+                long iHi = Math.min(gx0 + 2, (long) Math.floor((x + bxSpan) * invL - 0.5));
+                int row = (int) (j - gz0 + 2) * 5;
+                for (long i = iLo; i <= iHi; i++) {
+                    int idx = row + (int) (i - gx0 + 2);
+                    double qx = x - ecx[idx], qz = z - ecz[idx];
+                    double q2 = qx * qx + qz * qz;
+                    if (q2 >= R2) continue;
+                    double r2 = q2 * invR2;
                     double u = 1 - r2;
                     double wgt = u * u * u;
-                    sinCosP(2 * Math.PI * (qx * px + qz * pz) / L, sc);
-                    C += wgt * sc[1];
-                    S += wgt * sc[0];
+                    double ph = (qx * px + qz * pz) * invL;
+                    ph -= Math.floor(ph + 0.5);
+                    double hh = Math.PI * ph, h2 = hh * hh;
+                    double sv = hh * (1.0 - h2 * (1.0 / 6.0) * (1.0 - h2 * (1.0 / 20.0) * (1.0 - h2 * (1.0 / 42.0) * (1.0 - h2 * (1.0 / 72.0) * (1.0 - h2 * (1.0 / 110.0))))));
+                    double cv = 1.0 - h2 * 0.5 * (1.0 - h2 * (1.0 / 12.0) * (1.0 - h2 * (1.0 / 30.0) * (1.0 - h2 * (1.0 / 56.0) * (1.0 - h2 * (1.0 / 90.0) * (1.0 - h2 * (1.0 / 132.0))))));
+                    C += wgt * (cv * cv - sv * sv);
+                    S += wgt * (2.0 * sv * cv);
                     W += wgt;
                 }
             }
@@ -2572,14 +2963,15 @@ public final class MacroTerrain {
         return c * c - s * s;
     }
 
+    private static final double TWO_PI = 2.0 * Math.PI, INV_TWO_PI = 1.0 / TWO_PI;
+
     /** sin/cos：约化到 [−π, π]，再用半角 [−π/2, π/2] 上的泰勒多项式（误差 ~1e-9）+ 倍角公式。 */
     private static void sinCosP(double t, double[] out) {
-        double tp = 2 * Math.PI;
-        t -= tp * Math.floor(t / tp + 0.5);
+        t -= TWO_PI * Math.floor(t * INV_TWO_PI + 0.5);
         double hh = 0.5 * t, h2 = hh * hh;
-        double s = hh * (1 - h2 / 6 * (1 - h2 / 20 * (1 - h2 / 42 * (1 - h2 / 72 * (1 - h2 / 110)))));
-        double c = 1 - h2 / 2 * (1 - h2 / 12 * (1 - h2 / 30 * (1 - h2 / 56 * (1 - h2 / 90 * (1 - h2 / 132)))));
-        out[0] = 2 * s * c;
+        double s = hh * (1.0 - h2 * (1.0 / 6.0) * (1.0 - h2 * (1.0 / 20.0) * (1.0 - h2 * (1.0 / 42.0) * (1.0 - h2 * (1.0 / 72.0) * (1.0 - h2 * (1.0 / 110.0))))));
+        double c = 1.0 - h2 * 0.5 * (1.0 - h2 * (1.0 / 12.0) * (1.0 - h2 * (1.0 / 30.0) * (1.0 - h2 * (1.0 / 56.0) * (1.0 - h2 * (1.0 / 90.0) * (1.0 - h2 * (1.0 / 132.0))))));
+        out[0] = 2.0 * s * c;
         out[1] = c * c - s * s;
     }
 
@@ -2612,10 +3004,10 @@ public final class MacroTerrain {
     private static double alpinePeakField(long seed, double x, double z) {
         double wx = x + 75.0 * noise(seed ^ 0xA1B21L, x, z, 820.0, 2);
         double wz = z + 75.0 * noise(seed ^ 0xA1B22L, x, z, 820.0, 2);
-        double c0 = softRidgedOct(seed ^ 0xA1B30L, wx, wz, 500.0, 0, 0.09);
-        double c1 = softRidgedOct(seed ^ 0xA1B31L, wx, wz, 270.0, 1, 0.10);
-        double c2 = softRidgedOct(seed ^ 0xA1B32L, wx, wz, 160.0, 2, 0.12);
-        double sum = 0.62 * c0 + 0.30 * c1 + 0.08 * c2;
+        double c0 = softRidgedOct(seed ^ 0xA1B30L, wx, wz, 500.0, 0, 0.20);
+        double c1 = softRidgedOct(seed ^ 0xA1B31L, wx, wz, 270.0, 1, 0.23);
+        double c2 = softRidgedOct(seed ^ 0xA1B32L, wx, wz, 160.0, 2, 0.27);
+        double sum = 0.68 * c0 + 0.27 * c1 + 0.05 * c2;
         double horn = c0 * c1;
         return clamp01(0.78 * sum + 0.22 * horn);
     }
@@ -2627,7 +3019,7 @@ public final class MacroTerrain {
         double r = 1.0 - Math.sqrt(v * v + eps * eps) + eps;
         if (r <= 0.0) return 0.0;
         if (r > 1.0) r = 1.0;
-        return r * r;
+        return r * (0.28 + 0.72 * r);
     }
 
     /** 光滑最大值（k=过渡宽度，C1）。 */
@@ -2686,7 +3078,7 @@ public final class MacroTerrain {
         } else {
             int oppIdx = isA ? ib : ia;
             double distBack = absS + 300.0;
-            double maxDelta = 0.0016 * distBack;
+            double maxDelta = 0.0026 * distBack;
             double fHere = w.fRaw[oppIdx];
             if (fHere - maxDelta >= 0.06) {
                 cOppBack = 1.0;
@@ -2704,8 +3096,13 @@ public final class MacroTerrain {
 
     /** 陆上岛弧层状火山双段剖面：外围宽缓火山碎屑裙 + 中心渐陡火锥。 */
     private static double landArcCone(double q) {
-        double qc = q / 0.68;
-        return (qc < 1.0 ? 0.72 * Math.pow(1.0 - qc, 1.85) : 0.0) + 0.28 * bell(q);
+        double qc = q / 0.78;
+        return (qc < 1.0 ? 0.62 * Math.pow(1.0 - qc, 1.65) : 0.0) + 0.38 * bell(q);
+    }
+
+    /** 大陆裂谷玄武岩盾状火山剖面（宽缓玄武岩熔岩盾）。 */
+    private static double riftBasaltCone(double q) {
+        return 0.55 * bell(q) + 0.45 * Math.pow(Math.max(0.0, 1.0 - q), 1.5);
     }
 
     private static double smoothstep(double a, double b, double t) {
@@ -2716,19 +3113,23 @@ public final class MacroTerrain {
     // ===== 值噪声基元 =====
 
     private static double noise(long seed, double x, double z, double baseWavelength, int octaves) {
-        double sum = 0, amp = 1, norm = 0, wl = baseWavelength;
+        double sum = 0, amp = 1, norm = 0, invWl = 1.0 / baseWavelength;
         for (int o = 0; o < octaves; o++) {
-            sum += amp * noise1(mix(seed, 7777L + o), x, z, wl);
+            sum += amp * noise1Inv(mix(seed, 7777L + o), x, z, invWl);
             norm += amp;
             amp *= 0.55;
-            wl *= 0.5;
+            invWl *= 2.0;
         }
         return sum / norm;
     }
 
     /** 单倍频值噪声 ∈ [−1,1]（五次平滑插值 → C2，坡度无折痕）。 */
     private static double noise1(long os, double x, double z, double wl) {
-        double xw = x / wl, zw = z / wl;
+        return noise1Inv(os, x, z, 1.0 / wl);
+    }
+
+    private static double noise1Inv(long os, double x, double z, double invWl) {
+        double xw = x * invWl, zw = z * invWl;
         double gx = Math.floor(xw), gz = Math.floor(zw);
         double fx = quintic(xw - gx), fz = quintic(zw - gz);
         long ix = (long) gx, iz = (long) gz;
@@ -2739,7 +3140,11 @@ public final class MacroTerrain {
 
     /** 梯度（Perlin）噪声 ∈ ~[−1,1]：零等值线不规则（值噪声的零线是方形蚯蚓环）。 */
     private static double perlin(long os, double x, double z, double wl) {
-        double px = x / wl, pz = z / wl;
+        return perlinInv(os, x, z, 1.0 / wl);
+    }
+
+    private static double perlinInv(long os, double x, double z, double invWl) {
+        double px = x * invWl, pz = z * invWl;
         double gx = Math.floor(px), gz = Math.floor(pz);
         double fx = px - gx, fz = pz - gz;
         long ix = (long) gx, iz = (long) gz;
@@ -2765,22 +3170,22 @@ public final class MacroTerrain {
 
     /** 不归一的 Perlin fBm（首倍频幅度 1，逐级 ×persist）。 */
     private static double perlinFbmP(long seed, double x, double z, double wl, int octaves, double persist) {
-        double sum = 0, amp = 1;
+        double sum = 0, amp = 1, invWl = 1.0 / wl;
         for (int o = 0; o < octaves; o++) {
-            sum += amp * perlin(mix(seed, 9191L + o), x, z, wl);
+            sum += amp * perlinInv(mix(seed, 9191L + o), x, z, invWl);
             amp *= persist;
-            wl *= 0.5;
+            invWl *= 2.0;
         }
         return sum;
     }
 
     private static double perlinFbm(long seed, double x, double z, double wl, int octaves) {
-        double sum = 0, amp = 1, norm = 0;
+        double sum = 0, amp = 1, norm = 0, invWl = 1.0 / wl;
         for (int o = 0; o < octaves; o++) {
-            sum += amp * perlin(mix(seed, 9191L + o), x, z, wl);
+            sum += amp * perlinInv(mix(seed, 9191L + o), x, z, invWl);
             norm += amp;
             amp *= 0.5;
-            wl *= 0.5;
+            invWl *= 2.0;
         }
         return sum / norm;
     }
@@ -2809,6 +3214,12 @@ public final class MacroTerrain {
 
     public static int volcanoKind(int j) {
         return j == 0 ? VOLC_ACTIVE : j <= 2 ? VOLC_EXTINCT : VOLC_OLD;
+    }
+
+    /** 热点火山链第 j 座相对初生峰高的下沉剩余系数 (1 - HS_SUBSIDE * t)，供平顶海山历史波切校验。 */
+    public static double hotspotSubsideFactor(int j) {
+        double t = Math.max(0.0, Math.min(1.0, j / (double) (HS_VOLCANOES - 1)));
+        return 1.0 - HS_SUBSIDE * t;
     }
 
     /**
@@ -2878,19 +3289,12 @@ public final class MacroTerrain {
             v = new double[HS_VOLCANOES][];
             for (int j = 0; j < HS_VOLCANOES; j++) {
                 double t = j / (double) (HS_VOLCANOES - 1);
-                double cx = hsr[0], cz = hsr[1];
-                if (j > 0) {
-                    for (int it = 0; it < 3; it++) {
-                        double[] vel = plateVelocity(seed, cx, cz);
-                        cx = hsr[0] + vel[0] * HS_TRAIL * t;
-                        cz = hsr[1] + vel[1] * HS_TRAIL * t;
-                    }
-                }
-                double c = crustValue(seed, cx, cz);
-                boolean ocean = 1 - smoothstep(0.30, 0.50, c) > 0.5;
+                double cx = hsr[3 + 2 * j], cz = hsr[3 + 2 * j + 1];
+                double[] cg = calGeo(seed, mix(k, 0xC6E0L + j), cx, cz);
+                boolean ocean = 1.0 - smoothstep(0.30, 0.50, cg[0]) > 0.5;
                 double widen = ocean ? 1.0 : HS_LAND_WIDEN, sz = volcSize(k, j);
                 double peak = hsr[2] * (1 - HS_SUBSIDE * t) * (ocean ? 1 : HS_LAND_AMP) * sz;
-                int ck = !ocean && j == 0 ? calderaKind(seed, k, cx, cz) : -1;   // 0124 由地质定（同 hotspots）
+                int ck = !ocean && j == 0 ? calderaKindFromGeo(k, cg) : -1;   // 0124 由地质定（同 hotspots）
                 boolean cal = ck >= 0;   // 0090 类型 2 = 黄石型破火山口：底半径 = 高原半径，峰高 = 高原高
                 v[j] = new double[] {cx, cz, HS_R * widen * (1 - 0.3 * t) * Math.sqrt(sz) * (cal ? CAL_W : 1), peak * (cal ? CAL_H : 1), j, ocean ? 1 : 0, (int) k, cal ? 2 : 0, ck, 0.0, (int) (k >>> 32)};
             }
@@ -2908,7 +3312,8 @@ public final class MacroTerrain {
         double[] best = null;
         double bq = 1.35;
         for (double[] vo : volcanoCandidates(x, z)) {
-            double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
+            double dx = x - vo[0], dz = z - vo[1];
+            double q = Math.sqrt(dx * dx + dz * dz) / vo[2];
             if (q < bq) { bq = q; best = vo; }
         }
         if (best == null) return null;
@@ -2945,11 +3350,22 @@ public final class MacroTerrain {
         long gx0 = (long) Math.floor(cx / HS_GRID), gz0 = (long) Math.floor(cz / HS_GRID);
         for (long gz = gz0 - 2; gz <= gz0 + 2; gz++) {
             for (long gx = gx0 - 2; gx <= gx0 + 2; gx++) {
-                // 距离预筛：站点离本格超过链长 + 锥体半径的不登记（登记一条链要 ~24 次整套求值，冷启动大头）
+                // 距离预筛：站点离本格超过该条链实测最大偏移 + 1.55×锥体最大半径的不登记（登记一条链要 ~24 次整套求值，冷启动大头）
                 double[] hsr = hotspotSite(WORK.get(), seed, gx, gz);
-                if (hsr.length == 1 || Math.hypot(hsr[0] - cx, hsr[1] - cz) > HS_TRAIL * 1.2 + HS_R * HS_LAND_WIDEN * Math.max(1.0, CAL_W) * 1.19 * 1.35 + ARC_GRID) continue;
+                if (hsr.length == 1) continue;
+                double ox = hsr[0] - cx, oz = hsr[1] - cz;
+                double reachLim = hsr[3 + 2 * HS_VOLCANOES] + 1.55 * HS_R * HS_LAND_WIDEN * Math.max(1.0, CAL_W) * 1.19 + ARC_GRID;
+                if (ox * ox + oz * oz > reachLim * reachLim) continue;
+                boolean anyClose = false;
+                for (int j = 0; j < HS_VOLCANOES; j++) {
+                    if (Math.abs(hsr[3 + 2 * j] - cx) < 2126.0 && Math.abs(hsr[3 + 2 * j + 1] - cz) < 2126.0) {
+                        anyClose = true;
+                        break;
+                    }
+                }
+                if (!anyClose) continue;
                 for (double[] vo : volcanoChain(gx, gz)) {
-                    if (Math.abs(vo[0] - cx) < 1.35 * vo[2] + ARC_GRID && Math.abs(vo[1] - cz) < 1.35 * vo[2] + ARC_GRID) l.add(vo);
+                    if (Math.abs(vo[0] - cx) < 1.55 * vo[2] + ARC_GRID && Math.abs(vo[1] - cz) < 1.55 * vo[2] + ARC_GRID) l.add(vo);
                 }
             }
         }
@@ -2999,14 +3415,21 @@ public final class MacroTerrain {
         } finally {
             g[0] = was;
         }
-        boolean ok = (d.kind == KIND_SUBDUCTION || d.kind == KIND_ARC) && d.side > 0 && d.e1 > 200 && d.e1 < 1400
-            && u01(mix(k, 3)) < 0.75;
-        if (ok) {
+        double prob = u01(mix(k, 3));
+        boolean okArc = (d.kind == KIND_SUBDUCTION || d.kind == KIND_ARC) && d.side > 0 && d.e1 > 200 && d.e1 < 1400
+            && prob < 0.75;
+        boolean okRift = !okArc && d.kind == KIND_RIFT && d.crust >= 0.45 && d.e1 < 650 && prob < 0.28;
+        if (okArc) {
             boolean isOcean = d.crust < 0.5;
             double r = isOcean ? (180 + 90 * u01(mix(k, 4))) : (310 + 150 * u01(mix(k, 4)));
             double h = 95 + 70 * u01(mix(k, 5));
             int j = u01(mix(k, 6)) < 0.5 ? 0 : 1;
             v = new double[] {cx, cz, r, h, j, isOcean ? 1 : 0, (int) k, 1, -1, 0.0, (int) (k >>> 32)};
+        } else if (okRift) {
+            double r = 220 + 110 * u01(mix(k, 4));
+            double h = 62 + 48 * u01(mix(k, 5));
+            int j = u01(mix(k, 6)) < 0.45 ? 0 : 1;
+            v = new double[] {cx, cz, r, h, j, 0, (int) k, 3, -1, 0.0, (int) (k >>> 32)};
         } else {
             v = new double[] {Double.NaN};
         }
@@ -3084,7 +3507,7 @@ public final class MacroTerrain {
                 double angP = Math.atan2(z - pz, x - px);
                 double islLobe = 1.0 + 0.22 * Math.sin(2 * angP + 6.2831853 * u01(mix(vk, 0xA2C6L)))
                     + 0.12 * Math.sin(3 * angP + 6.2831853 * u01(mix(vk, 0xA2C7L)));
-                double rP = Math.hypot(x - px, z - pz) / (1.55 * v[2] * islLobe);
+                double rP = Math.sqrt((x - px) * (x - px) + (z - pz) * (z - pz)) / (1.55 * v[2] * islLobe);
                 if (rP < 1.0) {
                     double bP = bell(rP);
                     double ped = 0.52 * v[3] * (bP * (1.0 - 0.34 * bP) / 0.66);
@@ -3108,14 +3531,16 @@ public final class MacroTerrain {
                 continue;
             }
             if (q >= 1) continue;
-            double cone = v[3] * landArcCone(q);
+            boolean isRiftShield = v.length > 7 && v[7] == 3;
+            double cone = v[3] * (isRiftShield ? riftBasaltCone(q) : landArcCone(q));
             double ang = Math.atan2(dz, dx);
             double shp = craterShape(vk, j, ang), re = q / shp;
             double rc = craterRadius(vk, j);
             if (re < rc) {
                 // 尖锥在火山口半径处已比峰顶低 ~24%：先在口沿高度截平再挖（原直接从锥面减，口底与口沿几乎一样高，火山口只 ~5 格深）
                 double shpC = 1 + (shp - 1) * smoothstep(0, 0.6 * rc, q);   // 同热点：中心渐变到平均口沿高度
-                double rimH = v[3] * landArcCone(Math.min(0.99, rc * shpC));
+                double qRim = Math.min(0.99, rc * shpC);
+                double rimH = v[3] * (isRiftShield ? riftBasaltCone(qRim) : landArcCone(qRim));
                 cone = Math.min(cone, rimH);
             }
             sum += cone - v[3] * craterDepth(vk, j, re, ang, 0.8 * rc * v[2] / Math.max(1, v[3]));
@@ -3147,7 +3572,7 @@ public final class MacroTerrain {
 
     /** 0082 火山 vo（volcanoChain 记录）中心处本锥占所有热点锥之和的比例（被相邻年轻火山盖住的老火山口 &lt;0.6）。 */
     public static double volcanoShare(double[] vo) {
-        if (vo.length > 7 && vo[7] == 1) return 1;   // 岛弧层状火山不与热点链重叠
+        if (vo.length > 7 && (vo[7] == 1 || vo[7] == 3)) return 1;   // 岛弧层状火山与裂谷火山不按热点链计算份额
         long gx0 = (long) Math.floor(vo[0] / HS_GRID), gz0 = (long) Math.floor(vo[1] / HS_GRID);
         double own = vo[3], sum = 0;
         for (long gz = gz0 - 2; gz <= gz0 + 2; gz++) {
@@ -3236,7 +3661,8 @@ public final class MacroTerrain {
 
     /** 计算 (x, z) 相对指定破火山口记录的不规则轮廓归一距离 {@code re}（&lt;1 位于破火山口内）。 */
     public static double calderaRe(double cx, double cz, double baseR, long key, double x, double z) {
-        double rr = Math.hypot(x - cx, z - cz) / baseR;
+        double dx = x - cx, dz = z - cz;
+        double rr = Math.sqrt(dx * dx + dz * dz) / baseR;
         double shp = craterShape(key, 0, Math.atan2(z - cz, x - cx));
         return rr / (1.0 + 0.6 * (shp - 1.0)) / CAL_RC;
     }

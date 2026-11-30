@@ -15,9 +15,9 @@ public final class GlacialCirques {
     private GlacialCirques() {}
 
     static final int GRID = 256;
-    private static final double PAD = 54.0;
+    private static final double PAD = 60.0;
     private static final double R_MIN = 28.0, R_MAX = 40.0;
-    private static final double LOBE = 1.15;   // R_MAX * LOBE = 46.0 < PAD(54)，绝不跨格
+    private static final double LOBE = 1.15;   // R_MAX * LOBE * 1.26 = 57.96 < PAD(60)，绝不跨格
     private static final double P_KEEP = 0.92;
     private static final int RIM_N = 24;
     private static final int CACHE_MAX = 48_000;
@@ -91,23 +91,24 @@ public final class GlacialCirques {
 
     /** 在连续未刻溶潭地形 {@code h} 上刻凹高山冰斗碗并堆叠下坡弧形终碛坝。 */
     static double carve(double x, double z, double h) {
-        if (h < 148.0) return h;
+        if (h < 124.0) return h;
         Cirque c = at(x, z);
         if (c == null) return h;
         double rho = c.rho(x, z);
         if (rho >= 1.26) return h;
+        double hFade = sstep(124.0, 134.0, h);
         double moraine = c.moraineLiftAt(x, z, rho);
         if (rho >= 1.05) {
-            return h + moraine;
+            return h + moraine * hFade;
         }
         double wBowl = sstep(1.05, 0.35, rho);
         double floorTarget = Math.max(h - 18.0, Math.min(h, c.bowlFloor));
-        return h + (floorTarget - h) * wBowl + moraine * (1.0 - wBowl * 0.5);
+        return h + ((floorTarget - h) * wBowl + moraine * (1.0 - wBowl * 0.5)) * hFade;
     }
 
     /** 封闭高山冰斗湖水位；非冰斗湖柱或床高未低于水面返回 {@code NaN}。 */
     static double water(double x, double z, double ground) {
-        if (ground < 140.0) return Double.NaN;
+        if (ground < 120.0) return Double.NaN;
         Cirque c = at(x, z);
         if (c == null || !c.hasTarn || ground >= c.tarnLevel || c.rho(x, z) >= 0.88) return Double.NaN;
         return c.tarnLevel;
@@ -159,20 +160,29 @@ public final class GlacialCirques {
     }
 
     private static Cirque validate(long s, int gx, int gz, double cx, double cz, double r) {
-        if (MacroTerrain.height(cx, cz) < 165.0) return null;
-        if (MacroClimate.temperature(cx, cz) >= -6.5 || MacroClimate.precipitation(cx, cz) < 0.30) return null;
+        if (MacroTerrain.height(cx, cz) < 145.0) return null;
+        double prec = MacroClimate.precipitation(cx, cz);
+        double lgmDrop = 4.5 * sstep(35.0, 55.0, MacroClimate.geoLatitudeDeg(cz)) * sstep(0.28, 0.55, prec);
+        if (MacroClimate.temperature(cx, cz) - lgmDrop >= -6.0 || prec < 0.30) return null;
         if (MacroTerrain.inActiveVolcanoCore(cx, cz, 80.0)) return null;
-        if (MacroHydro.valleyNorm(cx, cz) < 2.2 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return null;
+        double fjW = MacroHydro.fjordWeight(cx, cz);
+        boolean atUValley = fjW >= 0.35;
+        if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return null;
+        if (!atUValley) {
+            if (MacroHydro.valleyNorm(cx, cz) < 2.2) return null;
+        } else {
+            if (MacroHydro.valleyNorm(cx, cz) < 0.65 || MacroHydro.riverEdgeDistance(cx, cz) < r + 8.0) return null;
+        }
         if (Creeks.edgeDistance(cx, cz, 14, false) < 14.0 || Ponds.at(cx, cz) != null) return null;
 
-        double hCenter = MacroErosion.preTarnHeight(cx, cz);
-        if (hCenter < 165.0) return null;
+        double hCenter = MacroErosion.postCoastHeight(cx, cz);
+        if (hCenter < 145.0) return null;
 
         // 局部下坡方向（冰川倾泻口朝向）
-        double hxP = MacroErosion.preTarnHeight(cx + 22.0, cz);
-        double hxM = MacroErosion.preTarnHeight(cx - 22.0, cz);
-        double hzP = MacroErosion.preTarnHeight(cx, cz + 22.0);
-        double hzM = MacroErosion.preTarnHeight(cx, cz - 22.0);
+        double hxP = MacroErosion.postCoastHeight(cx + 22.0, cz);
+        double hxM = MacroErosion.postCoastHeight(cx - 22.0, cz);
+        double hzP = MacroErosion.postCoastHeight(cx, cz + 22.0);
+        double hzM = MacroErosion.postCoastHeight(cx, cz - 22.0);
         double gxSlope = hxM - hxP;   // 下坡指向
         double gzSlope = hzM - hzP;
         double gLen = Math.hypot(gxSlope, gzSlope);
@@ -205,12 +215,17 @@ public final class GlacialCirques {
             double cAng = th + ang;
             double ux = Math.cos(cAng), uz = Math.sin(cAng);
             double rx = cx + rr * ux, rz = cz + rr * uz;
-            if (MacroHydro.valleyNorm(rx, rz) < 1.8 || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
+            if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
                     || Creeks.edgeDistance(rx, rz, 12, false) < 5.0) {
                 return null;
             }
-            double rh = MacroErosion.preTarnHeight(rx, rz);
-            if (rh < 150.0) return null;
+            if (!atUValley) {
+                if (MacroHydro.valleyNorm(rx, rz) < 1.8) return null;
+            } else {
+                if (MacroHydro.valleyNorm(rx, rz) < 0.45 || MacroHydro.riverEdgeDistance(rx, rz) < 8.0) return null;
+            }
+            double rh = MacroErosion.postCoastHeight(rx, rz);
+            if (rh < 130.0) return null;
             rimH[k] = rh;
             rimX[k] = rx;
             rimZ[k] = rz;
@@ -221,12 +236,12 @@ public final class GlacialCirques {
                 downLipH = rh;
             }
         }
-        if (rimMax - rimMin > 22.0) return null;
+        if (rimMax - rimMin > (atUValley ? 30.0 : 22.0)) return null;
         if (Double.isInfinite(downLipH)) downLipH = rimMin;
 
         double bowlDepth = (10.0 + 5.5 * hash01(s, gx, gz, 9)) * (0.80 + 0.28 * aspectW);
         double bowlFloor = downLipH - bowlDepth;
-        if (bowlFloor < 146.0) return null;
+        if (bowlFloor < 126.0) return null;
         double moraineAmp = 3.5 + 2.3 * hash01(s, gx, gz, 10);
 
         Cirque base = new Cirque(cx, cz, r, bowlFloor, moraineAmp, false, Double.NaN, downX, downZ, ang, a1, a2, p1, p2);
@@ -239,7 +254,7 @@ public final class GlacialCirques {
             double th = (2.0 * Math.PI * k) / RIM_N;
             double rr = 0.90 * r * base.shape(th);
             double mx = cx + rr * Math.cos(th + ang), mz = cz + rr * Math.sin(th + ang);
-            double pre = MacroErosion.preTarnHeight(mx, mz);
+            double pre = MacroErosion.postCoastHeight(mx, mz);
             double wBowl = sstep(1.05, 0.35, 0.90);
             double carvedM = pre + (Math.max(pre - 18.0, Math.min(pre, bowlFloor)) - pre) * wBowl
                 + base.moraineLiftAt(mx, mz, 0.90) * (1.0 - wBowl * 0.5);

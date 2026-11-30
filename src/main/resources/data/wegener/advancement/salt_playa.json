@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "visit_playa": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "salt_playa"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.salt_playa.description"
+    },
+    "frame": "task",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:calcite"
+    },
+    "title": {
+      "translate": "advancements.wegener.salt_playa.title"
+    }
+  }
+}

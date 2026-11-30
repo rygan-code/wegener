@@ -36,7 +36,7 @@ import net.minecraft.world.level.levelgen.RandomState;
  */
 public final class WegenerMapDump {
 
-    private static final int MAX_SAMPLES = 4_000_000;
+    static final int MAX_SAMPLES = 4_000_000;
     private static final Path OUT_DIR = Path.of("wegener-maps");
 
     private WegenerMapDump() {}
@@ -58,6 +58,7 @@ public final class WegenerMapDump {
         }
 
         long seed = level.getSeed();
+        com.wegener.worldgen.WegenerChunkGenerator.ensureAllBound(seed);
         long dumpEpoch = com.wegener.util.SeedEpoch.world();
         NoiseGeneratorSettings settings = noiseGenerator.generatorSettings().value();
         int seaLevel = settings.seaLevel();
@@ -98,7 +99,7 @@ public final class WegenerMapDump {
 
         int minHStep = Math.max(4, (int) Math.ceil((2.0 * radius) / (Math.sqrt(MAX_SAMPLES) - 1.0)));
         int hStep = Math.max(minHStep, step / 2);
-        BufferedImage hydroImg = renderHydroPass(level, dumpEpoch, radius, centerX, centerZ, hStep);
+        BufferedImage hydroImg = renderHydroPass(level, dumpEpoch, radius, centerX, centerZ, hStep, seaLevel);
         if (hydroImg == null || !level.getServer().isRunning() || com.wegener.util.SeedEpoch.world() != dumpEpoch) {
             LogUtils.getLogger().info("[Wegener] 检测到停服或世界/种子切换，中止地图导出");
             return 0;
@@ -202,7 +203,7 @@ public final class WegenerMapDump {
      * buildSurface 灌水判定，含蜿蜒）；冰蓝=冻河段（T&lt;0）；湖蓝=湖；淡蓝底=河格网络范围
      * （512 水网格粒度）。0063h：step8 独立采样——主 step16 对宽 7-10 的窄河漏采。
      */
-    private static BufferedImage renderHydroPass(ServerLevel level, long dumpEpoch, int radius, int centerX, int centerZ, int hStep)
+    private static BufferedImage renderHydroPass(ServerLevel level, long dumpEpoch, int radius, int centerX, int centerZ, int hStep, int seaLevel)
             throws IOException {
         int size = 2 * radius / hStep + 1;
         BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
@@ -218,8 +219,8 @@ public final class WegenerMapDump {
             for (int i = 0; i < size; i++) {
                 int gx = centerX - radius + i * hStep;
                 double h1 = com.wegener.erosion.MacroErosion.finalHeight(gx, gz);
-                int rgb = h1 < 63.0
-                    ? lighten(waterColor((int) (63 - h1)), 0.55f)
+                int rgb = h1 < seaLevel
+                    ? lighten(waterColor((int) (seaLevel - h1)), 0.55f)
                     : rgb(216, 213, 197);
                 double[] ci = com.wegener.hydro.MacroHydro.cellInfo(gx, gz);
                 boolean lakeCell = ci[4] > 0.5, riverCell = ci[3] > 0.5;
@@ -240,7 +241,7 @@ public final class WegenerMapDump {
                         } else {
                             rgb = rgb(20, 70, 200);                    // 常流河
                         }
-                    } else if (h1 >= 63.0) {
+                    } else if (h1 >= seaLevel) {
                         int wTop = com.wegener.worldgen.WaterFill.top(gx, gz);
                         if (wTop != com.wegener.worldgen.WaterFill.NONE) {
                             rgb = com.wegener.climate.MacroClimate.temperature(gx, gz) < 0
@@ -309,7 +310,6 @@ public final class WegenerMapDump {
 
     private static void writeLegend(Path path, Holder<Biome>[][] biomes, ServerLevel level) throws IOException {
         Map<String, Integer> counts = new HashMap<>();
-        var registry = level.registryAccess().registryOrThrow(Registries.BIOME);
         for (Holder<Biome>[] row : biomes) {
             for (Holder<Biome> holder : row) {
                 String name = holder.unwrapKey().map(ResourceKey::location).map(Object::toString).orElse("unknown");
@@ -327,12 +327,14 @@ public final class WegenerMapDump {
         lines.add("# 生物群系图例（出现次数降序；色=官方草色/水色采样）");
         counts.entrySet().stream()
             .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(e -> -e.getValue()))
-            .forEach(e -> lines.add(String.format("%6d  #%06X  %s", e.getValue(), repColor.get(e.getKey()) & 0xFFFFFF, e.getKey())));
+            .forEach(e -> lines.add(String.format(java.util.Locale.ROOT, "%6d  #%06X  %s", e.getValue(), repColor.get(e.getKey()) & 0xFFFFFF, e.getKey())));
         Files.write(path, lines, StandardCharsets.UTF_8);
     }
 
     private static void writePng(Path path, BufferedImage img) throws IOException {
-        ImageIO.write(img, "png", path.toFile());
+        if (!ImageIO.write(img, "png", path.toFile())) {
+            throw new IOException("No PNG ImageWriter available for " + path);
+        }
     }
 
     private static int rgb(int r, int g, int b) {

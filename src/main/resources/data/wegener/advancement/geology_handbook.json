@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "crafted_handbook": {
+      "trigger": "minecraft:recipe_crafted",
+      "conditions": {
+        "recipe_id": "wegener:geology_handbook"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.geology_handbook.description"
+    },
+    "frame": "task",
+    "icon": {
+      "count": 1,
+      "id": "wegener:geology_handbook"
+    },
+    "title": {
+      "translate": "advancements.wegener.geology_handbook.title"
+    }
+  }
+}

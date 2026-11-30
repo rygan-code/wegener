@@ -666,7 +666,7 @@ public final class TectonicProbe {
             int kd = MacroTerrain.plateKind(x, z);
             // 0080d：活动陆缘按"俯冲型海岸"分类（只按离板界距离会把转换/裂谷海岸也算进来，口径偏宽）
             int cls = (kd == MacroTerrain.KIND_SUBDUCTION || kd == MacroTerrain.KIND_ARC) && fdv < 1500 ? 0
-                : kd < 0 && fdv > 3800 ? 1 : -1;
+                : (kd < 0 || kd == MacroTerrain.KIND_PASSIVE) && fdv > 3800 ? 1 : -1;
             if (cls < 0 || sn[cls] >= 60) continue;
             double best = 1e9;
             for (int d = 0; d < 16; d++) {

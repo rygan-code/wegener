@@ -52,22 +52,61 @@ public final class WegenerMapCommand {
             .then(Commands.literal("info")
                 .executes(ctx -> queryInfo(ctx.getSource(),
                     (int) Math.floor(ctx.getSource().getPosition().x),
-                    (int) Math.floor(ctx.getSource().getPosition().z)))
+                    (int) Math.floor(ctx.getSource().getPosition().y),
+                    (int) Math.floor(ctx.getSource().getPosition().z),
+                    true))
                 .then(Commands.argument("x", IntegerArgumentType.integer())
                     .then(Commands.argument("z", IntegerArgumentType.integer())
                         .executes(ctx -> queryInfo(ctx.getSource(),
                             IntegerArgumentType.getInteger(ctx, "x"),
-                            IntegerArgumentType.getInteger(ctx, "z")))))));
+                            0,
+                            IntegerArgumentType.getInteger(ctx, "z"),
+                            false))))));
     }
 
-    private static int queryInfo(CommandSourceStack source, int x, int z) {
-        ServerLevel level = source.getServer().overworld();
-        if (!(level.getChunkSource().getGenerator() instanceof com.wegener.worldgen.WegenerChunkGenerator)) {
-            source.sendFailure(Component.literal("[Wegener] 当前主世界并非魏格纳地形生成器，无法执行 /wegener info。"));
+    private static int queryInfo(CommandSourceStack source, int x, int y, int z, boolean hasY) {
+        ServerLevel level = hasY ? source.getLevel() : source.getServer().overworld();
+        if (level == null || !(level.getChunkSource().getGenerator() instanceof com.wegener.worldgen.WegenerChunkGenerator)) {
+            source.sendFailure(Component.translatable("command.wegener.not_wegener_world"));
             return 0;
         }
-        String report = buildInfoReport(x, z);
-        source.sendSuccess(() -> Component.literal(report), false);
+        com.wegener.worldgen.WegenerChunkGenerator.ensureAllBound(level.getSeed());
+        var survey = hasY
+            ? com.wegener.erosion.MacroErosion.geologySurvey(x, y, z)
+            : com.wegener.erosion.MacroErosion.geologySurvey(x, z);
+        var rockComp = survey.secondaryRockCode().isEmpty()
+            ? Component.translatable("wegener.rock." + survey.primaryRockCode())
+            : Component.translatable("wegener.rock." + survey.primaryRockCode())
+                .append(" / ")
+                .append(Component.translatable("wegener.rock." + survey.secondaryRockCode()));
+        if (!survey.depthRockCode().isEmpty()) {
+            rockComp = rockComp.copy().append(" (").append(Component.translatable("wegener.subrock." + survey.depthRockCode())).append(")");
+        }
+        var oreComp = Component.translatable("wegener.ore." + survey.oreProvinceCode());
+        if (!survey.extraOreCodes().isEmpty()) {
+            for (String extra : survey.extraOreCodes().split(",")) {
+                if (!extra.isEmpty()) {
+                    oreComp = oreComp.copy().append(" + ").append(Component.translatable("wegener.ore." + extra));
+                }
+            }
+        }
+        var line1 = Component.translatable(
+            "command.wegener.info.line1",
+            survey.x(), survey.z(), survey.sampleY(),
+            Component.translatable("wegener.tectonic." + survey.tectonicCode()),
+            String.format(java.util.Locale.ROOT, "%.1f", survey.temperatureC()),
+            Math.round(survey.precipitation() * 100.0)
+        );
+        var line2 = Component.translatable(
+            "command.wegener.info.line2",
+            rockComp,
+            oreComp,
+            Component.translatable("wegener.ore_depth." + survey.oreProvinceCode()),
+            Component.translatable("wegener.landform." + survey.landformCode()),
+            survey.biomeId()
+        );
+        source.sendSuccess(() -> line1, false);
+        source.sendSuccess(() -> line2, false);
         return com.mojang.brigadier.Command.SINGLE_SUCCESS;
     }
 
@@ -78,29 +117,53 @@ public final class WegenerMapCommand {
 
     private static int execute(CommandSourceStack source, int radius, int step, int interval, int cx, int cz) {
         ServerLevel level = source.getServer().overworld();
-        if (!(level.getChunkSource().getGenerator() instanceof com.wegener.worldgen.WegenerChunkGenerator)) {
-            source.sendFailure(Component.literal("[Wegener] 当前主世界并非魏格纳地形生成器，无法执行 /wegener map 导出。"));
+        if (level == null || !(level.getChunkSource().getGenerator() instanceof com.wegener.worldgen.WegenerChunkGenerator)) {
+            source.sendFailure(Component.translatable("command.wegener.not_wegener_world"));
+            return 0;
+        }
+        com.wegener.worldgen.WegenerChunkGenerator.ensureAllBound(level.getSeed());
+        long size = 2L * radius / step + 1L;
+        long samples = size * size;
+        if (samples > WegenerMapDump.MAX_SAMPLES) {
+            source.sendFailure(Component.translatable("command.wegener.map.too_many_samples", samples, WegenerMapDump.MAX_SAMPLES));
             return 0;
         }
         if (!RUNNING.compareAndSet(false, true)) {
-            source.sendFailure(Component.literal("[Wegener] 已有 /wegener map 导出任务正在运行，请等待其结束后再试。"));
+            source.sendFailure(Component.translatable("command.wegener.map.already_running"));
             return 0;
         }
         // 采样是重活（每列一次完整噪声列计算），放后台线程，避免卡死服务器 tick（Watchdog）
+        var server = source.getServer();
         Thread worker = new Thread(() -> {
             try {
-                WegenerMapDump.dump(level, radius, step, interval, cx, cz);
-            } catch (Exception e) {
-                com.mojang.logging.LogUtils.getLogger().error("[Wegener] 地图导出失败", e);
+                int count = WegenerMapDump.dump(level, radius, step, interval, cx, cz);
+                if (server.isRunning()) {
+                    server.execute(() -> {
+                        if (count > 0) {
+                            source.sendSuccess(() -> Component.translatable(
+                                "command.wegener.map.done", count, WegenerMapDump.outputDirName()), false);
+                        } else {
+                            source.sendFailure(Component.translatable("command.wegener.map.aborted"));
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                com.mojang.logging.LogUtils.getLogger().error("[Wegener] Map export failed", t);
+                String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                if (server.isRunning()) {
+                    server.execute(() ->
+                        source.sendFailure(Component.translatable("command.wegener.map.failed", msg)));
+                }
             } finally {
                 RUNNING.set(false);
             }
         }, "wegener-map-dump");
         worker.setDaemon(true);
         worker.start();
-        source.sendSuccess(() -> Component.literal(String.format(
-            "[Wegener] 地图导出已启动（后台线程）：radius=%d step=%d interval=%d center=(%d,%d) -> %s",
-            radius, step, interval, cx, cz, WegenerMapDump.outputDirName())), false);
+        source.sendSuccess(() -> Component.translatable(
+            "command.wegener.map.started",
+            radius, step, interval, cx, cz, WegenerMapDump.outputDirName()
+        ), false);
         return com.mojang.brigadier.Command.SINGLE_SUCCESS;
     }
 }

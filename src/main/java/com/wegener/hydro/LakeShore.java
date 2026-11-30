@@ -37,7 +37,8 @@ final class LakeShore {
         int vx = Integer.MIN_VALUE, vz = Integer.MIN_VALUE;
         double l00, l10, l01, l11;
         final long[] path = new long[MAX_STEPS];
-        final double[] sl = new double[2];
+        final double[] outS = new double[4];
+        final double[] outL = new double[4];
     }
 
     private static final ThreadLocal<QuadMemo> QM = ThreadLocal.withInitial(QuadMemo::new);
@@ -48,31 +49,66 @@ final class LakeShore {
         STATE = new State(GEN.incrementAndGet());
     }
 
-    /** 连续湖床雕刻与低鞍部闭合（供 finalHeightUncached 使用）。 */
+    /** 连续湖床雕刻与低鞍部闭合（供 finalHeightUncached 使用；多湖交汇平滑融合，消除单胜者截断）。 */
     static double applyBed(double x, double z, double h, MacroHydro.Channel ch) {
         State st = STATE;
-        double[] sl = QM.get().sl;
-        if (!sampleLake(st, x, z, sl)) return h;
-        double s = sl[0], L = sl[1];
-        double hLake = h;
-        if (h < L) {
-            double cut = Math.min(MacroHydro.LAKE_DEPTH, MacroHydro.LAKE_SHORE_K * (L - h));
-            hLake = Math.min(h, L - s * cut);
+        QuadMemo m = QM.get();
+        int cnt = sampleAllLakes(st, x, z, m);
+        if (cnt == 0) return h;
+        double hCarved = h;
+        for (int i = 0; i < cnt; i++) {
+            double L = m.outL[i];
+            if (h < L) {
+                double cut = Math.min(MacroHydro.LAKE_DEPTH, MacroHydro.LAKE_SHORE_K * (L - h));
+                double cand = Math.min(h, L - m.outS[i] * cut);
+                if (cand < hCarved) hCarved = cand;
+            }
         }
-        double rimT = MacroHydro.sstep01(s / RIM_PEAK)
-                    * MacroHydro.sstep01((RIM_END - s) / (RIM_END - RIM_PEAK));
-        if (rimT > 0.0 && hLake < L + RIM_MARGIN) {
-            hLake += (L + RIM_MARGIN - hLake) * rimT * channelRimClear(ch);
+        double hOut = hCarved;
+        double clear = Double.NaN;
+        for (int i = 0; i < cnt; i++) {
+            double s = m.outS[i], L = m.outL[i];
+            double rimT = MacroHydro.sstep01(s / RIM_PEAK)
+                        * MacroHydro.sstep01((RIM_END - s) / (RIM_END - RIM_PEAK));
+            if (rimT > 0.0 && hCarved < L + RIM_MARGIN) {
+                if (Double.isNaN(clear)) clear = channelRimClear(ch);
+                double cand = hCarved + (L + RIM_MARGIN - hCarved) * rimT * clear;
+                if (cand > hOut) hOut = cand;
+            }
         }
-        return hLake;
+        return hOut;
     }
 
-    /** 连续湖面水位判定（非湖返回 NaN），与 applyBed 共用完全相同的 (s, L) 场。 */
+    /** 连续湖面水位判定（非湖返回 NaN），与 applyBed 共用完全相同的多湖 (s, L) 场。 */
     static double level(double x, double z, double bed) {
         State st = STATE;
-        double[] sl = QM.get().sl;
-        if (!sampleLake(st, x, z, sl)) return Double.NaN;
-        return sl[0] >= RIM_PEAK && bed < sl[1] ? sl[1] : Double.NaN;
+        QuadMemo m = QM.get();
+        int cnt = sampleAllLakes(st, x, z, m);
+        double bestL = Double.NaN;
+        for (int i = 0; i < cnt; i++) {
+            double L = m.outL[i];
+            if (m.outS[i] >= RIM_PEAK && bed < L && (Double.isNaN(bestL) || L > bestL)) {
+                bestL = L;
+            }
+        }
+        return bestL;
+    }
+
+    /** 基于连续湖岸权重 s 的平滑保护衰减 ∈ [0, 1]（在 s→0 处平稳回到 1，避免 s=0.25 硬切）。 */
+    static double shoreFade(double x, double z, double h, double span) {
+        State st = STATE;
+        QuadMemo m = QM.get();
+        int cnt = sampleAllLakes(st, x, z, m);
+        if (cnt == 0) return 1.0;
+        double sp = Math.max(0.5, span);
+        double fade = 1.0;
+        for (int i = 0; i < cnt; i++) {
+            double wLake = MacroHydro.sstep01(m.outS[i] / RIM_PEAK);
+            double hf = MacroHydro.sstep01((h - (m.outL[i] + 0.5)) / sp);
+            double f = 1.0 - wLake * (1.0 - hf);
+            if (f < fade) fade = f;
+        }
+        return fade;
     }
 
     private static double channelRimClear(MacroHydro.Channel ch) {
@@ -86,9 +122,9 @@ final class LakeShore {
         return clear;
     }
 
-    private static boolean sampleLake(State st, double x, double z, double[] out) {
+    private static int sampleAllLakes(State st, double x, double z, QuadMemo m) {
         MacroHydro.WetLake[] wl = MacroHydro.wetBoxesAt(MacroHydro.cellX(x), MacroHydro.cellZ(z));
-        if (wl.length == 0) return false;
+        if (wl.length == 0) return 0;
         boolean inRange = false;
         for (MacroHydro.WetLake b : wl) {
             if (b.distToBox(x, z) < MacroHydro.LAKE_SHORE_RANGE) {
@@ -96,13 +132,12 @@ final class LakeShore {
                 break;
             }
         }
-        if (!inRange) return false;
+        if (!inRange) return 0;
 
         double fx = x / FINE, fz = z / FINE;
         int vx = (int) Math.floor(fx), vz = (int) Math.floor(fz);
         double tx = fx - vx, tz = fz - vz;
 
-        QuadMemo m = QM.get();
         if (m.gen != st.gen || m.vx != vx || m.vz != vz) {
             m.l00 = cornerLakeLevel(st, vx, vz);
             m.l10 = cornerLakeLevel(st, vx + 1, vz);
@@ -111,16 +146,15 @@ final class LakeShore {
             m.vx = vx; m.vz = vz; m.gen = st.gen;
         }
         double l00 = m.l00, l10 = m.l10, l01 = m.l01, l11 = m.l11;
-        if (Double.isNaN(l00) && Double.isNaN(l10) && Double.isNaN(l01) && Double.isNaN(l11)) return false;
+        if (Double.isNaN(l00) && Double.isNaN(l10) && Double.isNaN(l01) && Double.isNaN(l11)) return 0;
 
-        double bestS = 0.0, bestL = Double.NaN;
-        double[] cands = {l00, l10, l01, l11};
+        int cnt = 0;
         for (int i = 0; i < 4; i++) {
-            double L = cands[i];
+            double L = i == 0 ? l00 : i == 1 ? l10 : i == 2 ? l01 : l11;
             if (Double.isNaN(L)) continue;
             boolean dup = false;
-            for (int j = 0; j < i; j++) {
-                if (!Double.isNaN(cands[j]) && Math.abs(cands[j] - L) < 0.01) { dup = true; break; }
+            for (int j = 0; j < cnt; j++) {
+                if (Math.abs(m.outL[j] - L) < 0.01) { dup = true; break; }
             }
             if (dup) continue;
             double m00 = sameLevel(l00, L) ? 1.0 : 0.0;
@@ -137,15 +171,13 @@ final class LakeShore {
             if (dMin >= MacroHydro.LAKE_SHORE_RANGE) continue;
             double wEnv = 1.0 - MacroHydro.sstep01((dMin - ENV_FULL) / (MacroHydro.LAKE_SHORE_RANGE - ENV_FULL));
             double s = wQuad * wEnv;
-            if (s > bestS || (Math.abs(s - bestS) < 1e-9 && (Double.isNaN(bestL) || L > bestL))) {
-                bestS = s;
-                bestL = L;
+            if (s > 0.0) {
+                m.outS[cnt] = s;
+                m.outL[cnt] = L;
+                cnt++;
             }
         }
-        if (bestS <= 0.0) return false;
-        out[0] = bestS;
-        out[1] = bestL;
-        return true;
+        return cnt;
     }
 
     private static boolean sameLevel(double a, double b) {

@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "approach_volcano": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "active_volcano"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.active_volcano.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:blaze_powder"
+    },
+    "title": {
+      "translate": "advancements.wegener.active_volcano.title"
+    }
+  }
+}

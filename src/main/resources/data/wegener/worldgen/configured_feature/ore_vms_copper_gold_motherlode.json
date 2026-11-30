@@ -26,6 +26,46 @@
       },
       {
         "target": {
+          "predicate_type": "minecraft:random_block_match",
+          "block": "minecraft:basalt",
+          "probability": 0.25
+        },
+        "state": {
+          "Name": "minecraft:gold_ore"
+        }
+      },
+      {
+        "target": {
+          "predicate_type": "minecraft:random_block_match",
+          "block": "minecraft:smooth_basalt",
+          "probability": 0.25
+        },
+        "state": {
+          "Name": "minecraft:gold_ore"
+        }
+      },
+      {
+        "target": {
+          "predicate_type": "minecraft:random_block_match",
+          "block": "minecraft:tuff",
+          "probability": 0.25
+        },
+        "state": {
+          "Name": "minecraft:gold_ore"
+        }
+      },
+      {
+        "target": {
+          "predicate_type": "minecraft:random_block_match",
+          "block": "minecraft:blackstone",
+          "probability": 0.25
+        },
+        "state": {
+          "Name": "minecraft:deepslate_gold_ore"
+        }
+      },
+      {
+        "target": {
           "predicate_type": "minecraft:tag_match",
           "tag": "minecraft:stone_ore_replaceables"
         },

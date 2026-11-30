@@ -1,0 +1,11 @@
+{
+  "replace": false,
+  "values": [
+    "wegener:temperate_steppe",
+    "wegener:redwood_forest",
+    "wegener:forest_tundra",
+    "wegener:tundra",
+    "wegener:boreal_bog",
+    "wegener:extinct_volcano"
+  ]
+}

@@ -1,6 +1,11 @@
 package com.wegener.worldgen;
 
 import com.wegener.climate.MacroClimate;
+import com.wegener.erosion.MacroErosion;
+import com.wegener.hydro.MacroHydro;
+import com.wegener.terrain.Geology;
+import com.wegener.terrain.Geothermal;
+import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
 
 /**
@@ -13,6 +18,26 @@ public final class WegenerClimateState {
     private static volatile boolean clientWegenerActive = false;
     private static volatile boolean syncedByClientPacket = false;
     private static volatile boolean localServerRunning = false;
+    private static final ThreadLocal<Integer> NON_WEGENER_DEPTH = new ThreadLocal<>();
+
+    public static void enterNonWegenerBiomeCall() {
+        Integer d = NON_WEGENER_DEPTH.get();
+        NON_WEGENER_DEPTH.set(d == null ? 1 : d + 1);
+    }
+
+    public static void exitNonWegenerBiomeCall() {
+        Integer d = NON_WEGENER_DEPTH.get();
+        if (d == null || d <= 1) {
+            NON_WEGENER_DEPTH.remove();
+        } else {
+            NON_WEGENER_DEPTH.set(d - 1);
+        }
+    }
+
+    public static boolean isNonWegenerBiomeCall() {
+        Integer d = NON_WEGENER_DEPTH.get();
+        return d != null && d > 0;
+    }
 
     public static void setLocalServerRunning(boolean running) {
         localServerRunning = running;
@@ -35,16 +60,35 @@ public final class WegenerClimateState {
         clientWegenerActive = false;
         syncedByClientPacket = false;
         if (remoteOnly && !localServerRunning) {
+            FrozenOceanPlanner.clearState();
+            MacroErosion.clearState();
+            MacroHydro.clearState();
             MacroClimate.clearState();
+            Relief.clearState();
+            Geology.clearState();
+            Geothermal.clearState();
             MacroTerrain.clearState();
         }
     }
 
+    public static boolean isClientReady() {
+        return syncedByClientPacket && clientWegenerActive && MacroClimate.isBound();
+    }
+
     public static boolean isWegenerClimateActiveForBiomeQuery(boolean isClientDist, boolean isRenderThread) {
-        if (!MacroClimate.isBound()) return false;
-        if (isClientDist && syncedByClientPacket && isRenderThread) {
-            return clientWegenerActive;
+        return isWegenerClimateActiveForBiomeQuery(isClientDist, isRenderThread, !isRenderThread);
+    }
+
+    public static boolean isWegenerClimateActiveForBiomeQuery(boolean isClientDist, boolean isRenderThread, boolean isServerThread) {
+        if (isNonWegenerBiomeCall() || !MacroClimate.isBound()) return false;
+        if (isClientDist) {
+            if (isRenderThread || !localServerRunning || !isServerThread) {
+                return syncedByClientPacket
+                    ? clientWegenerActive
+                    : (!isRenderThread && localServerRunning && serverWegenerActive);
+            }
+            return serverWegenerActive;
         }
-        return serverWegenerActive || clientWegenerActive;
+        return serverWegenerActive;
     }
 }

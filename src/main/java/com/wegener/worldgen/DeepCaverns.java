@@ -7,11 +7,15 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.server.level.WorldGenRegion;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.BuiltinStructures;
@@ -19,6 +23,7 @@ import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.level.material.FluidState;
 
 /**
  * 模块 3：地质驱动型全套地下洞穴、喀斯特充水溶洞/暗河、熔岩管、构造裂隙与封闭含水层。
@@ -29,17 +34,37 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
 public final class DeepCaverns {
     private DeepCaverns() {}
 
+    static int[] resolveTrueTerrainFloor(ChunkAccess chunk, int x0, int z0) {
+        int[] surfFloor = new int[256];
+        BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int y = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                if (y >= 62) {
+                    int wx = x0 + lx;
+                    BlockState st = chunk.getBlockState(bp.set(wx, y, wz));
+                    if ((st.is(Blocks.ICE) || st.is(Blocks.PACKED_ICE) || st.is(Blocks.BLUE_ICE)
+                            || st.is(Blocks.SNOW_BLOCK) || st.is(Blocks.SNOW))
+                            && com.wegener.terrain.macro.MacroTerrain.height(wx, wz) < 62.5) {
+                        double fh = com.wegener.erosion.MacroErosion.finalHeight(wx, wz);
+                        if (fh < 62.0) {
+                            y = Math.min(60, (int) Math.ceil(fh) - 1);
+                        }
+                    }
+                }
+                surfFloor[(lz << 4) | lx] = y;
+            }
+        }
+        return surfFloor;
+    }
+
     /** 在指定区块内执行深层 3D 洞穴、喀斯特暗河/水洞与封闭含水层雕刻。 */
-    public static void carve(long seed, ChunkAccess chunk) {
+    public static void carve(WorldGenLevel level, long seed, ChunkAccess chunk) {
         int x0 = chunk.getPos().getMinBlockX();
         int z0 = chunk.getPos().getMinBlockZ();
         int minBuildY = chunk.getMinBuildHeight();
-        int[] surfFloor = new int[256];
-        for (int lz = 0; lz < 16; lz++) {
-            for (int lx = 0; lx < 16; lx++) {
-                surfFloor[(lz << 4) | lx] = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-            }
-        }
+        int[] surfFloor = resolveTrueTerrainFloor(chunk, x0, z0);
         DeepCavernsPlanner.ChunkPlan plan = DeepCavernsPlanner.evaluateChunkActions(seed, x0, z0, surfFloor, minBuildY);
         if (plan == null || plan.ySpan == 0) return;
 
@@ -110,19 +135,19 @@ public final class DeepCaverns {
                             chunk.setBlockState(bp, rind, false);
                         }
                     } else if (act == DeepCavernsPlanner.ACT_LAVA_TUBE_WALL) {
-                        if (cur.is(Blocks.STONE) || cur.is(Blocks.DEEPSLATE)) {
+                        if (WegenerChunkGenerator.isHostRock(cur.getBlock())) {
                             double r = DeepCavernsPlanner.hash01(seed, wx, y, wz, 0x70B7);
                             chunk.setBlockState(bp, r < 0.45 ? smoothBasalt : (r < 0.78 ? basalt : blackstone), false);
                         }
                     } else if (act == DeepCavernsPlanner.ACT_KARST_WALL) {
-                        if (cur.is(Blocks.STONE) || cur.is(Blocks.DEEPSLATE)) {
+                        if (WegenerChunkGenerator.isHostRock(cur.getBlock())) {
                             double r = DeepCavernsPlanner.hash01(seed, wx, y, wz, 0xCA47);
                             if (r < 0.60) {
                                 chunk.setBlockState(bp, r < 0.39 ? calcite : dripstoneBlock, false);
                             }
                         }
                     } else if (act == DeepCavernsPlanner.ACT_FISSURE_WALL) {
-                        if (cur.is(Blocks.STONE) || cur.is(Blocks.DEEPSLATE)) {
+                        if (WegenerChunkGenerator.isHostRock(cur.getBlock())) {
                             double r = DeepCavernsPlanner.hash01(seed, wx, y, wz, 0xF157);
                             if (r < 0.55) {
                                 chunk.setBlockState(bp, r < 0.28 ? tuff : (r < 0.44 ? cobbledDeepslate : basalt), false);
@@ -131,10 +156,10 @@ public final class DeepCaverns {
                     } else if (act == DeepCavernsPlanner.ACT_AIR) {
                         if (cur.isAir() || !cur.getFluidState().isEmpty()) continue;
                         if (y > baseCeil) {
-                            // 天然洞口区二次安全检查：邻近任何水体绝不开口
+                            // 天然洞口区二次安全检查：邻近任何水体或熔岩绝不开口（含跨区块边界）
                             if (WaterFill.top(wx, wz) != WaterFill.NONE
                                     || WaterFill.lavaTop(wx, wz) != WaterFill.NONE
-                                    || hasChunkNeighborFluid(chunk, lx, y, lz, wx, wz, np)) {
+                                    || hasChunkNeighborFluid(level, chunk, lx, y, lz, wx, wz, np, false)) {
                                 continue;
                             }
                         }
@@ -146,8 +171,10 @@ public final class DeepCaverns {
                 }
             }
         }
-        carveKarstPlan(seed, chunk, surfFloor, DeepCavernsPlanner.evaluateKarstResurgences(seed, x0, z0, surfFloor, minBuildY));
-        carveKarstPlan(seed, chunk, surfFloor, DeepCavernsPlanner.evaluateDryKarstCaves(seed, x0, z0, surfFloor, minBuildY));
+        carveKarstPlan(level, seed, chunk, surfFloor,
+            DeepCavernsPlanner.evaluateKarstResurgences(seed, x0, z0, surfFloor, minBuildY), true);
+        carveKarstPlan(level, seed, chunk, surfFloor,
+            DeepCavernsPlanner.evaluateDryKarstCaves(seed, x0, z0, surfFloor, minBuildY), false);
     }
 
     /** 清理洞口地表削平后残留悬空在 {@code sTop+1..sTop+4} 的雪层、地衣、苔藓垫与松散砂砾。 */
@@ -182,8 +209,8 @@ public final class DeepCaverns {
     }
 
     /** 写入喀斯特有水涌泉或干燥喀斯特山坡大洞体素，并在拱顶与底板生长钟乳石、石笋及发光地衣。 */
-    private static void carveKarstPlan(long seed, ChunkAccess chunk, int[] surfFloor,
-                                       DeepCavernsPlanner.ChunkPlan resPlan) {
+    private static void carveKarstPlan(WorldGenLevel level, long seed, ChunkAccess chunk, int[] surfFloor,
+                                       DeepCavernsPlanner.ChunkPlan resPlan, boolean allowPoolMouth) {
         if (resPlan == null || resPlan.ySpan == 0) return;
 
         int x0 = chunk.getPos().getMinBlockX();
@@ -213,11 +240,25 @@ public final class DeepCaverns {
                     if (cur.is(Blocks.BEDROCK)) continue;
                     double n = com.wegener.terrain.Relief.fbmPublic(seed ^ 0xCA471L, wx, wz + y * 0.7, 9.0, 2, 0.5);
                     if (act == DeepCavernsPlanner.ACT_KARST_SEAL) {
+                        if (y > sTop - DeepCavernsPlanner.SURFACE_SHIELD) {
+                            if ((y >= sTop && cur.isAir()) || !cur.getFluidState().isEmpty()
+                                    || WaterFill.lavaTop(wx, wz) != WaterFill.NONE
+                                    || (!allowPoolMouth && WaterFill.top(wx, wz) != WaterFill.NONE)) {
+                                continue;
+                            }
+                        }
                         if (cur.isAir() || !cur.getFluidState().isEmpty() || !cur.blocksMotion()) {
                             BlockState seal = y < 0 ? deepslate : (n > 0.25 ? calcite : stone);
                             chunk.setBlockState(bp, seal, false);
                         }
                     } else if (act == DeepCavernsPlanner.ACT_KARST_WALL) {
+                        if (y > sTop - DeepCavernsPlanner.SURFACE_SHIELD) {
+                            if ((y >= sTop && cur.isAir()) || !cur.getFluidState().isEmpty()
+                                    || WaterFill.lavaTop(wx, wz) != WaterFill.NONE
+                                    || (!allowPoolMouth && WaterFill.top(wx, wz) != WaterFill.NONE)) {
+                                continue;
+                            }
+                        }
                         if (cur.isAir() || !cur.getFluidState().isEmpty() || cur.is(Blocks.STONE) || cur.is(Blocks.DEEPSLATE)) {
                             BlockState wall = n > 0.18 ? calcite : (n < -0.18 ? dripstoneBlock : stone);
                             chunk.setBlockState(bp, wall, false);
@@ -227,6 +268,16 @@ public final class DeepCaverns {
                             chunk.setBlockState(bp, water, false);
                         }
                     } else if (act == DeepCavernsPlanner.ACT_AIR) {
+                        if (y > sTop - DeepCavernsPlanner.SURFACE_SHIELD) {
+                            if (WaterFill.lavaTop(wx, wz) != WaterFill.NONE
+                                    || hasChunkNeighborFluid(level, chunk, lx, y, lz, wx, wz, np, true)) {
+                                continue;
+                            }
+                            if (!allowPoolMouth && (WaterFill.top(wx, wz) != WaterFill.NONE
+                                    || hasChunkNeighborFluid(level, chunk, lx, y, lz, wx, wz, np, false))) {
+                                continue;
+                            }
+                        }
                         if (!cur.isAir() && cur.getFluidState().isEmpty()) {
                             chunk.setBlockState(bp, caveAir, false);
                         }
@@ -315,20 +366,34 @@ public final class DeepCaverns {
         }
     }
 
-    private static boolean hasChunkNeighborFluid(ChunkAccess chunk, int lx, int y, int lz,
-                                                 int wx, int wz, BlockPos.MutableBlockPos np) {
-        if (y + 1 < chunk.getMaxBuildHeight() && !chunk.getBlockState(np.set(wx, y + 1, wz)).getFluidState().isEmpty()) {
-            return true;
+    private static boolean hasChunkNeighborFluid(WorldGenLevel level, ChunkAccess chunk, int lx, int y, int lz,
+                                                 int wx, int wz, BlockPos.MutableBlockPos np, boolean lavaOnly) {
+        if (y + 1 < chunk.getMaxBuildHeight()) {
+            FluidState fUp = chunk.getBlockState(np.set(wx, y + 1, wz)).getFluidState();
+            if (lavaOnly ? fUp.is(FluidTags.LAVA) : !fUp.isEmpty()) return true;
         }
-        if (y - 1 >= chunk.getMinBuildHeight() && !chunk.getBlockState(np.set(wx, y - 1, wz)).getFluidState().isEmpty()) {
-            return true;
+        if (y - 1 >= chunk.getMinBuildHeight()) {
+            FluidState fDn = chunk.getBlockState(np.set(wx, y - 1, wz)).getFluidState();
+            if (lavaOnly ? fDn.is(FluidTags.LAVA) : !fDn.isEmpty()) return true;
         }
         for (Direction dir : Direction.Plane.HORIZONTAL) {
             int nx = lx + dir.getStepX();
             int nz = lz + dir.getStepZ();
+            int nwx = wx + dir.getStepX();
+            int nwz = wz + dir.getStepZ();
             if (nx >= 0 && nx < 16 && nz >= 0 && nz < 16) {
-                if (!chunk.getBlockState(np.set(wx + dir.getStepX(), y, wz + dir.getStepZ())).getFluidState().isEmpty()) {
-                    return true;
+                FluidState fNb = chunk.getBlockState(np.set(nwx, y, nwz)).getFluidState();
+                if (lavaOnly ? fNb.is(FluidTags.LAVA) : !fNb.isEmpty()) return true;
+            } else if (level != null && level.hasChunk(nwx >> 4, nwz >> 4)) {
+                FluidState fNb = level.getBlockState(np.set(nwx, y, nwz)).getFluidState();
+                if (lavaOnly ? fNb.is(FluidTags.LAVA) : !fNb.isEmpty()) return true;
+            } else {
+                if (WaterFill.lavaTop(nwx, nwz) >= y) return true;
+                if (!lavaOnly) {
+                    if (WaterFill.top(nwx, nwz) >= y) return true;
+                    if (y <= 62 && (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(nwx, nwz)) - 1 < y) {
+                        return true;
+                    }
                 }
             }
         }
@@ -336,23 +401,48 @@ public final class DeepCaverns {
     }
 
     /** 在远古城市周围雕出可探索的深层穹顶大溶洞，并对溶洞外 2 格护壳内的渗水/岩浆做深板岩封堵。 */
-    public static void carveAncientCityCaverns(long seed, StructureManager structureManager, ChunkAccess chunk) {
+    public static void carveAncientCityCaverns(WorldGenRegion level, long seed, StructureManager structureManager, ChunkAccess chunk) {
         Structure ancientCity = structureManager.registryAccess().registryOrThrow(Registries.STRUCTURE)
             .get(BuiltinStructures.ANCIENT_CITY);
         if (ancientCity == null) return;
-        List<StructureStart> starts = structureManager.startsForStructure(SectionPos.bottomOf(chunk), ancientCity);
-        if (starts.isEmpty()) return;
-
         int x0 = chunk.getPos().getMinBlockX();
         int z0 = chunk.getPos().getMinBlockZ();
+        int cxChunk = chunk.getPos().x;
+        int czChunk = chunk.getPos().z;
+        List<StructureStart> starts = null;
+        if (level != null) {
+            for (int dz = -8; dz <= 8; dz++) {
+                int nz = czChunk + dz;
+                for (int dx = -8; dx <= 8; dx++) {
+                    int nx = cxChunk + dx;
+                    if (!level.hasChunk(nx, nz)) continue;
+                    ChunkAccess nb = level.getChunk(nx, nz, ChunkStatus.STRUCTURE_STARTS, false);
+                    if (nb == null) continue;
+                    StructureStart st = nb.getStartForStructure(ancientCity);
+                    if (st == null || !st.isValid()) continue;
+                    BoundingBox bb = st.getBoundingBox();
+                    double halfW = 0.5 * (bb.maxX() - bb.minX());
+                    double halfD = 0.5 * (bb.maxZ() - bb.minZ());
+                    double reachX = Math.max(48.0, halfW + 10.0) * 1.12 + 4.0;
+                    double reachZ = Math.max(48.0, halfD + 10.0) * 1.12 + 4.0;
+                    double centerX = 0.5 * (bb.minX() + bb.maxX());
+                    double centerZ = 0.5 * (bb.minZ() + bb.maxZ());
+                    if (x0 + 15 < centerX - reachX || x0 > centerX + reachX
+                            || z0 + 15 < centerZ - reachZ || z0 > centerZ + reachZ) {
+                        continue;
+                    }
+                    if (starts == null) starts = new ArrayList<>(2);
+                    if (!starts.contains(st)) starts.add(st);
+                }
+            }
+        } else {
+            starts = structureManager.startsForStructure(SectionPos.bottomOf(chunk), ancientCity);
+        }
+        if (starts == null || starts.isEmpty()) return;
+
         int minBuildY = chunk.getMinBuildHeight();
         int maxBuildY = chunk.getMaxBuildHeight() - 1;
-        int[] surfFloor = new int[256];
-        for (int lz = 0; lz < 16; lz++) {
-            for (int lx = 0; lx < 16; lx++) {
-                surfFloor[(lz << 4) | lx] = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-            }
-        }
+        int[] surfFloor = resolveTrueTerrainFloor(chunk, x0, z0);
 
         BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
         BlockState caveAir = Blocks.CAVE_AIR.defaultBlockState();

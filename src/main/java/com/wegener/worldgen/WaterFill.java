@@ -25,15 +25,38 @@ public final class WaterFill {
     public static int top(int x, int z) {
         // 0080k：与地形同取样点（方块角 (x,z)——密度函数用 blockX/blockZ）。原取块心 (x+0.5, z+0.5)：槽边的列地形按角点已刻到
         // 水面下、块心却落在槽外不给水 → 水边一圈"低于水面的干坑"，装饰阶段再把它填到水面高 → 岸边全是与水面齐平的干列
-        int[] cf = MacroErosion.craterFluid(x, z);   // 0082 死火山火山口湖（岩浆湖见 lavaTop）
-        if (cf != null) return cf[1] == 0 ? cf[0] : NONE;
-        return topNoCrater(x, z);
+        return topForBed(x, z, MacroErosion.finalHeight(x, z), true);
     }
 
     /** 本列河湖水的水顶 y（含，跳过火山口湖检查，供无火山候选区块快路径使用），无水 {@link #NONE}。 */
     public static int topNoCrater(int x, int z) {
-        double hBed = MacroErosion.finalHeight(x, z);
+        return topForBed(x, z, MacroErosion.finalHeight(x, z), false);
+    }
+
+    /** 以已知最终地面 {@code hBed} 判定精确河湖水顶 y（含，无水 {@link #NONE}），避免调用方重复求 {@link MacroErosion#finalHeight}。 */
+    public static int topForBed(int x, int z, double hBed, boolean checkCrater) {
+        if (checkCrater) {
+            int[] cf = MacroErosion.craterFluidForBed(x, z, hBed);   // 0082 死火山火山口湖（岩浆湖见 lavaTopForBed）
+            if (cf != null) return cf[1] == 0 ? cf[0] : NONE;
+        }
         double wl = com.wegener.erosion.Drainage.surfaceWaterForBed(x, z, hBed);   // 0123 河 → 小湖 → 小溪 → 牛轭湖（统一入口）
+        return finishWaterTop(wl, hBed);
+    }
+
+    /** 粗尺度 LOD 专用水顶 y（含，检火山口湖、主干河/大湖与宏观干盐湖，跳过小溪/小湖/牛轭湖/溶潭/冰斗微缓存）。 */
+    public static int topCoarseForBed(int x, int z, double hBed, boolean checkCrater) {
+        if (checkCrater) {
+            int[] cf = MacroErosion.craterFluidForBedCoarse(x, z, hBed);
+            if (cf != null) return cf[1] == 0 ? cf[0] : NONE;
+        }
+        double wl = MacroHydro.waterLevelForBed(x, z, hBed);
+        if (Double.isNaN(wl)) {
+            wl = MacroErosion.saltPlayaWaterCoarse(x, z, hBed);
+        }
+        return finishWaterTop(wl, hBed);
+    }
+
+    private static int finishWaterTop(double wl, double hBed) {
         // 0066：有限性守卫（NaN/±∞ 不灌水）
         if (!Double.isFinite(wl) || wl < SEA) return NONE;
         // 0080m：最高水块 = ⌈水位⌉ − 1（水面 wl 处于该块顶面或其下）。原取 ⌊水位⌋，水位恰为整数时高一格——
@@ -45,7 +68,18 @@ public final class WaterFill {
 
     /** 0082 本列活火山火山口岩浆顶 y（含），无 {@link #NONE}。 */
     public static int lavaTop(int x, int z) {
-        int[] cf = MacroErosion.craterFluid(x, z);
+        return lavaTopForBed(x, z, Double.NaN);
+    }
+
+    /** 以已知最终地面 {@code hBed} 判定活火山火山口岩浆顶 y（含），无 {@link #NONE}。 */
+    public static int lavaTopForBed(int x, int z, double hBed) {
+        int[] cf = MacroErosion.craterFluidForBed(x, z, hBed);
+        return cf != null && cf[1] == 1 ? cf[0] : NONE;
+    }
+
+    /** 粗尺度 LOD 专用活火山火山口岩浆顶 y（含），避免触发精尺度细水文缓存。 */
+    public static int lavaTopCoarseForBed(int x, int z, double hBed) {
+        int[] cf = MacroErosion.craterFluidForBedCoarse(x, z, hBed);
         return cf != null && cf[1] == 1 ? cf[0] : NONE;
     }
 
@@ -142,6 +176,48 @@ public final class WaterFill {
         return new int[]{steepRock ? 2 : 1, yBot, (int) Math.round(patch * 10000.0)};
     }
 
+    public static final int ROCK_STONE = 0;
+    public static final int ROCK_ANDESITE = 1;
+    public static final int ROCK_TUFF = 2;
+    public static final int ROCK_DEEPSLATE = 3;
+    public static final int ROCK_COBBLED_DEEPSLATE = 4;
+    public static final int ROCK_COBBLESTONE = 5;
+    public static final int ROCK_DIORITE = 6;
+    public static final int ROCK_CALCITE = 7;
+    public static final int ROCK_SMOOTH_BASALT = 8;
+
+    /**
+     * 纯 Java 基底变质/结晶岩崖壁岩性分层（片麻理倾角波 + 宏观岩相调 + 节理裂隙 + 长英质浅色脉带），
+     * 供真区块与 DH LOD 共用，消除单调纯石壁。
+     */
+    public static int basementCliffRockId(long seed, int x, int y, int z, boolean highDark, boolean coreRock) {
+        double warp = 5.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xA19B1L, x, z, 68.0, 2, 0.5);
+        double dipCoord = y * 0.17 + 0.042 * x - 0.031 * z + warp;
+        double strata = 0.5 + 0.5 * Math.sin(dipCoord);
+        double macroTone = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(
+            seed ^ 0xA19B2L, x + 0.25 * y, z - 0.25 * y, 36.0, 2, 0.5);
+        double jointN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(
+            seed ^ 0xA19B3L, x + 0.40 * y, z + 0.15 * y, 14.0, 2, 0.5);
+
+        // 薄长英质浅色脉带（闪长岩为主 + 极窄方解石细脉芯，约 7-10%）
+        double veinWave = Math.abs(Math.sin(dipCoord * 0.55 + 1.1));
+        if (veinWave < 0.085 && macroTone > 0.42) {
+            return (veinWave < 0.025 && jointN > 0.68) ? ROCK_CALCITE : ROCK_DIORITE;
+        }
+        double tone = 0.52 * strata + 0.48 * macroTone - (highDark ? 0.14 : 0.0);
+        if (tone < 0.28) {
+            if (coreRock && tone < 0.13 && jointN < 0.34) return ROCK_SMOOTH_BASALT;
+            return jointN > 0.72 ? ROCK_COBBLED_DEEPSLATE : ROCK_DEEPSLATE;
+        }
+        if (tone < 0.54) {
+            return (jointN < 0.20 && !coreRock) ? ROCK_COBBLESTONE : ROCK_TUFF;
+        }
+        if (tone < 0.78) {
+            return jointN > 0.80 ? ROCK_COBBLESTONE : ROCK_ANDESITE;
+        }
+        return (tone > 0.90 && jointN > 0.58) ? ROCK_DIORITE : ROCK_STONE;
+    }
+
     private static double sstep01(double t) {
         t = Math.max(0.0, Math.min(1.0, t));
         return t * t * (3.0 - 2.0 * t);
@@ -158,16 +234,35 @@ public final class WaterFill {
             double hX4m, double hX4p, double hZ4m, double hZ4p,
             int ym, int yp, int zm, int zp,
             double windUx, double windUz, double poleSignZ, double tempLoc) {
-        if (y0 < 145 || tempLoc > -3.5) return null;
+        return evalColdSlopeSnowRockDetail(
+            x, z, y0, h0, hXm, hXp, hZm, hZp, hX4m, hX4p, hZ4m, hZ4p,
+            ym, yp, zm, zp, windUx, windUz, poleSignZ, tempLoc, false);
+    }
+
+    /**
+     * 支持低海拔极地雪坡/峡湾陡壁（{@code allowLowPolar=true} 时覆盖 {@code y0 >= 64} 寒冷雪区）的纯 Java 岩雪交错判定；
+     * {@code allowLowPolar=false} 时保持与原 {@link #evalAlpineSnowRockDetail} 逐位一致。
+     */
+    public static int[] evalColdSlopeSnowRockDetail(
+            int x, int z, int y0,
+            double h0, double hXm, double hXp, double hZm, double hZp,
+            double hX4m, double hX4p, double hZ4m, double hZ4p,
+            int ym, int yp, int zm, int zp,
+            double windUx, double windUz, double poleSignZ, double tempLoc, boolean allowLowPolar) {
+        if (!allowLowPolar) {
+            if (y0 < 145 || tempLoc > -3.5) return null;
+        } else {
+            if (y0 < 64 || tempLoc > (y0 >= 145 ? -3.5 : -5.5)) return null;
+        }
         double gx = 0.5 * (hXp - hXm), gz = 0.5 * (hZp - hZm);
         double slope = Math.hypot(gx, gz);
         double ridge4 = h0 - 0.25 * (hX4m + hX4p + hZ4m + hZ4p);
         if (slope < 0.30 && ridge4 < 0.75) return null;
 
-        double effSlope = slope <= 0.95 ? 0.76 * slope : 0.722 + 0.30 * (slope - 0.95);
+        double effSlope = slope <= 0.95 ? 0.82 * slope : 0.779 + 0.36 * (slope - 0.95);
         double ridgeTerm = ridge4 >= 0.0
             ? Math.min(1.15, ridge4 / 1.7)
-            : Math.max(-1.80, ridge4 / 0.95);
+            : Math.max(-1.95, ridge4 / 0.85);
         double aspect = 0.0;
         if (slope > 0.14) {
             double dx = -gx / slope, dz = -gz / slope;
@@ -175,44 +270,112 @@ public final class WaterFill {
             double sunward = dz * (-poleSignZ);
             aspect = 0.18 * windward + 0.10 * sunward;
         }
-        double altW = -0.10 * (1.0 - sstep01((y0 - 145.0) / 55.0)) + 0.16 * sstep01((y0 - 220.0) / 65.0);
+        double altW = -0.10 * (1.0 - sstep01((y0 - 145.0) / 55.0)) + 0.27 * sstep01((y0 - 220.0) / 65.0);
         double structN = 0.28 * com.wegener.terrain.Relief.fbmPublic(
             com.wegener.climate.MacroClimate.seed() ^ 0xA19F1L,
             x + 0.30 * y0, z - 0.30 * y0, 56.0, 2, 0.5);
-        double score = effSlope + 0.58 * ridgeTerm + aspect + altW + structN;
-        if (score < 0.76 && slope < 2.40) return null;
+        double score = effSlope + 0.68 * ridgeTerm + aspect + altW + structN;
+        if (ridge4 < -0.28 && slope < 1.35) return null;
+        if (score < 0.62 && !(slope >= 1.30 && ridge4 > -0.45)) return null;
 
-        boolean coreRock = score >= 0.98 || slope >= 2.40;
+        boolean coreRock = score >= 0.80 || (slope >= 1.30 && ridge4 > -0.45);
+        int minFloorY = allowLowPolar ? 62 : 138;
         int minNb = Math.min(Math.min(ym, yp), Math.min(zm, zp));
-        int yBot = coreRock ? Math.max(138, Math.min(y0 - 3, minNb + 1)) : Math.max(138, Math.min(y0 - 1, minNb + 1));
+        int yBot = coreRock ? Math.max(minFloorY, Math.min(y0 - 3, minNb + (allowLowPolar ? 0 : 1)))
+                            : Math.max(minFloorY, Math.min(y0 - 1, minNb + (allowLowPolar ? 0 : 1)));
         return new int[]{coreRock ? 2 : 1, yBot, (int) Math.round(score * 1000.0)};
     }
 
+    /** 是否属于冷坡积雪/雪帘涂装允许群系（含高寒雪线以下的冻岩峰，严格排除冻原三群系）。 */
+    public static boolean isColdSlopeSnowBiome(com.wegener.climate.ClimateZone zone) {
+        return com.wegener.climate.ClimateZone.isColdSnowZone(zone)
+            || zone == com.wegener.climate.ClimateZone.STONY_PEAKS;
+    }
+
     /**
-     * 高山裸岩防原版二次铺雪策略：
+     * 高山/极地陡崖裸岩防原版二次铺雪策略：
      * {@code 0}=核心陡岩/刃脊/冰斗后壁（永久禁止铺雪），{@code 1}=过渡岩缘（仅留稀疏残雪），{@code 2}=常规表面（允许落雪）。
      */
     public static int alpineRockSnowPolicy(int x, int z, int ySurface) {
-        if (ySurface < 145) return 2;
+        if (ySurface < 64) return 2;
+        boolean lowPolar = ySurface < 145;
+        if (lowPolar && com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, ySurface) > -4.5) return 2;
         double h0 = MacroErosion.finalHeight(x, z);
         if (Math.abs(ySurface - ((int) Math.ceil(h0) - 1)) > 2) return 2;
         double temp = com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, h0);
-        if (temp > -3.5) return 2;
+        if (temp > (lowPolar ? -5.5 : -3.5)) return 2;
+        if (lowPolar) {
+            com.wegener.climate.ClimateZone zone = com.wegener.climate.MacroClimate.classify(x, z, h0);
+            if (zone == com.wegener.climate.ClimateZone.FROZEN_RIVER || zone == com.wegener.climate.ClimateZone.RIVER) {
+                zone = com.wegener.climate.MacroClimate.classifyMacroFast(x, z);
+            }
+            if (!isColdSlopeSnowBiome(zone)) return 2;
+            if (temp > com.wegener.climate.ClimateZone.snowLineTemp(com.wegener.climate.MacroClimate.precipitation(x, z))) {
+                return 2;
+            }
+        }
         double hXm = MacroErosion.finalHeight(x - 1, z), hXp = MacroErosion.finalHeight(x + 1, z);
         double hZm = MacroErosion.finalHeight(x, z - 1), hZp = MacroErosion.finalHeight(x, z + 1);
         double slope = 0.5 * Math.hypot(hXp - hXm, hZp - hZm);
-        double[] ci = MacroErosion.glacialCirqueInfo(x, z);
-        if (ci != null && ci[0] >= 0.86 && ci[0] <= 1.06 && slope > 1.05) return 0;
+        if (!lowPolar) {
+            double[] ci = MacroErosion.glacialCirqueInfo(x, z);
+            if (ci != null && ci[0] >= 0.86 && ci[0] <= 1.06 && slope > 1.05) return 0;
+        }
         double hX4m = MacroErosion.finalHeight(x - 4, z), hX4p = MacroErosion.finalHeight(x + 4, z);
         double hZ4m = MacroErosion.finalHeight(x, z - 4), hZ4p = MacroErosion.finalHeight(x, z + 4);
         int ym = (int) Math.ceil(hXm) - 1, yp = (int) Math.ceil(hXp) - 1;
         int zm = (int) Math.ceil(hZm) - 1, zp = (int) Math.ceil(hZp) - 1;
         double[] wind = com.wegener.climate.MacroClimate.windUpwindPublic(z);
         double pole = com.wegener.climate.MacroClimate.poleSignZ(z);
-        int[] det = evalAlpineSnowRockDetail(
+        int[] det = evalColdSlopeSnowRockDetail(
             x, z, ySurface, h0, hXm, hXp, hZm, hZp, hX4m, hX4p, hZ4m, hZ4p,
-            ym, yp, zm, zp, wind[0], wind[1], pole, temp);
+            ym, yp, zm, zp, wind[0], wind[1], pole, temp, lowPolar);
         if (det == null) return 2;
         return det[0] >= 2 ? 0 : 1;
+    }
+
+    /** 预测外环列在 {@code buildSurface} 末期的真实表层家族编码（与区块内实块判定同源，消除跨边界雪误判）。 */
+    public static byte predictHaloFamily(int x, int z, int y0) {
+        if (y0 < 64 || top(x, z) != NONE || lavaTop(x, z) != NONE) {
+            return 0;
+        }
+        double h0 = MacroErosion.finalHeight(x, z);
+        com.wegener.climate.ClimateZone cz = com.wegener.climate.MacroClimate.classify(x, z, h0);
+        if (cz == com.wegener.climate.ClimateZone.ACTIVE_VOLCANO || cz == com.wegener.climate.ClimateZone.EXTINCT_VOLCANO
+                || cz == com.wegener.climate.ClimateZone.GEOTHERMAL_CALDERA || cz == com.wegener.climate.ClimateZone.VOLCANIC_ISLAND
+                || cz == com.wegener.climate.ClimateZone.RIVER || cz == com.wegener.climate.ClimateZone.FROZEN_RIVER
+                || cz == com.wegener.climate.ClimateZone.STONY_SHORE || cz.name().endsWith("OCEAN")) {
+            return 0;
+        }
+        if (com.wegener.terrain.Relief.badlands(x, z) > 0.35 || cz == com.wegener.climate.ClimateZone.BADLANDS
+                || cz == com.wegener.climate.ClimateZone.WOODED_BADLANDS || cz == com.wegener.climate.ClimateZone.ERODED_BADLANDS) {
+            return 3;
+        }
+        if (cz == com.wegener.climate.ClimateZone.DESERT || cz == com.wegener.climate.ClimateZone.BEACH
+                || cz == com.wegener.climate.ClimateZone.SNOWY_BEACH) {
+            return 2;
+        }
+        if (cz == com.wegener.climate.ClimateZone.PERIGLACIAL_BARRENS) {
+            return 5;
+        }
+        if (cz == com.wegener.climate.ClimateZone.STONY_PEAKS) {
+            if (y0 >= 145) {
+                double tLoc = com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, y0);
+                if (tLoc <= -3.5 && tLoc <= com.wegener.climate.ClimateZone.snowLineTemp(
+                        com.wegener.climate.MacroClimate.precipitation(x, z))
+                        && alpineRockSnowPolicy(x, z, y0) != 0) {
+                    return 4;
+                }
+            }
+            return 5;
+        }
+        if (cz == com.wegener.climate.ClimateZone.SNOWY_SLOPES || cz == com.wegener.climate.ClimateZone.JAGGED_PEAKS
+                || cz == com.wegener.climate.ClimateZone.FROZEN_PEAKS) {
+            return alpineRockSnowPolicy(x, z, y0) == 0 ? (byte) 5 : (byte) 4;
+        }
+        if (cz == com.wegener.climate.ClimateZone.GROVE || cz == com.wegener.climate.ClimateZone.ICE_SPIKES) {
+            return 4;
+        }
+        return 1;
     }
 }

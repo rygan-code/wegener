@@ -4,6 +4,8 @@ import com.wegener.climate.MacroClimate;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,15 +42,15 @@ final class Ponds {
     static final int CELL = 256;
     static final double R_MIN = 3, R_MAX = 96;    // 0134 上限由 140 收紧至 96，既留住 1000+ km² 大湖尾部又抑制异常巨湖
     static final double REACH_MAX = 248;          // 外廓上限 < 单元 256（查询看 3×3 单元，外廓再大会被截成直边）
-    static final double TRIES = 40;               // 每单元陆上候选数（满密度）：地球 N(≥A) ≈ 3×10⁵/A（全球陆地）→ 每 4.5 万 km² 约 4.5 个 ≥20 km²；按实测通过率标定（0086 11→13：山形重做后通过率降，三档均只到地球比例 0.48–0.64 倍，重标）；0102 13→40：湖面占陆 0.74–0.99% → 1.6–2.0%（地球 ~2%；原报"4.4% 偏多"是 0080i 旧数）
-    static final double CHAIN_R_MIN = 6;          // 0080r 湖串：作为汇入目标的最小半径
+    static final double TRIES = 40;               // 每单元陆上候选数（满密度）：地球 N(≥A) ≈ 3×10⁵/A（全球陆地）→ 每 4.5 万 km² 约 4.5 个 ≥20 km²；按实测通过率标定（Phase 2 overlapsBigger 去幽灵遮挡 + PET 有效湿度重标保持 →40）
+    static final double CHAIN_R_MIN = 18;         // 0080r 湖串：作为汇入目标的最小半径（杜绝小水洼吞溪成内流短河）
     static final int RIM_N = 24;                  // 湖岸取样角数
     static final int HARM = 6;                    // 谐波 k = 2..7
     static final double LOBE = 1.45;              // 谐波形状因子上限（Σ 幅度 ≤ 0.42）
     static final double MTN_DRAIN_MAX = 24.0, MTN_LIFT_MAX = 28.0;   // 阶段 3：预估 withRelief 强正拔高上限（剔除谷—岭陡坎穿坑）
     static final double DEPTH_BASE = 1.5, DEPTH_K = 0.12, DEPTH_CAP = 14.0, DEPTH_MTN_CAP = 5.5;   // 阶段 3：山地最大刻深收窄
     // 原始候选布局
-    static final int I_X = 0, I_Z = 1, I_R = 2, I_EX = 3, I_ANG = 4, I_AMP = 5, I_PH = I_AMP + HARM, I_OUT = I_PH + HARM, RAW_N = I_OUT + 1;
+    static final int I_X = 0, I_Z = 1, I_R = 2, I_EX = 3, I_ANG = 4, I_AMP = 5, I_PH = I_AMP + HARM, I_OUT = I_PH + HARM, I_ANG_JIT = I_OUT + 1, RAW_N = I_ANG_JIT + 1;
 
     /** 一个湖：中心、名义半径、形状、湖面、深。 */
     static final class Pond {
@@ -69,7 +71,7 @@ final class Ponds {
             this.cell = cell;
             this.rawQ = q;
             this.cellGx = gx; this.cellGz = gz; this.candIdx = idx;
-            this.cx = q[I_X]; this.cz = q[I_Z]; this.r = q[I_R]; this.ex = q[I_EX]; this.ang = q[I_ANG];
+            this.cx = q[I_X]; this.cz = q[I_Z]; this.r = q[I_R]; this.ex = q[I_EX]; this.ang = ensureAng(q);
             this.cosAng = Math.cos(ang); this.sinAng = Math.sin(ang);
             this.amp = java.util.Arrays.copyOfRange(q, I_AMP, I_AMP + HARM);
             this.ph = java.util.Arrays.copyOfRange(q, I_PH, I_PH + HARM);
@@ -89,7 +91,7 @@ final class Ponds {
         boolean hasInflow() {
             byte st = inflowState;
             if (st == 0) {
-                boolean in = rawQ[I_R] >= CHAIN_R_MIN && candIdx >= 0 && cell != null
+                boolean in = rawQ[I_R] >= CHAIN_R_MIN && rawQ[I_OUT] > 0.5 && candIdx >= 0 && cell != null
                     && chainTarget(state, cell, cellGx, cellGz, candIdx) && !Double.isNaN(inflowLevel(rawQ));
                 st = (byte) (in ? 2 : 1);
                 inflowState = st;
@@ -101,7 +103,7 @@ final class Ponds {
         double rho(double x, double z) {
             double dx = x - cx, dz = z - cz;
             double u = (dx * cosAng + dz * sinAng) / ex, v = (-dx * sinAng + dz * cosAng) * ex;
-            double d = Math.hypot(u, v);
+            double d = Math.sqrt(u * u + v * v);
             if (d < 1e-9) return 0;
             return d / (r * shape(Math.atan2(v, u)));
         }
@@ -120,13 +122,27 @@ final class Ponds {
         }
     }
 
+    private static final VarHandle OBJ_ARR = MethodHandles.arrayElementVarHandle(Object[].class);
+    private static final VarHandle DBL_ARR = MethodHandles.arrayElementVarHandle(double[].class);
+    private static final VarHandle BYTE_ARR = MethodHandles.arrayElementVarHandle(byte[].class);
+
+    private static double ensureAng(double[] q) {
+        double a = (double) DBL_ARR.getAcquire(q, I_ANG);
+        if (Double.isNaN(a)) {
+            a = iceFlow(q[I_X], q[I_Z]) + q[I_ANG_JIT];
+            DBL_ARR.setRelease(q, I_ANG, a);
+        }
+        return a;
+    }
+
     /** 零分配计算原始候选的归一化半径 ρ（与 {@link Pond#rho} 严格等价）。 */
     static double rawRho(double[] q, double x, double z) {
         double dx = x - q[I_X], dz = z - q[I_Z];
-        double c = Math.cos(q[I_ANG]), s = Math.sin(q[I_ANG]);
+        double ang = ensureAng(q);
+        double c = Math.cos(ang), s = Math.sin(ang);
         double ex = q[I_EX];
         double u = (dx * c + dz * s) / ex, v = (-dx * s + dz * c) * ex;
-        double d = Math.hypot(u, v);
+        double d = Math.sqrt(u * u + v * v);
         if (d < 1e-9) return 0;
         double th = Math.atan2(v, u);
         double f = 1;
@@ -178,28 +194,58 @@ final class Ponds {
         }
     }
 
-    static final class State {
-        final long seed;
-        final ConcurrentHashMap<Long, RawCell> raw = new ConcurrentHashMap<>();
-        State(long seed) { this.seed = seed; }
+    static final class BigRawCell {
+        final double[][] q;
+        final double[] baseReach;
+        final byte[] landOk;
+        final double maxBaseReach;
+        final double minBaseX, maxBaseX, minBaseZ, maxBaseZ;
+        BigRawCell(double[][] q, double[] baseReach, byte[] landOk, double maxBaseReach,
+                   double minBaseX, double maxBaseX, double minBaseZ, double maxBaseZ) {
+            this.q = q; this.baseReach = baseReach; this.landOk = landOk; this.maxBaseReach = maxBaseReach;
+            this.minBaseX = minBaseX; this.maxBaseX = maxBaseX; this.minBaseZ = minBaseZ; this.maxBaseZ = maxBaseZ;
+        }
     }
 
-    private static volatile State STATE = new State(0L);
+    private static final class RawMemo {
+        final long[] k = new long[64];
+        final RawCell[] v = new RawCell[64];
+        long gen = -1;
+    }
+    private static final class BigRawMemo {
+        final long[] k = new long[64];
+        final BigRawCell[] v = new BigRawCell[64];
+        long gen = -1;
+    }
+    private static final ThreadLocal<RawMemo> RAW_MEMO = ThreadLocal.withInitial(RawMemo::new);
+    private static final ThreadLocal<BigRawMemo> BIG_RAW_MEMO = ThreadLocal.withInitial(BigRawMemo::new);
+    private static final java.util.concurrent.atomic.AtomicLong EPOCH = new java.util.concurrent.atomic.AtomicLong();
+
+    static final class State {
+        final long seed, epoch;
+        final ConcurrentHashMap<Long, RawCell> raw = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, BigRawCell> bigRaw = new ConcurrentHashMap<>();
+        State(long seed, long epoch) { this.seed = seed; this.epoch = epoch; }
+    }
+
+    private static volatile State STATE = new State(0L, EPOCH.incrementAndGet());
     static final Object REJECT = new Object();
     private static final double UNSET = -1e300;
     private static final double MAX_RELIEF_REACH_BOUND = 360.0;
 
     static void bindSeed(long s) {
-        STATE = new State(s);
+        STATE = new State(s, EPOCH.incrementAndGet());
     }
 
     static void clearState() {
-        STATE = new State(0L);
+        State old = STATE;
+        STATE = new State(0L, EPOCH.incrementAndGet());
+        if (old != null) old.raw.clear();
     }
 
     static State stateFor(long seed) {
         State s = STATE;
-        return (s != null && s.seed == seed) ? s : new State(seed);
+        return (s != null && s.seed == seed) ? s : new State(seed, EPOCH.incrementAndGet());
     }
 
     /** 本列小湖湖床（刻低后的地面）：不在湖内返回 h。 */
@@ -209,11 +255,14 @@ final class Ponds {
         double rho = p.rho(x, z);
         // 湖内高出湖面 e 的地面：e ≤ c0 刻到湖面下（越高刻得越浅），e > c0 留成湖心岛（岸线在 e = c0 处，连续）
         // 0080q：c0 在湖缘（ρ 0.85→1）收到 0——湖缘外地面与湖内刻面连续（原在 ρ=1 处可有 ~c0 格的台阶）
-        double e = h - p.level, c0 = p.island * Math.min(1, (1 - rho) / 0.15);
+        double edgeFade = Math.min(1.0, Math.max(0.0, (1.0 - rho) / 0.15));
+        double e = h - p.level, c0 = p.island * edgeFade;
         if (e > c0) return Math.min(h, p.level + 2 * (e - c0));
         if (c0 <= 1e-9) return h;
-        // 0080q：湖区内湖底至少在湖面下 1 格——原刻深随 e 渐浅到 0，缓坡上的湖大半只刻到湖面下零点几格、整数格放不下水，图上只剩一圈湖岸
-        return Math.min(h, p.level - Math.max(1.0, p.depth * (1 - rho * rho) * (1 - Math.max(0, e) / c0)));
+        // 0080q：湖区内湖底至少在湖面下 1 格——湖缘 ρ 0.85→1 与岛屿岸线 e→c0 双双平滑收零，消除 1 格阶跃台阶
+        double islandFrac = Math.max(0.0, 1.0 - Math.max(0.0, e) / c0);
+        double minBed = edgeFade * islandFrac;
+        return Math.min(h, p.level - Math.max(minBed, p.depth * (1 - rho * rho) * islandFrac));
     }
 
     /** 小湖水面：湖内且地面低于湖面 → 湖面，否则 NaN。 */
@@ -251,7 +300,7 @@ final class Ponds {
                 Object[] ev = rc.eval;
                 double[] infR = rc.infReach;
                 for (int i = 0; i < raw.length; i++) {
-                    Object o = ev[i];
+                    Object o = OBJ_ARR.getAcquire(ev, i);
                     if (o == REJECT) continue;
                     double[] q = raw[i];
                     double reach = infR[i];
@@ -285,7 +334,7 @@ final class Ponds {
         State st = STATE;
         int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
         double factor = 1.0;
-        double deLimit = positive ? 32.0 : 36.0;
+        double deLimit = positive ? 36.0 : 36.0;
         for (int dz = -2; dz <= 2; dz++) {
             for (int dx = -2; dx <= 2; dx++) {
                 boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
@@ -304,7 +353,7 @@ final class Ponds {
                 Object[] ev = rc.eval;
                 double[] infR = rc.infReach;
                 for (int i = 0; i < raw.length; i++) {
-                    Object o = ev[i];
+                    Object o = OBJ_ARR.getAcquire(ev, i);
                     if (o == REJECT) continue;
                     double[] q = raw[i];
                     double maxReach = infR[i];
@@ -324,8 +373,8 @@ final class Ponds {
                     if (rho < 1.0) return 0.0;
                     double de = (rho - 1.0) * p.r;
                     if (positive) {
-                        if (de < 32.0) {
-                            factor *= MacroErosion.sstep(0.0, 32.0, de);
+                        if (de < 36.0) {
+                            factor *= MacroErosion.sstep(0.0, 36.0, de);
                             if (factor <= 0.0) return 0.0;
                         }
                     } else if (de < 36.0) {
@@ -353,7 +402,8 @@ final class Ponds {
                 for (int i = 0; i < raw.length; i++) {
                     double[] q = raw[i];
                     double reach = reach(q);
-                    if (Math.hypot(x - q[I_X], z - q[I_Z]) > rr + reach) continue;
+                    double dxp = x - q[I_X], dzp = z - q[I_Z], lim = rr + reach;
+                    if (dxp * dxp + dzp * dzp > lim * lim) continue;
                     if (eval(st, rc, ox, oz, i) != null) return true;
                 }
             }
@@ -384,7 +434,7 @@ final class Ponds {
                 Object[] ev = rc.eval;
                 double[] baseR = rc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
-                    Object o = ev[i];
+                    Object o = OBJ_ARR.getAcquire(ev, i);
                     if (o == REJECT) continue;
                     double[] q = raw[i];
                     double reach = 1.6 * baseR[i];
@@ -412,33 +462,46 @@ final class Ponds {
 
     private static Pond at(State st, double x, double z) {
         int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dx = -1; dx <= 1; dx++) {
+        Pond best = null;
+        double bestRho = 1.0;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
                 int ox = gx + dx, oz = gz + dz;
+                double cdx = 0.0, cdz = 0.0;
+                if (outer) {
+                    cdx = cellAxisDist(x, ox);
+                    cdz = cellAxisDist(z, oz);
+                    if (cdx >= REACH_MAX || cdz >= REACH_MAX) continue;
+                }
                 RawCell rc = rawCell(st, ox, oz);
                 double[][] raw = rc.q;
                 if (raw.length == 0) continue;
                 if (x < rc.minBaseX || x > rc.maxBaseX || z < rc.minBaseZ || z > rc.maxBaseZ) continue;
+                if (outer && (rc.maxBaseReach <= CELL || cdx > rc.maxBaseReach || cdz > rc.maxBaseReach)) continue;
                 Object[] ev = rc.eval;
                 double[] baseR = rc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
-                    Object o = ev[i];
+                    Object o = OBJ_ARR.getAcquire(ev, i);
                     if (o == REJECT) continue;
                     double[] q = raw[i];
                     double reach = baseR[i];
+                    if (outer && reach <= CELL) continue;
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     if (o != null) {
                         Pond p = (Pond) o;
-                        if (p.rho(x, z) < 1) return p;
+                        double rho = p.rho(x, z);
+                        if (rho < bestRho) { best = p; bestRho = rho; }
                     } else {
-                        if (rawRho(q, x, z) >= 1) continue;
+                        double rho = rawRho(q, x, z);
+                        if (rho >= bestRho) continue;
                         Pond p = eval(st, rc, ox, oz, i);
-                        if (p != null) return p;
+                        if (p != null) { best = p; bestRho = rho; }
                     }
                 }
             }
         }
-        return null;
+        return best;
     }
 
     /**
@@ -451,23 +514,45 @@ final class Ponds {
 
     static double pondJoin(State st, double x, double z, double[] src) {
         int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dx = -1; dx <= 1; dx++) {
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
                 int ox = gx + dx, oz = gz + dz;
-                RawCell rc = rawCell(st, ox, oz);
-                double[][] raw = rc.q;
-                if (raw.length == 0 || x < rc.minBaseX || x > rc.maxBaseX || z < rc.minBaseZ || z > rc.maxBaseZ) continue;
-                double[] baseR = rc.baseReach;
+                double cdx = 0.0, cdz = 0.0;
+                if (outer) {
+                    cdx = cellAxisDist(x, ox);
+                    cdz = cellAxisDist(z, oz);
+                    if (cdx >= REACH_MAX || cdz >= REACH_MAX) continue;
+                }
+                BigRawCell brc = bigRawCell(st, ox, oz);
+                double[][] raw = brc.q;
+                if (raw.length == 0 || x < brc.minBaseX || x > brc.maxBaseX || z < brc.minBaseZ || z > brc.maxBaseZ) continue;
+                if (outer && (brc.maxBaseReach <= CELL || cdx > brc.maxBaseReach || cdz > brc.maxBaseReach)) continue;
+                double[] baseR = brc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
                     double[] q = raw[i];
-                    if (q[I_R] < 6) continue;
+                    if (q[I_R] < CHAIN_R_MIN || q[I_OUT] <= 0.5) continue;
                     double reach = baseR[i];
+                    if (outer && reach <= CELL) continue;
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     if (src != null && Math.abs(q[I_X] - src[0]) < 1 && Math.abs(q[I_Z] - src[1]) < 1) continue;
-                    // 先判几何（廉价），真进了湖再做成湖判定——成湖判定要沿湖岸一圈求高程，溪每走一步都对路过的候选算一遍会让冷启动 ×3
+                    // 先判几何（廉价），真进了湖再做地形陆海检验与成湖判定
                     if (rawRho(q, x, z) >= 0.9) continue;
-                    double lv = accepted(st, rc, ox, oz, i);
-                    if (!Double.isNaN(lv)) return lv;
+                    byte lo = brc.landOk[i];
+                    if (lo == 0) {
+                        lo = MacroTerrain.height(q[I_X], q[I_Z]) >= SEA + 2 ? (byte) 1 : (byte) -1;
+                        brc.landOk[i] = lo;
+                    }
+                    if (lo < 0) continue;
+                    RawCell rc = rawCell(st, ox, oz);
+                    double[][] full = rc.q;
+                    for (int j = 0; j < full.length; j++) {
+                        if (full[j][I_X] == q[I_X] && full[j][I_Z] == q[I_Z] && full[j][I_R] == q[I_R]) {
+                            double lv = accepted(st, rc, ox, oz, j);
+                            if (!Double.isNaN(lv)) return lv;
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -485,15 +570,13 @@ final class Ponds {
 
     static Pond eval(State st, RawCell rc, int gx, int gz, int i) {
         Object[] ev = rc.eval;
-        Object o = ev[i];
+        Object o = OBJ_ARR.getAcquire(ev, i);
         if (o == null) {
             double[] q = rc.q[i];
             double lv0 = accepted(st, rc, gx, gz, i);
-            // 0134：不再对 siteLevel 否决的坡地候选强行按 chainTarget 成湖（仅真实凹盆才能成为串湖）；
-            // 有出流 / 有湖串入流仅探针 list 读取，推迟到 Pond.hasDrain / hasInflow 懒算
             Pond p = Double.isNaN(lv0) ? null : buildPond(st, rc, gx, gz, i, q, lv0);
             o = p == null ? REJECT : p;
-            ev[i] = o;
+            OBJ_ARR.setRelease(ev, i, o);
         }
         return o == REJECT ? null : (Pond) o;
     }
@@ -514,11 +597,18 @@ final class Ponds {
      */
     static double accepted(State st, RawCell rc, int gx, int gz, int i) {
         double[] ac = rc.acc;
-        double v = ac[i];
+        double v = (double) DBL_ARR.getAcquire(ac, i);
         if (v == UNSET) {
             double[] q = rc.q[i];
-            v = (!macroOk(st, rc, gx, gz, i) || overlapsBigger(st, gx, gz, i, q)) ? Double.NaN : siteLevel(q);
-            ac[i] = v;
+            if (!macroOk(st, rc, gx, gz, i)
+                    || MacroHydro.hasChannel(q[I_X], q[I_Z])
+                    || !Double.isNaN(MacroHydro.lakeWaterLevel(q[I_X], q[I_Z]))
+                    || overlapsBigger(st, gx, gz, i, q)) {
+                v = Double.NaN;
+            } else {
+                v = siteLevel(q);
+            }
+            DBL_ARR.setRelease(ac, i, v);
         }
         return v;
     }
@@ -534,10 +624,10 @@ final class Ponds {
 
     static boolean macroOk(State st, RawCell rc, int gx, int gz, int i) {
         byte[] m = rc.mok;
-        byte b = m[i];
+        byte b = (byte) BYTE_ARR.getAcquire(m, i);
         if (b == 0) {
             b = (byte) (macroOk(rc.q[i]) ? 2 : 1);
-            m[i] = b;
+            BYTE_ARR.setRelease(m, i, b);
         }
         return b == 2;
     }
@@ -553,18 +643,27 @@ final class Ponds {
 
     static boolean chainHit(State st, double x, double z, double srcX, double srcZ) {
         int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dx = -1; dx <= 1; dx++) {
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
                 int ox = gx + dx, oz = gz + dz;
+                double cdx = 0.0, cdz = 0.0;
+                if (outer) {
+                    cdx = cellAxisDist(x, ox);
+                    cdz = cellAxisDist(z, oz);
+                    if (cdx >= REACH_MAX || cdz >= REACH_MAX) continue;
+                }
                 RawCell rc = rawCell(st, ox, oz);
                 double[][] raw = rc.q;
                 if (raw.length == 0 || x < rc.minBaseX || x > rc.maxBaseX || z < rc.minBaseZ || z > rc.maxBaseZ) continue;
+                if (outer && (rc.maxBaseReach <= CELL || cdx > rc.maxBaseReach || cdz > rc.maxBaseReach)) continue;
                 double[] baseR = rc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
                     double[] q = raw[i];
                     if (q[I_R] < CHAIN_R_MIN) continue;
                     if (q[I_X] == srcX && q[I_Z] == srcZ) continue;
                     double reach = baseR[i];
+                    if (outer && reach <= CELL) continue;
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     if (rawRho(q, x, z) >= 0.9) continue;
                     if (chainTarget(st, rc, ox, oz, i)) return true;
@@ -581,13 +680,16 @@ final class Ponds {
 
     static boolean chainTarget(State st, RawCell rc, int gx, int gz, int i) {
         byte[] t = rc.tgt;
-        if (t[i] == 0) {
+        byte b = (byte) BYTE_ARR.getAcquire(t, i);
+        if (b == 0) {
             double[] q = rc.q[i];
-            boolean ok = q[I_R] >= CHAIN_R_MIN && macroOk(st, rc, gx, gz, i) && !overlapsBigger(st, gx, gz, i, q)
-                && !MacroHydro.hasChannel(q[I_X], q[I_Z]) && Double.isNaN(MacroHydro.lakeWaterLevel(q[I_X], q[I_Z]));
-            t[i] = (byte) (ok ? 2 : 1);
+            boolean ok = q[I_R] >= CHAIN_R_MIN && macroOk(st, rc, gx, gz, i)
+                && !MacroHydro.hasChannel(q[I_X], q[I_Z]) && Double.isNaN(MacroHydro.lakeWaterLevel(q[I_X], q[I_Z]))
+                && !overlapsBigger(st, gx, gz, i, q);
+            b = (byte) (ok ? 2 : 1);
+            BYTE_ARR.setRelease(t, i, b);
         }
-        return t[i] == 2;
+        return b == 2;
     }
 
     /** 流入本湖的湖串溪（出流溪追到本湖汇入）末端的最低水位；没有 → NaN。 */
@@ -597,7 +699,7 @@ final class Ponds {
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 for (Creeks.Creek c : Creeks.creeksOf(c0x + dx, c0z + dz)) {
-                    if (c.joinLv != Double.NEGATIVE_INFINITY) continue;          // 只看湖串溪
+                    if (!c.fromLake) continue;          // 只看湖出流/湖串溪
                     int n = c.xs.length - 1;
                     if (rawRho(q, c.xs[n], c.zs[n]) >= 0.95) continue;
                     double e = c.eff()[n];
@@ -620,13 +722,25 @@ final class Ponds {
      * 原始候选（只看种子、解析宏观面与小溪线，不看最终地形——判重叠用，避免互相依赖）。
      */
     static RawCell rawCell(State st, int gx, int gz) {
+        RawMemo rm = RAW_MEMO.get();
+        if (rm.gen != st.epoch) {
+            java.util.Arrays.fill(rm.v, null);
+            rm.gen = st.epoch;
+        }
+        long kk = ((long) gx << 32) ^ (gz & 0xFFFFFFFFL);
+        int slot = (gx * 31 + gz) & 63;
+        RawCell hit = rm.v[slot];
+        if (hit != null && rm.k[slot] == kk) return hit;
         long key = com.wegener.util.HashKeys.of(gx, gz);
         RawCell rc = st.raw.get(key);
-        if (rc != null) return rc;
-        double dens = climate(gx, gz);
+        if (rc != null) {
+            rm.k[slot] = kk; rm.v[slot] = rc;
+            return rc;
+        }
+        double cold = coldness(gx, gz);
+        double dens = climate(gx, gz, cold);
         List<double[]> out = new ArrayList<>();
         int n = (int) Math.floor(TRIES * dens + hash01(st.seed, gx, gz, 999));
-        double cold = coldness(gx, gz);
         double maxReach = 0.0, maxBaseReach = 0.0;
         double minBaseX = 1e300, maxBaseX = -1e300, minBaseZ = 1e300, maxBaseZ = -1e300;
         double minR16X = 1e300, maxR16X = -1e300, minR16Z = 1e300, maxR16Z = -1e300;
@@ -637,9 +751,15 @@ final class Ponds {
             double cx = (gx + hash01(st.seed, gx, gz, 10 * i + 2)) * CELL, cz = (gz + hash01(st.seed, gx, gz, 10 * i + 3)) * CELL;
             if (MacroTerrain.height(cx, cz) < SEA + 2) continue;   // 海上的候选不占位（解析面，廉价）
             double ratio = 1 + 1.5 * hash01(st.seed, gx, gz, 10 * i + 4);
-            double ang = Math.PI * hash01(st.seed, gx, gz, 10 * i + 5);
-            if (cold > 0.5) ang = iceFlow(cx, cz) + 0.35 * (hash01(st.seed, gx, gz, 10 * i + 7) - 0.5);   // 冰川湖区：顺冰流方向成群
-            double[] q = shapeOf(st.seed, gx, gz, 1_000_000L + i, cx, cz, r, ratio, ang);
+            double ang, angJit;
+            if (cold > 0.5) {
+                ang = Double.NaN;
+                angJit = 0.35 * (hash01(st.seed, gx, gz, 10 * i + 7) - 0.5);
+            } else {
+                ang = Math.PI * hash01(st.seed, gx, gz, 10 * i + 5);
+                angJit = 0.0;
+            }
+            double[] q = shapeOf(st.seed, gx, gz, 1_000_000L + i, cx, cz, r, ratio, ang, angJit);
             out.add(q);
             double baseR = reach(q);
             if (baseR > maxBaseReach) maxBaseReach = baseR;
@@ -668,7 +788,81 @@ final class Ponds {
                          minInfX, maxInfX, minInfZ, maxInfZ);
         if (st.raw.size() > 48_000) st.raw.clear();
         RawCell prev = st.raw.putIfAbsent(key, rc);
-        return prev != null ? prev : rc;
+        RawCell outRc = prev != null ? prev : rc;
+        rm.k[slot] = kk; rm.v[slot] = outRc;
+        return outRc;
+    }
+
+    /** 专供 pondJoin 快速过滤的 ≥6 格大湖索引：不预扫 r<6 候选，也不对几何未命中的海/陆候选求 MacroTerrain.height。 */
+    private static BigRawCell bigRawCell(State st, int gx, int gz) {
+        BigRawMemo bm = BIG_RAW_MEMO.get();
+        if (bm.gen != st.epoch) {
+            java.util.Arrays.fill(bm.v, null);
+            bm.gen = st.epoch;
+        }
+        long kk = ((long) gx << 32) ^ (gz & 0xFFFFFFFFL);
+        int slot = (gx * 31 + gz) & 63;
+        BigRawCell hit = bm.v[slot];
+        if (hit != null && bm.k[slot] == kk) return hit;
+        long key = com.wegener.util.HashKeys.of(gx, gz);
+        BigRawCell brc = st.bigRaw.get(key);
+        if (brc != null) {
+            bm.k[slot] = kk; bm.v[slot] = brc;
+            return brc;
+        }
+
+        List<double[]> out = new ArrayList<>();
+        boolean fromRaw = false;
+        RawCell rc = st.raw.get(key);
+        if (rc != null) {
+            fromRaw = true;
+            for (double[] q : rc.q) {
+                if (q[I_R] >= CHAIN_R_MIN && q[I_OUT] > 0.5) out.add(q);
+            }
+        } else {
+            double cold = coldness(gx, gz);
+            double dens = climate(gx, gz, cold);
+            int n = (int) Math.floor(TRIES * dens + hash01(st.seed, gx, gz, 999));
+            for (int i = 0; i < n; i++) {
+                double r = radius(hash01(st.seed, gx, gz, 10 * i + 1));
+                if (r < CHAIN_R_MIN) continue;
+                double cx = (gx + hash01(st.seed, gx, gz, 10 * i + 2)) * CELL;
+                double cz = (gz + hash01(st.seed, gx, gz, 10 * i + 3)) * CELL;
+                double ratio = 1 + 1.5 * hash01(st.seed, gx, gz, 10 * i + 4);
+                double ang, angJit;
+                if (cold > 0.5) {
+                    ang = Double.NaN;
+                    angJit = 0.35 * (hash01(st.seed, gx, gz, 10 * i + 7) - 0.5);
+                } else {
+                    ang = Math.PI * hash01(st.seed, gx, gz, 10 * i + 5);
+                    angJit = 0.0;
+                }
+                double[] cand = shapeOf(st.seed, gx, gz, 1_000_000L + i, cx, cz, r, ratio, ang, angJit);
+                if (cand[I_OUT] > 0.5) out.add(cand);
+            }
+        }
+
+        int sz = out.size();
+        double[] baseReachArr = sz == 0 ? NO_R : new double[sz];
+        byte[] landOk = sz == 0 ? NO_BYTE : new byte[sz];
+        if (fromRaw && sz > 0) java.util.Arrays.fill(landOk, (byte) 1);
+        double maxBaseReach = 0.0;
+        double minBaseX = 1e300, maxBaseX = -1e300, minBaseZ = 1e300, maxBaseZ = -1e300;
+        for (int i = 0; i < sz; i++) {
+            double[] q = out.get(i);
+            double baseR = reach(q);
+            baseReachArr[i] = baseR;
+            if (baseR > maxBaseReach) maxBaseReach = baseR;
+            minBaseX = Math.min(minBaseX, q[I_X] - baseR); maxBaseX = Math.max(maxBaseX, q[I_X] + baseR);
+            minBaseZ = Math.min(minBaseZ, q[I_Z] - baseR); maxBaseZ = Math.max(maxBaseZ, q[I_Z] + baseR);
+        }
+        brc = new BigRawCell(sz == 0 ? new double[0][] : out.toArray(new double[0][]),
+            baseReachArr, landOk, maxBaseReach, minBaseX, maxBaseX, minBaseZ, maxBaseZ);
+        if (st.bigRaw.size() > 48_000) st.bigRaw.clear();
+        BigRawCell prev = st.bigRaw.putIfAbsent(key, brc);
+        BigRawCell outBrc = prev != null ? prev : brc;
+        bm.k[slot] = kk; bm.v[slot] = outBrc;
+        return outBrc;
     }
 
     /** 幂律半径 N(>r) ∝ r⁻²；超上限返回 −1。 */
@@ -705,7 +899,7 @@ final class Ponds {
         double rr = rho * q[I_R] * f;
         double ex = q[I_EX];
         double u = rr * Math.cos(th) * ex, v = rr * Math.sin(th) / ex;
-        double ang = q[I_ANG];
+        double ang = ensureAng(q);
         double c = Math.cos(ang), s = Math.sin(ang);
         out[0] = q[I_X] + u * c - v * s;
         out[1] = q[I_Z] + u * s + v * c;
@@ -732,12 +926,13 @@ final class Ponds {
         return true;
     }
 
-    private static double[] shapeOf(long seedVal, int gx, int gz, long tag, double cx, double cz, double r, double ratio, double ang) {
+    private static double[] shapeOf(long seedVal, int gx, int gz, long tag, double cx, double cz, double r, double ratio, double ang, double angJit) {
         double[] q = new double[RAW_N];
         q[I_X] = cx; q[I_Z] = cz; q[I_R] = r;
         double cap = Math.pow(REACH_MAX / (LOBE * r), 2);                 // 外廓 ≤ REACH_MAX
         q[I_EX] = Math.sqrt(Math.max(1, Math.min(ratio, cap)));
         q[I_ANG] = ang;
+        q[I_ANG_JIT] = angJit;
         for (int k = 0; k < HARM; k++) {
             q[I_AMP + k] = 0.15 / Math.pow(k + 1, 0.8) * hash01(seedVal, gx, gz, tag * 31 + 101 + k);
             q[I_PH + k] = 2 * Math.PI * hash01(seedVal, gx, gz, tag * 31 + 201 + k);
@@ -746,11 +941,16 @@ final class Ponds {
         return q;
     }
 
-    /** 密度系数：降水 0.22→0.50 由 0 升到 1；寒冷（冰川湖区）再 ×(1 + 3.6·冷度)，随球面高纬偏暖等分位重标以保 W3 湖泊分布。 */
+    /** 密度系数：按水分盈余（P / PET）判湿——暖区保持 P=0.20..0.44 干旱截断（与 MacroHydro.WASH_ARID 对齐），寒带低蒸发冰川盾地平滑降至 P=0.12..0.36，再 ×(1 + 3.6·冷度)。 */
     static double climate(int gx, int gz) {
+        return climate(gx, gz, coldness(gx, gz));
+    }
+
+    private static double climate(int gx, int gz, double cold) {
         double x = (gx + 0.5) * CELL, z = (gz + 0.5) * CELL;
-        double wet = sstep((MacroClimate.precipitation(x, z) - 0.22) / 0.28);
-        return wet * (1 + 3.6 * coldness(gx, gz));
+        double pMin = 0.20 - 0.08 * cold;
+        double wet = sstep((MacroClimate.precipitation(x, z) - pMin) / 0.24);
+        return wet * (1.0 + 3.6 * cold);
     }
 
     static double coldness(int gx, int gz) {
@@ -767,33 +967,38 @@ final class Ponds {
         return Math.atan2(dz, dx);
     }
 
-    /** 与更大的原始候选（半径大者优先，同半径按单元序、编号）外廓相交 → 让位（±2 环按 maxBaseReach + rq + 4 > 256 门控）。只看原始候选 → 无递归依赖。 */
+    /** 与通过宏观预筛 macroOk 的更大候选（半径大者优先，同半径按单元序、编号）外廓相交 → 让位（±2 环按 maxBaseReach + rq + 4 > 256 门控）。只看纯地形缓存 macroOk → 无递归/水文依赖，避免山地失效巨候选空占谷地小湖位。 */
     static boolean overlapsBigger(State st, int gx, int gz, int i, double[] q) {
         double rq = reach(q);
-        for (int dz = -2; dz <= 2; dz++) {
-            for (int dx = -2; dx <= 2; dx++) {
-                boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
-                int ox = gx + dx, oz = gz + dz;
-                double cdx = 0.0, cdz = 0.0;
-                if (outer) {
-                    cdx = cellAxisDist(q[I_X], ox);
-                    cdz = cellAxisDist(q[I_Z], oz);
-                    if (cdx >= rq + REACH_MAX + 4.0 || cdz >= rq + REACH_MAX + 4.0) continue;
-                }
-                RawCell rc = rawCell(st, ox, oz);
-                double[][] other = rc.q;
-                if (other.length == 0) continue;
-                if (q[I_X] + rq + 4.0 < rc.minBaseX || q[I_X] - rq - 4.0 > rc.maxBaseX
-                        || q[I_Z] + rq + 4.0 < rc.minBaseZ || q[I_Z] - rq - 4.0 > rc.maxBaseZ) continue;
-                if (outer && (rc.maxBaseReach + rq + 4.0 <= CELL || Math.hypot(cdx, cdz) >= rc.maxBaseReach + rq + 4.0)) continue;
-                boolean earlierCell = oz < gz || (oz == gz && ox < gx), same = ox == gx && oz == gz;
-                double[] baseR = rc.baseReach;
-                for (int j = 0; j < other.length; j++) {
-                    if (same && j == i) continue;
-                    double[] o = other[j];
-                    boolean wins = o[I_R] > q[I_R] || (o[I_R] == q[I_R] && (earlierCell || (same && j < i)));
-                    if (!wins) continue;
-                    if (Math.hypot(o[I_X] - q[I_X], o[I_Z] - q[I_Z]) < rq + baseR[j] + 4) return true;
+        for (int ring = 0; ring <= 2; ring++) {
+            boolean outer = ring == 2;
+            for (int dz = -ring; dz <= ring; dz++) {
+                for (int dx = -ring; dx <= ring; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != ring) continue;
+                    int ox = gx + dx, oz = gz + dz;
+                    double cdx = 0.0, cdz = 0.0;
+                    if (outer) {
+                        cdx = cellAxisDist(q[I_X], ox);
+                        cdz = cellAxisDist(q[I_Z], oz);
+                        if (cdx >= rq + REACH_MAX + 4.0 || cdz >= rq + REACH_MAX + 4.0) continue;
+                    }
+                    RawCell rc = rawCell(st, ox, oz);
+                    double[][] other = rc.q;
+                    if (other.length == 0) continue;
+                    if (q[I_X] + rq + 4.0 < rc.minBaseX || q[I_X] - rq - 4.0 > rc.maxBaseX
+                            || q[I_Z] + rq + 4.0 < rc.minBaseZ || q[I_Z] - rq - 4.0 > rc.maxBaseZ) continue;
+                    double outerLim = rc.maxBaseReach + rq + 4.0;
+                    if (outer && (outerLim <= CELL || cdx * cdx + cdz * cdz >= outerLim * outerLim)) continue;
+                    boolean earlierCell = oz < gz || (oz == gz && ox < gx), same = ox == gx && oz == gz;
+                    double[] baseR = rc.baseReach;
+                    for (int j = 0; j < other.length; j++) {
+                        if (same && j == i) continue;
+                        double[] o = other[j];
+                        boolean wins = o[I_R] > q[I_R] || (o[I_R] == q[I_R] && (earlierCell || (same && j < i)));
+                        if (!wins) continue;
+                        double dxo = o[I_X] - q[I_X], dzo = o[I_Z] - q[I_Z], limO = rq + baseR[j] + 4;
+                        if (dxo * dxo + dzo * dzo < limO * limO && macroOk(st, rc, ox, oz, j)) return true;
+                    }
                 }
             }
         }

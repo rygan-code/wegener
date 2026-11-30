@@ -10,6 +10,9 @@
     "wegener:periglacial_barrens",
     "wegener:boreal_bog",
     "wegener:temperate_steppe",
-    "wegener:redwood_forest"
+    "wegener:redwood_forest",
+    "wegener:kelp_forest_ocean",
+    "wegener:hydrothermal_ridge_ocean",
+    "wegener:abyssal_trench_ocean"
   ]
 }

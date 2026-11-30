@@ -21,7 +21,7 @@ public final class SaltPlayas {
     static final int GRID = 320;
     private static final double PAD = 80.0;
     private static final double R_MIN = 28.0, R_MAX = 64.0;
-    private static final double LOBE = 1.15;   // R_MAX * LOBE = 73.6 < PAD(80)，绝不跨格
+    private static final double LOBE = 1.17;   // R_MAX * LOBE = 74.88 < PAD(80)，绝不跨格
     private static final double P_KEEP = 0.65;
     private static final int RIM_N = 24;
     private static final int CACHE_MAX = 48_000;
@@ -78,48 +78,81 @@ public final class SaltPlayas {
 
     /** 在连续未侵蚀+水系面 {@code h} 上平滑压平干盐盘盆底。 */
     static double carve(double x, double z, double h) {
-        if (h < 65.0) return h;
+        return carveInternal(x, z, h, true);
+    }
+
+    /** 粗尺度 LOD 专用宏观内流盐盘压平（跳过中尺度盐盘缓存与微水系探针）。 */
+    static double carveCoarse(double x, double z, double h) {
+        return carveInternal(x, z, h, false);
+    }
+
+    private static double carveInternal(double x, double z, double h, boolean includeMeso) {
+        if (h < 63.5) return h;
         double prec = MacroClimate.precipitation(x, z);
         if (prec >= 0.26) return h;
-        double dryFill = MacroHydro.nearDryLakeLevel(x, z);
-        if (!Double.isNaN(dryFill) && h < dryFill - 0.5) {
+        double hFade = sstep(63.5, 65.5, h);
+        double[] dry = MacroHydro.nearDryLakeInfo(x, z);
+        double out = h;
+        double dryW = 0.0;
+        if (dry != null && h < dry[1] - 0.5) {
+            double dryFill = dry[1];
             double temp = MacroClimate.temperature(x, z);
-            double climW = sstep(-4.0, 0.0, temp) * sstep(0.26, 0.20, prec);
+            double climW = sstep(0.0, 3.0, temp) * sstep(0.26, 0.20, prec);
             if (climW > 0.0) {
                 double flatY = Math.max(65.0, dryFill - 3.2);
                 double wEdge = sstep(dryFill - 0.5, dryFill - 4.2, h);
-                double w = wEdge * climW;
+                dryW = wEdge * climW * dry[0];
                 double deepPocket = sstep(flatY - 0.8, flatY - 2.4, h);
                 long seed = STATE.seed;
                 double pn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A171L, x, z, 180.0, 2, 0.5);
-                double brine = deepPocket * sstep(0.58, 0.78, pn) * sstep(0.75, 0.95, wEdge) * sstep(0.75, 0.95, climW);
+                double brine = deepPocket * sstep(0.58, 0.78, pn) * sstep(0.75, 0.95, wEdge)
+                    * sstep(0.75, 0.95, climW) * sstep(0.35, 0.65, dry[0]);
                 double target = flatY - 1.15 * brine;
-                return h + (target - h) * w;
+                out = h + (target - h) * dryW * hFade;
             }
         }
-        if (prec >= 0.24) return h;
+        if (!includeMeso || prec >= 0.24) return out;
+        double mesoSuppress = 1.0 - sstep(0.05, 0.25, dryW);
+        if (mesoSuppress <= 0.0) return out;
         Playa p = at(x, z);
-        if (p == null) return h;
+        if (p == null) return out;
         double rho = p.rho(x, z);
-        if (rho >= 1.0) return h;
-        double w = sstep(1.0, 0.62, rho);
+        if (rho >= 1.0) return out;
+        double w = sstep(1.0, 0.62, rho) * hFade * mesoSuppress;
         double cut = p.hasBrine ? 1.15 * sstep(0.42, 0.24, rho) : 0.0;
-        double target = Math.min(h, p.floorY) - cut;
-        return h + (target - h) * w;
+        double target = Math.min(out, p.floorY) - cut;
+        return out + (target - out) * w;
     }
 
     /** 封闭浅卤水镜面水位（仅当实心床面严格低于水面），非卤水区返回 NaN。 */
     static double water(double x, double z, double ground) {
-        if (ground < 64.5) return Double.NaN;
+        return waterInternal(x, z, ground, true);
+    }
+
+    /** 粗尺度 LOD 专用宏观干盐湖浅卤水水位（跳过小溪/小湖/中尺度盐盘缓存）。 */
+    static double waterCoarse(double x, double z, double ground) {
+        return waterInternal(x, z, ground, false);
+    }
+
+    private static double waterInternal(double x, double z, double ground, boolean includeMeso) {
+        if (ground < 63.0) return Double.NaN;
         double prec = MacroClimate.precipitation(x, z);
         if (prec >= 0.24) return Double.NaN;
-        double dryFill = MacroHydro.nearDryLakeLevel(x, z);
-        if (!Double.isNaN(dryFill) && ground < dryFill - 1.2
-                && MacroClimate.temperature(x, z) >= -2.0 && prec <= 0.22) {
-            double flatY = Math.max(65.0, dryFill - 3.2);
-            double lv = flatY - 0.25;
-            if (ground < lv && lv <= dryFill - 2.0) return lv;
+        double primaryFill = MacroHydro.dryLakePrimaryLevel(x, z);
+        if (!Double.isNaN(primaryFill) && ground < primaryFill - 1.2
+                && MacroClimate.temperature(x, z) >= 1.0 && prec <= 0.22
+                && !MacroHydro.hasChannel(x, z)
+                && (!includeMeso || Drainage.creekSignedEdgeDistance(x, z) > 3.0)) {
+            double pn = 0.5 + 0.5 * Relief.fbmPublic(STATE.seed ^ 0x5A171L, x, z, 180.0, 2, 0.5);
+            if (pn > 0.58) {
+                double flatY = Math.max(65.0, primaryFill - 3.2);
+                double lv = flatY - 0.25;
+                if (ground < lv && lv <= primaryFill - 2.0) return lv;
+            }
         }
+        if (!includeMeso) return Double.NaN;
+        double[] cg = MacroHydro.channelGeom(x, z);
+        if (cg != null && cg[4] < 0.5) return Double.NaN;
         Playa p = at(x, z);
         if (p == null || !p.hasBrine || ground >= p.brineLevel || p.rho(x, z) >= 0.45) return Double.NaN;
         return p.brineLevel;
@@ -129,23 +162,31 @@ public final class SaltPlayas {
      * 查询 {@code (x, z)} 处的干盐湖盐滩状态：{intensity(0..1), isBrineCenter(0/1), edgeRho}，无返回 {@code null}。
      */
     public static double[] infoAt(double x, double z) {
+        return infoAtForBed(x, z, Double.NaN, false);
+    }
+
+    /**
+     * 基于已知地面高程 {@code hBed} 查询干盐湖盐滩状态；{@code coarse == true} 时仅判宏观内流盆，跳过中尺度缓存。
+     */
+    public static double[] infoAtForBed(double x, double z, double hBed, boolean coarse) {
         double prec = MacroClimate.precipitation(x, z);
         double temp = MacroClimate.temperature(x, z);
-        if (prec >= 0.26 || temp < -4.0) return null;
-        double dryFill = MacroHydro.nearDryLakeLevel(x, z);
-        if (!Double.isNaN(dryFill)) {
-            double h = MacroErosion.finalHeight(x, z);
+        if (prec >= 0.26 || temp < 0.0) return null;
+        double[] dry = MacroHydro.nearDryLakeInfo(x, z);
+        if (dry != null) {
+            double dryFill = dry[1];
+            double h = Double.isNaN(hBed) ? MacroErosion.finalHeight(x, z) : hBed;
             if (h >= 64.5 && h < dryFill + 1.4) {
                 double flatY = Math.max(65.0, dryFill - 3.2);
-                double climW = sstep(-4.0, 0.0, temp) * sstep(0.26, 0.20, prec);
+                double climW = sstep(0.0, 3.0, temp) * sstep(0.26, 0.20, prec);
                 if (climW <= 0.02) return null;
-                double intensity = climW * sstep(dryFill + 1.4, dryFill - 2.6, h);
-                double edgeRho = 1.0 - sstep(dryFill + 1.4, dryFill - 3.0, h) * 0.78 * climW;
-                double brine = (h < flatY - 0.25 && temp >= -2.0 && prec <= 0.22) ? 1.0 : 0.0;
+                double intensity = climW * dry[0] * sstep(dryFill + 1.4, dryFill - 2.6, h);
+                double edgeRho = 1.0 - sstep(dryFill + 1.4, dryFill - 3.0, h) * 0.78 * climW * dry[0];
+                double brine = (dry[0] >= 0.45 && h < flatY - 0.25 && temp >= 1.0 && prec <= 0.22) ? 1.0 : 0.0;
                 return new double[] {intensity, brine, edgeRho};
             }
         }
-        if (prec >= 0.24 || temp < 4.0) return null;
+        if (coarse || prec >= 0.24 || temp < 4.0) return null;
         Playa p = at(x, z);
         if (p == null) return null;
         double rho = p.rho(x, z);
@@ -190,11 +231,15 @@ public final class SaltPlayas {
         if (MacroTerrain.height(cx, cz) < 66.0) return null;
         if (MacroClimate.temperature(cx, cz) < 4.0 || MacroClimate.precipitation(cx, cz) >= 0.22) return null;
         if (MacroTerrain.inActiveVolcanoCore(cx, cz, 80.0)) return null;
-        if (MacroHydro.valleyNorm(cx, cz) < 2.0 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return null;
+        if (MacroHydro.valleyNorm(cx, cz) < 2.0) {
+            double[] cg = MacroHydro.channelGeom(cx, cz);
+            if (cg == null || cg[4] < 0.5) return null;
+        }
+        if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return null;
         if (!Double.isNaN(MacroHydro.nearDryLakeLevel(cx, cz))) return null;
         if (Creeks.edgeDistance(cx, cz, 14, false) < 14.0 || Ponds.at(cx, cz) != null) return null;
 
-        double hCenter = MacroErosion.preTarnHeight(cx, cz);
+        double hCenter = MacroErosion.postCoastHeight(cx, cz);
         if (hCenter < 66.0) return null;
 
         double ang = 2.0 * Math.PI * hash01(s, gx, gz, 4);
@@ -208,11 +253,15 @@ public final class SaltPlayas {
             double th = (2.0 * Math.PI * k) / RIM_N;
             double rr = r * (1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2));
             double rx = cx + rr * Math.cos(th + ang), rz = cz + rr * Math.sin(th + ang);
-            if (MacroHydro.valleyNorm(rx, rz) < 1.8 || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
+            if (MacroHydro.valleyNorm(rx, rz) < 1.8) {
+                double[] cgR = MacroHydro.channelGeom(rx, rz);
+                if (cgR == null || cgR[4] < 0.5) return null;
+            }
+            if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
                     || Creeks.edgeDistance(rx, rz, 12, false) < 6.0) {
                 return null;
             }
-            double rh = MacroErosion.preTarnHeight(rx, rz);
+            double rh = MacroErosion.postCoastHeight(rx, rz);
             if (rh < 66.0) return null;
             if (rh < rimMin) rimMin = rh;
             if (rh > rimMax) rimMax = rh;

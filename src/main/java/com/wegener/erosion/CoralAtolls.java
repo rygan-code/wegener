@@ -31,9 +31,12 @@ public final class CoralAtolls {
         final int j;
         final double[] chAng, chHalf;
         final double motuBiasAng;
+        final boolean isBarrier;
+        final double hCenter, rIsland;
 
         Atoll(double vcx, double vcz, double baseR, double rRing, double wRing, double lagoonY,
-              long vkey, int j, double[] chAng, double[] chHalf, double motuBiasAng) {
+              long vkey, int j, double[] chAng, double[] chHalf, double motuBiasAng,
+              boolean isBarrier, double hCenter, double rIsland) {
             this.vcx = vcx;
             this.vcz = vcz;
             this.baseR = baseR;
@@ -45,6 +48,9 @@ public final class CoralAtolls {
             this.chAng = chAng;
             this.chHalf = chHalf;
             this.motuBiasAng = motuBiasAng;
+            this.isBarrier = isBarrier;
+            this.hCenter = hCenter;
+            this.rIsland = rIsland;
         }
     }
 
@@ -56,28 +62,54 @@ public final class CoralAtolls {
         STATE = new State(0L);
     }
 
-    /** 在连续侵蚀面 {@code h} 上叠加热带下沉热点环礁塑形（过渡宽度 ≥14 格，绝不造陡墙）。 */
+    /** 在连续侵蚀面 {@code h} 上叠加热带下沉热点环礁/堡礁塑形（过渡宽度 ≥14 格，多环礁重叠时平滑混合，绝不造陡墙）。 */
     static double apply(double x, double z, double h) {
-        if (h >= 72.0) return h;
-        Atoll a = findAt(x, z);
-        if (a == null) return h;
-        Eval e = evaluateAt(a, STATE.seed, x, z);
-        if (e == null) return h;
-        if (e.blend <= 0.0) return h;
-        return h + (e.targetY - h) * e.blend;
+        if (h >= 92.0) return h;
+        State st = STATE;
+        double wSum = 0.0, twSum = 0.0, oneMinus = 1.0;
+        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
+            if (vo[5] <= 0.5 || (vo.length > 7 && vo[7] != 0.0) || vo[4] < 1.0) continue;
+            double d = Math.hypot(x - vo[0], z - vo[1]);
+            double rRing = Math.max(46.0, Math.min(140.0, 0.32 * vo[2]));
+            double wRing = Math.max(14.0, Math.min(26.0, 0.11 * vo[2]));
+            double maxReach = (rRing + wRing + 24.0) * 1.40;
+            if (d > maxReach) continue;
+            Atoll a = getOrEval(st, vo);
+            if (a == null) continue;
+            Eval e = evaluateAt(a, st.seed, x, z);
+            if (e == null || e.blend <= 0.0) continue;
+            wSum += e.blend;
+            twSum += e.blend * e.targetY;
+            oneMinus *= (1.0 - e.blend);
+        }
+        if (wSum <= 0.0) return h;
+        double hFade = 1.0 - sstep(78.0, 92.0, h);
+        double totalBlend = (1.0 - oneMinus) * hFade;
+        double targetY = twSum / wSum;
+        return h + (targetY - h) * totalBlend;
     }
 
-    /** 珊瑚环礁掩膜（环礁内部与外缘 18 格以内平滑渐隐到 0，供海岸动力学让位）。 */
+    /** 珊瑚环礁掩膜（所有重叠环礁内部与外缘 18 格以内平滑渐隐到 0，供海岸动力学让位）。 */
     static double atollFade(double x, double z) {
-        Atoll a = findAt(x, z);
-        if (a == null) return 1.0;
-        double dx = x - a.vcx, dz = z - a.vcz;
-        double d = Math.hypot(dx, dz);
-        double ang = Math.atan2(dz, dx);
-        double shp = MacroTerrain.craterShape(a.vkey, a.j, ang);
-        double rEff = d / shp;
-        double rOuter = a.rRing + a.wRing + 22.0;
-        return sstep(rOuter - 6.0, rOuter + 18.0, rEff);
+        State st = STATE;
+        double fade = 1.0;
+        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
+            if (vo[5] <= 0.5 || (vo.length > 7 && vo[7] != 0.0) || vo[4] < 1.0) continue;
+            double d = Math.hypot(x - vo[0], z - vo[1]);
+            double rRing = Math.max(46.0, Math.min(140.0, 0.32 * vo[2]));
+            double wRing = Math.max(14.0, Math.min(26.0, 0.11 * vo[2]));
+            double maxReach = (rRing + wRing + 42.0) * 1.40;
+            if (d > maxReach) continue;
+            Atoll a = getOrEval(st, vo);
+            if (a == null) continue;
+            double dx = x - a.vcx, dz = z - a.vcz;
+            double ang = Math.atan2(dz, dx);
+            double shp = MacroTerrain.craterShape(a.vkey, a.j, ang);
+            double rEff = d / shp;
+            double rOuter = a.rRing + a.wRing + 22.0;
+            fade *= sstep(rOuter - 6.0, rOuter + 18.0, rEff);
+        }
+        return fade;
     }
 
     /**
@@ -85,11 +117,24 @@ public final class CoralAtolls {
      * {@code {zoneKind (1=出水礁岛Motu, 2=水下珊瑚礁盘, 3=中央潟湖, 4=通海深水道), rimWeight, rNorm}}；非环礁返回 {@code null}。
      */
     public static double[] infoAt(double x, double z) {
-        Atoll a = findAt(x, z);
-        if (a == null) return null;
-        Eval e = evaluateAt(a, STATE.seed, x, z);
-        if (e == null || e.zoneKind == 0) return null;
-        return new double[] {e.zoneKind, e.rimWeight, e.rNorm};
+        State st = STATE;
+        Eval best = null;
+        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
+            if (vo[5] <= 0.5 || (vo.length > 7 && vo[7] != 0.0) || vo[4] < 1.0) continue;
+            double d = Math.hypot(x - vo[0], z - vo[1]);
+            double rRing = Math.max(46.0, Math.min(140.0, 0.32 * vo[2]));
+            double wRing = Math.max(14.0, Math.min(26.0, 0.11 * vo[2]));
+            double maxReach = (rRing + wRing + 24.0) * 1.40;
+            if (d > maxReach) continue;
+            Atoll a = getOrEval(st, vo);
+            if (a == null) continue;
+            Eval e = evaluateAt(a, st.seed, x, z);
+            if (e != null && e.zoneKind != 0 && (best == null || e.rNorm < best.rNorm)) {
+                best = e;
+            }
+        }
+        if (best == null) return null;
+        return new double[] {best.zoneKind, best.rimWeight, best.rNorm};
     }
 
     private record Eval(int zoneKind, double rimWeight, double rNorm, double targetY, double blend) {}
@@ -129,7 +174,13 @@ public final class CoralAtolls {
         if (rEff <= a.rRing) {
             double mixRim = rimProfile * (1.0 - wLagoon * 0.85);
             targetY = a.lagoonY + (rimY - a.lagoonY) * mixRim;
-            blend = 1.0;
+            if (a.isBarrier) {
+                double fadeEnd = Math.min(lagoonEnd - 2.0, a.rIsland + 18.0);
+                double fadeStart = Math.min(fadeEnd - 6.0, a.rIsland * 0.80);
+                blend = sstep(fadeStart, fadeEnd, rEff);
+            } else {
+                blend = 1.0;
+            }
         } else {
             targetY = rimY;
             blend = wOuter * Math.max(rimProfile, 0.65 * (1.0 - sstep(a.rRing, a.rRing + a.wRing, rEff)));
@@ -137,8 +188,10 @@ public final class CoralAtolls {
 
         int zoneKind = 0;
         double rNorm = rEff / a.rRing;
-        if (rEff < a.rRing - 0.78 * a.wRing) {
-            zoneKind = 3;   // 中央潟湖
+        if (a.isBarrier && rEff < a.rIsland * 1.02) {
+            zoneKind = 0;   // 堡礁阶段保留中央火山岛原生表层
+        } else if (rEff < a.rRing - 0.78 * a.wRing) {
+            zoneKind = 3;   // 中央潟湖 / 堡礁潟湖
         } else if (dRim <= a.wRing + 2.0) {
             if (chCut >= 0.45) {
                 zoneKind = 4;   // 通海水道
@@ -151,24 +204,6 @@ public final class CoralAtolls {
             zoneKind = 2;
         }
         return new Eval(zoneKind, rimProfile, rNorm, targetY, Math.max(0.0, Math.min(1.0, blend)));
-    }
-
-    private static Atoll findAt(double x, double z) {
-        State st = STATE;
-        Atoll best = null;
-        double bestDist = Double.MAX_VALUE;
-        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
-            if (vo[5] <= 0.5 || (vo.length > 7 && vo[7] != 0.0) || vo[4] < 1.0) continue;
-            double d = Math.hypot(x - vo[0], z - vo[1]);
-            double maxReach = Math.max(46.0, Math.min(140.0, 0.32 * vo[2])) * 1.35 + 48.0;
-            if (d > maxReach || d >= bestDist) continue;
-            Atoll a = getOrEval(st, vo);
-            if (a != null) {
-                best = a;
-                bestDist = d;
-            }
-        }
-        return best;
     }
 
     private static Atoll getOrEval(State st, double[] vo) {
@@ -191,12 +226,14 @@ public final class CoralAtolls {
         double seaT = MacroClimate.temperatureAtHeight(vcx, vcz, 63.0);
         if (seaT < 19.5) return null;
         double hCenter = MacroTerrain.height(vcx, vcz);
-        if (hCenter < 22.0 || hCenter > 67.5) return null;
-        // 避免活火山与年轻陆岛叠加覆盖环礁
+        if (hCenter < 22.0 || hCenter > 84.0) return null;
+        // 避免活火山覆盖环礁/堡礁
         if (MacroTerrain.inActiveVolcanoCore(vcx, vcz, 80.0)) return null;
 
         double rRing = Math.max(46.0, Math.min(140.0, 0.32 * vo[2]));
         double wRing = Math.max(14.0, Math.min(26.0, 0.11 * vo[2]));
+        boolean isBarrier = hCenter > 63.4;
+        double rIsland = isBarrier ? rRing * Math.min(0.56, 0.26 + 0.30 * sstep(63.4, 80.0, hCenter)) : 0.0;
         int nCh = 1 + (int) Math.floor(3.0 * hash01(seed ^ vk, j, 1));
         double[] chAng = new double[nCh];
         double[] chHalf = new double[nCh];
@@ -208,7 +245,8 @@ public final class CoralAtolls {
         double[] wind = MacroClimate.windUpwindPublic(vcz);
         double motuBiasAng = Math.atan2(wind[1], wind[0]);
         double lagoonY = 54.0 + 3.0 * hash01(seed ^ vk, j, 3);
-        return new Atoll(vcx, vcz, vo[2], rRing, wRing, lagoonY, vk, j, chAng, chHalf, motuBiasAng);
+        return new Atoll(vcx, vcz, vo[2], rRing, wRing, lagoonY, vk, j, chAng, chHalf, motuBiasAng,
+            isBarrier, hCenter, rIsland);
     }
 
     private static double hash01(long s, int a, int b) {

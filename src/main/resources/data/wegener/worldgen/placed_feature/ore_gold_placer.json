@@ -1,0 +1,23 @@
+{
+  "feature": "wegener:ore_gold_placer",
+  "placement": [
+    { "type": "minecraft:count", "count": 14 },
+    { "type": "minecraft:in_square" },
+    {
+      "type": "minecraft:height_range",
+      "height": {
+        "type": "minecraft:uniform",
+        "min_inclusive": { "absolute": 58 },
+        "max_inclusive": { "absolute": 220 }
+      }
+    },
+    {
+      "type": "wegener:geology_filter",
+      "province": "placer_gold",
+      "min_score": 0.28,
+      "min_depth": 1,
+      "max_depth": 14
+    },
+    { "type": "minecraft:biome" }
+  ]
+}

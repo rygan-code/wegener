@@ -6,9 +6,11 @@ license="MIT"
 modId="wegener"
 version="${version}"
 displayName="Wegener"
+logoFile="wegener_logo.png"
+displayURL="https://github.com/rygan-code/wegener"
 authors="Wegener Team"
 issueTrackerURL="https://github.com/rygan-code/wegener/issues"
-description='''魏格纳（Wegener）：板块构造驱动的 Minecraft 世界生成模组（从零重构）。'''
+description='''魏格纳（Wegener）：板块构造驱动的 Minecraft 1.21.1 世界生成模组，涵盖板块碰撞、大气环流、流域水系、三维矿省与特色地质地貌。'''
 
 [[mixins]]
 config="wegener.mixins.json"
@@ -25,4 +27,11 @@ modId="minecraft"
 type="required"
 versionRange="[1.21.1,1.22)"
 ordering="NONE"
+side="BOTH"
+
+[[dependencies.wegener]]
+modId="distanthorizons"
+type="optional"
+versionRange="[2.0,)"
+ordering="AFTER"
 side="BOTH"

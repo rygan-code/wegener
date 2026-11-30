@@ -15,6 +15,7 @@ public final class ChunkDoubleCache {
     private static final int TILE_SIZE = 256;
 
     private final ConcurrentHashMap<Long, double[]> tiles = new ConcurrentHashMap<>();
+    private final Object clearLock = new Object();
     private final int maxTiles;
 
     public ChunkDoubleCache(int maxTiles) {
@@ -42,7 +43,11 @@ public final class ChunkDoubleCache {
         double[] tile = tiles.get(tileKey);
         if (tile == null) {
             if (tiles.size() >= maxTiles) {
-                tiles.clear();
+                synchronized (clearLock) {
+                    if (tiles.size() >= maxTiles) {
+                        tiles.clear();
+                    }
+                }
             }
             double[] fresh = new double[TILE_SIZE];
             Arrays.fill(fresh, Double.NaN);

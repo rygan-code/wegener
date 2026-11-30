@@ -1,29 +1,48 @@
-# 魏格纳（Wegener）—— 0.2.0-rc.1（发布候选）
+# 魏格纳（Wegener）—— 0.3.0
 
-以早期原型既有文档为规范、**从零重构**的 Minecraft 1.21.1（NeoForge）世界生成模组：板块构造 → 地壳/气候 → 宏观地形 → 边界地貌 → 有限河湖水系（等高线连通域湖面+级联合并）→ 侵蚀与沉积（河谷/冲积扇/三角洲/干河床/材料账本）→ 真实落块。游戏性优先、确定性（种子+版本+参数进身份）、有界成本、无装饰层。
+基于地球物理与地貌成因链**从零重构**的 Minecraft 1.21.1（NeoForge）世界生成模组：
+板块运动与漂移 → 共享地质与岩性场 → 大气降水行进与微气候群系 → 连续河湖/溪流/峡湾水文 → 侵蚀沉积、喀斯特与海底微地貌 → 构造三级成矿与原位落块 → Distant Horizons / DH Turbo 远景桥接。
 
-**W0–W5 全链完成（2026-10-27）**：五层门禁（w1~w5Check，33 项）全绿；游戏内宏观层开销 ≈4 ms/区块（香草基线 A/B 实测）；世界重载与缓存淘汰重放逐值一致。模组默认直接覆盖原版 `minecraft:normal` 主世界预设（新建世界默认与服务端 `level-type=minecraft:normal` 即使用魏格纳生成），同时保留 `wegener:wegener` 向后兼容。
+模组默认覆盖原版 `minecraft:normal` 主世界预设（新建世界与服务端 `level-type=minecraft:normal` 即使用魏格纳生成），同时保留 `wegener:wegener` 向后兼容。
 
-**当前状态只看 [docs/STATUS.md](docs/STATUS.md)。**
+**当前状态与迭代记录只看 [docs/STATUS.md](docs/STATUS.md)。**
+
+## 宣传预览（Showcase）
+
+| | |
+| --- | --- |
+| ![魏格纳主页横幅](docs/promo/01_hero_banner.png) | ![地质锤与地热红杉生存探索](docs/promo/02_exploration_showcase.png) |
+| ![板块构造与连续流域水系](docs/promo/03_tectonics_hydrology_map.png) | ![大气水汽行进与 13 大自定义群系](docs/promo/04_climate_biomes_map.png) |
+
+![冰川峡湾高反差剖面与三级构造矿省](docs/promo/05_fjord_ores_showcase.png)
+
+## 核心特性（0.3.0）
+
+- **宏观板块与高反差非匀坡地形**：欧拉极板块镶嵌、陆-陆碰撞/俯冲/洋脊/裂谷/岛弧造山、非周期沉积岩层序、黄石型破火山口、干盐湖盐滩、高山冰斗、喀斯特峰林与封闭溶潭、冰川 ↔ 冰缘寒漠边界自然羽化、活火山无悬空遮挡熔岩流；内陆沉积盆地正堆积地貌（偏正风成沙丘、内陆极地冻丘、非湿地草原/平原缓丘）与真海岸线解耦（含 DH 远景 LOD 同步）；全局非崖壁坡度门限放宽至 **1.80 格/格**，冰川峡湾侧壁以截断山嘴突岩绝壁与雪槽破除单调斜坡。
+- **海底构造起伏、3 大海洋群系与 4 组海底微地貌**：
+  - **构造驱动海底地形**：深海丘陵纹理、洋中脊张裂断块脊、陆架滩脊与陆坡海底峡谷、俯冲海沟壁（在常规渲染与 DH 远景 LOD 中同步保持海岸带与 `-56` 下限安全）；
+  - **新增 3 个海洋群系（总计 63 群系）**：`wegener:kelp_forest_ocean`（巨藻林海）、`wegener:hydrothermal_ridge_ocean`（洋中脊热液海）、`wegener:abyssal_trench_ocean`（深渊海沟），完备接管水下地形表层、生物刷怪、原版海域/遗迹标签与 3 项海洋成就；
+  - **新增 4 组海底微地貌**：下沉平顶海山（Guyot）、碳酸盐海洋蓝洞（Blue Hole）、海沟/陆坡深海冷泉与卤水池（Cold Seep + 冒泡气泡柱）、巨藻岩礁高柱林与洋脊玄武枕状熔岩裂隙脊。
+- **流域水文与可玩水体**：Hack 定律统一流量-宽深公式（陡坡 V 型下切护岸与零平地溢岸、高纬高山北坡冰雪融水常流溪径流、连续长干流外流水系与单一入海口汇流、抑制沿海短桩与小湖截流短溪、河流/宽常流溪 U 型深槽自然鱿鱼/鲑鱼/鳕鱼刷新与开阔垂钓）、优先级溢出湖泊与小湖/牛轭湖、三维深层岩溶暗河与干燥溶洞体系。
+- **生存勘探、指南手册与泥炭闭环**：
+  - **地质锤（`wegener:geologist_hammer`）** & **魏格纳地质手册（`wegener:geology_handbook`）**：地质锤对齐**石镐**攻速/伤害，非魏格纳维度安全提示；右击采样触发粒子声效与动态适配宽度的右上角 HUD 勘探卡（含目标矿脉推荐 Y 层与药水图标避让）；32 页生存向双语群系地质手册（含高对比羊皮纸配色与群系勘探指南）仅限合成获取；
+  - **黑暗厌氧泥炭腐殖（`wegener:peat_block`）**：泥巴或沾泥红树根在天光为 `0` 且不透天封闭水体旁、上方覆苔藓或泥炭时于约 10–15 分钟内缓慢转化为泥炭块（禁用骨粉催化）；
+  - **完整配置界面与双语本地化**：游戏内 NeoForge 原生配置界面（`wegener-common.toml` / `wegener-client.toml`）与完整简中/英文双语键，搭配 19 项探索成就（含 13 项自定义群系全探索挑战）与 F3 物理气候/构造叠加。
 
 ## 目录
 
 | 路径 | 内容 |
 | --- | --- |
-| `src/` | **新代码**（W0–W5 全链实现：14 个类 ≈2.5k 行；入口 `Wegener`，主链 `MacroTerrain→MacroClimate→MacroHydro→MacroErosion`，适配层 `WegenerChunkGenerator/WegenerMacroDensity/WegenerBiomeSource`） |
-| `docs/` | 现行文档：[STATUS](docs/STATUS.md)（状态统领）、[SPEC](docs/SPEC.md)（规范统领：P1–P9 原则与尺度）、[ARCHITECTURE](docs/ARCHITECTURE.md)（架构基线：现行定论重写版）、[ROADMAP](docs/ROADMAP.md)（W0–W5 路线图）、[ENGINEERING_DISCIPLINE](docs/ENGINEERING_DISCIPLINE.md)（D1–D11）、[PARAMETERS](docs/PARAMETERS.md)（参数登记口径）、design/、decisions/（0001–0024 为 早期原型 历史参考、无约束力，0025 起为魏格纳现行） |
-| `docs/history/` | 早期原型 的状态/计划/交接记录归档（STATUS、ROADMAP、IMPLEMENTATION、RESTRUCTURE_PLAN 均在此），只读 |
-| 根目录构建文件 | 最小 Gradle 构建（ModDevGradle 1.0.24），`mod_id=wegener` |
+| `src/` | 源码：核心地质气候水文侵蚀链（`terrain/`、`climate/`、`hydro/`、`erosion/`）、区块与结构适配（`worldgen/`）、地质锤与 HUD/成就（`item/`、`client/`、`advancement/`）、DH 兼容（`compat/dh/`）及双端配置 `WegenerConfig` |
+| `docs/` | 现行文档：[STATUS](docs/STATUS.md)（状态统领）、[SPEC](docs/SPEC.md)、[ARCHITECTURE](docs/ARCHITECTURE.md)、[ROADMAP](docs/ROADMAP.md)、[ENGINEERING_DISCIPLINE](docs/ENGINEERING_DISCIPLINE.md)、[PARAMETERS](docs/PARAMETERS.md)、`design/`、`decisions/` |
+| `docs/history/` | 早期原型历史归档，只读 |
+| `gradle.properties` | 构建基准（Minecraft 1.21.1 / NeoForge 21.1.250 / Java 21 / Gradle 8.9），`mod_id=wegener` |
 
-**与 早期原型 的关系**：两个项目完全独立。早期原型（`<workspace>/早期原型`）的代码、研究包、工具一概不接手；本仓现行文档中的 `../preview/…`、`../research/…` 链接指 早期原型归档的对应位置（断链约定）。决策 [0025](docs/decisions/0025-wegener-fork.md)（立项）→ [0026](docs/decisions/0026-from-scratch-rebuild.md)（推翻继承、从零重构）。
-
-## 技术基线
-
-Minecraft 1.21.1 / NeoForge 21.1.250 / Java 21 / Gradle 8.9（wrapper 已含）；海平面 63。
-
-## 构建
+## 离线校验与构建
 
 ```powershell
 Set-Location <workspace>/wegener
-./gradlew.bat build
+.\gradlew.bat offlineCheck --offline
 ```
+
+`offlineCheck` 串联执行 `build`、`determinismCheck`、`featureOrderCheck`、`w1Check`、`tectonicCheck`、`w2Check`、`w3Check`、`w4Check` 与 `w5Check` 共 9 项离线门禁。

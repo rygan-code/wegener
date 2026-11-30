@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:polar_sea_ice",
+  "criteria": {
+    "explore_fjord": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "fjord_wall"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.fjord_wall.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "wegener:arctic_lichen"
+    },
+    "title": {
+      "translate": "advancements.wegener.fjord_wall.title"
+    }
+  }
+}

@@ -79,12 +79,12 @@ public final class A3Dissection {
 
     private static final class State {
         final long seed, epoch;
-        final ConcurrentHashMap<Long, Double> raw = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, Double> valley = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, Double> h64 = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, Double> depth = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, Double> wetn = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, Boolean> hasw = new ConcurrentHashMap<>();   // 0080j
+        final ConcurrentHashMap<Long, Double> raw = new ConcurrentHashMap<>(4096);
+        final ConcurrentHashMap<Long, Double> valley = new ConcurrentHashMap<>(4096);
+        final ConcurrentHashMap<Long, Double> h64 = new ConcurrentHashMap<>(4096);
+        final ConcurrentHashMap<Long, Double> depth = new ConcurrentHashMap<>(4096);
+        final ConcurrentHashMap<Long, Double> wetn = new ConcurrentHashMap<>(4096);
+        final ConcurrentHashMap<Long, Boolean> hasw = new ConcurrentHashMap<>(4096);   // 0080j
         State(long seed, long epoch) { this.seed = seed; this.epoch = epoch; }
     }
 
@@ -402,7 +402,7 @@ public final class A3Dissection {
         double x = i * (double) STEP + HALF, z = j * (double) STEP + HALF;
         double gx = (nodeH(st, m, i + 1, j) - nodeH(st, m, i - 1, j)) / (2.0 * STEP);
         double gz = (nodeH(st, m, i, j + 1) - nodeH(st, m, i, j - 1)) / (2.0 * STEP);
-        double s = Math.hypot(gx, gz);
+        double s = Math.sqrt(gx * gx + gz * gz);
         if (s <= 0.0) return 0.0;
         double a = Math.max(A_MIN, qBilinear(m, x, z) * Q_AREA);
         com.wegener.terrain.Geology.atKB(x, z, m.kb);
@@ -490,16 +490,8 @@ public final class A3Dissection {
 
     private static boolean nodeHasWaterUncached(long i, long j) {
         double x0 = i * (double) STEP + HALF, z0 = j * (double) STEP + HALF;
-        if (!MacroHydro.mayHaveChannelWaterNear(x0, z0, WET_PAD + 96.0)) return false;
-        if (MacroHydro.isChannelWetCoarse(x0, z0, WET_PAD)) return true;
-        for (int a = -WET_SAMPLES; a <= WET_SAMPLES; a++) {
-            for (int b = -WET_SAMPLES; b <= WET_SAMPLES; b++) {
-                if (a == 0 && b == 0) continue;
-                // 0097 粗查询（平滑面代替细地形，不进列缓存）：原逐点求细地形占冷启动细地形求值近一半；判定与精确查询 16 万点仅 3 点不同
-                if (MacroHydro.isChannelWetCoarse(x0 + a * WET_STEP, z0 + b * WET_STEP, WET_PAD)) return true;
-            }
-        }
-        return false;
+        // 0097 / 0132 粗查询（平滑面代替细地形，5x5 网格共享节点中心 warp 与窗口预筛）
+        return MacroHydro.isGridWetCoarse(x0, z0, WET_SAMPLES, WET_STEP, WET_PAD);
     }
 
     private static long key(long i, long j) {

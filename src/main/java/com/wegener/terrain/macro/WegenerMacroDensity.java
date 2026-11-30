@@ -51,7 +51,7 @@ public final class WegenerMacroDensity implements DensityFunction {
         int bz = context.blockZ();
         int cx = bx >> 4;
         int cz = bz >> 4;
-        long ep = com.wegener.erosion.MacroErosion.epoch();
+        long ep = com.wegener.util.SeedEpoch.world();
         ColTile tile = COL_TILE.get();
         if (tile.epoch != ep || tile.cx != cx || tile.cz != cz) {
             tile.epoch = ep;

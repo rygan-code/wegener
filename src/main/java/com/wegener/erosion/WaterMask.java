@@ -33,6 +33,23 @@ public final class WaterMask {
     /** 大断崖避开近海低地（13.5 格平缓渐起，与 coastFade 对齐并匹配 GE_H=40，防微弱岸坡放大成单格陡墙）。 */
     public static double coastFadeEscarp(double h1) { return MacroErosion.sstep(63.5, 77.0, h1); }
 
+    /** 深内陆非临海低地安全权重（0=真临海/水面/海湾，1=远离海洋的稳定内陆低地 h >= 63.15）。 */
+    public static double inlandLowlandFade(double x, double z, double h1) {
+        if (h1 <= 62.90) return 0.0;
+        double hW = MacroErosion.sstep(62.90, 63.15, h1);
+        double os = MacroHydro.openSeaFade(x, z);
+        if (os >= 0.999) return 0.0;
+        double cont = com.wegener.climate.MacroClimate.continentality(x, z);
+        return hW * (1.0 - os) * MacroErosion.sstep(0.28, 0.55, cont);
+    }
+
+    /** 起伏层低地总入场权重：真临海按 coastFade(64..72)，深内陆沉积盆地按 inlandLowlandFade 解耦。 */
+    public static double inlandReliefFade(double x, double z, double h1) {
+        double fc = coastFade(h1);
+        if (fc >= 1.0 || h1 <= 62.90) return fc;
+        return Math.max(fc, inlandLowlandFade(x, z, h1));
+    }
+
     // ===== 河 =====
 
     /** 河槽列（与 MacroHydro.waterLevel 的河道分支同口径；A3 不刻）。 */
@@ -48,9 +65,7 @@ public final class WaterMask {
     private static double lakeReliefFade(double x, double z, double h) {
         double lp = MacroHydro.lakeProtectFade(x, z, h, 16.0);
         if (lp <= 0) return 0;
-        double ll = MacroHydro.lakeWaterLevel(x, z);
-        if (!Double.isNaN(ll)) lp = Math.min(lp, MacroErosion.sstep(0.5, 16.0, h - ll));
-        return lp;
+        return Math.min(lp, MacroHydro.lakeShoreFade(x, z, h, 15.5));
     }
 
     /**
@@ -72,8 +87,12 @@ public final class WaterMask {
 
     /** 破火山口底的保留系数：口径 CAL_LO 倍内 keep、CAL_HI 倍外 1。不在破火山口 → 1。 */
     static double calderaFloor(double x, double z, double keep) {
-        double[] ca = MacroTerrain.calderaAt(x, z);
-        return ca == null ? 1 : keep + (1 - keep) * MacroErosion.sstep(CAL_LO, CAL_HI, ca[1]);
+        return MacroTerrain.calderaFloorFade(x, z, CAL_LO, CAL_HI, keep);
+    }
+
+    /** 活/年轻火山锥（vo[4] <= 1.5 且非破火山口）避让起伏叠加，与 A3Dissection / Relief.tectonic / MacroHydro.carve 口径对齐。 */
+    static double youngVolcanoConeFade(double x, double z) {
+        return MacroTerrain.youngVolcanoFade(x, z, 0.65, 1.15, false);
     }
 
     // ===== 起伏层 =====
@@ -92,15 +111,21 @@ public final class WaterMask {
         if (r == 0) return 0;
         double riverFade = MacroHydro.riverReliefFade(x, z);
         if (riverFade <= 0) return 0;
-        double creekDist = Creeks.edgeDistance(x, z, 12, false);
+        double creekDist = Creeks.edgeDistance(x, z, 84, false);
         return relief(x, z, h, r, riverFade, creekDist);
     }
 
     static double relief(double x, double z, double h, double r, double riverFade, double creekDist) {
         if (r == 0) return 0;
         r *= riverFade;
-        if (r != 0) r *= MacroErosion.sstep(2, 12, creekDist);
+        if (r != 0) {
+            double baseSpan = Math.max(18.0, Math.min(72.0, Math.abs(r) * 2.2));
+            double mtnSpan = Math.max(24.0, Math.min(76.0, Math.abs(r) * 3.4));
+            double creekSpan = baseSpan + (mtnSpan - baseSpan) * MacroErosion.sstep(140.0, 180.0, h);
+            r *= MacroErosion.sstep(6.0, 6.0 + creekSpan, creekDist);
+        }
         if (r != 0) r *= calderaFloor(x, z, 0.3);
+        if (r != 0) r *= youngVolcanoConeFade(x, z);
         if (r == 0) return 0;
         r *= Ponds.reliefFactor(x, z, h, r > 0);
         if (r == 0) return 0;

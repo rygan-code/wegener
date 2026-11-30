@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "dive_ridge": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "hydrothermal_ridge"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.hydrothermal_ridge.description"
+    },
+    "frame": "challenge",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:magma_block"
+    },
+    "title": {
+      "translate": "advancements.wegener.hydrothermal_ridge.title"
+    }
+  }
+}

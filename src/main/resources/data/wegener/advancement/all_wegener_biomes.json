@@ -1,0 +1,140 @@
+{
+  "parent": "wegener:geology_handbook",
+  "criteria": {
+    "biome_abyssal_trench_ocean": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_abyssal_trench_ocean"
+      }
+    },
+    "biome_active_volcano": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_active_volcano"
+      }
+    },
+    "biome_boreal_bog": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_boreal_bog"
+      }
+    },
+    "biome_extinct_volcano": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_extinct_volcano"
+      }
+    },
+    "biome_forest_tundra": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_forest_tundra"
+      }
+    },
+    "biome_geothermal_caldera": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_geothermal_caldera"
+      }
+    },
+    "biome_hydrothermal_ridge_ocean": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_hydrothermal_ridge_ocean"
+      }
+    },
+    "biome_kelp_forest_ocean": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_kelp_forest_ocean"
+      }
+    },
+    "biome_periglacial_barrens": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_periglacial_barrens"
+      }
+    },
+    "biome_redwood_forest": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_redwood_forest"
+      }
+    },
+    "biome_temperate_steppe": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_temperate_steppe"
+      }
+    },
+    "biome_tundra": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_tundra"
+      }
+    },
+    "biome_volcanic_island": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "biome_volcanic_island"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.all_wegener_biomes.description"
+    },
+    "frame": "challenge",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:compass"
+    },
+    "title": {
+      "translate": "advancements.wegener.all_wegener_biomes.title"
+    }
+  },
+  "requirements": [
+    [
+      "biome_abyssal_trench_ocean"
+    ],
+    [
+      "biome_active_volcano"
+    ],
+    [
+      "biome_boreal_bog"
+    ],
+    [
+      "biome_extinct_volcano"
+    ],
+    [
+      "biome_forest_tundra"
+    ],
+    [
+      "biome_geothermal_caldera"
+    ],
+    [
+      "biome_hydrothermal_ridge_ocean"
+    ],
+    [
+      "biome_kelp_forest_ocean"
+    ],
+    [
+      "biome_periglacial_barrens"
+    ],
+    [
+      "biome_redwood_forest"
+    ],
+    [
+      "biome_temperate_steppe"
+    ],
+    [
+      "biome_tundra"
+    ],
+    [
+      "biome_volcanic_island"
+    ]
+  ],
+  "rewards": {
+    "experience": 500
+  }
+}

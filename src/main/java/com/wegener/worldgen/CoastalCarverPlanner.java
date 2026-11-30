@@ -23,6 +23,7 @@ public final class CoastalCarverPlanner {
     public static final byte ACT_AIR = 1;
     public static final byte ACT_WATER = 2;
     public static final byte ACT_SOLIDIFY_ROOF = 3;
+    public static final byte ACT_SEAL_WATER = 4;
 
     private static final int SITE_GRID = 48;
     private static final int CACHE_MAX = 24_000;
@@ -53,28 +54,35 @@ public final class CoastalCarverPlanner {
 
     private static final class State {
         final long seed;
+        final long epoch;
         final ConcurrentHashMap<Long, Site> sites = new ConcurrentHashMap<>();
-        State(long seed) { this.seed = seed; }
+        State(long seed, long epoch) {
+            this.seed = seed;
+            this.epoch = epoch;
+        }
     }
 
-    private static volatile State STATE = new State(0L);
+    private static volatile State STATE;
 
     public static void clearState() {
-        STATE = new State(0L);
+        STATE = null;
     }
 
     private static State stateFor(long seed) {
+        long e = com.wegener.util.SeedEpoch.world();
         State st = STATE;
-        if (st.seed != seed) {
-            synchronized (CoastalCarverPlanner.class) {
-                st = STATE;
-                if (st.seed != seed) {
-                    st = new State(seed);
-                    STATE = st;
-                }
-            }
+        if (st != null && st.seed == seed && st.epoch == e) return st;
+        if (!com.wegener.terrain.macro.MacroTerrain.isBoundTo(seed)) {
+            return new State(seed, e);
         }
-        return st;
+        synchronized (CoastalCarverPlanner.class) {
+            st = STATE;
+            if (st == null || st.seed != seed || st.epoch != e) {
+                st = new State(seed, e);
+                STATE = st;
+            }
+            return st;
+        }
     }
 
     public static final class ChunkPlan {
@@ -101,22 +109,26 @@ public final class CoastalCarverPlanner {
             if (s < minSurf) minSurf = s;
             if (s > maxSurf) maxSurf = s;
         }
-        if (minSurf > 84 || maxSurf < 63) return null;
+        if (minSurf > 180 || maxSurf < 61) return null;
 
-        double maxEr = Math.max(CoastalDynamics.info(x0 + 8.0, z0 + 8.0)[0],
-            Math.max(Math.max(CoastalDynamics.info(x0, z0)[0], CoastalDynamics.info(x0 + 15.0, z0)[0]),
-                     Math.max(CoastalDynamics.info(x0, z0 + 15.0)[0], CoastalDynamics.info(x0 + 15.0, z0 + 15.0)[0])));
-        if (maxEr < 0.25) return null;
+        double maxEr = CoastalDynamics.info(x0 + 8.0, z0 + 8.0)[0];
+        for (int dz = -36; dz <= 52 && maxEr < 0.15; dz += 44) {
+            for (int dx = -36; dx <= 52; dx += 44) {
+                double er = CoastalDynamics.info(x0 + dx, z0 + dz)[0];
+                if (er > maxEr) maxEr = er;
+            }
+        }
+        if (maxEr < 0.15) return null;
 
         State st = stateFor(seed);
-        int gx0 = Math.floorDiv(x0 - 16, SITE_GRID), gx1 = Math.floorDiv(x0 + 31, SITE_GRID);
-        int gz0 = Math.floorDiv(z0 - 16, SITE_GRID), gz1 = Math.floorDiv(z0 + 31, SITE_GRID);
+        int gx0 = Math.floorDiv(x0 - 52, SITE_GRID), gx1 = Math.floorDiv(x0 + 67, SITE_GRID);
+        int gz0 = Math.floorDiv(z0 - 52, SITE_GRID), gz1 = Math.floorDiv(z0 + 67, SITE_GRID);
         java.util.List<Site> active = null;
         for (int gz = gz0; gz <= gz1; gz++) {
             for (int gx = gx0; gx <= gx1; gx++) {
                 Site s = getSite(st, seed, gx, gz);
                 if (s == NO_SITE) continue;
-                if (x0 + 15 < s.minX || x0 > s.maxX || z0 + 15 < s.minZ || z0 > s.maxZ) continue;
+                if (x0 + 16 < s.minX || x0 - 1 > s.maxX || z0 + 16 < s.minZ || z0 - 1 > s.maxZ) continue;
                 if (active == null) active = new java.util.ArrayList<>(2);
                 active.add(s);
             }
@@ -137,26 +149,28 @@ public final class CoastalCarverPlanner {
 
                 double[] cd = CoastalDynamics.info(wx, wz);
                 double dEff = cd[5] - cd[10];
-                // A. Option A: 高能海蚀崖底部竖向修直与 > 90° 内凹波切基槽（含 3D 岩顶加固）
-                if (cd[0] >= 0.40 && dEff >= -1.5 && dEff <= 12.5
+                // A. Option A: 高能海蚀崖底部竖向修直与浪溅带分段波切基槽（含 3D 岩顶加固）
+                if (cd[0] >= 0.40 && dEff >= -1.5 && dEff <= 13.5
+                        && WaterFill.top(wx, wz) == WaterFill.NONE
+                        && WaterFill.lavaTop(wx, wz) == WaterFill.NONE
                         && !MacroHydro.inlandSea(wx, wz)
                         && !MacroHydro.isRiverWetColumn(wx, wz)
                         && Drainage.creekSignedEdgeDistance(wx, wz) > 8.0
                         && MacroErosion.deltaU(wx, wz) > 1.8) {
-                    double nWave = Relief.fbmPublic(seed ^ 0x407C4L, wx, wz, 22.0, 2, 0.5);
-                    double notchReach = 5.5 + 3.5 * cd[0] * (0.65 + 0.35 * cd[8]) + 1.4 * nWave;
-                    if (dEff <= notchReach && connectsNotchToOpenSea(seed, wx, wz, cd[6], cd[7])) {
+                    double[] np = evalNotchParams(seed, wx, wz, cd);
+                    double notchReach = np[0], maxNotchH = np[1], notchIntensity = np[2];
+                    if (notchReach > 0.0 && dEff <= notchReach && connectsNotchToOpenSea(seed, wx, wz, cd[6], cd[7])) {
                         if (sTop <= 67 && dEff <= notchReach - 1.5) {
                             if (plan == null) plan = new ChunkPlan(x0, z0, hardMin, hardMax);
                             for (int y = Math.max(hardMin, 61); y <= Math.min(hardMax, sTop); y++) {
                                 plan.set(colIdx, y, y <= 62 ? ACT_WATER : ACT_AIR);
                             }
                         } else if (sTop >= 68) {
-                            double frac = Math.max(0.0, Math.min(1.0, (dEff - 1.0) / Math.max(2.0, notchReach - 1.0)));
+                            double frac = Math.max(0.0, Math.min(1.0, (dEff - 0.8) / Math.max(1.8, notchReach - 0.8)));
                             double archCurve = Math.sqrt(Math.max(0.0, 1.0 - frac * frac));
-                            int rawNotchTop = 63 + (int) Math.round((3.0 + 1.8 * cd[8]) * archCurve);
+                            int rawNotchTop = 62 + (int) Math.round(maxNotchH * archCurve);
                             int ceilY = Math.min(sTop - 4, rawNotchTop);
-                            int floorY = frac > 0.72 ? 62 : 61;
+                            int floorY = frac > 0.72 ? 62 : (cd[8] > 0.65 && notchIntensity > 0.65 ? 60 : 61);
                             if (ceilY >= 63) {
                                 if (plan == null) plan = new ChunkPlan(x0, z0, hardMin, hardMax);
                                 for (int y = Math.max(hardMin, floorY); y <= ceilY; y++) {
@@ -172,8 +186,20 @@ public final class CoastalCarverPlanner {
 
                 // B. 3D 构造节理裂隙海蚀洞与非对称海蚀拱（敞口直通外海）
                 if (active != null) {
+                    boolean colHydroChecked = false;
+                    boolean colHydroBlocked = false;
                     for (Site s : active) {
                         if (!s.inBox(wx, wz)) continue;
+                        if (!colHydroChecked) {
+                            colHydroChecked = true;
+                            colHydroBlocked = WaterFill.top(wx, wz) != WaterFill.NONE
+                                || WaterFill.lavaTop(wx, wz) != WaterFill.NONE
+                                || MacroHydro.inlandSea(wx, wz)
+                                || MacroHydro.isRiverWetColumn(wx, wz)
+                                || com.wegener.erosion.Drainage.creekSignedEdgeDistance(wx, wz) <= 6.0
+                                || MacroErosion.deltaU(wx, wz) <= 1.8;
+                        }
+                        if (colHydroBlocked) break;
                         double ex = s.x1 - s.x0, ez = s.z1 - s.z0;
                         double l2 = ex * ex + ez * ez;
                         if (l2 < 1e-6) continue;
@@ -257,7 +283,173 @@ public final class CoastalCarverPlanner {
                 }
             }
         }
+        // 水体防漏封闭标记（含本区块四邻、底面与跨区块边界相邻海蚀洞水柱）
+        int sealMaxY = Math.min(62, hardMax);
+        if (plan != null && sealMaxY >= hardMin) {
+            for (int lz = 0; lz < 16; lz++) {
+                for (int lx = 0; lx < 16; lx++) {
+                    int colIdx = (lz << 4) | lx;
+                    for (int y = hardMin; y <= sealMaxY; y++) {
+                        if (plan.actionAt(lx, y, lz) != ACT_WATER) continue;
+                        if (y - 1 >= hardMin && plan.actionAt(lx, y - 1, lz) == ACT_KEEP) {
+                            plan.set(colIdx, y - 1, ACT_SEAL_WATER);
+                        }
+                        if (lx > 0 && plan.actionAt(lx - 1, y, lz) == ACT_KEEP) plan.set((lz << 4) | (lx - 1), y, ACT_SEAL_WATER);
+                        if (lx < 15 && plan.actionAt(lx + 1, y, lz) == ACT_KEEP) plan.set((lz << 4) | (lx + 1), y, ACT_SEAL_WATER);
+                        if (lz > 0 && plan.actionAt(lx, y, lz - 1) == ACT_KEEP) plan.set(((lz - 1) << 4) | lx, y, ACT_SEAL_WATER);
+                        if (lz < 15 && plan.actionAt(lx, y, lz + 1) == ACT_KEEP) plan.set(((lz + 1) << 4) | lx, y, ACT_SEAL_WATER);
+                    }
+                }
+            }
+        }
+        if (sealMaxY >= hardMin) {
+            int[][] perimDirs = {{-1, 0}, {16, 0}, {0, -1}, {0, 16}};
+            for (int side = 0; side < 4; side++) {
+                for (int k = 0; k < 16; k++) {
+                    int lx = side < 2 ? (side == 0 ? 0 : 15) : k;
+                    int lz = side < 2 ? k : (side == 2 ? 0 : 15);
+                    int nx = side < 2 ? (x0 + perimDirs[side][0]) : (x0 + k);
+                    int nz = side < 2 ? (z0 + k) : (z0 + perimDirs[side][1]);
+                    long waterMask = (active != null ? evalSiteWaterMask(seed, active, nx, nz, hardMin, sealMaxY) : 0L)
+                        | evalNotchWaterMask(seed, nx, nz, hardMin, sealMaxY);
+                    if (waterMask == 0L) continue;
+                    int wx = x0 + lx, wz = z0 + lz;
+                    if (WaterFill.top(wx, wz) != WaterFill.NONE || WaterFill.lavaTop(wx, wz) != WaterFill.NONE) continue;
+                    if (plan == null) plan = new ChunkPlan(x0, z0, hardMin, hardMax);
+                    int colIdx = (lz << 4) | lx;
+                    for (int y = hardMin; y <= sealMaxY; y++) {
+                        if ((waterMask & (1L << (y - hardMin))) != 0L && plan.actionAt(lx, y, lz) == ACT_KEEP) {
+                            plan.set(colIdx, y, ACT_SEAL_WATER);
+                        }
+                    }
+                }
+            }
+        }
         return plan;
+    }
+
+    private static long evalNotchWaterMask(long seed, int wx, int wz, int hardMin, int sealMaxY) {
+        int nbTop = (int) Math.ceil(MacroErosion.finalHeight(wx, wz)) - 1;
+        if (nbTop < 61) return 0L;
+        double[] cd = CoastalDynamics.info(wx, wz);
+        double dEff = cd[5] - cd[10];
+        if (cd[0] < 0.40 || dEff < -1.5 || dEff > 13.5
+                || WaterFill.top(wx, wz) != WaterFill.NONE
+                || WaterFill.lavaTop(wx, wz) != WaterFill.NONE
+                || MacroHydro.inlandSea(wx, wz)
+                || MacroHydro.isRiverWetColumn(wx, wz)
+                || Drainage.creekSignedEdgeDistance(wx, wz) <= 8.0
+                || MacroErosion.deltaU(wx, wz) <= 1.8) {
+            return 0L;
+        }
+        double[] np = evalNotchParams(seed, wx, wz, cd);
+        double notchReach = np[0], maxNotchH = np[1], notchIntensity = np[2];
+        if (notchReach <= 0.0 || dEff > notchReach || !connectsNotchToOpenSea(seed, wx, wz, cd[6], cd[7])) {
+            return 0L;
+        }
+        long mask = 0L;
+        if (nbTop <= 67 && dEff <= notchReach - 1.5) {
+            int yLo = Math.max(hardMin, 61);
+            int yHi = Math.min(sealMaxY, nbTop);
+            for (int y = yLo; y <= yHi; y++) {
+                mask |= (1L << (y - hardMin));
+            }
+        } else if (nbTop >= 68) {
+            double frac = Math.max(0.0, Math.min(1.0, (dEff - 0.8) / Math.max(1.8, notchReach - 0.8)));
+            double archCurve = Math.sqrt(Math.max(0.0, 1.0 - frac * frac));
+            int rawNotchTop = 62 + (int) Math.round(maxNotchH * archCurve);
+            int ceilY = Math.min(nbTop - 4, rawNotchTop);
+            int floorY = frac > 0.72 ? 62 : (cd[8] > 0.65 && notchIntensity > 0.65 ? 60 : 61);
+            if (ceilY >= 63) {
+                int yLo = Math.max(hardMin, floorY);
+                int yHi = Math.min(sealMaxY, ceilY);
+                for (int y = yLo; y <= yHi; y++) {
+                    mask |= (1L << (y - hardMin));
+                }
+            }
+        }
+        return mask;
+    }
+
+    private static long evalSiteWaterMask(long seed, java.util.List<Site> active, int wx, int wz, int hardMin, int sealMaxY) {
+        boolean anyBox = false;
+        for (Site s : active) {
+            if (s.inBox(wx, wz)) { anyBox = true; break; }
+        }
+        if (!anyBox) return 0L;
+        int nbTop = (int) Math.ceil(MacroErosion.finalHeight(wx, wz)) - 1;
+        if (nbTop < 61) return 0L;
+        if (WaterFill.top(wx, wz) != WaterFill.NONE
+                || WaterFill.lavaTop(wx, wz) != WaterFill.NONE
+                || MacroHydro.inlandSea(wx, wz)
+                || MacroHydro.isRiverWetColumn(wx, wz)
+                || com.wegener.erosion.Drainage.creekSignedEdgeDistance(wx, wz) <= 6.0
+                || MacroErosion.deltaU(wx, wz) <= 1.8) {
+            return 0L;
+        }
+        double[] cd = CoastalDynamics.info(wx, wz);
+        double dEff = cd[5] - cd[10];
+        long mask = 0L;
+        for (Site s : active) {
+            if (!s.inBox(wx, wz)) continue;
+            double ex = s.x1 - s.x0, ez = s.z1 - s.z0;
+            double l2 = ex * ex + ez * ez;
+            if (l2 < 1e-6) continue;
+            double u = ((wx - s.x0) * ex + (wz - s.z0) * ez) / l2;
+            if (u < -0.04 || u > 1.04) continue;
+            double uClamped = Math.max(0.0, Math.min(1.0, u));
+            double ax = s.x0 + ex * uClamped, az = s.z0 + ez * uClamped;
+            double len = Math.sqrt(l2);
+            double nx = -ez / len, nz = ex / len;
+            double uSkew = s.isArch ? Math.max(0.0, Math.min(1.0, uClamped + s.skew * Math.sin(uClamped * Math.PI))) : uClamped;
+            double wob = s.isArch
+                ? 0.9 * Math.sin(uSkew * Math.PI * 2.0 + s.phase)
+                : 2.3 * Math.sin(uClamped * Math.PI * 1.65 + s.phase) + 1.35 * Relief.fbmPublic(seed ^ 0x5EC41L, ax, az, 16.0, 2, 0.5);
+            double cx = ax + nx * wob, cz = az + nz * wob;
+            double envHW;
+            if (s.isArch) {
+                envHW = s.hw * (0.86 + 0.26 * Math.cos((uSkew - 0.5) * Math.PI * 1.4)
+                    + 0.22 * Relief.fbmPublic(seed ^ 0xA4C41L, wx, wz, 13.0, 2, 0.5));
+            } else {
+                double tIn = uClamped < 0.30
+                    ? 0.72 + 0.58 * sstep01(uClamped / 0.30)
+                    : uClamped < 0.74
+                        ? 1.30 + 0.16 * Math.sin((uClamped - 0.30) * Math.PI * 3.0)
+                        : Math.max(0.28, 1.30 * Math.sqrt(Math.max(0.0, 1.0 - Math.pow((uClamped - 0.74) / 0.26, 2.0))));
+                envHW = s.hw * tIn * (1.0 + 0.18 * Relief.fbmPublic(seed ^ 0x5EC42L, wx, wz, 11.0, 2, 0.5));
+            }
+            envHW = Math.max(0.9, envHW);
+            double roughDist = Math.hypot(wx - cx, wz - cz);
+            if (roughDist > envHW + Math.abs(s.tilt) * 8.0 + 1.2) continue;
+            double ceilRough = 1.6 * Relief.fbmPublic(seed ^ 0xC3110L, wx, wz, 9.0, 2, 0.5);
+            double hScale = s.isArch
+                ? (0.85 + 0.22 * Math.sin(uSkew * Math.PI + s.skew * 2.0))
+                : (uClamped < 0.28 ? 1.20 : 1.12 - 0.44 * sstep01((uClamped - 0.28) / 0.68));
+            double archBaseY = 62.0 + s.archH * hScale + ceilRough;
+            int floorY = Math.max(hardMin, (int) Math.round(s.floorY + 0.8 * Math.max(0.0, roughDist / envHW)));
+            boolean openMouthZone = s.isArch
+                ? (uClamped * len < 5.5 || (1.0 - uClamped) * len < 5.5 || nbTop <= 67)
+                : (uClamped * len < 7.5 || dEff <= 4.5 || nbTop <= 67);
+            boolean allowSkyBreakout = openMouthZone && (nbTop <= 67 || archBaseY >= nbTop - 2.0);
+            int maxCheckY = Math.min(sealMaxY, allowSkyBreakout ? nbTop : (nbTop - (s.isArch ? 3 : 4)));
+            for (int y = floorY; y <= Math.min(maxCheckY, (int) Math.ceil(archBaseY) + 1); y++) {
+                double shiftY = (y - 63.0) * s.tilt;
+                double dY = Math.hypot(wx - (cx + nx * shiftY), wz - (cz + nz * shiftY));
+                double waistFlare = Math.exp(-Math.pow((y - 62.3) / 1.5, 2.0)) * 0.70;
+                double domeNarrow = y > 64 ? 1.0 - 0.34 * sstep01((y - 64.0) / Math.max(2.0, s.archH)) : 1.0;
+                double hwAtY = envHW * domeNarrow + waistFlare;
+                if (dY > hwAtY) continue;
+                double latRatio = dY / Math.max(0.5, hwAtY);
+                double archProf = Math.sqrt(Math.max(0.0, 1.0 - latRatio * latRatio));
+                int localMaxY = (int) Math.round(62.0 + (archBaseY - 62.0) * archProf);
+                if (openMouthZone && nbTop >= 68 && localMaxY > nbTop - 3 && localMaxY < nbTop) {
+                    localMaxY = allowSkyBreakout ? Math.min(nbTop, sealMaxY) : (nbTop - 3);
+                }
+                int effCap = Math.min(maxCheckY, localMaxY);
+                if (y <= effCap) mask |= (1L << (y - hardMin));
+            }
+        }
+        return mask;
     }
 
     private static Site getSite(State st, long seed, int gx, int gz) {
@@ -355,21 +547,42 @@ public final class CoastalCarverPlanner {
         return false;
     }
 
+    /** 返回 {notchReach, maxNotchH(1..7), notchIntensity(0..1)}；硬岩突角/弱浪段平滑收零实现分段中断。 */
+    private static double[] evalNotchParams(long seed, double wx, double wz, double[] cd) {
+        double wave = cd[8];
+        double softness = 1.0 - cd[9];
+        double segMacro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x407C5L, wx, wz, 56.0, 2, 0.5);
+        double segFine = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x407C4L, wx, wz, 18.0, 2, 0.5);
+        double weakness = 0.65 * segMacro + 0.35 * segFine + 0.25 * softness + 0.18 * (wave - 0.5);
+        double notchIntensity = sstep01((weakness - 0.34) / 0.52);
+        if (notchIntensity <= 0.05) {
+            return new double[]{0.0, 0.0, 0.0};
+        }
+        double notchReach = 2.2 + (5.2 + 3.0 * wave + 1.8 * softness) * notchIntensity;
+        double hVar = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x407C6L, wx, wz, 34.0, 2, 0.5);
+        double maxNotchH = 1.0 + (2.0 + 2.4 * wave + 1.6 * softness)
+            * (0.45 + 0.55 * notchIntensity) * (0.65 + 0.65 * hVar);
+        maxNotchH = Math.min(7.0, Math.max(1.0, maxNotchH));
+        return new double[]{notchReach, maxNotchH, notchIntensity};
+    }
+
     private static boolean notchCarvesWaterAtSeaLevel(long seed, double wx, double wz, double fh) {
         int sTop = (int) Math.ceil(fh) - 1;
         if (sTop < 61) return true;
         double[] cd = CoastalDynamics.info(wx, wz);
         double dEff = cd[5] - cd[10];
-        if (cd[0] < 0.40 || dEff < -1.5 || dEff > 12.5) return false;
+        if (cd[0] < 0.40 || dEff < -1.5 || dEff > 13.5) return false;
+        int iwx = (int) Math.floor(wx), iwz = (int) Math.floor(wz);
+        if (WaterFill.top(iwx, iwz) != WaterFill.NONE || WaterFill.lavaTop(iwx, iwz) != WaterFill.NONE) return false;
         if (MacroHydro.inlandSea(wx, wz) || MacroHydro.isRiverWetColumn(wx, wz)) return false;
         if (Drainage.creekSignedEdgeDistance(wx, wz) <= 8.0 || MacroErosion.deltaU(wx, wz) <= 1.8) return false;
-        double nWave = Relief.fbmPublic(seed ^ 0x407C4L, wx, wz, 22.0, 2, 0.5);
-        double notchReach = 5.5 + 3.5 * cd[0] * (0.65 + 0.35 * cd[8]) + 1.4 * nWave;
-        if (dEff > notchReach) return false;
+        double[] np = evalNotchParams(seed, wx, wz, cd);
+        double notchReach = np[0], maxNotchH = np[1];
+        if (notchReach <= 0.0 || dEff > notchReach) return false;
         if (sTop <= 67) return dEff <= notchReach - 1.5;
-        double frac = Math.max(0.0, Math.min(1.0, (dEff - 1.0) / Math.max(2.0, notchReach - 1.0)));
+        double frac = Math.max(0.0, Math.min(1.0, (dEff - 0.8) / Math.max(1.8, notchReach - 0.8)));
         double archCurve = Math.sqrt(Math.max(0.0, 1.0 - frac * frac));
-        int rawNotchTop = 63 + (int) Math.round((3.0 + 1.8 * cd[8]) * archCurve);
+        int rawNotchTop = 62 + (int) Math.round(maxNotchH * archCurve);
         return Math.min(sTop - 4, rawNotchTop) >= 63;
     }
 

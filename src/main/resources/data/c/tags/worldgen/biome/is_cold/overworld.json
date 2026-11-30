@@ -1,0 +1,9 @@
+{
+  "replace": false,
+  "values": [
+    "wegener:forest_tundra",
+    "wegener:tundra",
+    "wegener:periglacial_barrens",
+    "wegener:boreal_bog"
+  ]
+}

@@ -2,6 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "package": "com.wegener.mixin",
+  "plugin": "com.wegener.mixin.WegenerMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "SurfaceSystemMixin",
@@ -11,9 +12,18 @@
     "RandomSpreadStructurePlacementMixin",
     "StructureMixin",
     "BiomeMixin",
+    "LevelMixin",
+    "ServerLevelMixin",
     "PlacedFeatureMixin",
+    "TreeFeatureMixin",
     "BeardifierAccessor",
-    "NoiseChunkMixin"
+    "NoiseChunkMixin",
+    "NoiseBasedChunkGeneratorMixin",
+    "DhTurboIntegrationMixin"
+  ],
+  "client": [
+    "WorldOpenFlowsMixin",
+    "WorldSelectionListEntryMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -13,8 +13,8 @@ package com.wegener.hydro;
 public final class Discharge {
     private Discharge() {}
 
-    public static final double HW0 = 4.0, HWK = 1.3, HWE = 0.4;   // 半宽 = HW0 + HWK·q^HWE（最窄全宽 8 格）
-    public static final double D0 = 1.2, DK = 0.6, DE = 0.3;      // 深 = D0 + DK·q^DE
+    public static final double HW0 = 5.0, HWK = 1.85, HWE = 0.40;   // 半宽 = HW0 + HWK·q^HWE（加宽 1.3–1.4×：成河 ~16 格、大河 ~38–42 格）
+    public static final double D0 = 2.4, DK = 1.25, DE = 0.32;      // 深：中下游小溪 ~3.0–3.3、中河 ~4.3、大河缓封顶 ~6.5 格（满足 3 格深水刷怪与 5×5×2 开阔垂钓）
     static final double KM_PER_BLOCK = 0.83, HACK_C = 1.4, HACK_E = 0.6, Q_AREA = 256.0 * 256.0;
 
     public static double halfWidth(double q) {
@@ -22,7 +22,8 @@ public final class Discharge {
     }
 
     public static double depth(double q) {
-        return D0 + DK * Math.pow(Math.max(0, q), DE);
+        double raw = D0 + DK * Math.pow(Math.max(0, q), DE);
+        return raw <= 4.5 ? raw : 4.5 + 3.0 * (raw - 4.5) / (3.0 + (raw - 4.5));
     }
 
     /** 上游河长（格）与降水 → 流量（Hack 定律反推上游面积）。 */

@@ -1,0 +1,32 @@
+{
+  "parent": "minecraft:recipes/root",
+  "criteria": {
+    "has_cottongrass": {
+      "conditions": {
+        "items": [
+          {
+            "items": "wegener:cottongrass"
+          }
+        ]
+      },
+      "trigger": "minecraft:inventory_changed"
+    },
+    "has_the_recipe": {
+      "conditions": {
+        "recipe": "wegener:white_dye_from_cottongrass"
+      },
+      "trigger": "minecraft:recipe_unlocked"
+    }
+  },
+  "requirements": [
+    [
+      "has_the_recipe",
+      "has_cottongrass"
+    ]
+  ],
+  "rewards": {
+    "recipes": [
+      "wegener:white_dye_from_cottongrass"
+    ]
+  }
+}

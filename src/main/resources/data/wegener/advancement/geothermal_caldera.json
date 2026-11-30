@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:active_volcano",
+  "criteria": {
+    "enter_caldera": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "geothermal_caldera"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.geothermal_caldera.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:terracotta"
+    },
+    "title": {
+      "translate": "advancements.wegener.geothermal_caldera.title"
+    }
+  }
+}

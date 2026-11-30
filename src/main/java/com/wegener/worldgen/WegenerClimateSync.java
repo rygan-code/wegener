@@ -2,7 +2,9 @@ package com.wegener.worldgen;
 
 import com.wegener.Wegener;
 import com.wegener.climate.MacroClimate;
+import com.wegener.erosion.MacroErosion;
 import com.wegener.terrain.macro.MacroTerrain;
+import java.util.function.Consumer;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -16,11 +18,16 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 /**
- * 服务端→客户端气候/地形种子轻量同步：确保单人、局域网与独立专用服上的客户端天气降雪粒子
- * 与服务端积雪/结冰共用同一套模组物理气温与雪线阈值。
+ * 服务端→客户端气候/地形种子与地质勘探数据同步（零客户端类引用，专服安全）。
  */
 public final class WegenerClimateSync {
     private WegenerClimateSync() {}
+
+    private static volatile Consumer<GeologySurveyPayload> clientSurveyHandler;
+
+    public static void setClientSurveyHandler(Consumer<GeologySurveyPayload> handler) {
+        clientSurveyHandler = handler;
+    }
 
     public record ClimateSeedPayload(boolean active, long seed) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<ClimateSeedPayload> TYPE =
@@ -41,17 +48,79 @@ public final class WegenerClimateSync {
         }
     }
 
+    public record GeologySurveyPayload(
+        int x, int z, int surfaceY, int sampleY,
+        float temperatureC, float precipitation,
+        String tectonicCode,
+        String primaryRockCode, String secondaryRockCode, String depthRockCode,
+        String oreProvinceCode, String extraOreCodes, byte oreTier, int oreAccentRgb,
+        String landformCode, String biomeId
+    ) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<GeologySurveyPayload> TYPE =
+            new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(Wegener.MODID, "geology_survey"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, GeologySurveyPayload> STREAM_CODEC =
+            StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeInt(p.x());
+                    buf.writeInt(p.z());
+                    buf.writeInt(p.surfaceY());
+                    buf.writeInt(p.sampleY());
+                    buf.writeFloat(p.temperatureC());
+                    buf.writeFloat(p.precipitation());
+                    buf.writeUtf(p.tectonicCode());
+                    buf.writeUtf(p.primaryRockCode());
+                    buf.writeUtf(p.secondaryRockCode());
+                    buf.writeUtf(p.depthRockCode());
+                    buf.writeUtf(p.oreProvinceCode());
+                    buf.writeUtf(p.extraOreCodes());
+                    buf.writeByte(p.oreTier());
+                    buf.writeInt(p.oreAccentRgb());
+                    buf.writeUtf(p.landformCode());
+                    buf.writeUtf(p.biomeId());
+                },
+                buf -> new GeologySurveyPayload(
+                    buf.readInt(),
+                    buf.readInt(),
+                    buf.readInt(),
+                    buf.readInt(),
+                    buf.readFloat(),
+                    buf.readFloat(),
+                    buf.readUtf(),
+                    buf.readUtf(),
+                    buf.readUtf(),
+                    buf.readUtf(),
+                    buf.readUtf(),
+                    buf.readUtf(),
+                    buf.readByte(),
+                    buf.readInt(),
+                    buf.readUtf(),
+                    buf.readUtf()
+                )
+            );
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     public static void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
-        event.registrar("1").optional().playToClient(
+        var registrar = event.registrar("2").optional();
+        registrar.playToClient(
             ClimateSeedPayload.TYPE,
             ClimateSeedPayload.STREAM_CODEC,
             WegenerClimateSync::handleClientPayload
+        );
+        registrar.playToClient(
+            GeologySurveyPayload.TYPE,
+            GeologySurveyPayload.STREAM_CODEC,
+            WegenerClimateSync::handleSurveyPayload
         );
     }
 
     private static void handleClientPayload(ClimateSeedPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
-            WegenerClimateState.setClientSynced(payload.active());
             if (payload.active()) {
                 if (!MacroTerrain.isBoundTo(payload.seed())) {
                     MacroTerrain.bindSeed(payload.seed());
@@ -60,7 +129,31 @@ public final class WegenerClimateSync {
                     MacroClimate.bindSeed(payload.seed());
                 }
             }
+            WegenerClimateState.setClientSynced(payload.active());
         });
+    }
+
+    private static void handleSurveyPayload(GeologySurveyPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            Consumer<GeologySurveyPayload> h = clientSurveyHandler;
+            if (h != null) h.accept(payload);
+        });
+    }
+
+    public static void sendSurvey(ServerPlayer sp, MacroErosion.GeologySurvey s) {
+        if (!sp.connection.hasChannel(GeologySurveyPayload.TYPE)) return;
+        PacketDistributor.sendToPlayer(sp, new GeologySurveyPayload(
+            s.x(), s.z(), s.surfaceY(), s.sampleY(),
+            (float) s.temperatureC(), (float) s.precipitation(),
+            s.tectonicCode(),
+            s.primaryRockCode(), s.secondaryRockCode(), s.depthRockCode(),
+            s.oreProvinceCode(), s.extraOreCodes(), (byte) s.oreTier(), s.oreAccentRgb(),
+            s.landformCode(), s.biomeId()
+        ));
+    }
+
+    public static boolean isClientClimateReady() {
+        return WegenerClimateState.isClientReady();
     }
 
     public static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
@@ -75,12 +168,20 @@ public final class WegenerClimateSync {
         }
     }
 
+    public static void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() instanceof ServerPlayer sp) {
+            syncToPlayer(sp);
+        }
+    }
+
     private static void syncToPlayer(ServerPlayer sp) {
         boolean isWeg = sp.serverLevel().getChunkSource().getGenerator() instanceof WegenerChunkGenerator;
         if (isWeg) {
             WegenerClimateState.setServerActive(true);
-            PacketDistributor.sendToPlayer(sp, new ClimateSeedPayload(true, sp.serverLevel().getSeed()));
-        } else {
+            if (sp.connection.hasChannel(ClimateSeedPayload.TYPE)) {
+                PacketDistributor.sendToPlayer(sp, new ClimateSeedPayload(true, sp.serverLevel().getSeed()));
+            }
+        } else if (sp.connection.hasChannel(ClimateSeedPayload.TYPE)) {
             PacketDistributor.sendToPlayer(sp, new ClimateSeedPayload(false, 0L));
         }
     }
@@ -99,9 +200,13 @@ public final class WegenerClimateSync {
 
     /** 判别当前群系雨雪查询是否应接入模组气候场（兼顾专服服务端与客户端渲染线程）。 */
     public static boolean isWegenerClimateActiveForBiomeQuery() {
+        String name = Thread.currentThread().getName();
+        boolean isRender = "Render thread".equals(name);
+        boolean isServer = "Server thread".equals(name) || name.startsWith("Worker-");
         return WegenerClimateState.isWegenerClimateActiveForBiomeQuery(
             FMLEnvironment.dist == Dist.CLIENT,
-            "Render thread".equals(Thread.currentThread().getName())
+            isRender,
+            isServer
         );
     }
 }

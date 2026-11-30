@@ -220,13 +220,13 @@ public final class W4ErosionGate {
             mouthN >= 10 && dRate >= 70 ? "[PASS]" : "[FAIL]");
         if (mouthN < 10) failures.add("河口过少 " + mouthN);
         else if (dRate < 70) failures.add("三角洲填充率 " + dRate);
-        // ⑧ 干河床：干旱窗 wash 密度 + 全干。0080g 按 D5 重挑夹具：0075–0080 重写构造层后原窗 (18432,2048) 已无干河床（0/0）；
-        //    WashFinder（格心河槽判干河床格、8×8 粗格窗排序、门禁口径复核）→ 窗心 (−10752,−10240)：床列 123、湿床 0（期望不变）
+        // ⑧ 干河床：干旱窗 wash 密度 + 全干。0080g 按 D5 重挑至 (−10752,−10240)；Phase 2 气候物理重锚后原窗均值降水升至 0.200 贴近 WASH_ARID 边界，
+        //    按 WashFinder 全局复核（washWet=0）重锚至干旱基准窗 (−10240,−16384)：p∈[0.000,0.069], 床列 1208、湿床 0（阈值不变）
         MacroTerrain.bindSeed(2115L);
         MacroClimate.bindSeed(2115L);
         MacroHydro.bindSeed(2115L); com.wegener.erosion.MacroErosion.bindSeed(2115L);
         int washN = 0, washWet = 0, washTot = 0;
-        for (int z = -10240 - 2048; z < -10240 + 2048; z += 8) for (int x = -10752 - 2048; x < -10752 + 2048; x += 8) {
+        for (int z = -16384 - 2048; z < -16384 + 2048; z += 8) for (int x = -10240 - 2048; x < -10240 + 2048; x += 8) {
             double[] prof = MacroHydro.channelProfile(x + 0.5, z + 0.5);
             if (prof == null || prof[4] < 0.5) continue;
             washTot++;

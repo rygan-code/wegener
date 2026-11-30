@@ -37,6 +37,11 @@ public final class Drainage {
         return Double.isNaN(wl) ? Creeks.water(x, z) : wl;
     }
 
+    /** 仅当列落在宽常流溪流槽（水力半宽 ≥ {@code minHalfWidth}）内时返回水面，否则 NaN。 */
+    public static double wideCreekWater(double x, double z, double minHalfWidth) {
+        return Creeks.waterIfWide(x, z, minHalfWidth);
+    }
+
     /** 地表水面：水道 → 小湖（湖内小溪并入湖面）→ 牛轭湖；河/大湖优先。灌水用。 */
     public static double surfaceWater(double x, double z) {
         double wl = MacroHydro.waterLevel(x, z);
@@ -71,11 +76,20 @@ public final class Drainage {
         return Creeks.signedEdgeDistance(x, z);
     }
 
-    /** 0130 水道抛物线槽底高度：河（含峡湾）与小溪共用同一套槽型公式，槽内水位下至少 1 格（近海压到 ≤61.82 以容 y62 真海水）。 */
+    /** 0130 水道宽底 U 槽高度：深水河溪采用 1−u³（确保槽内宽幅维持 ≥2–3 格深以支持鱿鱼刷怪与 5×5×2 垂钓），极浅干床维持柔和抛物线。 */
     public static double carveBed(double dist, double halfWidth, double level, double depth) {
-        double t = dist / halfWidth;
-        double minD = level <= 63.2 ? 1.18 : 1.0;
-        return level - Math.max(minD, depth * (1 - t * t));
+        double u = Math.min(1.0, Math.abs(dist / Math.max(1e-6, halfWidth)));
+        double td = sstep01((depth - 1.5) / 1.0);
+        double u2 = u * u;
+        double profile = 1.0 - u2 * (1.0 + td * (u - 1.0));
+        double minD = 1.0 + 0.18 * (1.0 - sstep01((level - 63.0) / 1.0));
+        return level - Math.max(minD, depth * profile);
+    }
+
+    private static double sstep01(double t) {
+        if (t <= 0.0) return 0.0;
+        if (t >= 1.0) return 1.0;
+        return t * t * (3.0 - 2.0 * t);
     }
 
     /** 0130 统一刻槽入口：先叠河流刻槽透传（见 MacroHydro.carveChannel），再刻小溪槽与天然堤。 */

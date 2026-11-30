@@ -2,6 +2,7 @@ package com.wegener.worldgen;
 
 import com.wegener.Wegener;
 import com.wegener.climate.MacroClimate;
+import com.wegener.erosion.Drainage;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.macro.MacroTerrain;
@@ -28,14 +29,7 @@ public final class WegenerSpawn {
         if (!(event.getLevel() instanceof ServerLevel level)) return;
         if (!(level.getChunkSource().getGenerator() instanceof WegenerChunkGenerator)) return;
         WegenerClimateSync.setServerActive(true);
-        long seed = level.getSeed();
-        if (!MacroTerrain.isBoundTo(seed)) {
-            MacroTerrain.bindSeed(seed);
-            MacroClimate.bindSeed(seed);
-            MacroHydro.bindSeed(seed);
-            MacroErosion.bindSeed(seed);
-            WegenerStructureRules.bindSeed(seed);
-        }
+        WegenerChunkGenerator.ensureAllBound(level.getSeed());
         int[] f = find();
         if (f == null) {
             Wegener.LOGGER.warn("Wegener: 出生点搜索未找到陆地，交还原版");
@@ -53,10 +47,16 @@ public final class WegenerSpawn {
         Wegener.LOGGER.info("Wegener: 出生点设在 {}", pos);
     }
 
+    private static final int[][] CHECK_RING = {
+        {6, 0}, {-6, 0}, {0, 6}, {0, -6},
+        {8, 8}, {8, -8}, {-8, 8}, {-8, -8},
+        {12, 0}, {-12, 0}, {0, 12}, {0, -12}
+    };
+
     /** {x, y, z}；找不到 null（纯函数，离线可测）。 */
     public static int[] find() {
-        int[] first = null;   // 第一块合格陆地（找不到温和处时用）
-        // 0080z：从原点搜。纬度相位随种子后原点可以是任意气候带（原 z=0 恒为极地，搜索中心改到 12 °C 纬度绕开——出生点永远在同一纬度）
+        int[] first = null;         // 兜底块合格陆地
+        int[] warmFallback = null;  // 无冰原低温次优陆地（≥ -2 °C）
         int zc = 0;
         for (int ring = 0; ring <= MAX_RING; ring++) {
             int n = Math.max(1, ring * 8);
@@ -68,31 +68,60 @@ public final class WegenerSpawn {
                     x = side == 0 ? off : side == 1 ? ring : side == 2 ? -off : -ring;
                     z = side == 0 ? -ring : side == 1 ? off : side == 2 ? ring : -off;
                 }
-                x *= STEP; z = zc + z * STEP;
+                x = x * STEP + 8; z = zc + z * STEP + 8;
                 double hm = MacroTerrain.height(x, z);
                 if (hm < 68 || hm > 123) continue;
                 int[] p = check(x, z);
                 if (p == null) continue;
-                if (com.wegener.terrain.macro.MacroTerrain.activeVolcanoWithin(x, z, 1000)) continue;   // 0082 出生点 1000 格内不要活火山
+                if (MacroTerrain.activeVolcanoWithin(x, z, 1000)) continue;   // 0082 出生点 1000 格内不要活火山
                 if (first == null) first = p;
-                // 偏好可居处：不在冰原/苔原（≥3 °C）、不在极端干旱（降水 ≥0.15）——热带、沙漠边缘、温带都可以，随种子相位变化
-                double t = com.wegener.climate.MacroClimate.temperature(x, z), pr = com.wegener.climate.MacroClimate.precipitation(x, z);
+                double t = MacroClimate.temperature(x, z), pr = MacroClimate.precipitation(x, z);
                 if (t >= 3 && pr >= 0.15) return p;
+                if (warmFallback == null && t >= -2.0) warmFallback = p;
             }
         }
-        return first;
+        return warmFallback != null ? warmFallback : first;
     }
 
     private static int[] check(int x, int z) {
         double h = MacroErosion.finalHeight(x, z);
         if (h < 66 || h > 140) return null;
-        for (int k = 0; k < 4; k++) {
-            int dx = k == 0 ? 8 : k == 1 ? -8 : 0, dz = k == 2 ? 8 : k == 3 ? -8 : 0;
-            double hn = MacroErosion.finalHeight(x + dx, z + dz);
-            if (Math.abs(hn - h) > 3) return null;
-            if (WaterFill.top(x + dx, z + dz) != WaterFill.NONE) return null;
+        if (WaterFill.top(x, z) != WaterFill.NONE || WaterFill.lavaTop(x, z) != WaterFill.NONE) return null;
+        if (MacroHydro.isRiverWetColumn(x, z)
+                || MacroHydro.riverEdgeDistance(x, z) <= 10.0
+                || Drainage.creekSignedEdgeDistance(x, z) <= 6.0) {
+            return null;
         }
-        if (WaterFill.top(x, z) != WaterFill.NONE) return null;
+        long seed = MacroClimate.seed();
+        if (VolcanicLavaFlows.sample(seed, x, z) != null
+                || MacroTerrain.calderaAt(x, z) != null
+                || MacroTerrain.inActiveVolcanoCore(x, z, 40.0)) {
+            return null;
+        }
+        if (MacroErosion.saltPlayaInfo(x, z) != null
+                || MacroErosion.glacialCirqueInfo(x, z) != null
+                || MacroErosion.hasKarstTarnWithin(x, z, 16.0)) {
+            return null;
+        }
+        for (int[] off : CHECK_RING) {
+            int px = x + off[0], pz = z + off[1];
+            double hn = MacroErosion.finalHeight(px, pz);
+            if (Math.abs(hn - h) > 3.5
+                    || WaterFill.top(px, pz) != WaterFill.NONE
+                    || WaterFill.lavaTop(px, pz) != WaterFill.NONE
+                    || VolcanicLavaFlows.sample(seed, px, pz) != null
+                    || !WegenerBiomeLandforms.isSpawnSafe(seed, px, pz)) {
+                return null;
+            }
+        }
+        if (!WegenerBiomeLandforms.isSpawnSafe(seed, x, z)
+                || !DeepCavernsPlanner.isSpawnSafe(seed, x, z)
+                || !DeepCavernsPlanner.isSpawnSafe(seed, x + 8, z + 8)
+                || !DeepCavernsPlanner.isSpawnSafe(seed, x + 8, z - 8)
+                || !DeepCavernsPlanner.isSpawnSafe(seed, x - 8, z + 8)
+                || !DeepCavernsPlanner.isSpawnSafe(seed, x - 8, z - 8)) {
+            return null;
+        }
         return new int[]{x, (int) Math.ceil(h), z};
     }
 }

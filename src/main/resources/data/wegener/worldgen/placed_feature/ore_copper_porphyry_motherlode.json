@@ -8,7 +8,7 @@
       "height": {
         "type": "minecraft:trapezoid",
         "min_inclusive": { "absolute": -24 },
-        "max_inclusive": { "absolute": 128 }
+        "max_inclusive": { "absolute": 280 }
       }
     },
     { "type": "wegener:geology_filter", "province": "volcanic", "min_score": 0.40 },

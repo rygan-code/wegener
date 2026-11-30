@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "find_tarn": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "karst_tarn"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.karst_tarn.description"
+    },
+    "frame": "task",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:pointed_dripstone"
+    },
+    "title": {
+      "translate": "advancements.wegener.karst_tarn.title"
+    }
+  }
+}

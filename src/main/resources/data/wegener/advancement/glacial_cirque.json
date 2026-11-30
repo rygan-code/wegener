@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:ultra_peak",
+  "criteria": {
+    "enter_cirque": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "glacial_cirque"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.glacial_cirque.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:packed_ice"
+    },
+    "title": {
+      "translate": "advancements.wegener.glacial_cirque.title"
+    }
+  }
+}

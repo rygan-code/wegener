@@ -1,5 +1,6 @@
 package com.wegener.erosion;
 
+import com.wegener.climate.ClimateZone;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.macro.MacroTerrain;
 
@@ -47,13 +48,14 @@ public final class MacroErosion {
     private static final class CraterState {
         final long climateEpoch, erosionEpoch;
         final java.util.concurrent.ConcurrentHashMap<Long, Double> map = new java.util.concurrent.ConcurrentHashMap<>();
+        final java.util.concurrent.ConcurrentHashMap<Long, Double> coarseMap = new java.util.concurrent.ConcurrentHashMap<>();
         CraterState(long climateEpoch, long erosionEpoch) {
             this.climateEpoch = climateEpoch;
             this.erosionEpoch = erosionEpoch;
         }
     }
 
-    private static final class State {
+    static final class State {
         final long epoch;
         final com.wegener.util.ChunkDoubleCache colsInt = new com.wegener.util.ChunkDoubleCache(2048);
         final java.util.concurrent.ConcurrentHashMap<Long, double[]> colsFrac = new java.util.concurrent.ConcurrentHashMap<>();
@@ -78,7 +80,7 @@ public final class MacroErosion {
         final long[] bfQx = new long[1024], bfQz = new long[1024];
         final double[] bfV = new double[1024];
         final boolean[] bfOk = new boolean[1024];
-        final double[] rp3 = new double[3];
+        final double[] rp4 = new double[4];
     }
     private static final ThreadLocal<WorkMemo> WMEMO = ThreadLocal.withInitial(WorkMemo::new);
 
@@ -111,6 +113,7 @@ public final class MacroErosion {
         Creeks.bindSeed(seed);   // 0080j 小溪层
         Oxbows.bindSeed(seed);   // 0106 牛轭湖
         CoralAtolls.bindSeed(seed);
+        OceanLandforms.bindSeed(seed);
         CoastalDynamics.bindSeed(seed);
         SaltPlayas.bindSeed(seed);
         GlacialCirques.bindSeed(seed);
@@ -125,6 +128,7 @@ public final class MacroErosion {
         Creeks.clearState();
         Oxbows.clearState();
         CoralAtolls.clearState();
+        OceanLandforms.clearState();
         CoastalDynamics.clearState();
         SaltPlayas.clearState();
         GlacialCirques.clearState();
@@ -134,33 +138,98 @@ public final class MacroErosion {
 
     static final double TOP_SOFT = 398, TOP_MAX = 446;   // 广域 C2 代数收尖：常规高脊维持尖耸不平顶，极端叠加仍保实体 <= 445、雪(+1)/间歇泉(+2)严格 < 450
 
-    /** 喀斯特溶潭刻凹前的连续高程面（供溶潭 24 点封闭圈闭校验，避免自递归）。 */
+    /** 喀斯特溶潭 / 冰斗 / 盐盘刻凹前的连续高程面（已含海岸动力学与海洋地貌，供闭合圈闭校验，避免自递归）。 */
+    static double postCoastHeight(double x, double z) {
+        double result = preTarnHeight(x, z);
+        result = liftShallowInlandSag(x, z, result);
+        result = CoralAtolls.apply(x, z, result);
+        result = CoastalDynamics.apply(x, z, result);
+        return OceanLandforms.apply(x, z, result);
+    }
+
+    /** 喀斯特溶潭刻凹前的连续高程面（供牛轭湖与火山口组合）。 */
     static double preTarnHeight(double x, double z) {
         double result = withCrater(x, z, finalNoCrater(x, z));   // 0082：火山口（液面以下的口内、液面以上的口沿）
         return Oxbows.carve(x, z, result);                       // 0106 牛轭湖（最后叠加；水位按叠加前的面定）
     }
 
-    /** 陆内偶发浅凹（非裂谷盆地、周边无粗格海且非湿湖/河/溪处轻微低于 y=63 的构造残洼）平滑微抬至 y=63.3–64.1，避免干燥内陆因局地小凹被灌为海水。 */
+    /** 陆内偶发浅凹（非裂谷盆地、与开阔海连续分离且平滑远离湿湖/河/溪/小湖处轻微低于 y=63 的构造残洼）平滑微抬至 y=63.3–64.1，避免干燥内陆因局地小凹被灌为海水。 */
     private static double liftShallowInlandSag(double x, double z, double h) {
-        if (h <= 51.0 || h >= 64.2) return h;
+        return liftShallowInlandSagInternal(x, z, h, true);
+    }
+
+    private static double liftShallowInlandSagCoarse(double x, double z, double h) {
+        return liftShallowInlandSagInternal(x, z, h, false);
+    }
+
+    private static double liftShallowInlandSagInternal(double x, double z, double h, boolean includeFineHydro) {
+        if (h <= 36.0 || h >= 64.5) return h;
         double[] rg = com.wegener.terrain.Relief.geology(x, z);
-        double crustW = sstep(0.76, 0.86, rg[8]);
         double riftW = 1.0 - sstep(1.2, 2.0, rg[7]);
+        if (riftW <= 1e-4) return h;
+        double crustW = sstep(0.76, 0.86, rg[8]);
         double geoW = crustW * riftW;
-        if (geoW <= 1e-4) return h;
-        boolean enclosed = !MacroHydro.hasCoarseSeaNear(x, z) && MacroHydro.inlandSea(x, z);
-        double landMask = enclosed ? 1.0 : sstep(63.6, 65.5, com.wegener.terrain.macro.MacroTerrain.heightMacro(x, z));
-        if (landMask <= 1e-4) return h;
-        if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return h;
-        double[] pn = Ponds.near(x, z);
-        if (pn != null && pn[0] < 1.45) return h;
+        double pitGeoW = sstep(0.35, 0.55, rg[8]) * riftW;
+        double osFade = MacroHydro.openSeaFade(x, z);
+        double coarseOs = MacroHydro.coarseOpenSeaFade(x, z);
+        double pitFade = (pitGeoW > 1e-4 && coarseOs > 1e-4) ? MacroHydro.enclosedCoastalPitFade(x, z) * coarseOs : 0.0;
+        double landMask = 0.0;
+        if (h > 51.0 && h < 64.2 && geoW > 1e-4) {
+            double macroLandW = sstep(63.6, 65.5, com.wegener.terrain.macro.MacroTerrain.heightMacro(x, z));
+            double inlandW = 1.0 - osFade;
+            landMask = macroLandW + (1.0 - macroLandW) * inlandW;
+        }
+        if (landMask * geoW <= 1e-4 && pitFade * pitGeoW <= 1e-4) return h;
+        double lakeW = MacroHydro.lakeProtectFade(x, z, h, 3.0);
+        if (lakeW <= 1e-4) return h;
+        double pondW = 1.0;
+        double crkW = 1.0;
+        if (includeFineHydro) {
+            double[] pn = Ponds.near(x, z);
+            pondW = pn == null ? 1.0 : sstep(1.30, 1.65, pn[0]);
+            if (pondW <= 1e-4) return h;
+            double rawCrkW = sstep(2.0, 12.0, Drainage.creekSignedEdgeDistance(x, z));
+            if (rawCrkW < 1.0) {
+                double cw = Drainage.channelWater(x, z);
+                double uplandCrk = Double.isNaN(cw) ? 0.0 : sstep(63.8, 65.0, cw);
+                crkW = 1.0 - (1.0 - rawCrkW) * uplandCrk;
+            } else {
+                crkW = 1.0;
+            }
+        }
         double rivW = sstep(2.0, 18.0, MacroHydro.riverEdgeDistance(x, z));
-        double crkW = sstep(2.0, 12.0, Drainage.creekSignedEdgeDistance(x, z));
-        double depthW = sstep(51.0, 57.5, h);
-        double topW = 1.0 - sstep(63.1, 64.2, h);
-        double w = geoW * landMask * rivW * crkW * depthW * topW;
-        double target = 63.30 + 0.80 * sstep(57.5, 63.5, h);
-        return h < target ? h + (target - h) * w : h;
+        double chanW = lakeW * pondW * rivW * crkW;
+        if (chanW <= 1e-4) return h;
+
+        double sagLift = 0.0;
+        if (h > 51.0 && h < 64.2 && geoW * landMask > 1e-4) {
+            double depthW = sstep(51.0, 57.5, h);
+            double basinLiftMask = MacroHydro.inlandBasinProtectFade(x, z);
+            double sagW = geoW * landMask * chanW * depthW * basinLiftMask;
+            if (sagW > 1e-4) {
+                double sagTarget = smoothFloor(h, 63.35, 0.85);
+                sagLift = (sagTarget - h) * sagW;
+            }
+        }
+        double pitLift = 0.0;
+        if (pitFade > 1e-4 && pitGeoW > 1e-4) {
+            double pitDepthW = sstep(36.0, 46.0, h);
+            double pitW = pitGeoW * pitFade * chanW * pitDepthW * MacroHydro.inlandBasinProtectFade(x, z);
+            if (pitW > 1e-4) {
+                double pitTarget = smoothFloor(h, 63.55, 0.95);
+                pitLift = (pitTarget - h) * pitW;
+            }
+        }
+        double lift = Math.max(sagLift, pitLift);
+        return lift > 0.0 ? h + lift : h;
+    }
+
+    /** C1 单调光滑下限抬升（h <= floor - delta 取 floor，h >= floor + delta 保持 h，中间二次衔接严格非递减）。 */
+    private static double smoothFloor(double h, double floor, double delta) {
+        if (h >= floor + delta) return h;
+        if (h <= floor - delta) return floor;
+        double t = h - (floor - delta);
+        return floor + (t * t) / (4.0 * delta);
     }
 
     /** 最终地形高程（密度函数用）：河槽面 + 碎屑坡（两轮迭代递归垫高，列级缓存）− A3 解剖层（0074）。 */
@@ -184,10 +253,7 @@ public final class MacroErosion {
             } else {
                 double sx = intCol ? (double) (int) lbx : qx * 0.25;
                 double sz = intCol ? (double) (int) lbz : qz * 0.25;
-            result = preTarnHeight(sx, sz);
-            result = liftShallowInlandSag(sx, sz, result);
-            result = CoralAtolls.apply(sx, sz, result);
-            result = CoastalDynamics.apply(sx, sz, result);
+            result = postCoastHeight(sx, sz);
             result = SaltPlayas.carve(sx, sz, result);
             result = GlacialCirques.carve(sx, sz, result);
             result = KarstTarns.carve(sx, sz, result);
@@ -218,30 +284,53 @@ public final class MacroErosion {
      */
     static double withRelief(double x, double z, double h) {
         double dk = (h > 45.0 && h < 72.0) ? com.wegener.terrain.Relief.drownedKarstAt(x, z, h) : 0.0;
-        double fc = WaterMask.coastFade(h);
-        if (fc <= 0 && dk <= 0) return h;
-        double riverFade = MacroHydro.riverReliefFade(x, z);
-        if (riverFade <= 0) return h;
-        double creekDist = Creeks.edgeDistance(x, z, 12, false);
-        if (creekDist <= 2.0) return h;
-        if (dk > 0) {
-            double osFade = MacroHydro.openSeaFade(x, z);
-            if (osFade <= 1e-4 || !Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) {
-                dk = 0.0;
-            } else {
-                dk = WaterMask.relief(x, z, h, dk, riverFade, creekDist) * osFade * sstep(1.05, 1.45, deltaU(x, z));
+        double sf = h < 60.5 ? com.wegener.terrain.Relief.seafloorRelief(x, z, h) : 0.0;
+        double fc = WaterMask.inlandReliefFade(x, z, h);
+        if (fc <= 0 && dk <= 0 && sf == 0.0) {
+            return h + shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, h, Double.NaN, Double.NaN, false);
+        }
+        double osFade = -1.0;
+        double seaMask = 1.0;
+        boolean maskReady = false;
+        if (sf != 0.0) {
+            double maskBlend = sstep(40.0, 48.0, h);
+            if (maskBlend > 0.0) {
+                osFade = MacroHydro.openSeaFade(x, z);
+                double lf = MacroHydro.lakeShoreFade(x, z, h, 12.0);
+                seaMask = osFade * lf * sstep(1.05, 1.45, deltaU(x, z));
+                maskReady = true;
+                sf *= (1.0 - maskBlend) + maskBlend * seaMask;
             }
         }
-        if (fc <= 0) return h + dk;
-        double[] rp = workMemo(STATE).rp3;
-        com.wegener.terrain.Relief.partsInto(x, z, h, rp);
-        double rp0 = rp[0], rp1 = rp[1], rp2 = rp[2];
-        if (rp0 == 0 && rp1 == 0 && rp2 == 0) return h + dk;
+        if (fc <= 0 && dk <= 0) {
+            return h + sf + shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, h, Double.NaN, Double.NaN, false);
+        }
+        double riverFade = MacroHydro.riverReliefFade(x, z);
+        if (riverFade <= 0) return h + sf;
+        double creekDist = Creeks.edgeDistance(x, z, 84, false);
+        if (creekDist <= 6.0) return h + sf;
+        if (dk > 0) {
+            if (!maskReady) {
+                osFade = MacroHydro.openSeaFade(x, z);
+                double lf = MacroHydro.lakeShoreFade(x, z, h, 12.0);
+                seaMask = osFade * lf * sstep(1.05, 1.45, deltaU(x, z));
+            }
+            dk = seaMask <= 1e-4 ? 0.0 : WaterMask.relief(x, z, h, dk, riverFade, creekDist) * seaMask;
+        }
+        if (fc <= 0) {
+            return h + dk + sf + shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, h, riverFade, creekDist, false);
+        }
+        double[] rp = workMemo(STATE).rp4;
+        com.wegener.terrain.Relief.partsInto4(x, z, h, rp);
+        double rp0 = rp[0], rp1 = rp[1], rp2 = rp[2], rp3 = rp[3];
+        if (rp0 == 0 && rp1 == 0 && rp2 == 0 && rp3 == 0) {
+            return h + dk + sf + shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, h, riverFade, creekDist, false);
+        }
         // 0083 谷—岭：离最近水道（河谷边缘 / 溪槽边）越远越高，1 − e^(−d/70) 饱和到谷—岭幅度——水道是谷底、分水岭是山脊；随机起伏降到六成作细节
-        // 距离只用溪/干沟（按外扩包围盒算，封顶 DRAIN_MAX，距离场连续）。0084：原也用"到河谷边缘的距离"——河段只在谷内（归一距离 &lt;1）查得到，
+        // 距离只用溪/干沟（按外扩包围盒算，封顶 DRAIN_MAX，距离场连续）。0084：原也用"到河谷边缘的距离"——河段只在谷内（归一距离 <1）查得到，
         // 谷外即"无河段"，距离从 0 跳到封顶，谷—岭高度在谷边缘跳变（出生点南 (1670,1821) 一格 20 格的墙，叠了断层崖）。河谷本有刻出的谷坡
         double dmin = rp2 == 0 ? 0 : Creeks.edgeDistance(x, z, DRAIN_MAX);
-        double r = 0.6 * rp0 + rp1 + rp2 * (1 - Math.exp(-dmin / DRAIN_L));
+        double r = 0.6 * rp0 + rp1 + rp3 + rp2 * (1 - Math.exp(-dmin / DRAIN_L));
         // 高山峰顶正起伏按顶部净空以 C2 代数锥渐隐收敛（仅极高 405+ 起柔收，保留常规雪山角峰锐度）
         if (r > 0 && h > 405) {
             double wTop = sstep(405, 435, h);
@@ -249,21 +338,80 @@ public final class MacroErosion {
             double rCap = cap * r / Math.sqrt(cap * cap + r * r);
             r = r * (1.0 - wTop) + wTop * rCap;
         }
+        if (r > 0 && h < 102.0) {
+            double inlandW = WaterMask.inlandLowlandFade(x, z, h);
+            double wCoast = 1.0 - sstep(74.0, 102.0, h);
+            double clearanceW = sstep(63.25, 65.00, h);
+            double capCoast = 1.5 + (1.1 + 17.4 * clearanceW) * inlandW + 1.15 * Math.max(0.0, h - 64.0);
+            double rCoast = capCoast * r / Math.sqrt(capCoast * capCoast + r * r);
+            r = r + (rCoast - r) * wCoast;
+        }
         // 原高出海面的地面不被压到 64 以下：海平面下的空气由底盘灌海水，内陆会出一块块"海水洼地"（实测负起伏 −20 把 76 压到 56）
-        if (h >= 64) r = Math.max(r, 64 - h);
-        return h + WaterMask.relief(x, z, h, r, riverFade, creekDist) + dk;   // 0115 近水渐隐/保护集中到 WaterMask（规则与沿革见该类）
+        if (h >= 62.95) r = Math.max(r, Math.min(64.0, h) - h);
+        double res = h + WaterMask.relief(x, z, h, r, riverFade, creekDist) + dk + sf;   // 0115 近水渐隐/保护集中到 WaterMask（规则与沿革见该类）
+        double shoreJit = shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, h, riverFade, creekDist, false);
+        return res + shoreJit;
+    }
+
+    /** 破除湖泊与内陆海在缓坡地形下“过于圆润”的椭圆岸线：叠加多尺度弯曲海湾/半岛微起伏，保持非水体平滑并严防外溢。 */
+    private static double shorelineIrregularity(long seed, double x, double z, double h,
+                                                double riverFade, double creekDist, boolean coarse) {
+        if (h < 56.5 || (Double.isFinite(riverFade) && riverFade <= 1e-4)) return 0.0;
+        double lk = MacroHydro.lakeWaterLevel(x, z);
+        boolean highLake = Double.isFinite(lk) && Math.abs(h - lk) <= 4.5;
+        boolean inlandSeaBand = !highLake && h >= 57.5 && h <= 65.5
+            && MacroHydro.hasCoarseSeaNear(x, z) && MacroHydro.inlandSea(x, z);
+        if (!highLake && !inlandSeaBand) return 0.0;
+
+        double waterLv = highLake ? lk : 63.0;
+        double env;
+        if (highLake) {
+            env = sstep(waterLv - 4.2, waterLv - 0.8, h) * (1.0 - sstep(waterLv + 0.6, waterLv + 3.8, h));
+        } else {
+            env = sstep(57.5, 61.5, h) * (1.0 - sstep(63.4, 65.5, h));
+        }
+        if (env <= 1e-4) return 0.0;
+
+        if (Double.isNaN(riverFade)) {
+            riverFade = MacroHydro.riverReliefFade(x, z);
+            if (riverFade <= 1e-4) return 0.0;
+        }
+        double crkW = 1.0;
+        if (!coarse) {
+            if (Double.isNaN(creekDist)) creekDist = Creeks.edgeDistance(x, z, 84, false);
+            crkW = sstep(6.0, 20.0, creekDist);
+            if (crkW <= 1e-4) return 0.0;
+        }
+        double pondW = coarse ? 1.0 : Ponds.reliefFactor(x, z, h, true);
+        double mask = env * riverFade * crkW * pondW
+            * WaterMask.calderaFloor(x, z, 0.3) * WaterMask.youngVolcanoConeFade(x, z);
+        if (mask <= 1e-4) return 0.0;
+
+        double wx = x + 45.0 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x540E1L, x, z, 140.0, 2, 0.5);
+        double wz = z + 45.0 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x540E2L, x, z, 140.0, 2, 0.5);
+        double n = com.wegener.terrain.Relief.fbmPublic(seed ^ 0x540E3L, wx, wz, 210.0, 3, 0.52);
+        double cape;
+        if (highLake) {
+            // 高位湖严格仅抬升半岛/岛屿/浅滩（>=0），绝不压低湖盆边缘造成水体溢出
+            cape = 3.6 * Math.max(0.0, n);
+        } else {
+            // Y=63 内陆海在浅水区允许略深湾槽与半岛突刺，陆上 (>=63.6) 严格 >=0 防止把海岸压进海平面以下
+            double raw = 3.4 * n - 0.15;
+            cape = h >= 63.6 ? Math.max(0.0, raw) : raw;
+        }
+        return cape * mask;
     }
 
     // ===== 0082 火山口 =====
 
-    /** 火山口约束之前的最终面（火山口液面按它的口沿算——原按侵蚀前原地形算，侵蚀后实际地面低 ~20 格，口沿保护把整圈垫成平台）。 */
+    /** 火山口约束之前的最终面（溪/小湖/起伏，经各层源头连续参数控制保证非崖壁斜率 < 1.5 格/格）。 */
     static double finalNoCrater(double x, double z) {
         double result = Drainage.carve(x, z, baseFinal(x, z));   // 0130：统一水道刻槽阶段
         result = Ponds.carve(x, z, result);                      // 0080p：小湖层在小溪之后（选址用刻溪后的面）
         return withRelief(x, z, result);                         // 0081a：起伏层最后叠（水体全按无起伏面算）
     }
 
-    private static java.util.concurrent.ConcurrentHashMap<Long, Double> craterCache() {
+    private static CraterState craterStateObj() {
         State st = STATE;
         long ce = com.wegener.climate.MacroClimate.epoch();
         CraterState s = st.craterState;
@@ -276,7 +424,15 @@ public final class MacroErosion {
                 }
             }
         }
-        return s.map;
+        return s;
+    }
+
+    private static java.util.concurrent.ConcurrentHashMap<Long, Double> craterCache() {
+        return craterStateObj().map;
+    }
+
+    private static java.util.concurrent.ConcurrentHashMap<Long, Double> craterCacheCoarse() {
+        return craterStateObj().coarseMap;
     }
 
     /**
@@ -285,70 +441,101 @@ public final class MacroErosion {
      * 液面 &lt;66（贴近/低于海面，老火山沉成海山）或老火山口被相邻年轻火山盖住（中心处本锥占比 &lt;0.45；活火山不判）→ 不算火山口。
      */
     public static double[] crater(double x, double z) {
-        double[] vo = com.wegener.terrain.macro.MacroTerrain.volcanoAt(x, z);
-        if (vo == null) return null;
-        if (vo.length > 7 && vo[7] == 2) return calderaLake(x, z, vo);
-        int j = (int) vo[4];
-        long vk = com.wegener.terrain.macro.MacroTerrain.volcanoKey(vo);
-        double rc = com.wegener.terrain.macro.MacroTerrain.craterRadius(vk, j) * vo[2];
-        if (rc <= 0) return null;
-        double d = Math.hypot(x - vo[0], z - vo[1]);
-        if (d >= 1.85 * rc) return null;
-        rc *= com.wegener.terrain.macro.MacroTerrain.craterShape(vk, j, Math.atan2(z - vo[1], x - vo[0]));   // 不规则轮廓（同地形）
-        if (d >= 1.35 * rc) return null;
-        var cache = craterCache();
-        long key = vk * 31 + j + (long) vo[7] * 7;
-        Double lv = cache.get(key);
-        if (lv == null) {
-            lv = Double.NaN;
-            if (j == 0 || com.wegener.terrain.macro.MacroTerrain.volcanoShare(vo) >= 0.45) {
-                boolean breached = j >= 1 && com.wegener.hydro.MacroHydro.isRiverWetColumn(vo[0], vo[1]);
-                double mn = Double.MAX_VALUE;
-                double maxRimDrop = 0.0;
-                double rc0 = com.wegener.terrain.macro.MacroTerrain.craterRadius(vk, j) * vo[2];
-                if (!breached) {
-                    for (int k = 0; k < 36; k++) {
-                        double a = k * Math.PI / 18, rr = 1.15 * rc0 * com.wegener.terrain.macro.MacroTerrain.craterShape(vk, j, a);
-                        double rx = vo[0] + rr * Math.cos(a), rz = vo[1] + rr * Math.sin(a);
-                        double fhR = CoastalDynamics.apply(rx, rz, finalNoCrater(rx, rz));
-                        mn = Math.min(mn, fhR);
-                        if (j >= 1) {
-                            if (com.wegener.hydro.MacroHydro.isRiverWetColumn(rx, rz)) {
-                                breached = true;
-                                break;
+        return craterInternal(x, z, false);
+    }
+
+    private static double[] craterCoarse(double x, double z) {
+        return craterInternal(x, z, true);
+    }
+
+    private static double[] craterInternal(double x, double z, boolean coarse) {
+        double[] best = null;
+        double bestQ = Double.MAX_VALUE;
+        for (double[] vo : com.wegener.terrain.macro.MacroTerrain.volcanoCandidates(x, z)) {
+            if (vo.length > 7 && vo[7] == 2) {
+                long vk = com.wegener.terrain.macro.MacroTerrain.volcanoKey(vo);
+                double re = com.wegener.terrain.macro.MacroTerrain.calderaRe(vo[0], vo[1], vo[2], vk, x, z);
+                if (re >= 1.35 || re >= bestQ) continue;
+                double[] cal = calderaLakeInternal(vo, re, coarse);
+                if (cal != null) {
+                    best = cal;
+                    bestQ = re;
+                }
+                continue;
+            }
+            int j = (int) vo[4];
+            long vk = com.wegener.terrain.macro.MacroTerrain.volcanoKey(vo);
+            double rc0 = com.wegener.terrain.macro.MacroTerrain.craterRadius(vk, j) * vo[2];
+            if (rc0 <= 0) continue;
+            double d = Math.sqrt((x - vo[0]) * (x - vo[0]) + (z - vo[1]) * (z - vo[1]));
+            if (d >= 1.85 * rc0) continue;
+            double rc = rc0 * com.wegener.terrain.macro.MacroTerrain.craterShape(vk, j, Math.atan2(z - vo[1], x - vo[0]));   // 不规则轮廓（同地形）
+            double q = d / rc;
+            if (q >= 1.35 || q >= bestQ) continue;
+            var cache = coarse ? craterCacheCoarse() : craterCache();
+            long key = (vk * 31 + j + (long) vo[7] * 7) << 1;
+            Double lv = cache.get(key);
+            if (lv == null) {
+                lv = Double.NaN;
+                if (j == 0 || com.wegener.terrain.macro.MacroTerrain.volcanoShare(vo) >= 0.45) {
+                    boolean breached = j >= 1 && com.wegener.hydro.MacroHydro.isRiverWetColumn(vo[0], vo[1]);
+                    double mn = Double.MAX_VALUE;
+                    double maxRimDrop = 0.0;
+                    if (!breached) {
+                        State stCur = STATE;
+                        for (int k = 0; k < 36; k++) {
+                            double a = k * Math.PI / 18, rr = 1.15 * rc0 * com.wegener.terrain.macro.MacroTerrain.craterShape(vk, j, a);
+                            double rx = vo[0] + rr * Math.cos(a), rz = vo[1] + rr * Math.sin(a);
+                            double fhR = coarse
+                                ? CoastalDynamics.applyCoarse(rx, rz, coarsePreCrater(stCur, rx, rz))
+                                : CoastalDynamics.apply(rx, rz, finalNoCrater(rx, rz));
+                            mn = Math.min(mn, fhR);
+                            if (j >= 1) {
+                                if (com.wegener.hydro.MacroHydro.isRiverWetColumn(rx, rz)) {
+                                    breached = true;
+                                    break;
+                                }
+                                double drop = com.wegener.terrain.macro.MacroTerrain.height(rx, rz) - fhR;
+                                if (drop > maxRimDrop) maxRimDrop = drop;
                             }
-                            double drop = com.wegener.terrain.macro.MacroTerrain.height(rx, rz) - fhR;
-                            if (drop > maxRimDrop) maxRimDrop = drop;
                         }
                     }
+                    if (!breached && j >= 1) {
+                        double fhC = coarse
+                            ? CoastalDynamics.applyCoarse(vo[0], vo[1], coarsePreCrater(STATE, vo[0], vo[1]))
+                            : CoastalDynamics.apply(vo[0], vo[1], finalNoCrater(vo[0], vo[1]));
+                        double centerDrop = com.wegener.terrain.macro.MacroTerrain.height(vo[0], vo[1]) - fhC;
+                        if (maxRimDrop > 18.0 || centerDrop > 18.0) breached = true;
+                    }
+                    if (!breached) {
+                        double l = Math.floor(mn - 2) + 0.5;   // 半格：水顶/岩浆顶整格落在液面下
+                        if (l >= 66) lv = l;
+                    }
                 }
-                if (!breached && j >= 1) {
-                    double fhC = CoastalDynamics.apply(vo[0], vo[1], finalNoCrater(vo[0], vo[1]));
-                    double centerDrop = com.wegener.terrain.macro.MacroTerrain.height(vo[0], vo[1]) - fhC;
-                    if (maxRimDrop > 18.0 || centerDrop > 18.0) breached = true;
-                }
-                if (!breached) {
-                    double l = Math.floor(mn - 2) + 0.5;   // 半格：水顶/岩浆顶整格落在液面下
-                    if (l >= 66) lv = l;
-                }
+                if (cache.size() > 48_000) cache.clear();
+                cache.put(key, lv);
             }
-            if (cache.size() > 48_000) cache.clear();
-            cache.put(key, lv);
+            if (!lv.isNaN()) {
+                best = new double[] {lv, j == 0 ? 1 : 0, q};
+                bestQ = q;
+            }
         }
-        if (lv.isNaN()) return null;
-        return new double[] {lv, j == 0 ? 1 : 0, d / rc};
+        return best;
     }
 
     /**
      * 0090 黄石型破火山口湖：{液面, 0（水）, 归一距离 re, 2（破火山口）}。只淹盆底低处（黄石湖只占破火山口一部分），
      * 不按火山口"口沿最低 − 2"把整个破火山口灌满；0098 液面按盆底高度第 18 百分位定（见下）。
      */
-    static double[] calderaLake(double x, double z, double[] vo) {
-        double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z);
-        if (ca == null || ca[1] >= 1.35) return null;
-        var cache = craterCache();
+    static double[] calderaLake(double[] vo, double re) {
+        return calderaLakeInternal(vo, re, false);
+    }
+
+    private static double[] calderaLakeInternal(double[] vo, double re, boolean coarse) {
+        if (re >= 1.35) return null;
+        var cache = coarse ? craterCacheCoarse() : craterCache();
         long vk = com.wegener.terrain.macro.MacroTerrain.volcanoKey(vo);
-        long key = vk * 31 + 2 * 7 + 1;
+        long key = (vk * 31 + 15L) << 1 | 1L;
         Double lv = cache.get(key);
         if (lv == null) {
             // 0098 湖面按盆底高度分布定：极坐标 24 向 × 0.1–0.8 倍口径 8 圈 + 中心，取第 18 百分位 + 1（覆盖盆底 ~20%）。
@@ -356,17 +543,23 @@ public final class MacroErosion {
             double rc = com.wegener.terrain.macro.MacroTerrain.CAL_RC * vo[2];
             double[] hs = new double[48 * 8 + 1];
             int n = 0;
-            hs[n++] = finalNoCrater(vo[0], vo[1]);
+            State stCur = STATE;
+            hs[n++] = coarse ? coarsePreCrater(stCur, vo[0], vo[1]) : finalNoCrater(vo[0], vo[1]);
             double rim = Double.MAX_VALUE;
             for (int k = 0; k < 48; k++) {   // 0110 48 向（火山口湖型灌到外溢口附近，窄缺口不能漏采）
                 double a = k * Math.PI / 24;
                 double shp = 1 + 0.6 * (com.wegener.terrain.macro.MacroTerrain.craterShape(vk, 0, a) - 1);
                 for (int f = 1; f <= 8; f++) {
                     double r = 0.1 * f * rc * shp;
-                    hs[n++] = finalNoCrater(vo[0] + r * Math.cos(a), vo[1] + r * Math.sin(a));
+                    double px = vo[0] + r * Math.cos(a), pz = vo[1] + r * Math.sin(a);
+                    hs[n++] = coarse ? coarsePreCrater(stCur, px, pz) : finalNoCrater(px, pz);
                 }
                 double crest = -Double.MAX_VALUE;   // 本方向的口沿脊：0.9–1.25 倍口径内最高处
-                for (double f = 0.9; f <= 1.251; f += 0.05) crest = Math.max(crest, finalNoCrater(vo[0] + f * rc * shp * Math.cos(a), vo[1] + f * rc * shp * Math.sin(a)));
+                for (double f = 0.9; f <= 1.251; f += 0.05) {
+                    double rx = vo[0] + f * rc * shp * Math.cos(a), rz = vo[1] + f * rc * shp * Math.sin(a);
+                    double rv = coarse ? coarsePreCrater(stCur, rx, rz) : finalNoCrater(rx, rz);
+                    crest = Math.max(crest, rv);
+                }
                 rim = Math.min(rim, crest);
             }
             java.util.Arrays.sort(hs, 0, n);
@@ -380,31 +573,147 @@ public final class MacroErosion {
             cache.put(key, lv);
         }
         if (lv.isNaN()) return null;
-        return new double[] {lv, 0, ca[1], 2};
+        return new double[] {lv, 0, re, 2};
     }
 
     /**
-     * 火山口约束：只保证口沿（rc–1.35 rc）不低于液面 +1.5，且在 [1.12, 1.35] 平滑渐变回自然地形，消除口沿外阶跃。
+     * 火山口约束：只保证口沿（rc–1.35 rc）不低于液面 +1.5，且在 [0.92, 1.00] / [1.12, 1.35] 平滑渐变回自然地形，消除口沿台阶并严防穿漏。
      */
     static double withCrater(double x, double z, double h) {
-        double[] c = crater(x, z);
+        return withCraterInternal(x, z, h, false);
+    }
+
+    private static double withCraterCoarse(double x, double z, double h) {
+        return withCraterInternal(x, z, h, true);
+    }
+
+    private static double withCraterInternal(double x, double z, double h, boolean coarse) {
+        double[] c = coarse ? craterCoarse(x, z) : crater(x, z);
         if (c == null) return h;
         double lv = c[0], q = c[2];
         if (c.length > 3) return h;   // 0090 破火山口：湖只淹盆底低处，不改地形（口沿远高于湖面）
         if (q < 0.8) return Math.min(h, (lv - 2) + (h - (lv - 2)) * sstep(0.4, 0.8, q));
-        if (q < 1.0) return h;
-        double collarW = 1.0 - sstep(1.12, 1.35, q);
+        if (q < 0.92) return h;
+        double collarW = sstep(0.92, 1.00, q) * (1.0 - sstep(1.12, 1.35, q));
         return h + Math.max(0.0, (lv + 1.5) - h) * collarW;
     }
 
     /** 火山口液体顶 y（含）与类型：{顶, 岩浆(1)/水(0)}；不在口内或地面不低于液面 → null。 */
     public static int[] craterFluid(double x, double z) {
-        double[] c = crater(x, z);
+        return craterFluidForBed(x, z, Double.NaN);
+    }
+
+    /** 以已知最终地面 {@code finalBed} 判定火山口液体顶（避免 LOD 热路径重复求 {@link #finalHeight}）。 */
+    public static int[] craterFluidForBed(double x, double z, double finalBed) {
+        return craterFluidForBedInternal(x, z, finalBed, false);
+    }
+
+    /** 粗尺度 LOD 专用火山口液体顶判定：不触发精尺度 {@code finalNoCrater} 细水文缓存。 */
+    public static int[] craterFluidForBedCoarse(double x, double z, double finalBed) {
+        return craterFluidForBedInternal(x, z, finalBed, true);
+    }
+
+    private static int[] craterFluidForBedInternal(double x, double z, double finalBed, boolean coarse) {
+        double[] c = coarse ? craterCoarse(x, z) : crater(x, z);
         if (c == null || c[2] >= 1) return null;
         if (c[0] < 66) return null;   // 液面贴近/低于海面：口内交给海水（底盘默认流体先灌），不在海水上铺岩浆
         int t = (int) Math.ceil(c[0]) - 1;
-        if (t < (int) Math.ceil(finalHeight(x, z))) return null;
+        double hBed = Double.isNaN(finalBed) ? (coarse ? coarseLodHeight(x, z) : finalHeight(x, z)) : finalBed;
+        if (t < (int) Math.ceil(hBed)) return null;
         return new int[] {t, (int) c[1]};
+    }
+
+    /**
+     * 粗尺度 LOD（detailLevel >= 2 / 步长 >= 4 或 HorizonFill 预览瓦片）专用高程：
+     * 跳过小溪、小湖、牛轭湖、喀斯特溶潭与逐格缓存写入，保留宏地形、水文主干/峡湾/湖盆、海岸、干盐湖、珊瑚环礁与火山口，
+     * 消除远景大跨度采样导致的跨区块缓存抖动。
+     */
+    public static double coarseLodHeight(double x, double z) {
+        State st = STATE;
+        double result = coarsePreCrater(st, x, z);
+        result = withCraterCoarse(x, z, result);
+        result = liftShallowInlandSagCoarse(x, z, result);
+        result = CoralAtolls.apply(x, z, result);
+        result = CoastalDynamics.applyCoarse(x, z, result);
+        result = OceanLandforms.applyCoarse(x, z, result);
+        result = SaltPlayas.carveCoarse(x, z, result);
+        if (result > TOP_SOFT) {
+            double d = result - TOP_SOFT, span = TOP_MAX - TOP_SOFT;
+            result = TOP_SOFT + span * d / Math.sqrt(span * span + d * d);
+        }
+        return result;
+    }
+
+    private static double coarsePreCrater(State st, double x, double z) {
+        double result = preTalus(st, x, z);
+        if (result < 60.5) {
+            double sf = com.wegener.terrain.Relief.seafloorRelief(x, z, result);
+            if (sf != 0.0) {
+                double maskBlend = sstep(40.0, 48.0, result);
+                if (maskBlend > 0.0) {
+                    double osFade = MacroHydro.openSeaFade(x, z);
+                    double lf = MacroHydro.lakeShoreFade(x, z, result, 12.0);
+                    double seaMask = osFade * lf * sstep(1.05, 1.45, deltaU(x, z));
+                    sf *= (1.0 - maskBlend) + maskBlend * seaMask;
+                }
+            }
+            result += sf;
+        }
+        double hPreRelief = result;
+        double fc = WaterMask.inlandReliefFade(x, z, result);
+        if (fc > 0.0) {
+            double riverFade = MacroHydro.riverReliefFade(x, z);
+            if (riverFade > 0.0) {
+                double[] rp = workMemo(st).rp4;
+                com.wegener.terrain.Relief.partsInto4Coarse(x, z, result, rp);
+                double r = 0.6 * rp[0] + rp[1] + rp[3] + 0.55 * rp[2];
+                if (r != 0.0) {
+                    if (r > 0 && result > 405) {
+                        double wTop = sstep(405, 435, result);
+                        double cap = Math.max(12.0, 454.0 - result);
+                        double rCap = cap * r / Math.sqrt(cap * cap + r * r);
+                        r = r * (1.0 - wTop) + wTop * rCap;
+                    }
+                    if (r > 0 && result < 102.0) {
+                        double inlandW = WaterMask.inlandLowlandFade(x, z, result);
+                        double wCoast = 1.0 - sstep(74.0, 102.0, result);
+                        double clearanceW = sstep(63.25, 65.00, result);
+                        double capCoast = 1.5 + (1.1 + 17.4 * clearanceW) * inlandW + 1.15 * Math.max(0.0, result - 64.0);
+                        double rCoast = capCoast * r / Math.sqrt(capCoast * capCoast + r * r);
+                        r = r + (rCoast - r) * wCoast;
+                    }
+                    if (result >= 62.95) r = Math.max(r, Math.min(64.0, result) - result);
+                    r *= riverFade * WaterMask.calderaFloor(x, z, 0.3) * WaterMask.youngVolcanoConeFade(x, z);
+                    if (r < 0) {
+                        r *= MacroHydro.lakeProtectFade(x, z, result, 12.0);
+                    } else if (r > 0) {
+                        double lp = MacroHydro.lakeProtectFade(x, z, result, 16.0);
+                        lp = Math.min(lp, MacroHydro.lakeShoreFade(x, z, result, 15.5));
+                        r *= lp;
+                    }
+                    result += r;
+                }
+            }
+        }
+        if (hPreRelief > 45.0 && hPreRelief < 72.0) {
+            double dk = com.wegener.terrain.Relief.drownedKarstAt(x, z, hPreRelief);
+            if (dk > 0.0) {
+                double osFade = MacroHydro.openSeaFade(x, z);
+                double lf = MacroHydro.lakeShoreFade(x, z, hPreRelief, 12.0);
+                double seaMask = osFade * lf * sstep(1.05, 1.45, deltaU(x, z));
+                if (seaMask > 1e-4) {
+                    double riverFade = MacroHydro.riverReliefFade(x, z);
+                    if (riverFade > 0.0) {
+                        double lp = Math.min(MacroHydro.lakeProtectFade(x, z, hPreRelief, 16.0),
+                            MacroHydro.lakeShoreFade(x, z, hPreRelief, 15.5));
+                        result += dk * riverFade * WaterMask.calderaFloor(x, z, 0.3)
+                            * WaterMask.youngVolcanoConeFade(x, z) * lp * seaMask;
+                    }
+                }
+            }
+        }
+        result += shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, hPreRelief, MacroHydro.riverReliefFade(x, z), 999.0, true);
+        return result;
     }
 
     static final double DRAIN_L = 130, DRAIN_MAX = 240;   // 0083 谷—岭 e 折距离 / 距离封顶（格；100→130 放缓溪畔上坡度，保持窗口 240 不增加搜索开销）
@@ -514,6 +823,11 @@ public final class MacroErosion {
         return KarstTarns.anyWithin(x, z, r);
     }
 
+    /** 喀斯特表层落水洞（Doline）状态透传 {rho, depth, cx, cz}，无则返回 null。 */
+    public static double[] karstSinkholeInfo(double x, double z) {
+        return KarstTarns.sinkholeInfo(x, z);
+    }
+
     /** 干盐湖盆心封闭浅卤水镜面水位（无或地面高于水面返回 NaN）。 */
     public static double saltPlayaWater(double x, double z) {
         return SaltPlayas.water(x, z, finalHeight(x, z));
@@ -522,6 +836,11 @@ public final class MacroErosion {
     /** 以已知最终地面判干盐湖浅卤水水位。 */
     public static double saltPlayaWater(double x, double z, double finalBed) {
         return SaltPlayas.water(x, z, finalBed);
+    }
+
+    /** 粗尺度 LOD 专用干盐湖浅卤水水位（仅检宏观干盐湖且不触发小溪/小湖缓存）。 */
+    public static double saltPlayaWaterCoarse(double x, double z, double finalBed) {
+        return SaltPlayas.waterCoarse(x, z, finalBed);
     }
 
     /** 封闭高山冰斗湖水位（无或地面高于水面返回 NaN）。 */
@@ -539,9 +858,29 @@ public final class MacroErosion {
         return SaltPlayas.infoAt(x, z);
     }
 
+    /** 基于已知地面高程查询干盐湖盐滩状态，{@code coarse=true} 时仅判宏观内流盆以免 LOD 触发微缓存。 */
+    public static double[] saltPlayaInfoForBed(double x, double z, double hBed, boolean coarse) {
+        return SaltPlayas.infoAtForBed(x, z, hBed, coarse);
+    }
+
     /** 热带珊瑚环礁状态透传，无则返回 null。 */
     public static double[] coralAtollInfo(double x, double z) {
         return CoralAtolls.infoAt(x, z);
+    }
+
+    /** 平顶海山分带信息透传，无则返回 null。 */
+    public static double[] guyotInfo(double x, double z) {
+        return OceanLandforms.guyotInfo(x, z);
+    }
+
+    /** 碳酸盐海洋蓝洞分带信息透传，无则返回 null。 */
+    public static double[] blueHoleInfo(double x, double z) {
+        return OceanLandforms.blueHoleInfo(x, z);
+    }
+
+    /** 深海冷泉卤水池分带信息透传，无则返回 null。 */
+    public static double[] coldSeepInfo(double x, double z) {
+        return OceanLandforms.coldSeepInfo(x, z);
     }
 
     /** 高山冰斗状态透传，无则返回 null。 */
@@ -549,12 +888,23 @@ public final class MacroErosion {
         return GlacialCirques.infoAt(x, z);
     }
 
+    /** 结构化地质勘探采样结果（纯 Java 离线可测，供地质锤与服务端同步包复用）。 */
+    public record GeologySurvey(
+        int x, int z, int surfaceY, int sampleY,
+        double temperatureC, double precipitation,
+        String tectonicCode,
+        String primaryRockCode, String secondaryRockCode,
+        String depthRockCode,
+        String oreProvinceCode, String extraOreCodes, int oreTier, int oreAccentRgb,
+        String landformCode, String biomeId
+    ) {}
+
     /** 构建只读地质勘探与地貌简报（纯 Java 离线可测，供 {@code /wegener info} 复用）。 */
     public static String geologyInfoReport(int x, int z) {
         double hFinal = finalHeight(x, z);
         double[] tg = com.wegener.terrain.macro.MacroTerrain.geology(x, z);
         double[] g = com.wegener.terrain.Geology.at(x, z);
-        double temp = com.wegener.climate.MacroClimate.temperature(x, z);
+        double temp = com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, hFinal);
         double precip = com.wegener.climate.MacroClimate.precipitation(x, z);
         double[] wind = com.wegener.climate.MacroClimate.windUpwindPublic(z);
         var zone = com.wegener.climate.MacroClimate.classify(x, z);
@@ -585,6 +935,9 @@ public final class MacroErosion {
         else if (com.wegener.terrain.Geology.provinceScore("hydrothermal_active", x, z) >= 0.20) ores.add("活跃热液红石/紫水晶");
         if (com.wegener.terrain.Geology.provinceScore("carbonate_contact", x, z) >= 0.14) ores.add("夕卡岩青金石");
         else if (com.wegener.terrain.Geology.provinceScore("carbonate", x, z) >= 0.28) ores.add("灰岩青金石");
+        if (com.wegener.terrain.Geology.provinceScore3D("placer_gold", x, (int) Math.floor(hFinal) - 3, z) >= 0.28) {
+            ores.add("冲积砂金");
+        }
         if (com.wegener.terrain.Geology.provinceScore("sedimentary", x, z) >= 0.36) ores.add("沉积盆地煤/铁矿");
         if (com.wegener.terrain.Geology.provinceScore("peat_shallow", x, z) >= 0.36) ores.add("浅泥炭煤");
         if (com.wegener.terrain.Geology.provinceScore("continental_bg", x, z) >= 0.50) ores.add("陆壳背景基础矿");
@@ -597,21 +950,189 @@ public final class MacroErosion {
         if (erg >= 0.5) features.add("风成沙海沙丘");
         else if (erg >= 0.0) features.add("戈壁砾漠(Hamada)");
         if (coralAtollInfo(x, z) != null) features.add("热带珊瑚环礁");
+        if (blueHoleInfo(x, z) != null) features.add("海洋蓝洞(Blue Hole)");
+        if (guyotInfo(x, z) != null) features.add("平顶海山(Guyot)");
+        if (coldSeepInfo(x, z) != null) features.add("深海冷泉盐池(Cold Seep)");
         if (glacialCirqueInfo(x, z) != null) features.add("高山冰斗/终碛");
+        if (karstSinkholeInfo(x, z) != null) features.add("喀斯特落水洞(Doline)");
         if ((int) Math.round(tg[8]) == 2 && tg[7] <= 180.0 && hFinal < 38.0) features.add("洋中脊热液黑烟囱带");
+        else if (zone == ClimateZone.KELP_FOREST_OCEAN) features.add("巨藻岩礁带");
+        else if (zone == ClimateZone.ABYSSAL_TRENCH_OCEAN) features.add("俯冲深渊海沟");
         if (cave[2] >= -1) features.add("地下:深暗之域");
         else if (cave[0] == 1) features.add("地下:繁茂洞穴");
         else if (cave[0] == 2) features.add("地下:溶洞");
 
         return String.format(
-            "[Wegener 地质勘探 @ (%d, %d)] 高程=%.1f 群系=%s | 构造=%s(板界距=%.0f, 地壳=%.2f) | 气候=%.1f°C 降水=%.2f 主导=%s%n"
+            java.util.Locale.ROOT,
+            "[Wegener 地质勘探 @ (%d, %d)] 高程=%.1f 深板岩顶=%.1f 群系=%s | 构造=%s(板界距=%.0f, 地壳=%.2f) | 气候=%.1f°C 降水=%.2f 主导=%s%n"
                 + "岩性[基底=%.2f 沉积=%.2f 碳酸盐=%.2f 褶皱=%.2f 火山=%.2f 缝合=%.2f] | 成矿潜力=[%s] | 地貌=[%s]",
-            x, z, hFinal, zone.biomeKey, boundary, tg[7], tg[6], temp, precip, windDir,
+            x, z, hFinal, com.wegener.terrain.Geology.deepslateTopY(x, z), zone.biomeKey, boundary, tg[7], tg[6], temp, precip, windDir,
             g[com.wegener.terrain.Geology.BASEMENT], g[com.wegener.terrain.Geology.SED],
             g[com.wegener.terrain.Geology.CARBONATE], g[com.wegener.terrain.Geology.FOLDBELT],
             g[com.wegener.terrain.Geology.VOLC], g[com.wegener.terrain.Geology.SUTURE],
             ores.isEmpty() ? "一般基岩背景" : String.join(" / ", ores),
             features.isEmpty() ? "常规地貌" : String.join(", ", features));
+    }
+
+    /** 构建地表列级结构化地质勘探数据（向下兼容二维入口，转发至三维采样版本）。 */
+    public static GeologySurvey geologySurvey(int x, int z) {
+        return geologySurvey(x, (int) Math.floor(finalHeight(x, z)), z);
+    }
+
+    /** 构建三维坐标结构化地质勘探数据（含采样深度围岩岩性、高优先级不掩蔽矿省排序与共存叠加矿省）。 */
+    public static GeologySurvey geologySurvey(int x, int y, int z) {
+        double hFinal = finalHeight(x, z);
+        int surfaceY = (int) Math.floor(hFinal);
+        double[] tg = com.wegener.terrain.macro.MacroTerrain.geology(x, z);
+        double[] g = com.wegener.terrain.Geology.at(x, z);
+        double temp = com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, hFinal);
+        double precip = com.wegener.climate.MacroClimate.precipitation(x, z);
+        var zone = com.wegener.climate.MacroClimate.classify(x, z);
+
+        String tectonicCode = switch ((int) Math.round(tg[8])) {
+            case 0 -> "collision";
+            case 1 -> "subduction";
+            case 2 -> "ridge";
+            case 3 -> "transform";
+            case 4 -> "remnant_orogen";
+            case 5 -> "rift";
+            case 6 -> "passive_margin";
+            case 7 -> "island_arc";
+            default -> "intraplate";
+        };
+
+        String[] rockCodes = {"basement", "sedimentary", "carbonate", "foldbelt", "volcanic", "suture"};
+        double[] rockVals = {
+            g[com.wegener.terrain.Geology.BASEMENT],
+            g[com.wegener.terrain.Geology.SED],
+            g[com.wegener.terrain.Geology.CARBONATE],
+            g[com.wegener.terrain.Geology.FOLDBELT],
+            g[com.wegener.terrain.Geology.VOLC],
+            g[com.wegener.terrain.Geology.SUTURE]
+        };
+        int i1 = 0;
+        for (int i = 1; i < rockVals.length; i++) {
+            if (rockVals[i] > rockVals[i1]) i1 = i;
+        }
+        int i2 = -1;
+        for (int i = 0; i < rockVals.length; i++) {
+            if (i != i1 && (i2 < 0 || rockVals[i] > rockVals[i2])) i2 = i;
+        }
+        String primaryRock = rockVals[i1] > 0.0 ? rockCodes[i1] : "basement";
+        String secondaryRock = (i2 >= 0 && rockVals[i2] >= 0.18) ? rockCodes[i2] : "";
+        String depthRockCode = com.wegener.terrain.Geology.subsurfaceRockCode(
+            com.wegener.terrain.Geology.subsurfaceRockId(com.wegener.climate.MacroClimate.seed(), x, y, z, surfaceY));
+
+        boolean actKim = com.wegener.terrain.Geology.provinceScore("kimberlite", x, z) >= 0.62;
+        boolean actSut = com.wegener.terrain.Geology.provinceScore("collision_suture", x, z) >= 0.26;
+        boolean actVms = com.wegener.terrain.Geology.provinceScore("ridge_vms", x, z) >= 0.32;
+        boolean actVol = com.wegener.terrain.Geology.provinceScore("volcanic", x, z) >= 0.32;
+        boolean actSkarn = com.wegener.terrain.Geology.provinceScore("carbonate_contact", x, z) >= 0.14;
+        boolean actPlacer = com.wegener.terrain.Geology.provinceScore3D("placer_gold", x, y, z) >= 0.28;
+        boolean actCraton = com.wegener.terrain.Geology.provinceScore("craton", x, z) >= 0.42;
+        boolean actOrogCu = com.wegener.terrain.Geology.provinceScore("orogenic_copper", x, z) >= 0.20;
+        boolean actHydro = com.wegener.terrain.Geology.provinceScore("hydrothermal_active", x, z) >= 0.20;
+        boolean actCarb = com.wegener.terrain.Geology.provinceScore("carbonate", x, z) >= 0.28;
+        boolean actSed = com.wegener.terrain.Geology.provinceScore("sedimentary", x, z) >= 0.36;
+        boolean actPeat = com.wegener.terrain.Geology.provinceScore("peat_shallow", x, z) >= 0.36;
+
+        String oreCode;
+        int oreTier;
+        int oreRgb;
+        if (actKim) {
+            oreCode = "kimberlite"; oreTier = 2; oreRgb = 0x38D9F5;
+        } else if (actSut) {
+            oreCode = "collision_suture"; oreTier = 2; oreRgb = 0x22C55E;
+        } else if (actVms) {
+            oreCode = "ridge_vms"; oreTier = 2; oreRgb = 0xF59E0B;
+        } else if (actVol) {
+            oreCode = "volcanic"; oreTier = 2; oreRgb = 0xEA580C;
+        } else if (actSkarn) {
+            oreCode = "carbonate_contact"; oreTier = 2; oreRgb = 0x3B82F6;
+        } else if (actPlacer) {
+            oreCode = "placer_gold"; oreTier = 2; oreRgb = 0xFACC15;
+        } else if (actCraton) {
+            oreCode = "craton"; oreTier = 1; oreRgb = 0x60A5FA;
+        } else if (actOrogCu) {
+            oreCode = "orogenic_copper"; oreTier = 1; oreRgb = 0xD97706;
+        } else if (actHydro) {
+            oreCode = "hydrothermal_active"; oreTier = 1; oreRgb = 0xA855F7;
+        } else if (actCarb) {
+            oreCode = "carbonate"; oreTier = 1; oreRgb = 0x2563EB;
+        } else if (actSed) {
+            oreCode = "sedimentary"; oreTier = 1; oreRgb = 0x94A3B8;
+        } else if (actPeat) {
+            oreCode = "peat_shallow"; oreTier = 1; oreRgb = 0x78716C;
+        } else if (com.wegener.terrain.Geology.provinceScore("continental_bg", x, z) >= 0.50) {
+            oreCode = "continental_bg"; oreTier = 0; oreRgb = 0x9CA3AF;
+        } else {
+            oreCode = "background"; oreTier = 0; oreRgb = 0x9CA3AF;
+        }
+
+        String[] candNames = {
+            "kimberlite", "collision_suture", "ridge_vms", "volcanic", "carbonate_contact", "placer_gold",
+            "craton", "orogenic_copper", "hydrothermal_active", "carbonate", "sedimentary", "peat_shallow"
+        };
+        boolean[] candActive = {
+            actKim, actSut, actVms, actVol, actSkarn, actPlacer,
+            actCraton && !actKim, actOrogCu, actHydro, actCarb && !actSkarn, actSed, actPeat
+        };
+        StringBuilder extraSb = new StringBuilder();
+        int extraCount = 0;
+        for (int i = 0; i < candNames.length && extraCount < 2; i++) {
+            if (candActive[i] && !candNames[i].equals(oreCode)) {
+                if (extraCount > 0) extraSb.append(',');
+                extraSb.append(candNames[i]);
+                extraCount++;
+            }
+        }
+
+        String landform;
+        double erg = com.wegener.terrain.Relief.aridErgFactor(x, z);
+        if (com.wegener.terrain.macro.MacroTerrain.inActiveVolcanoCore(x, z)) {
+            landform = "active_volcano_core";
+        } else if (com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z) != null) {
+            landform = "caldera";
+        } else if (saltPlayaInfo(x, z) != null) {
+            landform = "salt_playa";
+        } else if (coralAtollInfo(x, z) != null) {
+            landform = "coral_atoll";
+        } else if (blueHoleInfo(x, z) != null) {
+            landform = "blue_hole";
+        } else if (guyotInfo(x, z) != null) {
+            landform = "seamount_guyot";
+        } else if (coldSeepInfo(x, z) != null) {
+            landform = "cold_seep";
+        } else if (glacialCirqueInfo(x, z) != null) {
+            landform = "glacial_cirque";
+        } else if ((int) Math.round(tg[8]) == 2 && tg[7] <= 180.0 && hFinal < 38.0) {
+            landform = "hydrothermal_ridge";
+        } else if (zone == ClimateZone.KELP_FOREST_OCEAN) {
+            landform = "kelp_reef";
+        } else if (zone == ClimateZone.ABYSSAL_TRENCH_OCEAN) {
+            landform = "abyssal_trench";
+        } else if (MacroHydro.fjordWeight(x, z) >= 0.35) {
+            landform = "fjord";
+        } else if (erg >= 0.5) {
+            landform = "sand_erg";
+        } else if (erg >= 0.0) {
+            landform = "hamada";
+        } else if (hasKarstTarnWithin(x, z, 28.0)) {
+            landform = "karst_tarn";
+        } else if (karstSinkholeInfo(x, z) != null) {
+            landform = "karst_sinkhole";
+        } else if (hFinal >= 400.0) {
+            landform = "ultra_peak";
+        } else {
+            landform = "standard";
+        }
+
+        return new GeologySurvey(
+            x, z, surfaceY, y, temp, precip,
+            tectonicCode, primaryRock, secondaryRock, depthRockCode,
+            oreCode, extraSb.toString(), oreTier, oreRgb,
+            landform, zone.biomeKey
+        );
     }
 
     /** 牛轭湖生态提示（0=无，1=湖水主槽，2=老年牛轭沼泽浅滩或两端淤塞古河道凹槽），供群系与地表使用。 */
@@ -657,11 +1178,13 @@ public final class MacroErosion {
             double hn = talusRef(st, x + TALUS_DX[i], z + TALUS_DZ[i]);
             double maxDrop = hn - BASE * TALUS_SLOPE;
             if (h < maxDrop && hn > h) {
-                lift = Math.max(lift, Math.min(Math.min(maxDrop - h, hn - h), TALUS_MAX_LIFT));
+                double raw = Math.min(maxDrop - h, hn - h);
+                lift = Math.max(lift, (raw * TALUS_MAX_LIFT) / (TALUS_MAX_LIFT + raw));
             }
             double minRise = hn + BASE * TALUS_SLOPE;
             if (h > minRise && hn < h) {
-                drop = Math.max(drop, Math.min(Math.min(h - minRise, h - hn), TALUS_MAX_LIFT));
+                double raw = Math.min(h - minRise, h - hn);
+                drop = Math.max(drop, (raw * TALUS_MAX_LIFT) / (TALUS_MAX_LIFT + raw));
             }
         }
         h += lift * (1 - vwt);
@@ -670,10 +1193,10 @@ public final class MacroErosion {
             double softRetreat = sstep(0.45, 0.85, g[com.wegener.terrain.Geology.SOFT])
                 * (1.0 - sstep(0.25, 0.55, g[com.wegener.terrain.Geology.BASEMENT]))
                 * (1.0 - sstep(160.0, 210.0, h));
-            if (softRetreat > 1e-4) {
-                double cut = 0.38 * drop * softRetreat * (1 - vwt);
-                double nh = h - cut;
-                h = (h >= 64.0 && nh < 64.0) ? 64.0 : nh;
+            double subaerial = sstep(64.0, 66.5, h);
+            if (softRetreat > 1e-4 && subaerial > 0.0) {
+                double cut = 0.38 * drop * softRetreat * (1 - vwt) * subaerial;
+                h = Math.max(64.0, h - cut);
             }
         }
         return Math.min(h, mouthCap(st, x, z, h));
@@ -687,16 +1210,31 @@ public final class MacroErosion {
     static double mouthCap(State st, double x, double z, double h) {
         if (h <= 61.80 || h > 63.6) return Double.POSITIVE_INFINITY;
         double[] prof = MacroHydro.channelGeom(x, z);
-        if (prof == null || prof[4] > 0.5 || prof[2] > 63.1) return Double.POSITIVE_INFINITY;
+        if (prof == null || prof[4] > 0.5 || prof[2] >= 63.1) return Double.POSITIVE_INFINITY;
+        double baseW = (1.0 - sstep(63.1, 63.6, h)) * (1.0 - sstep(62.8, 63.1, prof[2]));
+        if (baseW <= 1e-4) return Double.POSITIVE_INFINITY;
+        double bestCapW = 0.0;
         for (double[] mo : fansNear(st, (int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0))) {
             double u = fanU(mo, x, z);
             if (u >= 1.3) continue;
+            double uFade = 1.0 - sstep(1.15, 1.30, u);
             double hw = Math.max(1.5, prof[1]) * (1 + 1.5 * sstep(0.35, 1.1, u));
+            double bankFade = 1.0 - sstep(hw * 0.82, hw * 1.18, prof[0]);
+            if (bankFade <= 0.0) continue;
             double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4])) * sstep(0.72, 0.85, u) * (1 - sstep(1.08, 1.22, u));
-            if (barW > 1.0 && prof[0] < barW) return Double.POSITIVE_INFINITY;   // 沙洲岛
-            if (prof[0] <= hw) return 61.80;
+            double barClear = barW > 0.5
+                ? (1.0 - sstep(0.5, 1.5, barW) * (1.0 - sstep(barW * 0.75, barW * 1.15, prof[0])))
+                : 1.0;
+            double estW = mo.length > 6 ? mo[6] : 0.0;
+            if (estW > 0.01) {
+                double hwEst = Math.max(1.5, prof[1]) * (1.0 + (1.5 + 1.2 * estW) * sstep(0.35, 1.1, u));
+                double bankFadeEst = 1.0 - sstep(hwEst * 0.82, hwEst * 1.18, prof[0]);
+                bestCapW = Math.max(bestCapW, baseW * uFade * Math.max(bankFade, bankFadeEst * estW) * barClear);
+            } else {
+                bestCapW = Math.max(bestCapW, baseW * uFade * bankFade * barClear);
+            }
         }
-        return Double.POSITIVE_INFINITY;
+        return bestCapW > 0.0 ? h + (61.80 - h) * bestCapW : Double.POSITIVE_INFINITY;
     }
 
     /** 0080h：talus 邻点高度 = 水文面在 16 格网格上的双线性插值（网格值缓存）。
@@ -769,33 +1307,51 @@ public final class MacroErosion {
 
     static final double MAX_SED_SCALE = 1.40;
 
-    /** 上游构造产沙供源系数 ∈ [0.65, 1.40]（抬升 × 可蚀性 U × K，复用辫状河同源地质量）。 */
-    private static double sedimentSupplyScale(double x, double z, double upX, double upZ) {
+    /** 上游构造 + 全流域累积产沙供源系数 ∈ [0.65, 1.40]。 */
+    private static double sedimentSupplyScale(double x, double z, double upX, double upZ, double sedFlux) {
         double[] gl = com.wegener.terrain.Relief.geology(x, z);
-        double sup = Math.max(0.0, gl[10] - 10.0) * gl[11];
+        double locSup = Math.max(0.0, gl[10] - 10.0) * gl[11];
         if (!Double.isNaN(upX)) {
             double[] gu = com.wegener.terrain.Relief.geology(upX, upZ);
-            sup = Math.max(sup, 0.9 * Math.max(0.0, gu[10] - 10.0) * gu[11]);
+            locSup = Math.max(locSup, 0.9 * Math.max(0.0, gu[10] - 10.0) * gu[11]);
         }
+        double wsSup = 42.0 * sstep(8.0, 95.0, sedFlux);
+        double sup = Math.max(locSup, 0.35 * locSup + 0.80 * wsSup);
         return 0.65 + 0.75 * sstep(4.0, 42.0, sup);
     }
 
-    /** 0080w 影响粗格 (cx,cz) 的三角洲扇（5×5 河格的真实入海点，按扇的外接范围过滤）：{入海点 x, z, 流向 dx, dz, 流量, 供沙系数}。按格缓存。 */
+    private static double fanRadius(double q, double scale) {
+        return Math.min(360.0, (MFAN_R0 + MFAN_RQ * Math.sqrt(q)) * scale);
+    }
+
+    /** 0080w 影响粗格 (cx,cz) 的三角洲扇（7×7 河格的真实入海点，按扇的外接范围过滤）：{入海点 x, z, 流向 dx, dz, 流量, 供沙系数, 波浪溺谷权重}。按格缓存。 */
     static java.util.List<double[]> fansNear(State st, int cx, int cz) {
         long k = com.wegener.util.HashKeys.of(cx, cz);
         java.util.List<double[]> v = st.fans.get(k);
         if (v != null) return v;
         v = new java.util.ArrayList<>();
-        for (int dz = -2; dz <= 2; dz++) {
-            for (int dx = -2; dx <= 2; dx++) {
+        for (int dz = -3; dz <= 3; dz++) {
+            for (int dx = -3; dx <= 3; dx++) {
                 int ax = cx + dx, az = cz + dz;
                 double[] mo = MacroHydro.mouthAt(ax, az);
                 if (mo == null || mo[4] < MFAN_Q) continue;
-                double reach = 1.8 * 1.25 * 1.15 * MAX_SED_SCALE * (MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4]));   // 前缘斜坡 u<1.8 × 椭圆长轴 × 起伏 × 最大供沙系数
+                double reach = 1.8 * 1.25 * 1.15 * Math.min(360.0, MAX_SED_SCALE * (MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4])));   // 前缘斜坡 u<1.8 × 椭圆长轴 × 起伏 × 封顶扇半径
                 double nx = Math.max(cx * 512.0, Math.min(cx * 512.0 + 512, mo[0])), nz = Math.max(cz * 512.0, Math.min(cz * 512.0 + 512, mo[1]));
-                if (Math.hypot(nx - mo[0], nz - mo[1]) < reach) {
-                    double scale = sedimentSupplyScale(mo[0], mo[1], mo[0] - mo[2] * 512.0, mo[1] - mo[3] * 512.0);
-                    v.add(new double[]{mo[0], mo[1], mo[2], mo[3], mo[4], scale});
+                double dxm = nx - mo[0], dzm = nz - mo[1], d2m = dxm * dxm + dzm * dzm;
+                if (d2m < reach * reach) {
+                    double seaCliffW = CoastalDynamics.seaCliffMouthWeight(mo[0], mo[1], mo[2], mo[3]);
+                    if (seaCliffW >= 0.35) continue;
+                    double cliffScale = 1.0 - sstep(0.12, 0.35, seaCliffW);
+                    double sedFlux = mo.length > 5 ? mo[5] : MacroHydro.cellSedFlux(ax, az);
+                    double waveE = CoastalDynamics.mouthWaveEnergy(mo[0], mo[1], mo[2], mo[3]);
+                    double sedNorm = sstep(12.0, 95.0, sedFlux);
+                    double estuaryW = sstep(0.32, 0.72, waveE) * (1.0 - 0.65 * sedNorm);
+                    double baseScale = sedimentSupplyScale(mo[0], mo[1], mo[0] - mo[2] * 512.0, mo[1] - mo[3] * 512.0, sedFlux);
+                    double scale = Math.max(0.42 * cliffScale, Math.min(MAX_SED_SCALE, baseScale * (1.12 - 0.56 * estuaryW)) * cliffScale);
+                    double exactReach = 1.8 * 1.25 * 1.15 * fanRadius(mo[4], scale);
+                    if (d2m < exactReach * exactReach) {
+                        v.add(new double[]{mo[0], mo[1], mo[2], mo[3], mo[4], scale, estuaryW});
+                    }
                 }
             }
         }
@@ -808,14 +1364,29 @@ public final class MacroErosion {
     static double fanU(double[] mo, double x, double z) {
         double fx = x - mo[0], fz = z - mo[1];
         double scale = mo.length > 5 ? mo[5] : 1.0;
-        double fr = (MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4])) * scale;
+        double fr = fanRadius(mo[4], scale);
         double al = fx * mo[2] + fz * mo[3], ac = -fx * mo[3] + fz * mo[2];
         double ang = Math.atan2(ac, al);
         double lobe = 1 + 0.10 * Math.cos(3 * ang + mo[0] * 0.01) + 0.05 * Math.cos(5 * ang + mo[1] * 0.013);
-        return Math.hypot(al / (1.25 * fr), ac / (0.9 * fr)) / lobe;
+        double ua = al / (1.25 * fr), uc = ac / (0.9 * fr);
+        return Math.sqrt(ua * ua + uc * uc) / lobe;
     }
 
-    /** 返回覆盖 {@code (x, z)} 处最近的非三角洲冲积扇 {@code {u, apexLevel, rFan}}（{@code u = d / rFan < 1.20}），否则 {@code null}。 */
+    /** 方向性冲积扇扇区权重 ∈ [0, 1]（出山口后方平滑归零，下游按扇面展开，全局 C1 连续）。 */
+    private static double alluvialFanSectorWeight(double[] dc, double x, double z) {
+        double vx = x - dc[0], vz = z - dc[1];
+        double rFan = Math.max(1.0, dc[3]);
+        double fx = dc[8], fz = dc[9];
+        double al = vx * fx + vz * fz;
+        double ac = -vx * fz + vz * fx;
+        double backFade = sstep(-0.22 * rFan, 0.14 * rFan, al);
+        if (backFade <= 0.0) return 0.0;
+        double denom = Math.max(0.22 * rFan, Math.max(0.0, al) + 0.18 * rFan);
+        double coneW = 1.0 - sstep(0.60, 1.25, Math.abs(ac) / denom);
+        return backFade * coneW;
+    }
+
+    /** 返回覆盖 {@code (x, z)} 处最近的非三角洲冲积扇 {@code {u, apexLevel, rFan}}（{@code u = d / rFan < 1.20} 且处于下游扇区），否则 {@code null}。 */
     public static double[] alluvialFanInfo(double x, double z) {
         State st = STATE;
         int cx = (int) Math.floor(x / 512.0), cz = (int) Math.floor(z / 512.0);
@@ -827,8 +1398,9 @@ public final class MacroErosion {
         boolean found = false;
         for (double[] dc : deps) {
             if (!Double.isNaN(dc[5])) continue;
+            if (alluvialFanSectorWeight(dc, x, z) < 0.18) continue;
             double rFan = Math.max(1.0, dc[3]);
-            double u = Math.hypot(x - dc[0], z - dc[1]) / rFan;
+            double u = Math.sqrt((x - dc[0]) * (x - dc[0]) + (z - dc[1]) * (z - dc[1])) / rFan;
             if (u < bestU) {
                 bestU = u;
                 bestApex = dc[4];
@@ -876,7 +1448,8 @@ public final class MacroErosion {
             double u = fanU(mo, x, z);
             if (u >= 1.25) continue;
             if (prof != null && prof[4] < 0.5) {
-                double hw = Math.max(1.5, prof[1]) * (1 + 1.5 * sstep(0.35, 1.1, u));
+                double estW = mo.length > 6 ? mo[6] : 0.0;
+                double hw = Math.max(1.5, prof[1]) * (1 + (1.5 + 1.2 * estW) * sstep(0.35, 1.1, u));
                 double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4]))
                     * sstep(0.72, 0.85, u) * (1 - sstep(1.08, 1.22, u));
                 if (!(barW > 2.5 && prof[0] < barW - 2.0) && prof[0] <= hw + buf) return true;
@@ -893,7 +1466,7 @@ public final class MacroErosion {
 
     private static final double[][] NO_DEP_CELLS = new double[0][];
 
-    /** 0132 粗格 5×5 窗（外环仅采可跨越 512 格边界的 effR > 512 河口/扇顶）有效三角洲/冲积扇描述符 {ax*512+256, az*512+256, rDelta, rFan, lvlC, deltaW, fanSlope, fanLip}。 */
+    /** 0132 粗格 7×7 窗（外环仅采可跨越 1280 格边界且半径封顶 < 1480 的河口/扇顶）有效三角洲/冲积扇描述符 {ax*512+256, az*512+256, rDelta, rFan, lvlC, deltaW, fanSlope, fanLip}。 */
     private static double[][] depCellsNear(State st, int cx, int cz) {
         long k = com.wegener.util.HashKeys.of(cx, cz);
         double[][] v = st.depCells.get(k);
@@ -901,9 +1474,9 @@ public final class MacroErosion {
         java.util.List<double[]> list = null;
         double cellMinX = cx * 512.0, cellMaxX = cellMinX + 512.0;
         double cellMinZ = cz * 512.0, cellMaxZ = cellMinZ + 512.0;
-        for (int dz = -2; dz <= 2; dz++) {
-            for (int dx = -2; dx <= 2; dx++) {
-                boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
+        for (int dz = -3; dz <= 3; dz++) {
+            for (int dx = -3; dx <= 3; dx++) {
+                boolean outer = Math.abs(dx) == 3 || Math.abs(dz) == 3;
                 int ax = cx + dx, az = cz + dz;
                 double cxp = ax * 512.0 + 256.0, czp = az * 512.0 + 256.0;
                 double boxD = 0.0;
@@ -911,11 +1484,12 @@ public final class MacroErosion {
                     if (MacroHydro.isSeaOrLakeCell(cxp, czp)) continue;
                     double bx = Math.max(0.0, Math.max(cellMinX - cxp, cxp - cellMaxX));
                     double bz = Math.max(0.0, Math.max(cellMinZ - czp, czp - cellMaxZ));
-                    boxD = Math.hypot(bx, bz);
+                    boxD = Math.sqrt(bx * bx + bz * bz);
+                    if (boxD >= 1480.0) continue;
                     double qOuter = MacroHydro.cellQ(ax, az);
                     if (qOuter <= 0.0) continue;
                     double sqOuter = Math.sqrt(qOuter);
-                    if (MAX_SED_SCALE * Math.max(DELTA_R0 + DELTA_RQ * sqOuter, FAN_R0 + FAN_RQ * sqOuter) <= boxD) continue;
+                    if (Math.min(1480.0, MAX_SED_SCALE * Math.max(DELTA_R0 + DELTA_RQ * sqOuter, FAN_R0 + FAN_RQ * sqOuter)) <= boxD) continue;
                 }
                 double[] c = MacroHydro.cellInfo(cxp, czp);
                 if (c[3] < 0.5 || c[0] < 0) continue;
@@ -929,8 +1503,8 @@ public final class MacroErosion {
                 if (dn[4] > 0.5 && dn[5] < 0.5 && !Double.isNaN(dn[2])) deltaW = dn[2];
                 else if (dn[0] == -1) deltaW = 63.0;
                 if (outer) {
-                    double maxEffR = MAX_SED_SCALE * (!Double.isNaN(deltaW) ? rDelta : rFan);
-                    if (maxEffR <= 512.0 || boxD >= maxEffR) continue;
+                    double maxEffR = Math.min(1480.0, MAX_SED_SCALE * (!Double.isNaN(deltaW) ? rDelta : rFan));
+                    if (maxEffR <= 1024.0 || boxD >= maxEffR) continue;
                 }
                 double dUp = Double.NaN, bestUpX = Double.NaN, bestUpZ = Double.NaN;
                 for (int u = 0; u < 8; u++) {
@@ -956,16 +1530,53 @@ public final class MacroErosion {
                     if (lvlC - lvlN > Math.max(2.0, dUp / 5.0)) continue;
                     slope = Math.min(FAN_SLOPE_MAX, Math.max(FAN_SLOPE_MIN, dUp / 512.0 * FAN_SLOPE_FRAC));
                 }
-                double sedScale = sedimentSupplyScale(cxp, czp, bestUpX, bestUpZ);
-                rDelta *= sedScale;
-                rFan *= sedScale;
+                double sedFlux = MacroHydro.cellSedFlux(ax, az);
+                double sedScale = sedimentSupplyScale(cxp, czp, bestUpX, bestUpZ, sedFlux);
+                double estuaryW = 0.0;
+                double seaCliffW = 0.0;
+                if (!Double.isNaN(deltaW)) {
+                    double nxp = nx * 512.0 + 256.0, nzp = nz * 512.0 + 256.0;
+                    double[] mo = MacroHydro.mouthAt(ax, az);
+                    double wx = mo != null ? mo[0] : 0.5 * (cxp + nxp);
+                    double wz = mo != null ? mo[1] : 0.5 * (czp + nzp);
+                    double dxm = mo != null ? mo[2] : NB8[(int) c[0]][0];
+                    double dzm = mo != null ? mo[3] : NB8[(int) c[0]][1];
+                    if (dn[4] < 0.5) {
+                        seaCliffW = CoastalDynamics.seaCliffMouthWeight(wx, wz, dxm, dzm);
+                        if (seaCliffW >= 0.35) continue;
+                    }
+                    double waveE = CoastalDynamics.mouthWaveEnergy(0.5 * (cxp + nxp), 0.5 * (czp + nzp),
+                        NB8[(int) c[0]][0], NB8[(int) c[0]][1]);
+                    double sedNorm = sstep(12.0, 95.0, sedFlux);
+                    estuaryW = sstep(0.32, 0.72, waveE) * (1.0 - 0.65 * sedNorm);
+                }
+                double cliffScale = 1.0 - sstep(0.12, 0.35, seaCliffW);
+                rDelta = Math.min(1480.0, rDelta * sedScale * (1.0 - 0.35 * estuaryW) * cliffScale);
+                rFan = Math.min(1480.0, rFan * sedScale);
                 if (outer) {
                     double effR = !Double.isNaN(deltaW) ? rDelta : rFan;
-                    if (effR <= 512.0 || boxD >= effR) continue;
+                    if (effR <= 1024.0 || boxD >= effR) continue;
+                }
+                double ddx = NB8[(int) c[0]][0], ddz = NB8[(int) c[0]][1];
+                double ddl = Math.hypot(ddx, ddz);
+                double fxDir = ddl > 1e-6 ? ddx / ddl : 1.0;
+                double fzDir = ddl > 1e-6 ? ddz / ddl : 0.0;
+                if (!Double.isNaN(bestUpX)) {
+                    double idx = cxp - bestUpX, idz = czp - bestUpZ;
+                    double il = Math.hypot(idx, idz);
+                    if (il > 1e-6) {
+                        double bx = 0.55 * fxDir + 0.45 * (idx / il);
+                        double bz = 0.55 * fzDir + 0.45 * (idz / il);
+                        double bl = Math.hypot(bx, bz);
+                        if (bl > 1e-6) {
+                            fxDir = bx / bl;
+                            fzDir = bz / bl;
+                        }
+                    }
                 }
                 double fanLipEff = FAN_LIP * (0.75 + 0.35 * ((sedScale - 0.65) / 0.75));
                 if (list == null) list = new java.util.ArrayList<>(2);
-                list.add(new double[]{cxp, czp, rDelta, rFan, lvlC, deltaW, slope, fanLipEff});
+                list.add(new double[]{cxp, czp, rDelta, rFan, lvlC, deltaW, slope, fanLipEff, fxDir, fzDir});
             }
         }
         v = list == null ? NO_DEP_CELLS : list.toArray(new double[0][]);
@@ -988,32 +1599,36 @@ public final class MacroErosion {
         // 0080u 三角洲扇：流量 ≥ MFAN_Q 的入海河，以真实入海点为心堆一片略高于海面的扇形低地，河槽线只在扇出水处刻成穿扇水道。
         for (double[] mo : fans) {
                 double scale = mo.length > 5 ? mo[5] : 1.0;
-                double fr = (MFAN_R0 + MFAN_RQ * Math.sqrt(mo[4])) * scale;
+                double estW = mo.length > 6 ? mo[6] : 0.0;
+                double fr = fanRadius(mo[4], scale);
                 double u = fanU(mo, x, z);
                 if (u >= 1.8) continue;
-                double land = u < 1 ? 63.0 - 1 + (MFAN_TOP + 1) * (1 - u * u) : 63.0 - 1 - (u - 1) * 0.4 * fr;
+                double effTop = MFAN_TOP * (1.0 - 0.85 * sstep(0.35, 0.80, estW)) - 0.95 * sstep(0.50, 0.92, estW);
+                double land = u < 1 ? 63.0 - 1.0 + (effTop + 1.0) * (1.0 - u * u) : 63.0 - 1.0 - (u - 1.0) * 0.4 * fr;
                 // 自查修复：扇前缘 u ∈ [1.25, 1.8] 平滑归零，防止 u=1.8 硬截断在海床深水区切出十几格高的垂直水下断崖
                 double fdep = (1 - sstep(32, 48, 63.0 - h3Orig)) * (1 - sstep(1.25, 1.8, u)) * threadFade;
                 if (land > h3) {
                     double nh = h3 + (land - h3) * fdep;
                     if (prof != null && prof[4] < 0.5 && u < 1.3) {
                         double hw0 = Math.max(1.5, prof[1]), d = prof[0];
-                        double flare = 1 + 1.5 * sstep(0.35, 1.1, u);
+                        double flare = 1 + (1.5 + 1.2 * estW) * sstep(0.35, 1.1, u);
                         double hw = hw0 * flare;
-                        double depth = (1.2 + 0.15 * Math.sqrt(mo[4])) * (1 - sstep(0.7, 1.25, u)) / Math.sqrt(flare);   // 中线水深：扇前缘渐浅
+                        double depth = (1.2 + 0.15 * Math.sqrt(mo[4]) + 1.1 * estW) * (1 - sstep(0.7, 1.25, u)) / Math.sqrt(flare);   // 中线水深：扇前缘渐浅
                         double rb = 1.45 * hw + 1.5;                                                   // 岸坡外缘：水边线约在 hw
                         double bed = 63.0 - depth + (depth + 1.2) * Math.min(1, (d / rb) * (d / rb));   // 碟形：中线最深，向两岸抛物线抬升
                         double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4]))
                             * sstep(0.72, 0.85, u) * (1 - sstep(1.08, 1.22, u));
-                        double levee = 0.6 * Math.exp(-Math.pow((d - 1.4 * hw - 1) / (0.7 * hw + 1.5), 2)) * (1 - sstep(0.15, 0.35, u));
-                        double sideBed = Math.min(nh + levee * fdep, bed);
+                        double levee = 0.6 * Math.exp(-Math.pow((d - 1.4 * hw - 1) / (0.7 * hw + 1.5), 2))
+                            * (1 - sstep(0.15, 0.35, u)) * (1.0 - 0.85 * estW);
+                        double chanW = 1.0 - sstep(0.85 * hw, 1.15 * hw, d);
+                        double clampedBed = bed + (Math.min(bed, 61.80) - bed) * chanW;
+                        double sideBed = Math.min(nh + levee * fdep, clampedBed);
                         if (barW > 1.0 && d < barW) {
                             double t = d / barW;
                             double barFrac = (1 - t * t) * sstep(1.0, 2.5, barW) * fdep;
                             nh = sideBed + Math.max(0.0, 63.3 - sideBed) * barFrac;
                         } else {
-                            if (d <= hw) bed = Math.min(bed, 61.80);
-                            nh = Math.min(nh + levee * fdep, bed);
+                            nh = sideBed;
                         }
                         if (d > rb && nh > 61.35 && mo[4] >= 12.0 && u < 1.16) {
                             double tf = deltaTidalFactor(x, z, mo, u);
@@ -1027,7 +1642,7 @@ public final class MacroErosion {
                 }
             }
         for (double[] dc : deps) {
-            double d = Math.hypot(x - dc[0], z - dc[1]);
+            double d = Math.sqrt((x - dc[0]) * (x - dc[0]) + (z - dc[1]) * (z - dc[1]));
             double rDelta = dc[2], rFan = dc[3], lvlC = dc[4], deltaW = dc[5], slope = dc[6], fanLip = dc[7];
             if (!Double.isNaN(deltaW)) {
                 if (d <= rDelta && h3 < deltaW - DELTA_SUB) {
@@ -1041,13 +1656,15 @@ public final class MacroErosion {
                 }
                 continue;
             }
-            if (d <= rFan && h3 > 61.0 && h3 < lvlC + fanLip - FAN_SLOPE_MIN * d
-                && Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) {
+            if (d <= rFan && h3 > 61.0 && h3 < lvlC + fanLip - FAN_SLOPE_MIN * d) {
+                double dirW = alluvialFanSectorWeight(dc, x, z);
+                if (dirW <= 0.0) continue;
+                double lakeFade = MacroHydro.lakeShoreFade(x, z, h3, 12.0) * MacroHydro.lakeProtectFade(x, z, h3, 16.0);
                 double coastalFan = sstep(61.0, 62.5, h3);
-                double chRamp = (prof != null && prof[4] < 0.5) ? sstep(prof[1] + 1.0, prof[1] + 15.0, prof[0]) : 1.0;
+                double chRamp = (prof != null && prof[4] < 0.5) ? sstep(prof[1] + 2.0, prof[1] + 34.0, prof[0]) : 1.0;
                 double surf = lvlC + fanLip - slope * d;
-                if (chRamp > 0.0 && coastalFan > 0.0 && surf > h3) {
-                    h3 += (Math.min(surf, lvlC + fanLip) - h3) * (1.0 - sstep(0.7 * rFan, rFan, d)) * chRamp * coastalFan * threadFade;
+                if (lakeFade > 0.0 && chRamp > 0.0 && coastalFan > 0.0 && surf > h3) {
+                    h3 += (Math.min(surf, lvlC + fanLip) - h3) * (1.0 - sstep(0.7 * rFan, rFan, d)) * dirW * chRamp * coastalFan * lakeFade * threadFade;
                 }
             }
         }

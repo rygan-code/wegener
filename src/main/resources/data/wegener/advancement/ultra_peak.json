@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:root",
+  "criteria": {
+    "climb_ultra_peak": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "ultra_peak"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.ultra_peak.description"
+    },
+    "frame": "challenge",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:powder_snow_bucket"
+    },
+    "title": {
+      "translate": "advancements.wegener.ultra_peak.title"
+    }
+  }
+}

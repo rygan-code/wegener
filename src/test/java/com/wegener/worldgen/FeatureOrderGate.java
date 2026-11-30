@@ -468,6 +468,10 @@ public final class FeatureOrderGate {
         }
     }
 
+    public static Object parseJsonString(String json) {
+        return new JsonCursor(json).parseValue();
+    }
+
     private static Object parseJson(Reader reader) throws IOException {
         StringBuilder sb = new StringBuilder();
         char[] buf = new char[4096];

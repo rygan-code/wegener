@@ -1,0 +1,8 @@
+{
+  "replace": false,
+  "values": [
+    "wegener:redwood_forest",
+    "wegener:forest_tundra",
+    "wegener:boreal_bog"
+  ]
+}
