@@ -8,7 +8,7 @@
 
 **选定方案**：周期窗口内（`PLATE_FIELD_PERIOD`×`PLATE_FIELD_PERIOD`，格点抖动）放置 48 个板块种子，按幂律分配权重，权重 Voronoi 划分（score = 距离/权重）。
 
-**为什么仍用加权 Voronoi（早期原型 曾弃用）**：其弃用原因是「最大边数 13 > 目标 ≤9」且 Lloyd 迭代压扁小板块（参考 PLATE_GEOMETRY §3.3）。本项目按 0028 重新论证：**边数上限不是我们的验收项**（SPEC §4.1 无此门禁；地球板块边数仅地理常识参考）——注册为已知近似，不引入骨架/Lloyd 复杂度。
+**为什么仍用加权 Voronoi（早期原型曾弃用）**：其弃用原因是「最大边数 13 > 目标 ≤9」且 Lloyd 迭代压扁小板块（参考 PLATE_GEOMETRY §3.3）。本项目按 0028 重新论证：**边数上限不是我们的验收项**（SPEC §4.1 无此门禁；地球板块边数仅地理常识参考）——注册为已知近似，不引入骨架/Lloyd 复杂度。
 
 **已注册近似与限制（D9）**：
 1. 板块镶嵌在经度方向按周期重复（纬度周期是 SPEC 尺度，经度重复为本设计选择）；域掩蔽靠板块尺寸大于常用视距。
@@ -27,7 +27,7 @@
 
 - `wegener:overworld` noise_settings = 香草 overworld 全量副本，仅 `noise_router.final_density`（及 initial 字段如有）替换为 `wegener:macro_height`（自定义 DensityFunction 类型，注册于 `DENSITY_FUNCTION_TYPE` 注册表——反编译源取证）。
 - 密度 = clamp((H(x,z) − y)/`SURFACE_TRANSITION`, −1, 1)；地表/含水层/雕刻器/结构全走香草管线。
-- **种子通道**（取证结论：`RandomState` 只对 NoiseHolder 注入种子，无自定义钩子）：`WegenerChunkGenerator.createState(lookup, randomState, seed)` 覆写绑定种子——ChunkMap 构造顺序保证先于任何生成。**单主世界假设**已登记（每服一个主世界；多世界测试需改造，参考 早期原型 WorldSeedHooks 教训）。
+- **种子通道**（取证结论：`RandomState` 只对 NoiseHolder 注入种子，无自定义钩子）：`WegenerChunkGenerator.createState(lookup, randomState, seed)` 覆写绑定种子——ChunkMap 构造顺序保证先于任何生成。**单主世界假设**已登记（每服一个主世界；多世界测试需改造，参考早期原型 WorldSeedHooks 教训）。
 - 世界预设指向 `settings: wegener:overworld`。
 
 ## 四、验收（W1 完成口径，切片 1 后逐项补）

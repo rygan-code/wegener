@@ -96,7 +96,8 @@ public final class GlacialCirques {
         if (c == null) return h;
         double rho = c.rho(x, z);
         if (rho >= 1.26) return h;
-        double hFade = sstep(124.0, 134.0, h);
+        double hFade = sstep(124.0, 134.0, h) * Drainage.hydroAvoidFade(x, z, true, 2.0, 12.0);
+        if (hFade <= 0.0) return h;
         double moraine = c.moraineLiftAt(x, z, rho);
         if (rho >= 1.05) {
             return h + moraine * hFade;

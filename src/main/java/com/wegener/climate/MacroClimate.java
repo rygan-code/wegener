@@ -968,15 +968,20 @@ public final class MacroClimate {
 
     private static ClimateZone classifyInternal(double x, double z, double hKnown, boolean coarse) {
         // 0061：水系覆盖——水柱→河/冻河；河廊加成→干旱区绿洲带（P→水网→群系单向，无环）
-        double wl = com.wegener.hydro.MacroHydro.waterLevel(x, z);
+        double wl = Double.isNaN(hKnown)
+            ? com.wegener.hydro.MacroHydro.waterLevel(x, z)
+            : com.wegener.hydro.MacroHydro.waterLevelForBed(x, z, hKnown);
         double mh = MacroTerrain.height(x, z);
-        // 0080t：原地形在海里的不判河流群系——入海段河道在海面上也有水位，群系判成河流，水色与周围海水不同
-        if (!Double.isNaN(wl) && mh >= 63) {
+        boolean landOrInland = mh >= 63 || com.wegener.hydro.MacroHydro.inlandSea(x, z);
+        // 0080t：开阔海上的河口延长不判河流群系，但真实湿水柱（或已知高于最终地面）才判河流，避免干河心沙洲染成河水色
+        if (!Double.isNaN(wl) && landOrInland && (Double.isNaN(hKnown) || hKnown < wl)) {
             return temperatureAtHeight(x, z, wl) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
         }
-        if (!coarse && mh >= 63) {
-            double cwl = com.wegener.erosion.Drainage.wideCreekWater(x, z, 2.8);
-            if (!Double.isNaN(cwl)) {
+        if (!coarse && landOrInland) {
+            double cwl = Double.isNaN(hKnown)
+                ? com.wegener.erosion.Drainage.wideCreekWater(x, z, 2.8)
+                : com.wegener.erosion.Drainage.wideCreekWaterForBed(x, z, 2.8, hKnown);
+            if (!Double.isNaN(cwl) && (Double.isNaN(hKnown) || hKnown < cwl)) {
                 return temperatureAtHeight(x, z, cwl) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
             }
         }
@@ -1046,17 +1051,21 @@ public final class MacroClimate {
             double td = temperatureAtHeight(x, z, hL);
             if (inMangroveClearChannel(x, z, 4.0, coarse)) {
                 if (hL <= 62.0) {
+                    if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) {
+                        return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+                    }
                     boolean riverOrCreekWet = com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)
                         || (!coarse && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5);
                     boolean actualWaterway = riverOrCreekWet
                         || (!coarse && com.wegener.erosion.MacroErosion.inDeltaWaterwayBuffer(x, z, 0.0)
                             && com.wegener.erosion.CoastalDynamics.info(x, z)[0] <= 0.35);
                     if (!actualWaterway || MacroTerrain.height(x, z) < 61.2) {
-                        return ClimateZone.ocean(td, Math.min(sm[0], hL));
+                        ClimateZone oz = ClimateZone.ocean(td, Math.min(sm[0], hL));
+                        return oz == ClimateZone.WARM_OCEAN ? ClimateZone.LUKEWARM_OCEAN : oz;
                     }
                     return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
                 }
-                if (td >= 20) return ClimateZone.SWAMP;
+                if (td >= 3) return ClimateZone.SWAMP;
             } else {
                 if (td >= 20) return ClimateZone.MANGROVE_SWAMP;
                 if (td >= 3) return ClimateZone.SWAMP;
@@ -1297,8 +1306,8 @@ public final class MacroClimate {
         if (Double.isFinite(prox)) {
             if (isDrySteppe) {
                 if (vn < 0.55) k = Math.min(k, -0.35 * (1.0 - vn / 0.55));
-            } else if (vn < 2.0) {
-                k = Math.min(k, -0.6 * (2.0 - vn));                     // 河谷底按洼地算（干河床不触发常流湿谷加成）
+            } else if (vn < 0.65) {
+                k = Math.min(k, -0.85 * (1.0 - vn / 0.65));             // 河谷底及下谷坡按洼地算，高谷壁与分水岭平滑回归地形起伏（消除 vn=1 处阶跃）
             }
         }
         double gx = ((coarse ? com.wegener.terrain.Relief.noHydroAt(x + 6, z, h) : com.wegener.terrain.Relief.at(x + 6, z, h))
@@ -1429,6 +1438,7 @@ public final class MacroClimate {
             double dx = k == 0 ? 3 : k == 1 ? -3 : 0, dz = k == 2 ? 3 : k == 3 ? -3 : 0;
             slope = Math.max(slope, Math.abs(com.wegener.erosion.MacroErosion.finalHeight(x + dx, z + dz) - ha));
         }
+        if (slope > 2.0) return new double[]{0.0, n, dSea};
         double bInt = sstep(0.08, -0.45, n) * (1.0 - 0.50 * sstep(0.9, 2.0, slope));
         return new double[]{bInt, n, dSea};
     }

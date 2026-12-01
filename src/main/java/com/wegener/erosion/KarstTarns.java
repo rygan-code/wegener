@@ -84,7 +84,9 @@ final class KarstTarns {
         if (t != null) {
             double rho = t.rho(x, z);
             if (rho < 1.0) {
-                double w = sstep(1.0, 0.35, rho) * sstep(65.5, 67.5, h);
+                double avoid = Drainage.hydroAvoidFade(x, z, true, 2.0, 12.0);
+                if (avoid <= 0.0) return h;
+                double w = sstep(1.0, 0.35, rho) * sstep(65.5, 67.5, h) * avoid;
                 double bowl = Math.max(h - 8.5, Math.min(h, t.level - t.depth * (1.0 - rho * rho)));
                 return h + (bowl - h) * w;
             }
@@ -93,7 +95,9 @@ final class KarstTarns {
         if (sh == null) return h;
         double rho = sh.rho(x, z);
         if (rho >= 1.0) return h;
-        double w = sstep(1.0, 0.0, rho) * sstep(65.5, 68.0, h);
+        double avoid = Drainage.hydroAvoidFade(x, z, true, 2.0, 12.0);
+        if (avoid <= 0.0) return h;
+        double w = sstep(1.0, 0.0, rho) * sstep(65.5, 68.0, h) * avoid;
         return Math.max(64.8, h - sh.depth * w);
     }
 

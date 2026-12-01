@@ -303,7 +303,7 @@ public final class WegenerFloraClusterer {
     private static void tryPlaceRiparianTree(long seed, WorldGenLevel level, ChunkAccess chunk,
                                              int wx, int wz, int y0, double slope,
                                              int maxBuildY, int minBuildY, BlockPos.MutableBlockPos bp) {
-        if (y0 < 63 || y0 > 135 || y0 + 8 >= maxBuildY || y0 <= minBuildY + 1) return;
+        if (y0 < 62 || y0 > 135 || y0 + 8 >= maxBuildY || y0 <= minBuildY + 1) return;
         double tempLoc = MacroClimate.temperatureAtHeight(wx, wz, y0);
         if (tempLoc < 4.0) return;
         var zone = MacroClimate.classify(wx, wz);

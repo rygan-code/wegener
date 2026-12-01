@@ -1122,9 +1122,9 @@ public final class Relief {
         double along = x * ux + z * uz;
         double cross = -x * uz + z * ux;
         double aWarp = along + 34.0 * fbm(s ^ 0xD04E1L, x, z, 210.0, 2, 0.5)
-                             + 11.0 * fbm(s ^ 0xD04E3L, x, z, 80.0, 2, 0.5);
-        double phase = (aWarp / 100.0) * (2.0 * Math.PI);
-        double wave = Math.sin(phase) + 0.28 * Math.sin(2.0 * phase) + 0.06 * Math.sin(3.0 * phase);
+                             + 8.0 * fbm(s ^ 0xD04E3L, x, z, 80.0, 2, 0.5);
+        double phase = (aWarp / 126.0) * (2.0 * Math.PI);
+        double wave = Math.sin(phase) + 0.28 * Math.sin(2.0 * phase) + 0.04 * Math.sin(3.0 * phase);
         double trainEnv = 0.45 + 0.55 * sstep(-0.55, 0.65, fbm(s ^ 0xD04E2L, along * 0.65, cross * 1.15, 220.0, 2, 0.5));
         double symAmp = 4.4 + 3.6 * fetch;
         double sym = symAmp * trainEnv * wave;

@@ -58,7 +58,7 @@ public final class WegenerSurfaceFeatures {
     public static void applyAll(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                 int[][] floorH, int minFloor, int maxFloor,
                                 int[][] waterTop, boolean[][] lava) {
-        if (maxFloor >= 64) {
+        if (maxFloor >= 62) {
             saltPlayaSurface(chunk, x0, z0, bp, floorH);
             aridHamadaSurface(chunk, x0, z0, bp, floorH, waterTop, lava);
             aridErgSurface(chunk, x0, z0, bp, floorH, waterTop, lava);
@@ -106,7 +106,7 @@ public final class WegenerSurfaceFeatures {
                 double[] si = MacroErosion.saltPlayaInfo(x, z);
                 if (si == null || si[0] <= 0.05) continue;
                 int y0 = floorH[lz][lx];
-                if (y0 < 64) continue;
+                if (y0 < 62) continue;
                 bp.set(x, y0, z);
                 BlockState st = chunk.getBlockState(bp);
                 if (st.isAir() || !st.getFluidState().isEmpty()) continue;
@@ -1128,7 +1128,7 @@ public final class WegenerSurfaceFeatures {
     /** Sand↔Grass、Badlands↔Grass/Sand、Snow↔Grass、Ice/Snow↔Barrens 的 3–5 格干燥缓坡边界跨区块 24×24 羽化（带极速同质区块早退）。 */
     private static void biomeHardBorderFeather(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                                int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava) {
-        if (maxFloor < 64) return;
+        if (maxFloor < 62) return;
         byte[][] fam = new byte[24][24]; // 1=GRASS, 2=SAND, 3=BADLANDS, 4=SNOW, 5=BARRENS_ROCK, 6=ICE; -1=未解算外环
         int[][] haloH = new int[24][24];
         for (int hz = 0; hz < 24; hz++) {
@@ -1142,7 +1142,7 @@ public final class WegenerSurfaceFeatures {
             for (int lx = 0; lx < 16; lx++) {
                 int y0 = floorH[lz][lx];
                 haloH[lz + 4][lx + 4] = y0;
-                if (y0 < 64) continue;
+                if (y0 < 62 || waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]) continue;
                 int x = x0 + lx;
                 bp.set(x, y0, z);
                 BlockState st = chunk.getBlockState(bp);
@@ -1345,7 +1345,7 @@ public final class WegenerSurfaceFeatures {
      */
     private static void headwaterSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                          int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava) {
-        if (maxFloor < 64) return;
+        if (maxFloor < 62) return;
         var heads = Drainage.styledHeadwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 20.0);
         if (heads.isEmpty()) return;
 
@@ -1365,7 +1365,7 @@ public final class WegenerSurfaceFeatures {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx;
                 int y0 = floorH[lz][lx];
-                if (y0 < 64) continue;
+                if (y0 < 62) continue;
 
                 double[] hw = nearestStyledHeadwater(heads, x, z);
                 if (hw == null) continue;
@@ -1504,7 +1504,7 @@ public final class WegenerSurfaceFeatures {
 
                 int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
                 int yCeil = (int) Math.ceil(hw[4]);
-                if (y0 < 64 || y0 > yCeil + 5) continue;
+                if (y0 < 62 || y0 > yCeil + 5) continue;
 
                 bp.set(x, y0 + 1, z);
                 if (!chunk.getBlockState(bp).isAir()) continue;

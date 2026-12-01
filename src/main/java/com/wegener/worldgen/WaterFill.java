@@ -88,23 +88,26 @@ public final class WaterFill {
         return (int) Math.ceil(MacroErosion.finalHeight(x, z));
     }
 
-    /** 近水护岸参考水面：返回 {@code >= 63} 表示须受河/溪水际保护的参考水面，{@link #NONE} 表示非水际岸。 */
+    /** 近水护岸参考水面：返回 {@code >= SEA - 1} 表示须受湿河/溪水际保护的参考水面，{@link #NONE} 表示非水际岸。 */
     public static int waterBankReferenceLevel(int x, int z, int ym, int yp, int zm, int zp,
                                               boolean adjWater, int adjWaterY) {
         if (adjWater) return adjWaterY;
+        int refWaterY = NONE;
         double rDist = MacroHydro.riverEdgeDistance(x, z);
-        double cDist = com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z);
-        if (rDist <= 4.0 || cDist <= 4.0) {
-            int refWaterY = Math.min(Math.min(ym, yp), Math.min(zm, zp));
-            if (rDist <= 4.0) {
-                double[] cp = MacroHydro.channelGeom(x, z);
-                if (cp != null && !Double.isNaN(cp[2])) {
-                    refWaterY = Math.max(refWaterY, (int) Math.ceil(cp[2]) - 1);
-                }
+        if (rDist <= 4.0) {
+            double[] cp = MacroHydro.channelGeom(x, z);
+            if (cp != null && cp[4] < 0.5 && !Double.isNaN(cp[2])) {
+                refWaterY = Math.max(refWaterY, (int) Math.ceil(cp[2]) - 1);
             }
-            return refWaterY;
         }
-        return NONE;
+        double cDist = com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z);
+        if (cDist <= 4.0) {
+            double clv = com.wegener.erosion.Drainage.creekReferenceLevel(x, z);
+            if (!Double.isNaN(clv)) {
+                refWaterY = Math.max(refWaterY, (int) Math.ceil(clv) - 1);
+            }
+        }
+        return refWaterY >= SEA - 1 ? refWaterY : NONE;
     }
 
     /** 纯 Java 单列陡坡露石决策：将湿邻水柱高度钳至水面并保护常规河/溪岸保留群系原生表层。 */
@@ -336,7 +339,7 @@ public final class WaterFill {
 
     /** 预测外环列在 {@code buildSurface} 末期的真实表层家族编码（与区块内实块判定同源，消除跨边界雪误判）。 */
     public static byte predictHaloFamily(int x, int z, int y0) {
-        if (y0 < 64 || top(x, z) != NONE || lavaTop(x, z) != NONE) {
+        if (y0 < 62 || top(x, z) != NONE || lavaTop(x, z) != NONE) {
             return 0;
         }
         double h0 = MacroErosion.finalHeight(x, z);

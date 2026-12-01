@@ -42,11 +42,24 @@ public final class Drainage {
         return Creeks.waterIfWide(x, z, minHalfWidth);
     }
 
-    /** 地表水面：水道 → 小湖（湖内小溪并入湖面）→ 牛轭湖；河/大湖优先。灌水用。 */
+    /** 按已知最终地面 {@code finalBed} 判断是否落在宽常流溪流槽（水力半宽 ≥ {@code minHalfWidth}）内并返回水面，否则 NaN。 */
+    public static double wideCreekWaterForBed(double x, double z, double minHalfWidth, double finalBed) {
+        return Creeks.waterIfWideForBed(x, z, minHalfWidth, finalBed);
+    }
+
+    /** 小溪原始水文参考水位（用于陡坡/护岸参考，不依赖灌水实算；无溪 → NaN）。 */
+    public static double creekReferenceLevel(double x, double z) {
+        return Creeks.referenceLevel(x, z);
+    }
+
+    /** 地表水面：水道（河优先；溪与小湖重叠时取较高水面以免低小湖掩盖高小溪）→ 小湖 → 牛轭湖；灌水用。 */
     public static double surfaceWater(double x, double z) {
         double wl = MacroHydro.waterLevel(x, z);
-        if (Double.isNaN(wl)) wl = MacroErosion.pondWater(x, z);
-        if (Double.isNaN(wl)) wl = Creeks.water(x, z);
+        if (Double.isNaN(wl)) {
+            double pw = MacroErosion.pondWater(x, z);
+            double cw = Creeks.water(x, z);
+            wl = (!Double.isNaN(pw) && !Double.isNaN(cw)) ? Math.max(pw, cw) : (!Double.isNaN(pw) ? pw : cw);
+        }
         if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.karstTarnWater(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.saltPlayaWater(x, z);
@@ -57,8 +70,11 @@ public final class Drainage {
     /** 按已知最终地面 {@code finalBed} 求地表水面（灌水热路径使用，保证河/溪水体与最终地形一致）。 */
     public static double surfaceWaterForBed(double x, double z, double finalBed) {
         double wl = MacroHydro.waterLevelForBed(x, z, finalBed);
-        if (Double.isNaN(wl)) wl = MacroErosion.pondWater(x, z, finalBed);
-        if (Double.isNaN(wl)) wl = Creeks.waterForBed(x, z, finalBed);
+        if (Double.isNaN(wl)) {
+            double pw = MacroErosion.pondWater(x, z, finalBed);
+            double cw = Creeks.waterForBed(x, z, finalBed);
+            wl = (!Double.isNaN(pw) && !Double.isNaN(cw)) ? Math.max(pw, cw) : (!Double.isNaN(pw) ? pw : cw);
+        }
         if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z, finalBed);
         if (Double.isNaN(wl)) wl = MacroErosion.karstTarnWater(x, z, finalBed);
         if (Double.isNaN(wl)) wl = MacroErosion.saltPlayaWater(x, z, finalBed);
@@ -76,12 +92,17 @@ public final class Drainage {
         return Creeks.signedEdgeDistance(x, z);
     }
 
-    /** 0130 水道宽底 U 槽高度：深水河溪采用 1−u³（确保槽内宽幅维持 ≥2–3 格深以支持鱿鱼刷怪与 5×5×2 垂钓），极浅干床维持柔和抛物线。 */
+    /** 0130/地貌重塑 水道凹凸岸非对称柔和抛物槽：凸岸点坝侧浅水缓入（u^1.35），凹岸冲刷侧深泓靠岸（u^2.35），中心线 C1 过渡。 */
     public static double carveBed(double dist, double halfWidth, double level, double depth) {
+        return carveBed(dist, halfWidth, level, depth, 0.5);
+    }
+
+    public static double carveBed(double dist, double halfWidth, double level, double depth, double shoal) {
         double u = Math.min(1.0, Math.abs(dist / Math.max(1e-6, halfWidth)));
-        double td = sstep01((depth - 1.5) / 1.0);
-        double u2 = u * u;
-        double profile = 1.0 - u2 * (1.0 + td * (u - 1.0));
+        double shClamped = Math.max(0.0, Math.min(1.0, shoal));
+        double shEff = 0.5 + (shClamped - 0.5) * sstep01(u / 0.25);
+        double exp = 2.35 - 1.00 * shEff;
+        double profile = u <= 0.0 ? 1.0 : (u >= 1.0 ? 0.0 : 1.0 - Math.pow(u, exp));
         double minD = 1.0 + 0.18 * (1.0 - sstep01((level - 63.0) / 1.0));
         return level - Math.max(minD, depth * profile);
     }
@@ -90,6 +111,21 @@ public final class Drainage {
         if (t <= 0.0) return 0.0;
         if (t >= 1.0) return 1.0;
         return t * t * (3.0 - 2.0 * t);
+    }
+
+    /** 供盐盘/冰斗/溶斗/牛轭湖等后置微地貌按距湿河床与湿溪边缘做平滑避让（[0,1]，槽内 0 避让、远离 1 全效）。 */
+    static double riverAvoidFade(double x, double z, double rIn, double rOut) {
+        double[] cg = MacroHydro.channelGeom(x, z);
+        if (cg == null || cg[4] >= 0.5) return 1.0;
+        return sstep01((cg[0] - cg[1] - rIn) / Math.max(1e-6, rOut - rIn));
+    }
+
+    static double hydroAvoidFade(double x, double z, boolean includeCreek, double rIn, double rOut) {
+        double rFade = riverAvoidFade(x, z, rIn, rOut);
+        if (!includeCreek || rFade <= 0.0) return rFade;
+        double cd = Creeks.signedEdgeDistance(x, z);
+        double cFade = Double.isFinite(cd) ? sstep01((cd - 1.5) / 8.5) : 1.0;
+        return rFade * cFade;
     }
 
     /** 0130 统一刻槽入口：先叠河流刻槽透传（见 MacroHydro.carveChannel），再刻小溪槽与天然堤。 */

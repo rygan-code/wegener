@@ -65,11 +65,11 @@ public final class A3Dissection {
     static final double CELL = 512.0, CELL_HALF = CELL * 0.5;
     /** 渐隐带（WET_MODE=2）：dist−width 归一 0→WET_FRAC·width；1.5 使支撑边界（2.5·width）处恰为 1。 */
     static final double WET_FRAC = 1.5;
-    /** 节点"有水"判定：采样点到河心的容差（格）。宽一点=更保守（多抹刻深），不会造墙。 */
-    static final double WET_PAD = 6.0;
-    /** 节点内采样半径与步数：5×5，间距 12 格，覆盖节点 ±24（外侧 8 格由 WET_PAD 兜住）。 */
+    /** 节点"有水"判定：采样点到河心的容差（格）。覆盖 ±25.6 外侧至 64 格节点角最远 9.05 格，消除网格盲区。 */
+    static final double WET_PAD = 9.5;
+    /** 节点内采样半径与步数：5×5，间距 12.8 格，均匀铺满 64×64 节点且跨边界间距一致。 */
     static final int WET_SAMPLES = 2;
-    static final double WET_STEP = 12.0;
+    static final double WET_STEP = 12.8;
     /** 节点掩码膨胀半径（节点数）。1 → 湿节点周围 64 格内不刻。 */
     static final int WET_DILATE = 1;
 

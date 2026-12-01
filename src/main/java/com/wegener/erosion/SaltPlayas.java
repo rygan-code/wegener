@@ -108,7 +108,8 @@ public final class SaltPlayas {
                 double brine = deepPocket * sstep(0.58, 0.78, pn) * sstep(0.75, 0.95, wEdge)
                     * sstep(0.75, 0.95, climW) * sstep(0.35, 0.65, dry[0]);
                 double target = flatY - 1.15 * brine;
-                out = h + (target - h) * dryW * hFade;
+                double avoid = dryW > 0.0 ? Drainage.hydroAvoidFade(x, z, includeMeso, 2.0, 14.0) : 1.0;
+                out = h + (target - h) * dryW * hFade * avoid;
             }
         }
         if (!includeMeso || prec >= 0.24) return out;
@@ -118,7 +119,9 @@ public final class SaltPlayas {
         if (p == null) return out;
         double rho = p.rho(x, z);
         if (rho >= 1.0) return out;
-        double w = sstep(1.0, 0.62, rho) * hFade * mesoSuppress;
+        double avoid = Drainage.hydroAvoidFade(x, z, true, 2.0, 14.0);
+        if (avoid <= 0.0) return out;
+        double w = sstep(1.0, 0.62, rho) * hFade * mesoSuppress * avoid;
         double cut = p.hasBrine ? 1.15 * sstep(0.42, 0.24, rho) : 0.0;
         double target = Math.min(out, p.floorY) - cut;
         return out + (target - out) * w;

@@ -43,6 +43,16 @@ public final class WaterMask {
         return hW * (1.0 - os) * MacroErosion.sstep(0.28, 0.55, cont);
     }
 
+    /** 深内陆平缓低盆地安全权重（0=开阔海/水下，1=远离外海的 h ∈ (62.05, 63.15) 陆地，在 62.85..63.15 与 inlandLowlandFade 互补衔接）。 */
+    public static double inlandFlatBasinFade(double x, double z, double h1) {
+        if (h1 <= 62.05 || h1 >= 63.15) return 0.0;
+        double hW = MacroErosion.sstep(62.05, 62.25, h1) * (1.0 - MacroErosion.sstep(62.85, 63.15, h1));
+        double os = MacroHydro.openSeaFade(x, z);
+        if (os >= 0.999) return 0.0;
+        double cont = com.wegener.climate.MacroClimate.continentality(x, z);
+        return hW * (1.0 - os) * MacroErosion.sstep(0.32, 0.58, cont);
+    }
+
     /** 起伏层低地总入场权重：真临海按 coastFade(64..72)，深内陆沉积盆地按 inlandLowlandFade 解耦。 */
     public static double inlandReliefFade(double x, double z, double h1) {
         double fc = coastFade(h1);

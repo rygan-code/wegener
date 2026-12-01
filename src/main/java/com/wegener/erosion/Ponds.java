@@ -512,6 +512,10 @@ final class Ponds {
         return pondJoin(STATE, x, z, src);
     }
 
+    static boolean inPondInterior(double[] q, double x, double z) {
+        return rawRho(q, x, z) < 0.9;
+    }
+
     static double pondJoin(State st, double x, double z, double[] src) {
         int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
         for (int dz = -2; dz <= 2; dz++) {

@@ -112,7 +112,8 @@ public final class FrozenOceanPlanner {
         if (temp > -0.8) return false;
         double mh = MacroTerrain.height(wx, wz);
         if (mh >= 62.5) return false;
-        if (MacroHydro.inlandSea(wx, wz) || MacroHydro.isRiverWetColumn(wx, wz)) return false;
+        if (MacroHydro.inlandSea(wx, wz) || MacroHydro.isRiverWetColumn(wx, wz)
+                || com.wegener.erosion.Drainage.creekSignedEdgeDistance(wx, wz) <= 1.0) return false;
         long seed = MacroClimate.seed();
         State st = stateFor(seed);
         if (hasIcebergAt(st, seed, wx, wz, mh)) return false;
@@ -137,7 +138,8 @@ public final class FrozenOceanPlanner {
         if (sTop >= 62) return null;
         double tLoc = MacroClimate.temperature(wx, wz);
         if (tLoc > -1.2) return null;
-        if (MacroHydro.inlandSea(wx, wz) || MacroHydro.isRiverWetColumn(wx, wz)) return null;
+        if (MacroHydro.inlandSea(wx, wz) || MacroHydro.isRiverWetColumn(wx, wz)
+                || com.wegener.erosion.Drainage.creekSignedEdgeDistance(wx, wz) <= 1.0) return null;
 
         State st = stateFor(seed);
         int gx0 = Math.floorDiv(wx - 40, SITE_GRID), gx1 = Math.floorDiv(wx + 40, SITE_GRID);
@@ -293,7 +295,8 @@ public final class FrozenOceanPlanner {
 
                 double tLoc = MacroClimate.temperature(wx, wz);
                 if (tLoc > -1.2) continue;
-                if (MacroHydro.inlandSea(wx, wz) || MacroHydro.isRiverWetColumn(wx, wz)) continue;
+                if (MacroHydro.inlandSea(wx, wz) || MacroHydro.isRiverWetColumn(wx, wz)
+                        || com.wegener.erosion.Drainage.creekSignedEdgeDistance(wx, wz) <= 1.0) continue;
 
                 // 1) 极寒深海大型桌状与斜棱冰山
                 boolean coveredByBerg = false;

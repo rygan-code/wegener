@@ -184,21 +184,19 @@ public final class MacroErosion {
         if (lakeW <= 1e-4) return h;
         double pondW = 1.0;
         double crkW = 1.0;
+        double oxW = 1.0;
         if (includeFineHydro) {
             double[] pn = Ponds.near(x, z);
             pondW = pn == null ? 1.0 : sstep(1.30, 1.65, pn[0]);
             if (pondW <= 1e-4) return h;
-            double rawCrkW = sstep(2.0, 12.0, Drainage.creekSignedEdgeDistance(x, z));
-            if (rawCrkW < 1.0) {
-                double cw = Drainage.channelWater(x, z);
-                double uplandCrk = Double.isNaN(cw) ? 0.0 : sstep(63.8, 65.0, cw);
-                crkW = 1.0 - (1.0 - rawCrkW) * uplandCrk;
-            } else {
-                crkW = 1.0;
-            }
+            crkW = sstep(2.0, 12.0, Drainage.creekSignedEdgeDistance(x, z));
+            if (crkW <= 1e-4) return h;
+            oxW = Oxbows.coastalFade(x, z);
+            if (oxW <= 1e-4) return h;
         }
         double rivW = sstep(2.0, 18.0, MacroHydro.riverEdgeDistance(x, z));
-        double chanW = lakeW * pondW * rivW * crkW;
+        double deltaProtect = sstep(1.15, 1.35, deltaU(x, z));
+        double chanW = lakeW * pondW * rivW * crkW * oxW * deltaProtect;
         if (chanW <= 1e-4) return h;
 
         double sagLift = 0.0;
@@ -283,11 +281,13 @@ public final class MacroErosion {
      * 试过硬下限（不低于湖面 +0.5）：查询方框内被截平成方形台地。
      */
     static double withRelief(double x, double z, double h) {
+        long seed = com.wegener.climate.MacroClimate.seed();
         double dk = (h > 45.0 && h < 72.0) ? com.wegener.terrain.Relief.drownedKarstAt(x, z, h) : 0.0;
         double sf = h < 60.5 ? com.wegener.terrain.Relief.seafloorRelief(x, z, h) : 0.0;
         double fc = WaterMask.inlandReliefFade(x, z, h);
         if (fc <= 0 && dk <= 0 && sf == 0.0) {
-            return h + shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, h, Double.NaN, Double.NaN, false);
+            return h + shorelineIrregularity(seed, x, z, h, Double.NaN, Double.NaN, false)
+                + inlandFlatBasinMicroRelief(seed, x, z, h, Double.NaN, Double.NaN, false);
         }
         double osFade = -1.0;
         double seaMask = 1.0;
@@ -303,7 +303,8 @@ public final class MacroErosion {
             }
         }
         if (fc <= 0 && dk <= 0) {
-            return h + sf + shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, h, Double.NaN, Double.NaN, false);
+            return h + sf + shorelineIrregularity(seed, x, z, h, Double.NaN, Double.NaN, false)
+                + inlandFlatBasinMicroRelief(seed, x, z, h, Double.NaN, Double.NaN, false);
         }
         double riverFade = MacroHydro.riverReliefFade(x, z);
         if (riverFade <= 0) return h + sf;
@@ -318,13 +319,15 @@ public final class MacroErosion {
             dk = seaMask <= 1e-4 ? 0.0 : WaterMask.relief(x, z, h, dk, riverFade, creekDist) * seaMask;
         }
         if (fc <= 0) {
-            return h + dk + sf + shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, h, riverFade, creekDist, false);
+            return h + dk + sf + shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false)
+                + inlandFlatBasinMicroRelief(seed, x, z, h, riverFade, creekDist, false);
         }
         double[] rp = workMemo(STATE).rp4;
         com.wegener.terrain.Relief.partsInto4(x, z, h, rp);
         double rp0 = rp[0], rp1 = rp[1], rp2 = rp[2], rp3 = rp[3];
         if (rp0 == 0 && rp1 == 0 && rp2 == 0 && rp3 == 0) {
-            return h + dk + sf + shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, h, riverFade, creekDist, false);
+            return h + dk + sf + shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false)
+                + inlandFlatBasinMicroRelief(seed, x, z, h, riverFade, creekDist, false);
         }
         // 0083 谷—岭：离最近水道（河谷边缘 / 溪槽边）越远越高，1 − e^(−d/70) 饱和到谷—岭幅度——水道是谷底、分水岭是山脊；随机起伏降到六成作细节
         // 距离只用溪/干沟（按外扩包围盒算，封顶 DRAIN_MAX，距离场连续）。0084：原也用"到河谷边缘的距离"——河段只在谷内（归一距离 <1）查得到，
@@ -349,8 +352,34 @@ public final class MacroErosion {
         // 原高出海面的地面不被压到 64 以下：海平面下的空气由底盘灌海水，内陆会出一块块"海水洼地"（实测负起伏 −20 把 76 压到 56）
         if (h >= 62.95) r = Math.max(r, Math.min(64.0, h) - h);
         double res = h + WaterMask.relief(x, z, h, r, riverFade, creekDist) + dk + sf;   // 0115 近水渐隐/保护集中到 WaterMask（规则与沿革见该类）
-        double shoreJit = shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, h, riverFade, creekDist, false);
-        return res + shoreJit;
+        double shoreJit = shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false);
+        double basinMicro = inlandFlatBasinMicroRelief(seed, x, z, h, riverFade, creekDist, false);
+        return res + shoreJit + basinMicro;
+    }
+
+    /** 深内陆平缓低盆地（y=62..63）温和纯正向微起伏：打破大面积平贴草地，绝不把地面压低至水面以下。 */
+    private static double inlandFlatBasinMicroRelief(long seed, double x, double z, double h,
+                                                     double riverFade, double creekDist, boolean coarse) {
+        double f = WaterMask.inlandFlatBasinFade(x, z, h);
+        if (f <= 1e-4) return 0.0;
+        if (Double.isNaN(riverFade)) riverFade = MacroHydro.riverReliefFade(x, z);
+        if (riverFade <= 1e-4) return 0.0;
+        double crkW = 1.0;
+        if (!coarse) {
+            if (Double.isNaN(creekDist)) creekDist = Creeks.edgeDistance(x, z, 84, false);
+            crkW = sstep(6.0, 20.0, creekDist);
+            if (crkW <= 1e-4) return 0.0;
+        }
+        double pondW = coarse ? 1.0 : Ponds.reliefFactor(x, z, h, true);
+        if (pondW <= 1e-4) return 0.0;
+        double lakeW = Math.min(MacroHydro.lakeProtectFade(x, z, h, 16.0), MacroHydro.lakeShoreFade(x, z, h, 15.5));
+        if (lakeW <= 1e-4) return 0.0;
+        double mask = f * riverFade * crkW * pondW * lakeW
+            * WaterMask.calderaFloor(x, z, 0.3) * WaterMask.youngVolcanoConeFade(x, z);
+        if (mask <= 1e-4) return 0.0;
+        double n1 = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xB06F1L, x, z, 96.0, 3, 0.52);
+        double n2 = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xB06F2L, x, z, 36.0, 2, 0.5);
+        return 1.85 * sstep(0.32, 0.85, 0.68 * n1 + 0.32 * n2) * mask;
     }
 
     /** 破除湖泊与内陆海在缓坡地形下“过于圆润”的椭圆岸线：叠加多尺度弯曲海湾/半岛微起伏，保持非水体平滑并严防外溢。 */
@@ -395,9 +424,10 @@ public final class MacroErosion {
             // 高位湖严格仅抬升半岛/岛屿/浅滩（>=0），绝不压低湖盆边缘造成水体溢出
             cape = 3.6 * Math.max(0.0, n);
         } else {
-            // Y=63 内陆海在浅水区允许略深湾槽与半岛突刺，陆上 (>=63.6) 严格 >=0 防止把海岸压进海平面以下
+            // Y=63 内陆海在浅水区允许略深湾槽与半岛突刺，陆上沿 63.6..64.2 平滑收零防岸边突变或压进海平面以下
             double raw = 3.4 * n - 0.15;
-            cape = h >= 63.6 ? Math.max(0.0, raw) : raw;
+            double negFade = 1.0 - sstep(63.6, 64.2, h);
+            cape = raw >= 0.0 ? raw : raw * negFade;
         }
         return cape * mask;
     }
@@ -712,7 +742,10 @@ public final class MacroErosion {
                 }
             }
         }
-        result += shorelineIrregularity(com.wegener.climate.MacroClimate.seed(), x, z, hPreRelief, MacroHydro.riverReliefFade(x, z), 999.0, true);
+        long seed = com.wegener.climate.MacroClimate.seed();
+        double riverFadeCoarse = MacroHydro.riverReliefFade(x, z);
+        result += shorelineIrregularity(seed, x, z, hPreRelief, riverFadeCoarse, 999.0, true)
+            + inlandFlatBasinMicroRelief(seed, x, z, hPreRelief, riverFadeCoarse, 999.0, true);
         return result;
     }
 
@@ -1155,10 +1188,13 @@ public final class MacroErosion {
         double tec = com.wegener.terrain.Relief.tectonic(x, z, dep);
         if (tec < 0) {
             if (dep >= 64.0) tec = Math.max(tec, 64.0 - dep);
-            if (MacroHydro.valleyNorm(x, z) < 1.0) {
+            double vn = MacroHydro.valleyNorm(x, z);
+            if (vn < 1.0) {
                 double[] cp = MacroHydro.channelProfile(x, z);
                 if (cp != null && dep + tec < cp[2] + 0.8) {
-                    tec = Math.min(0.0, Math.max(tec, cp[2] + 0.8 - dep));
+                    double clamped = Math.min(0.0, Math.max(tec, cp[2] + 0.8 - dep));
+                    double wClamp = 1.0 - sstep(0.75, 1.0, vn);
+                    tec = tec + (clamped - tec) * wClamp;
                 }
             }
         }
@@ -1210,8 +1246,8 @@ public final class MacroErosion {
     static double mouthCap(State st, double x, double z, double h) {
         if (h <= 61.80 || h > 63.6) return Double.POSITIVE_INFINITY;
         double[] prof = MacroHydro.channelGeom(x, z);
-        if (prof == null || prof[4] > 0.5 || prof[2] >= 63.1) return Double.POSITIVE_INFINITY;
-        double baseW = (1.0 - sstep(63.1, 63.6, h)) * (1.0 - sstep(62.8, 63.1, prof[2]));
+        if (prof == null || prof[4] > 0.5 || prof[2] >= 63.25) return Double.POSITIVE_INFINITY;
+        double baseW = (1.0 - sstep(63.1, 63.6, h)) * (1.0 - sstep(63.02, 63.25, prof[2]));
         if (baseW <= 1e-4) return Double.POSITIVE_INFINITY;
         double bestCapW = 0.0;
         for (double[] mo : fansNear(st, (int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0))) {
@@ -1592,9 +1628,10 @@ public final class MacroErosion {
         java.util.List<double[]> fans = h3 < 63.0 + MFAN_TOP ? fansNear(st, cx, cz) : java.util.Collections.emptyList();
         if (deps.length == 0 && fans.isEmpty()) return h3;
         double[] prof = MacroHydro.channelGeom(x, z);
-        boolean inThread = prof != null && prof[4] < 0.5 && prof[0] <= prof[1] + 1;
-        // 河槽线在 61.5..62.5 格处平滑收起（替代 h3 >= 62.0 硬截断），消除河口中央拦门沙与滨海冲积扇台阶
-        double threadFade = inThread ? (1.0 - sstep(61.5, 62.5, h3Orig)) : 1.0;
+        double inThreadW = (prof != null && prof[4] < 0.5)
+            ? (1.0 - sstep(prof[1] + 0.5, prof[1] + 4.5, prof[0])) : 0.0;
+        // 河槽线在 61.5..62.5 格处按槽缘距离平滑收起（替代二值 inThread + 硬截断），消除河口中央拦门沙与滨海冲积扇台阶
+        double threadFade = 1.0 - inThreadW * sstep(61.5, 62.5, h3Orig);
         if (threadFade <= 0.0) return h3;
         // 0080u 三角洲扇：流量 ≥ MFAN_Q 的入海河，以真实入海点为心堆一片略高于海面的扇形低地，河槽线只在扇出水处刻成穿扇水道。
         for (double[] mo : fans) {
@@ -1638,7 +1675,8 @@ public final class MacroErosion {
                         double tf = deltaTidalFactor(x, z, mo, u);
                         if (tf > 0) nh = Math.min(nh, nh + (61.35 - nh) * tf);
                     }
-                    h3 = nh;
+                    double fanBlend = sstep(0.0, 0.5, land - h3);
+                    h3 = h3 + (nh - h3) * fanBlend;
                 }
             }
         for (double[] dc : deps) {

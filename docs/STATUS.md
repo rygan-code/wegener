@@ -1,7 +1,7 @@
 # 魏格纳项目状态
 
 **更新日期**：2026-11-24
-**性质**：本文件是魏格纳的现行状态统领文件（承 早期原型 决策0003 的「唯一现行状态」规则；早期原型 自身的历史状态记录在 [history/STATUS.md](history/STATUS.md)，与本项目状态无关）。文档冲突时以本文件与 [decisions/](decisions/) 最新决策为准。
+**性质**：本文件是魏格纳的现行状态统领文件（承早期原型决策0003 的「唯一现行状态」规则；早期原型自身的历史状态记录在 [history/STATUS.md](history/STATUS.md)，与本项目状态无关）。文档冲突时以本文件与 [decisions/](decisions/) 最新决策为准。
 
 ## 项目定义（一句话）
 
@@ -107,23 +107,23 @@
 | **硬帽岩桌山、高原雪线标定与陡溪连续灌水（2026-11-17）** | ① **双体制平顶桌山与孤峰**：`Relief.mesas` 升级为受 `hNode/U/mtn/A3.depth` 门槛及 2200–2400 岩相斑块控制的“干旱沉积方山/孤峰 + 湿热/温湿克拉通特普伊/岱崮桌山”双体制模型（梯度归一化 `dMain` + 节理域扭曲 + 前缘孤崮 `BUTTE_CELL=112` + 凹形碎石裙 + 二级残丘台面），并由 `WegenerChunkGenerator.tablelandSurface` 分岩性铺设水平韵律崖壁地层、硬帽岩平顶与麓坡碎石。② **高原雪线抬升与无雪高山草甸带**：`MacroClimate.climateZone` 加入 512 平滑高原群体增温效应（`plateauWarm ≤ +3.8 °C`），`ClimateZone` 将永久雪线调至 `-8.5 °C` 叠加干旱雪线抬升（最干 `-13.5 °C`），分离出无雪高山草甸/高原寒漠带并修补 `snowConsistent` 对冷温带高山的香草强制积雪覆盖。③ **陡坡小溪自削不断水**：`Creeks.waterForBed` 区分外部深河谷/湖盆切穿（保留悬瀑判据 `r[2] - preCreek > r[3] + 3.5`）与陡坡溪道自身 `45°` 谷壁交叉削低，为顺坡陡溪保留连续跌水水深。 |
 | **地理起源全面收敛与高纬三带苔原（2026-11-18）** | ① **三带冻原与气候收口**：新增 `wegener:forest_tundra / tundra / periglacial_barrens`（共 `57` 地表群系 + 3 地下洞穴）、`wegener:arctic_lichen`（0 光照多面）与 `wegener:reindeer_lichen`、`BiomeMixin` 天气—积雪解耦与 `TundraColors` 三色草色混色；新增风积雪斑、多边形冻胀环、永冻冰楔、冰川漂砾与风旗矮曲木；收口樱花/黑森林/繁花林/冰刺/河口盐度/孤峰蘑菇岛/`λ600/760` 马赛克噪波。② **P3 连续淹没喀斯特与海岸台地**：`MacroTerrain` 导出 `shelfCarbonate` 与 `SUTURE=11`；`Relief.drownedKarstAt` + `MacroErosion.withRelief` 实现 `h∈(45,72)` `0.0` 跳变沉溺峰林，退除 `marineKarstPillars` 改为 1 格 `marineKarstNotches` 海蚀凹槽；修复真凸出岬角与特普伊石英砂岩/岱崮石钟乳岩墙。③ **静水冻胀丘与冰川地貌**：新增 `PINGO_CELL=160` 静水冻胀丘冰核/塌陷疤痕；`faultNoise` 改紧支集 `Gabor` 场在固定核中心对齐 `∇node[9]` 板界应力梯度；`MacroHydro` 区分降水门控沿海峡湾与雪线湿润高山冰川 U 谷；`Ponds.iceFlow` 改区域下坡+极地梯度驱动。④ **地下地质与全矿脉构造接管**：`DeepCaverns` 限碳酸盐生大型溶洞/柱、地下含水层绑沉积孔隙与降水补给、深部熔岩限热区、溶洞群系去无碳酸盐干旱误发；关闭 `ore_veins_enabled`，移除 `19` 项香草矿脉，以 `14` 项 `GeologyPlacementFilter` 地质成矿+`SUTURE` 祖母绿+`25%` 陆壳 Fe/Cu 兜底接管。⑤ **人文地理与 Jigsaw BFS**：`WegenerStructureRules` 分离淡水/湿岸、禁辫状河滩建村、荒漠冻原内陆 `0%` (`0/3037`) 与肥沃平原 `62%..77%`、过滤海底/活火山矿井与暖区冰屋、Jigsaw 枢纽片 `0` 起 BFS 连通剪枝。**全链 `offlineCheck` PASS (`EXIT=0`)**：`tectonicCheck ALL PASS`；`w1` 陆地 `46.2%`/板块 `38`/最高 `445`；`w2` `57/57` 群系全覆盖/雨影 `88%`/大陆性 `96%`；`w3` 河段逆流 `0.0%`；`w4` 峡湾寒带 `91%` vs 温带 `83%`、终稿陡墙 `≥14=0` `≥12=0` 最大 `11.66`；`w5` 冷启动 **`34.3 ms/chunk`** (`≤35`)/倒序·随机·区块序全 `0` 差异。 |
 | **0.2.0-rc.3 全链打磨与生存玩法闭环（2026-11-24）** | ① **地形水文喀斯特**：重塑峡湾非匀坡与截断山嘴（消 `-5277160886139164165 @(1273,-1697)` 单调均坡与斜坡）；凉旱高地 `(1087,-4019)` 迁出 `windswept_hills` 并限定 `SaltPlayas >= 0°C`；河溪 `1.3–1.4×` 加宽与 `1-u³` 深槽（`≥3` 格深水+高海拔 `WegenerAquaticMobEvents` 鱿鱼/鲑鱼/鳕鱼刷新）；修喀斯特干洞跨界预筛、涌泉 3D 深连通与 DH 瓦片光晕/破火山口着色。② **群系生态与合成**：补全 `c:*` / `minecraft:*` 群系标签（仅 `temperate_steppe` 进 `village_plains`）、8 群系水生刷新、火山低频环境音（无 `white_ash`）、原版分群系音乐、堆肥与 4 项合成/烧炼配方。③ **生存勘探与成就**：新增 `wegener:geologist_hammer`（粒子声效与右上角动画 HUD 卡片，零聊天刷屏；`/wegener info` 保持 OP 专有）、F3 物理气候/构造叠加与 15 项地质探索成就线。④ **配置与加固**：接入双端 `WegenerConfig`、UI Mixin `require=0` 开关守卫、128×128 图标与 `distanthorizons` 可选依赖声明、清理 `run/server.properties.bak-*`。 |
-| 架构落地形态 | L2 板域求解域 / L3 区域快照 / 身份串 / 列契约**均未落地**——现行实现是「香草底盘 + 只替换 `final_density`」的全局记忆化纯函数链（真实调用链见 [ARCHITECTURE §9.2](ARCHITECTURE.md)）；早期原型 验收结论不描述本项目（0026/0028） |
+| 架构落地形态 | L2 板域求解域 / L3 区域快照 / 身份串 / 列契约**均未落地**——现行实现是「香草底盘 + 只替换 `final_density`」的全局记忆化纯函数链（真实调用链见 [ARCHITECTURE §9.2](ARCHITECTURE.md)）；早期原型验收结论不描述本项目（0026/0028） |
 | Git | 分支 `main`；决策0026 清场重构后为本仓干净起点 |
 
 ## 文档体系（现行 vs 归档）
 
 | 文件 | 角色 | 状态 |
 | --- | --- | --- |
-| [SPEC.md](SPEC.md) | **规范统领**：目标、原则 P1–P9、尺度、验收标准（只写「应该」） | 继承有效；顶部已加魏格纳适用边界注记（§8 状态标记属 早期原型 谱系、退役水文章节仅作历史） |
+| [SPEC.md](SPEC.md) | **规范统领**：目标、原则 P1–P9、尺度、验收标准（只写「应该」） | 继承有效；顶部已加魏格纳适用边界注记（§8 状态标记属早期原型谱系、退役水文章节仅作历史） |
 | [ENGINEERING_DISCIPLINE.md](ENGINEERING_DISCIPLINE.md) | 过程统领：纪律 D1–D11 | 继承有效，链接已修 |
-| [PARAMETERS.md](PARAMETERS.md) | 参数登记制（P2） | 登记口径有效；顶部已加边界注记（继承默认值逐模块重申，标定证据在 早期原型归档） |
+| [PARAMETERS.md](PARAMETERS.md) | 参数登记制（P2） | 登记口径有效；顶部已加边界注记（继承默认值逐模块重申，标定证据在早期原型归档） |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | **架构基线**：现行定论的重写版（成因链、六层、板域、Streams、缓存/身份串、MC 接线） | 现行（2026-10-21 用户批准定稿）；早期原型架构快照退役至 history/ |
 | [ROADMAP.md](ROADMAP.md) | **路线图**：W0–W5 阶段阶梯（香草底盘增量替换） | 现行（2026-10-21，决策0027） |
-| [decisions/](decisions/) | 决策链：0001–0024 早期原型 历史参考（0028 降级，无约束力）；0025 起为魏格纳现行 | 现行 |
+| [decisions/](decisions/) | 决策链：0001–0024 早期原型历史参考（0028 降级，无约束力）；0025 起为魏格纳现行 | 现行 |
 | [design/](design/) | 专题设计库 | 设计层知识继续有效 |
-| [history/](history/) | 早期原型 状态/计划/交接归档（2026-10-21 起 STATUS/ROADMAP/IMPLEMENTATION/RESTRUCTURE_PLAN 也在其中） | 只读 |
+| [history/](history/) | 早期原型状态/计划/交接归档（2026-10-21 起 STATUS/ROADMAP/IMPLEMENTATION/RESTRUCTURE_PLAN 也在其中） | 只读 |
 
-**断链约定**：现行文档中的 `../preview/…`、`../research/…` 路径指 早期原型归档（`早期原型归档`）的对应位置，不在本仓内。
+**断链约定**：现行文档中的 `../preview/…`、`../research/…` 路径指早期原型实验证据归档中的对应位置，不在本仓内。
 
 ## 待用户决定
 
@@ -131,4 +131,4 @@
 
 ## 工作方式
 
-代码只进 `src/`；每个获批的模型/规范变化写一条 `decisions/` 记录；设计从第一性原理论证（0028），早期原型 决策仅作参考；平台行为假设必须有源码证据（D1）。
+代码只进 `src/`；每个获批的模型/规范变化写一条 `decisions/` 记录；设计从第一性原理论证（0028），早期原型决策仅作参考；平台行为假设必须有源码证据（D1）。

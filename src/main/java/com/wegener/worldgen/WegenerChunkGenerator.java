@@ -318,7 +318,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (t != WaterFill.NONE) any = true;
             }
         }
-        if (maxFloor >= 64) {
+        if (maxFloor >= 62) {
             steepSlopeExposure(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop);
             gentleParentRockSoil(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
             alpineSnowRockSurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava, hasVolcano);
@@ -331,7 +331,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         coastalReefs(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop); // 海岸潮间带礁石簇 + 岬角海蚀柱 + 沙滩边缘羽化
         coastalDynamicsSurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop); // 阶段 2B 海蚀崖/波切平台/潮坪/前沙丘表层同步
         marineKarstNotches(chunk, x0, z0, bp, floorH, maxFloor);   // 温暖湿润碳酸盐潮间带溶蚀海蚀凹槽与灰岩露头
-        if (maxFloor >= 63) {
+        if (maxFloor >= 62) {
             tundraPeriglacialSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop);   // 冻原风积雪斑、冰核冻胀丘、多边形冻土、冰川漂砾与地衣
         }
         WegenerSurfaceFeatures.applyAll(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
@@ -596,7 +596,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (!bar && !pointBar && !pointBarFringe && !oxMarsh) continue;
                 if (Double.isNaN(h0)) h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
                 double hDiffSafe = (pr != null) ? (h0 - pr[2]) : 1.0;
-                double tLoc = com.wegener.climate.MacroClimate.temperature(x, z);
+                double tLoc = com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, h0);
                 double pLoc = com.wegener.climate.MacroClimate.precipitation(x, z);
                 boolean badlandsEnv = com.wegener.terrain.Relief.badlands(x, z) > 0.35;
                 net.minecraft.world.level.block.state.BlockState barBlock;
@@ -754,6 +754,11 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         if (!chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)) continue;
                         if (waterTop[lz][lx] != WaterFill.NONE) continue;
                         if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) continue;
+                        if (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.0) continue;
+                        var colBiome = chunk.getNoiseBiome(x >> 2, yTop >> 2, z >> 2);
+                        if (colBiome.is(net.minecraft.world.level.biome.Biomes.SWAMP)
+                                || colBiome.is(net.minecraft.world.level.biome.Biomes.MANGROVE_SWAMP)
+                                || colBiome.is(net.minecraft.world.level.biome.Biomes.STONY_SHORE)) continue;
                         double h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
                         if (h0 < 62.0 || h0 > 68.5) continue;
                         double tLoc = com.wegener.climate.MacroClimate.temperature(x, z);
@@ -1392,7 +1397,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     private static void gentleParentRockSoil(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
                                              net.minecraft.core.BlockPos.MutableBlockPos bp,
                                              int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava) {
-        if (maxFloor < 64) return;
+        if (maxFloor < 62) return;
         byte[][] qDom = new byte[4][4];
         boolean[][] qWarm = new boolean[4][4];
         boolean anyActive = false;
@@ -1419,7 +1424,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 byte dom = qDom[lz >> 2][lx >> 2];
                 if (dom == 0) continue;
                 int y0 = floorH[lz][lx];
-                if (y0 < 64 || y0 > 165 || waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]) continue;
+                if (y0 < 62 || y0 > 165 || waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]) continue;
                 int x = x0 + lx;
                 bp.set(x, y0, z);
                 var topSt = chunk.getBlockState(bp);
@@ -1903,7 +1908,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (pp >= 0.22 + 0.04 * dryN) continue;
                 if (waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]) continue;
                 double h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
-                if (h0 < 64) continue;
+                if (h0 < 62.05) continue;
                 boolean isWash = false;
                 double[] pr = com.wegener.hydro.MacroHydro.channelProfile(x, z);
                 if (pr != null && pr[4] > 0.5 && pr[0] <= pr[1] + 1) isWash = true;
@@ -2229,7 +2234,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     private static void tundraPeriglacialSurface(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
                                                  net.minecraft.core.BlockPos.MutableBlockPos bp,
                                                  int[][] h, int maxH, int[][] waterTop) {
-        if (maxH < 63 || chunkOutsideTundraRange(x0, z0)) return;
+        if (maxH < 62 || chunkOutsideTundraRange(x0, z0)) return;
         var qZone = new com.wegener.climate.ClimateZone[4][4];
         boolean hasTundra = false;
         for (int qz = 0; qz < 4; qz++) {
@@ -2261,7 +2266,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int y0 = h[lz][lx];
-                if (y0 < 63) continue;
+                if (y0 < 62) continue;
                 var zone = qZone[lz >> 2][lx >> 2];
                 if (!isTundraZone(zone)) continue;
                 int x = x0 + lx, z = z0 + lz;
@@ -2384,7 +2389,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 // 湿润洼地与泥炭斑块替换为苔藓块（阴湿泥炭藓垫基底）
                 double concaveCol = Math.max(0.0, 0.25 * (ym + yp + zm + zp) - y0);
                 if (!onStoneRim && (zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA || zone == com.wegener.climate.ClimateZone.TUNDRA)
-                        && y0 >= 64 && isExposeSoil(st0.getBlock(), false)) {
+                        && y0 >= 62 && isExposeSoil(st0.getBlock(), false)) {
                     double mossN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7055L, x, z, 24.0, 2, 0.5);
                     if (concaveCol >= 0.65 || mossN > 0.64) {
                         chunk.setBlockState(bp.set(x, y0, z), net.minecraft.world.level.block.Blocks.MOSS_BLOCK.defaultBlockState(), false);
@@ -2432,7 +2437,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             int lzB = 2 + (int) (12 * colHash01(seed, bCellX, bCellZ, 0xE22A73L));
             int bx = x0 + lxB, bz = z0 + lzB;
             int yB = h[lzB][lxB];
-            if (yB >= 64 && isTundraZone(qZone[lzB >> 2][lxB >> 2])
+            if (yB >= 62 && isTundraZone(qZone[lzB >> 2][lxB >> 2])
                     && waterTop[lzB][lxB] == WaterFill.NONE
                     && !com.wegener.hydro.MacroHydro.isRiverWetColumn(bx, bz)
                     && com.wegener.erosion.Drainage.creekSignedEdgeDistance(bx, bz) > 2.5
@@ -2483,7 +2488,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int y0 = h[lz][lx];
-                if (y0 < 64) continue;
+                if (y0 < 62) continue;
                 var zone = qZone[lz >> 2][lx >> 2];
                 if (!isTundraZone(zone)) continue;
                 int x = x0 + lx, z = z0 + lz;
@@ -2566,7 +2571,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (zone != com.wegener.climate.ClimateZone.FOREST_TUNDRA
                         && zone != com.wegener.climate.ClimateZone.TUNDRA) continue;
                 int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                if (y < 64 || y > 380) continue;
+                if (y < 62 || y > 380) continue;
                 bp.set(sx, y + 1, sz);
                 if (!chunk.getBlockState(bp).isAir()) continue;
                 if (WaterFill.top(sx, sz) != WaterFill.NONE
@@ -2622,7 +2627,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         || com.wegener.erosion.Drainage.creekSignedEdgeDistance(sx, sz) <= 3.5
                         || VolcanicLavaFlows.sample(seed, sx, sz) != null) continue;
                 int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, lx, lz);
-                if (y < 64 || y > 380) continue;
+                if (y < 62 || y > 380) continue;
                 bp.set(sx, y, sz);
                 var gSt = chunk.getBlockState(bp);
                 if (gSt.is(net.minecraft.world.level.block.Blocks.SNOW)) {
@@ -2797,6 +2802,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (fb.is(net.minecraft.world.level.block.Blocks.SNOW)
                         || fb.is(net.minecraft.world.level.block.Blocks.POWDER_SNOW)
                         || fb.is(net.minecraft.world.level.block.Blocks.ICE)
+                        || fb.is(net.minecraft.world.level.block.Blocks.LILY_PAD)
+                        || fb.is(net.minecraft.world.level.block.Blocks.MANGROVE_ROOTS)
                         || fb.is(net.minecraft.tags.BlockTags.LEAVES)) {
                     f--;
                     strippedCover = true;
@@ -2869,7 +2876,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         if (hasStep) {
             promoteInfiniteWaterSources(W, wtProm, of, hasTopIce);
         }
-        int[][] eff = computeEffectiveWater(W, wtProm, hasStep);
+        int[][] eff = computeEffectiveWater(W, wtProm, hasTopIce, hasStep);
 
         // ① 托底：本区块水列里，水面以下被洞穴掏空的空气用河床材料填实（否则河水悬空、向洞里漏）
         if (margin == 0) {
@@ -2894,7 +2901,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             }
         }
         // 预先按整片连通跌水口泛洪识别"真正在河/溪槽内部且连通下游水域的干跌坎"：整条瀑布口统一开放下泄，槽外干坡筑岸挡水
-        boolean[][] isFallCol = computeFallCols(x0, z0, R, W, wt, wtProm, of);
+        boolean[][] isFallCol = computeFallCols(x0, z0, R, W, wt, wtProm, of, hasTopIce);
         for (int j = 1; j <= W - 2; j++) for (int i = 1; i <= W - 2; i++) {
             int nbMaxW = Integer.MIN_VALUE;
             for (int[] d : dirs4) {
@@ -2949,7 +2956,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 for (int y = t + 1; y <= Math.min(nbMaxW, yMax); y++) {
                     bp.set(x, y, z);
                     if (chunk.getBlockState(bp).isAir()) {
-                        chunk.setBlockState(bp, y == nbMaxW ? topCascadeWater : fallingWater, false);
+                        chunk.setBlockState(bp, fallingWater, false);
                     }
                 }
                 bp.set(x + wx, nbMaxW, z + wz);
@@ -2966,11 +2973,11 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             int from = of[j][i];                                 // 河床/地面之上第一格
             boolean fallChannel = isFallCol[j][i];
             if (!fallChannel) {
-                // 紧邻槽内干跌水台阶或湿跌水帘时，筑起不低于跌水底面/水帘顶面的侧壁防横向溅水外逃（仅直邻 1 格，不进 BFS）
+                // 紧邻槽内干跌水台阶或湿跌水帘时，筑起不低于跌水底面的侧壁防横向溅水外逃；cascadeTop 仅封崖唇（不将低矮潭岸拔成通天土墙）
                 for (int[] d : dirs4) {
                     int ni = i + d[0], nj = j + d[1];
                     if (isFallCol[nj][ni] && of[nj][ni] > need) need = of[nj][ni];
-                    if (cascadeTop[nj][ni] > need) need = cascadeTop[nj][ni];
+                    if (cascadeTop[nj][ni] > need && from >= cascadeTop[nj][ni] - 2) need = cascadeTop[nj][ni];
                 }
             }
             if (need < WaterFill.SEA || need < from) continue;   // 四邻无需挡水或地面已够高
@@ -2990,7 +2997,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                         bp.set(x, y, z);
                         var st = inChunk ? chunk.getBlockState(bp) : level.getBlockState(bp);
                         if (st.isAir()) {
-                            var ws = y == nbMaxW ? topCascadeWater : fallingWater;
+                            var ws = (y == from && y == nbMaxW) ? topCascadeWater : fallingWater;
                             if (inChunk) chunk.setBlockState(bp, ws, false);
                             else level.setBlock(bp, ws, 2);
                         }
@@ -3079,21 +3086,20 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         return true;
     }
 
-    /** 沿四邻迭代模拟原版双水源"无限水"逐格抬升（仅在含跌水/陡斜水阶的窗口内运行；平坦河网直接跳过）。 */
+    /** 沿四邻迭代模拟原版双水源"无限水"逐格抬升（仅在含跌水/陡斜水阶的窗口内运行；跳过海平面以免河口平滩连锁筑堤）。 */
     private static void promoteInfiniteWaterSources(int W, int[][] wtProm, int[][] of, boolean[][] hasTopIce) {
         for (int pass = 0; pass < W; pass++) {
             boolean changed = false;
             for (int j = 1; j < W - 1; j++) {
                 for (int i = 1; i < W - 1; i++) {
                     int cur = wtProm[j][i];
-                    if (cur < WaterFill.SEA - 1 || hasTopIce[j][i]) continue;
+                    if (cur < WaterFill.SEA || hasTopIce[j][i]) continue;
                     int nextH = cur + 1;
-                    if (nextH < WaterFill.SEA) continue;
                     int sup = 0;
-                    if (wtProm[j][i - 1] >= nextH && of[j][i - 1] <= nextH) sup++;
-                    if (wtProm[j][i + 1] >= nextH && of[j][i + 1] <= nextH) sup++;
-                    if (wtProm[j - 1][i] >= nextH && of[j - 1][i] <= nextH) sup++;
-                    if (wtProm[j + 1][i] >= nextH && of[j + 1][i] <= nextH) sup++;
+                    if (!hasTopIce[j][i - 1] && wtProm[j][i - 1] >= nextH && of[j][i - 1] <= nextH) sup++;
+                    if (!hasTopIce[j][i + 1] && wtProm[j][i + 1] >= nextH && of[j][i + 1] <= nextH) sup++;
+                    if (!hasTopIce[j - 1][i] && wtProm[j - 1][i] >= nextH && of[j - 1][i] <= nextH) sup++;
+                    if (!hasTopIce[j + 1][i] && wtProm[j + 1][i] >= nextH && of[j + 1][i] <= nextH) sup++;
                     if (sup >= 2) {
                         wtProm[j][i] = nextH;
                         changed = true;
@@ -3104,29 +3110,35 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
     }
 
-    /** 基于无限水稳态水面预判跌下水在同高下游水面横向铺开 7 格的 +1 有效堤顶需求。 */
-    private static int[][] computeEffectiveWater(int W, int[][] wtProm, boolean hasStep) {
+    /** 基于无限水稳态水面预判跌下水在同高下游水面横向铺开（瀑布 7 格、陆内 1 格阶 5 格、海平面口 2 格）的 +1 有效堤顶需求。 */
+    private static int[][] computeEffectiveWater(int W, int[][] wtProm, boolean[][] hasTopIce, boolean hasStep) {
         int[][] eff = new int[W][W];
         for (int j = 0; j < W; j++) System.arraycopy(wtProm[j], 0, eff[j], 0, W);
         if (!hasStep) return eff;
         final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        int[] splX = new int[W * W], splZ = new int[W * W];
+        int[] splX = new int[W * W * 2], splZ = new int[W * W * 2];
         byte[][] splDist = new byte[W][W];
+        byte[][] splCap = new byte[W][W];
         int splHead = 0, splTail = 0;
         for (int j = 1; j < W - 1; j++) {
             for (int i = 1; i < W - 1; i++) {
                 int t = wtProm[j][i];
-                if (t < WaterFill.SEA - 1) continue;
+                if (t < WaterFill.SEA - 1 || hasTopIce[j][i]) continue;
+                int maxWn = Integer.MIN_VALUE;
                 for (int[] d : dirs4) {
-                    int wn = wtProm[j + d[1]][i + d[0]];
-                    if (wn >= t + 1 && wn >= WaterFill.SEA) {
-                        eff[j][i] = t + 1;
-                        splDist[j][i] = 1;
-                        splX[splTail] = i;
-                        splZ[splTail] = j;
-                        splTail++;
-                        break;
-                    }
+                    int ni = i + d[0], nj = j + d[1];
+                    if (hasTopIce[nj][ni]) continue;
+                    int wn = wtProm[nj][ni];
+                    if (wn >= t + 1 && wn >= WaterFill.SEA && wn > maxWn) maxWn = wn;
+                }
+                if (maxWn != Integer.MIN_VALUE) {
+                    byte cap = maxWn >= t + 2 ? (byte) 7 : (t == WaterFill.SEA - 1 ? (byte) 2 : (byte) 5);
+                    eff[j][i] = t + 1;
+                    splDist[j][i] = 1;
+                    splCap[j][i] = cap;
+                    splX[splTail] = i;
+                    splZ[splTail] = j;
+                    splTail++;
                 }
             }
         }
@@ -3134,13 +3146,16 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             int ci = splX[splHead], cj = splZ[splHead];
             splHead++;
             int step = splDist[cj][ci];
-            if (step >= 8) continue;
+            int cap0 = splCap[cj][ci];
+            if (step >= cap0) continue;
             int t0 = wtProm[cj][ci];
             for (int[] d : dirs4) {
                 int ni = ci + d[0], nj = cj + d[1];
-                if (ni < 0 || ni >= W || nj < 0 || nj >= W) continue;
-                if (splDist[nj][ni] == 0 && wtProm[nj][ni] == t0) {
-                    splDist[nj][ni] = (byte) (step + 1);
+                if (ni < 0 || ni >= W || nj < 0 || nj >= W || hasTopIce[nj][ni]) continue;
+                if (wtProm[nj][ni] == t0 && (splDist[nj][ni] == 0 || (splCap[nj][ni] < cap0 && step + 1 <= cap0))) {
+                    int nextStep = splDist[nj][ni] == 0 ? (step + 1) : Math.min(splDist[nj][ni], step + 1);
+                    splDist[nj][ni] = (byte) nextStep;
+                    splCap[nj][ni] = (byte) cap0;
                     eff[nj][ni] = t0 + 1;
                     splX[splTail] = ni;
                     splZ[splTail] = nj;
@@ -3157,7 +3172,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             double bed = com.wegener.erosion.MacroErosion.finalHeight(x, z);
             if (bed > WaterFill.SEA - 1.02) {
                 double sw = com.wegener.erosion.Drainage.surfaceWaterForBed(x, z, bed);
-                return Double.isNaN(sw) || (int) Math.floor(sw) < (int) Math.ceil(bed);
+                return Double.isNaN(sw) || (int) Math.ceil(sw) - 1 < (int) Math.ceil(bed);
             }
         }
         return false;
@@ -3172,7 +3187,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         return v == 2;
     }
 
-    private static boolean hasAnalyticalDownstreamOutlet(int W, int ci, int cj, int x, int z, int cFrom, int compUpperW) {
+    private static boolean hasAnalyticalDownstreamOutlet(int W, int ci, int cj, int x, int z, int cFrom, int compUpperW, int minDrop) {
         int outX = ci == 1 ? -1 : (ci == W - 2 ? 1 : 0);
         int outZ = cj == 1 ? -1 : (cj == W - 2 ? 1 : 0);
         if (outX == 0 && outZ == 0) return false;
@@ -3185,7 +3200,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 int px = x + outX * ds + perpX * lo;
                 int pz = z + outZ * ds + perpZ * lo;
                 int wl = WaterFill.top(px, pz);
-                if (wl != WaterFill.NONE && wl >= WaterFill.SEA - 1 && wl <= cFrom && wl <= compUpperW - 2) return true;
+                if (wl != WaterFill.NONE && wl >= WaterFill.SEA - 1 && wl <= cFrom && wl <= compUpperW - minDrop) return true;
                 if (com.wegener.erosion.MacroErosion.finalHeight(px, pz) < WaterFill.SEA) return true;
             }
         }
@@ -3193,7 +3208,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     }
 
     /** 按连通域泛洪整片瀑布跌槽：只要连通域任一端接通下游低水或海，即整幅开放下泄（杜绝瀑布口半开半堵）。 */
-    private static boolean[][] computeFallCols(int x0, int z0, int R, int W, int[][] wt, int[][] wtProm, int[][] of) {
+    private static boolean[][] computeFallCols(int x0, int z0, int R, int W, int[][] wt, int[][] wtProm, int[][] of, boolean[][] hasTopIce) {
         boolean[][] isFallCol = new boolean[W][W];
         byte[][] fallCand = new byte[W][W];
         boolean[][] visited = null;
@@ -3206,7 +3221,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 int from = of[j][i];
                 int adjUpper = Integer.MIN_VALUE;
                 for (int[] d : dirs4) {
-                    int wn = wtProm[j + d[1]][i + d[0]];
+                    int ni = i + d[0], nj = j + d[1];
+                    if (hasTopIce[nj][ni]) continue;
+                    int wn = wtProm[nj][ni];
                     if (wn >= WaterFill.SEA && wn >= from && wn > adjUpper) adjUpper = wn;
                 }
                 if (adjUpper == Integer.MIN_VALUE) continue;
@@ -3236,6 +3253,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                             int ni = ci + d[0], nj = cj + d[1];
                             if (ni < 1 || ni > W - 2 || nj < 1 || nj > W - 2) continue;
                             if (wt[nj][ni] != Integer.MIN_VALUE) {
+                                if (hasTopIce[nj][ni]) continue;
                                 int wn = wtProm[nj][ni];
                                 if (wn >= WaterFill.SEA && wn >= cFrom && wn > compUpperW) {
                                     compUpperW = wn;
@@ -3257,20 +3275,21 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 for (int k = 0; k < tail && !hasOutlet; k++) {
                     int ci = compI[k], cj = compJ[k];
                     int cFrom = of[cj][ci];
+                    int minDrop = com.wegener.erosion.Drainage.creekSignedEdgeDistance(x0 + ci - R, z0 + cj - R) < -1e-6 ? 1 : 2;
                     int sr = 10;
                     int jMin = Math.max(0, cj - sr), jMax = Math.min(W - 1, cj + sr);
                     int iMin = Math.max(0, ci - sr), iMax = Math.min(W - 1, ci + sr);
                     for (int jj = jMin; jj <= jMax && !hasOutlet; jj++) {
                         for (int ii = iMin; ii <= iMax; ii++) {
                             int wl = wt[jj][ii];
-                            if (wl != Integer.MIN_VALUE && wl >= WaterFill.SEA - 1 && wl <= cFrom && wl <= compUpperW - 2) {
+                            if (wl != Integer.MIN_VALUE && wl >= WaterFill.SEA - 1 && wl <= cFrom && wl <= compUpperW - minDrop) {
                                 hasOutlet = true;
                                 break;
                             }
                         }
                     }
-                    if (!hasOutlet && (ci == 1 || ci == W - 2 || cj == 1 || cj == W - 2) && cFrom <= compUpperW - 2) {
-                        if (hasAnalyticalDownstreamOutlet(W, ci, cj, x0 + ci - R, z0 + cj - R, cFrom, compUpperW)) {
+                    if (!hasOutlet && (ci == 1 || ci == W - 2 || cj == 1 || cj == W - 2) && cFrom <= compUpperW - minDrop) {
+                        if (hasAnalyticalDownstreamOutlet(W, ci, cj, x0 + ci - R, z0 + cj - R, cFrom, compUpperW, minDrop)) {
                             hasOutlet = true;
                         }
                     }

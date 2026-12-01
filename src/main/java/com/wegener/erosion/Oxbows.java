@@ -194,19 +194,30 @@ final class Oxbows {
                                 openBed = openBed + (marshBed - openBed) * limb;
                             }
                         }
-                        cand = Math.min(cand, openBed);
+                        if (stage != STAGE_CONNECTED) {
+                            double rFade = Drainage.riverAvoidFade(x, z, 1.5, 9.0);
+                            if (rFade > 0.0 && openBed < cand) {
+                                cand = cand + (openBed - cand) * rFade;
+                            }
+                        } else {
+                            cand = Math.min(cand, openBed);
+                        }
                     } else {
                         if (cand > lv + 0.4 + SLOPE_RATE * e && e < 18.0) {
                             double rimFade = sstep(18.0, 12.0, e);
                             double slopeTarget = lv + 0.4 + SLOPE_RATE * e;
                             cand = Math.min(cand, cand + (slopeTarget - cand) * rimFade);
                         }
-                        // 防外溢余弦平滑低堤：跳过连通故道的下游河口咽喉及母河湿槽，免筑死水口
+                        // 防外溢余弦平滑低堤：连通咽喉平滑让位，其余全段按母河边缘渐隐保护湿槽
                         boolean mouthThroat = stage == STAGE_CONNECTED && sp > 0.86;
-                        if (e <= LEVEE_W && cand < lv + 0.25 && !(mouthThroat && MacroHydro.isRiverWetColumn(x, z))) {
+                        if (e <= LEVEE_W && cand < lv + 0.25) {
                             double fade = 0.5 * (1.0 + Math.cos(Math.PI * e / LEVEE_W));
                             double lift = (lv + 0.25 - cand) * fade;
-                            if (mouthThroat) lift *= 1.0 - sstep(0.86, 0.96, sp);
+                            if (mouthThroat) {
+                                lift *= 1.0 - sstep(0.86, 0.96, sp);
+                            } else {
+                                lift *= Drainage.riverAvoidFade(x, z, 1.5, 9.0);
+                            }
                             cand += Math.max(0.0, lift);
                         }
                     }
@@ -554,7 +565,7 @@ final class Oxbows {
             boolean connTail = s.stage == STAGE_CONNECTED && s.ps[k] > 0.74;
             if (!connTail) {
                 double[] q = MacroHydro.channelProfile(x, z);
-                if (q != null && q[0] < q[1] + 4.0) return Double.NEGATIVE_INFINITY;
+                if (q != null && q[0] < q[1] + Math.max(4.0, 0.55 * s.hw0 + 3.0)) return Double.NEGATIVE_INFINITY;
                 if (!Double.isNaN(MacroHydro.waterLevel(x, z))) return Double.NEGATIVE_INFINITY;
             } else {
                 // 下游连通端不得撞湖，只允许接入流动河道
