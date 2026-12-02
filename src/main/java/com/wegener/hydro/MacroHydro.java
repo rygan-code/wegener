@@ -79,6 +79,7 @@ public final class MacroHydro {
     private static final int CHCOL_CACHE_MAX = 96_000;
 
     private record BasinInfo(double depth, int size, long low) {}
+    private record BasinBalance(double eqLevel, boolean dry, double qOut, double sedOut, long spillKey) {}
 
     private static final class TileState {
         final ConcurrentHashMap<Long, Double> fill = new ConcurrentHashMap<>();
@@ -87,14 +88,14 @@ public final class MacroHydro {
         final ConcurrentHashMap<Long, Double> tiles = new ConcurrentHashMap<>();
     }
 
-    private static final class State {
+    static final class State {
         final long seed, epoch;
         volatile TileState tiles = new TileState();
         final Object tileCommitLock = new Object();
         final Object[] tileLocks = new Object[64];
         final ConcurrentHashMap<Long, HCell> cells = new ConcurrentHashMap<>(2048);
         final ConcurrentHashMap<Long, double[]> qSed = new ConcurrentHashMap<>(2048);
-        final ConcurrentHashMap<Long, double[]> endoBal = new ConcurrentHashMap<>(512);
+        final ConcurrentHashMap<Long, BasinBalance> endoBal = new ConcurrentHashMap<>(512);
         final ConcurrentHashMap<Long, Boolean> fast = new ConcurrentHashMap<>();
         final com.wegener.util.ChunkDoubleCache hcolsInt = new com.wegener.util.ChunkDoubleCache(2048);
         final ConcurrentHashMap<Long, double[]> hcolsFrac = new ConcurrentHashMap<>(4096);
@@ -154,6 +155,24 @@ public final class MacroHydro {
         State st = STATE;
         if (st == null) throw new IllegalStateException("MacroHydro 种子未绑定"); // P5
         return st;
+    }
+
+    static State stateForTests() {
+        return state();
+    }
+
+    static Piece[] cellPiecesForTest(State st, int cx, int cz) {
+        return cellPieces(st, cx, cz);
+    }
+
+    static double[] flowPairForTest(State st, int cx, int cz) {
+        return flowPair(st, cx, cz);
+    }
+
+    static void evalPieceHydraulicsForTest(Piece pc, double t, double q, double fj, double lv, double relief,
+                                            double fallSteep, double locFallSlope, double fw, double poolWid,
+                                            boolean applyHeadTaper, double[] outWD) {
+        evalPieceHydraulics(pc, t, q, fj, lv, relief, fallSteep, locFallSlope, fw, poolWid, applyHeadTaper, outWD);
     }
 
     static long seed() {
@@ -1058,11 +1077,15 @@ public final class MacroHydro {
         final double qMinX, qMaxX, qMinZ, qMaxZ;
         final double fallDrop, fallT, fallHw, fallHwV, fallPoolT, poolDepthMax, poolWidthMax, segSlope;
         final double rockHard, sedFlux, mouthEstScale, seaCliffW;
+        final double s0, s1, s2, rh0, rh1, rh2, sf0, sf1, sf2, veg0, veg1, veg2, wet0, wet1, wet2;
         final boolean canFjord;
         final boolean fjordBackFade;
         final double t0x, t0z;
         private volatile double[] headWorld;
         final boolean isHead;
+        final boolean headTaperWidth;
+        final boolean washTermEnd;
+        final boolean deltaBranched;
         final double[] qSx = new double[9], qSz = new double[9];
         final int ownerCx, ownerCz, inCx, inCz, outCx, outCz;
         Piece(State st, int ownerCx, int ownerCz,
@@ -1085,7 +1108,16 @@ public final class MacroHydro {
               boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib) {
             this(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz, false,
                 p0x, p0z, p1x, p1z, p1x, p1z, p2x, p2z, l0, l1, l2, q0, q1, q2, wash, c, est, taper, jn,
-                straitPiece, isHead, losingEnd, isConfluenceTrib);
+                straitPiece, isHead, losingEnd, isConfluenceTrib, isHead && !wash, false, false, null);
+        }
+        Piece(State st, int ownerCx, int ownerCz, int inCx, int inCz, int outCx, int outCz,
+              double p0x, double p0z, double p1x, double p1z, double p2x, double p2z, double l0, double l1, double l2,
+              double q0, double q1, double q2, boolean wash, HCell c, double est, int taper, double[] jn,
+              boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib,
+              boolean headTaperWidth, boolean washTermEnd, boolean deltaBranched, Poly reusePl) {
+            this(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz, false,
+                p0x, p0z, p1x, p1z, p1x, p1z, p2x, p2z, l0, l1, l2, q0, q1, q2, wash, c, est, taper, jn,
+                straitPiece, isHead, losingEnd, isConfluenceTrib, headTaperWidth, washTermEnd, deltaBranched, reusePl);
         }
         Piece(State st, int ownerCx, int ownerCz, int inCx, int inCz, int outCx, int outCz,
               double p0x, double p0z, double c1x, double c1z, double c2x, double c2z, double p2x, double p2z,
@@ -1093,12 +1125,13 @@ public final class MacroHydro {
               boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib) {
             this(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz, true,
                 p0x, p0z, c1x, c1z, c2x, c2z, p2x, p2z, l0, l1, l2, q0, q1, q2, wash, c, est, taper, jn,
-                straitPiece, isHead, losingEnd, isConfluenceTrib);
+                straitPiece, isHead, losingEnd, isConfluenceTrib, isHead && !wash, false, false, null);
         }
         private Piece(State st, int ownerCx, int ownerCz, int inCx, int inCz, int outCx, int outCz, boolean isCubic,
                       double p0x, double p0z, double c1x, double c1z, double c2x, double c2z, double p2x, double p2z,
                       double l0, double l1, double l2, double q0, double q1, double q2, boolean wash, HCell c, double est, int taper, double[] jn,
-                      boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib) {
+                      boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib,
+                      boolean headTaperWidth, boolean washTermEnd, boolean deltaBranched, Poly reusePl) {
             this.ownerCx = ownerCx; this.ownerCz = ownerCz;
             this.inCx = inCx; this.inCz = inCz; this.outCx = outCx; this.outCz = outCz;
             this.ownerMinX = ownerCx * (double) CELL; this.ownerMaxX = this.ownerMinX + CELL;
@@ -1114,11 +1147,14 @@ public final class MacroHydro {
             this.l0 = l0; this.l1 = l1; this.l2 = l2; this.q0 = q0; this.q1 = q1; this.q2 = q2;
             this.wash = wash; this.c = c; this.est = est; this.taper = taper; this.jn = jn;
             this.isHead = isHead;
-            this.pl = isCubic
+            this.headTaperWidth = headTaperWidth && !wash;
+            this.washTermEnd = washTermEnd && wash;
+            this.deltaBranched = deltaBranched;
+            this.pl = reusePl != null ? reusePl : (isCubic
                 ? polyCubic(st, p0x, p0z, c1x, c1z, c2x, c2z, p2x, p2z, q0, q1, q2, est, wash, c.q, taper, jn,
                     ownerCx, ownerCz, inCx, inCz, outCx, outCz)
                 : poly(st, p0x, p0z, this.p1x, this.p1z, p2x, p2z, q0, q1, q2, est, wash, c.q, taper, jn,
-                    ownerCx, ownerCz, inCx, inCz, outCx, outCz);
+                    ownerCx, ownerCz, inCx, inCz, outCx, outCz));
             double tm = Double.NaN;
             double[] mo = null;
             boolean off = false;
@@ -1184,12 +1220,33 @@ public final class MacroHydro {
                 this.wMouthX = 0; this.wMouthZ = 0; this.wMouthDx = 1; this.wMouthDz = 0;
             }
             this.offshore = off;
-            this.rockHard = rockHardnessAt(this.p1x, this.p1z);
-            this.sedFlux = !wash ? cellSedFlux(ownerCx, ownerCz) : 0.0;
+            this.rh1 = rockHardnessAt(this.p1x, this.p1z);
+            this.rockHard = this.rh1;
+            if (wash) {
+                this.rh0 = this.rh1;
+                this.rh2 = this.rh1;
+            } else {
+                this.rh0 = rockHardnessAt(p0x, p0z);
+                this.rh2 = rockHardnessAt(p2x, p2z);
+            }
+            boolean hasInCell = inCx != Integer.MIN_VALUE && inCz != Integer.MIN_VALUE;
+            boolean inIsSpillLake = hasInCell && isExorheicWetLakeCell(st, inCx, inCz);
+            this.sf2 = !wash ? cellSedFlux(ownerCx, ownerCz) : 0.0;
+            this.sf0 = (!wash && hasInCell) ? cellSedFlux(inCx, inCz) : this.sf2;
+            this.sf1 = 0.5 * (this.sf0 + this.sf2);
+            this.sedFlux = this.sf2;
             boolean lowAny = !(l0 >= SEA + 50 && l1 >= SEA + 50 && l2 >= SEA + 50);
-            boolean coldWet = !wash
-                && (MacroClimate.temperature(this.p1x, this.p1z) < 9.5 || MacroClimate.temperature(p0x, p0z) < 9.5 || MacroClimate.temperature(p2x, p2z) < 9.5)
-                && (MacroClimate.precipitation(this.p1x, this.p1z) > 0.14 || MacroClimate.precipitation(p0x, p0z) > 0.14 || MacroClimate.precipitation(p2x, p2z) > 0.14);
+            double t0 = 0.0, p0c = 0.0, t1 = 0.0, p1c = 0.0, t2 = 0.0, p2c = 0.0;
+            boolean coldWet = false;
+            if (!wash) {
+                t0 = MacroClimate.temperature(p0x, p0z);
+                p0c = MacroClimate.precipitation(p0x, p0z);
+                t1 = MacroClimate.temperature(this.p1x, this.p1z);
+                p1c = MacroClimate.precipitation(this.p1x, this.p1z);
+                t2 = MacroClimate.temperature(p2x, p2z);
+                p2c = MacroClimate.precipitation(p2x, p2z);
+                coldWet = (t1 < 9.5 || t0 < 9.5 || t2 < 9.5) && (p1c > 0.14 || p0c > 0.14 || p2c > 0.14);
+            }
             this.canFjord = !wash && (lowAny || coldWet);
             this.fjordBackFade = coldWet;
             double rawCliffW = (!wash && !off && !Double.isNaN(tm) && mo != null)
@@ -1197,8 +1254,8 @@ public final class MacroHydro {
             double fjMouth = rawCliffW > 1e-4
                 ? computeFjord(this, mo[0], mo[1], SEA, MacroTerrain.height(mo[0], mo[1]), false) : 0.0;
             this.seaCliffW = rawCliffW * (1.0 - sstep01((fjMouth - 0.15) / 0.25));
-            double qMouth = Math.max(0.0, Math.max(c.q, q2 + jnSum(jn)));
-            this.mouthEstScale = computeMouthEstScale(mo, qMouth, this.sedFlux, est, tm, wash, this.seaCliffW);
+            double qMouth = Math.max(0.0, Math.max(c.q, q2 + jnPosSum(jn)));
+            this.mouthEstScale = computeMouthEstScale(mo, qMouth, this.sedFlux, est, tm, wash, this.seaCliffW, deltaBranched);
             double[] wf = computeWaterfall(st, pl, this.p1x, this.p1z, l0, l1, l2, wash, off, tm, taper, isConfluenceTrib,
                 this.canFjord, this.rockHard, this.seaCliffW, qMouth);
             this.fallDrop = wf != null ? wf[0] : 0.0;
@@ -1210,15 +1267,60 @@ public final class MacroHydro {
             this.poolWidthMax = wf != null ? wf[6] : 0.0;
             this.segSlope = (Double.isFinite(l0) && Double.isFinite(l2))
                 ? Math.abs(l0 - l2) / Math.max(1.0, this.pl.arcLen) : 0.0;
-            double qMax = Math.max(0, Math.max(q0, Math.max(q1, q2)) + jnSum(jn));
+            double sOwn = cellAlluvialSlope(st, ownerCx, ownerCz);
+            this.s0 = (hasInCell && !inIsSpillLake) ? 0.5 * (cellAlluvialSlope(st, inCx, inCz) + sOwn) : sOwn;
+            boolean hasOutRiver = outCx != Integer.MIN_VALUE && outCz != Integer.MIN_VALUE && cell(st, outCx, outCz).river;
+            boolean mouthEnd = !wash && (est > 0.0 || !Double.isNaN(tm) || c.dir < 0);
+            this.s2 = hasOutRiver ? 0.5 * (sOwn + cellAlluvialSlope(st, outCx, outCz))
+                : (mouthEnd ? Math.min(sOwn, Discharge.S_MIN) : sOwn);
+            double alluvialDrop = (Double.isFinite(l0) && Double.isFinite(l2))
+                ? Math.max(0.0, Math.abs(l0 - l2) - 0.75 * this.fallDrop) : 0.0;
+            this.s1 = (Double.isFinite(l0) && Double.isFinite(l2))
+                ? alluvialDrop / Math.max(1.0, this.pl.arcLen) : sOwn;
+            if (wash) {
+                this.veg0 = 0.0; this.wet0 = 0.0;
+                this.veg1 = 0.0; this.wet1 = 0.0;
+                this.veg2 = 0.0; this.wet2 = 0.0;
+            } else {
+                double[] vwTmp = new double[2];
+                evalVegWetFromPT(p0c, t0, l0, this.pl.lw0, vwTmp);
+                this.veg0 = vwTmp[0]; this.wet0 = vwTmp[1];
+                evalVegWetFromPT(p1c, t1, l1, this.pl.lw1, vwTmp);
+                this.veg1 = vwTmp[0]; this.wet1 = vwTmp[1];
+                evalVegWetFromPT(p2c, t2, l2, this.pl.lw2, vwTmp);
+                this.veg2 = vwTmp[0]; this.wet2 = vwTmp[1];
+            }
+
+            double qMax = Math.max(0.0, Math.max(q0, Math.max(q1, q2)) + jnPosSum(jn));
             double estBound = !Double.isNaN(tm) ? Math.max(est, this.mouthEstScale) : est;
-            this.wMax = Discharge.halfWidth(qMax) * (1 + estBound) * WIDTH_VAR + this.poolWidthMax;
-            this.dMax = Math.max(Discharge.depth(qMax) + this.poolDepthMax + (this.canFjord && !Double.isNaN(tm) ? 2.2 : 0.0),
+            double wMaxCore = Discharge.halfWidth(qMax) * (1.0 + estBound);
+            double dMaxCore = Discharge.depth(qMax);
+            if (!wash) {
+                double[] hb = new double[3];
+                double fwBound = 1.0 + estBound;
+                for (int tk = 0; tk <= 4; tk++) {
+                    double tt = tk * 0.25;
+                    double lvt = (Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2))
+                        ? (!Double.isNaN(l1) ? l1 : SEA)
+                        : (1.0 - tt) * (1.0 - tt) * l0 + 2.0 * tt * (1.0 - tt) * l1 + tt * tt * l2;
+                    double relt = 1.0 - ((1.0 - tt) * (1.0 - tt) * this.pl.lw0 + 2.0 * tt * (1.0 - tt) * this.pl.lw1 + tt * tt * this.pl.lw2);
+                    evalPieceHydraulics(this, tt, qMax, 0.0, lvt, relt, 0.0, 0.0, fwBound, 0.0, false, hb);
+                    if (hb[0] > wMaxCore) wMaxCore = hb[0];
+                    if (hb[1] > dMaxCore) dMaxCore = hb[1];
+                    if (this.canFjord) {
+                        evalPieceHydraulics(this, tt, qMax, 1.0, lvt, relt, 0.0, 0.0, fwBound, 0.0, false, hb);
+                        if (hb[0] > wMaxCore) wMaxCore = hb[0];
+                        if (hb[1] > dMaxCore) dMaxCore = hb[1];
+                    }
+                }
+            }
+            this.wMax = wMaxCore * 1.12 + this.poolWidthMax;
+            this.dMax = Math.max(dMaxCore + this.poolDepthMax + (this.canFjord && !Double.isNaN(tm) ? 2.2 : 0.0),
                 losingEnd ? 0.9 + 0.4 * Math.sqrt(qMax) : 0.0);
             double wWashMax = WASH_W0 + WASH_WQ * Math.sqrt(qMax);
             this.vwMax = wash ? wWashMax
-                : (losingEnd ? Math.max(Discharge.halfWidth(qMax) * (1 + estBound) * 1.15, wWashMax)
-                             : Discharge.halfWidth(qMax) * (1 + estBound) * 1.15);
+                : (losingEnd ? Math.max(wMaxCore * 1.12, wWashMax)
+                             : wMaxCore * 1.12);
             this.fpWMax = this.pl.amax + Math.max(1.0, this.vwMax) + BANK_W * 4 + FP_W * this.vwMax;
             this.minEndLv = (Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2))
                 ? Double.NaN : Math.min(l0, Math.min(l1, l2));
@@ -1228,7 +1330,7 @@ public final class MacroHydro {
             this.t0x = tl0 > 1e-6 ? tx0 / tl0 : 0.0;
             this.t0z = tl0 > 1e-6 ? tz0 / tl0 : 0.0;
             this.vMaxBound = wash ? WASH_VALLEY_MAX : VALLEY_MAX;
-            this.wetReach0 = Math.max(1.0, Discharge.halfWidth(qMax) * (1 + Math.max(est, this.mouthEstScale)) * WIDTH_VAR + this.poolWidthMax);
+            this.wetReach0 = Math.max(1.0, this.wMax);
             this.arid = sstep01((ARID_P1 - precip(st, cellX(this.p1x), cellZ(this.p1z))) / (ARID_P1 - ARID_P0))
                 * sstep01((MacroClimate.temperature(this.p1x, this.p1z) - 1.0) / 5.0);
             this.qMinX = isCubic ? Math.min(Math.min(p0x, p2x), Math.min(c1x, c2x)) : Math.min(p0x, Math.min(this.p1x, p2x));
@@ -1343,7 +1445,11 @@ public final class MacroHydro {
                             poolWk = poolWidthMax * qPool * qPool;
                         }
                     }
-                    double wk = Math.max(Discharge.HW0, Discharge.halfWidth(qk) * fwk * 1.20) + poolWk + 2.0;
+                    double[] hydK = new double[3];
+                    evalPieceHydraulics(this, tk, qk, 0.0, Double.isFinite(l1) ? l1 : SEA,
+                        1.0 - ((1.0 - tk) * (1.0 - tk) * pl.lw0 + 2.0 * tk * (1.0 - tk) * pl.lw1 + tk * tk * pl.lw2),
+                        0.0, 0.0, fwk, poolWk, false, hydK);
+                    double wk = hydK[0] + 2.0;
                     double minH = MacroTerrain.height(rx, rz);
                     minH = Math.min(minH, MacroTerrain.height(rx + 0.5 * wk * nx, rz + 0.5 * wk * nz));
                     minH = Math.min(minH, MacroTerrain.height(rx - 0.5 * wk * nx, rz - 0.5 * wk * nz));
@@ -1428,13 +1534,80 @@ public final class MacroHydro {
         return Math.max(0.0, Math.min(1.0, (1.0 - rg[13]) * 0.72 + rg[12] * 0.18 + rg[15] * 0.15));
     }
 
-    /** 河口波浪溺谷/建设型三角洲展宽缩放因子（海蚀崖河口收窄至 0 展宽）。 */
-    private static double computeMouthEstScale(double[] mo, double q, double sedFlux, double est, double tm, boolean wash, double seaCliffW) {
+    /** 跨粗格 C⁰ 连续平滑冲积纵坡（剥离集中瀑布落差 fallDrop ≥ 8.5 格，防止瀑布上下游 500 格错掐窄）。 */
+    private static double cellAlluvialSlope(State st, int cx, int cz) {
+        HCell c = cell(st, cx, cz);
+        if (!c.river && !c.wash) return Discharge.S_REF;
+        if (c.dir < 0 || c.dir > 7) return Discharge.S_MIN;
+        int nx = cx + NEIGHBORS[c.dir][0], nz = cz + NEIGHBORS[c.dir][1];
+        double lvC = Double.isFinite(c.level) ? c.level : height(st, cx, cz);
+        HCell dn = cell(st, nx, nz);
+        double lvDn = dn.lake ? dn.level : (dn.dir == -1 ? SEA : (Double.isFinite(dn.level) ? dn.level : height(st, nx, nz)));
+        double dh = Math.max(0.0, lvC - lvDn);
+        double wfFrac = 0.75 * sstep01((dh - 8.5) / 4.5);
+        double dist = (c.dir & 1) == 1 ? CELL * 1.41421356237 : (double) CELL;
+        return (dh * (1.0 - wfFrac)) / dist;
+    }
+
+    private static void evalVegWetFromPT(double p, double t, double lv, double lw, double[] out2) {
+        out2[0] = sstep01((p - 0.14) / 0.34) * sstep01((t + 4.0) / 10.0);
+        double hRef = Double.isFinite(lv) ? lv : SEA;
+        out2[1] = sstep01((p - 0.38) / 0.32) * lw * sstep01((t + 1.0) / 8.0) * (1.0 - sstep01((hRef - SEA - 18.0) / 24.0));
+    }
+
+    /** 唯一共享的完整 Manning 明渠连续性求值器：{halfWidth, thalwegDepth, meanDepth}。 */
+    private static void evalPieceHydraulics(Piece pc, double t, double q, double fj, double lv, double relief,
+                                            double fallSteep, double locFallSlope, double fw, double poolWid,
+                                            boolean applyHeadTaper, double[] outWD) {
+        double a0 = (1.0 - t) * (1.0 - t), a1 = 2.0 * t * (1.0 - t), a2 = t * t;
+        double s = Math.max(0.0, a0 * pc.s0 + a1 * pc.s1 + a2 * pc.s2);
+        if (pc.fallDrop > 0.0 && locFallSlope > 0.0) {
+            double lipU = (t - pc.fallT) / Math.max(0.015, pc.fallHw);
+            if (Math.abs(lipU) < 1.0) {
+                double lipBell = 1.0 - lipU * lipU;
+                s += 0.35 * locFallSlope * lipBell * lipBell;
+            }
+        }
+        double rh = a0 * pc.rh0 + a1 * pc.rh1 + a2 * pc.rh2;
+        double sf = a0 * pc.sf0 + a1 * pc.sf1 + a2 * pc.sf2;
+        double veg = a0 * pc.veg0 + a1 * pc.veg1 + a2 * pc.veg2;
+        double wet = a0 * pc.wet0 + a1 * pc.wet1 + a2 * pc.wet2;
+        double n = Discharge.bedRoughness(s, rh, wet, q);
+        double rW = Discharge.aspectRatioRW(rh, sf, veg);
+        Discharge.manningWidthAndMeanDepth(q, s, n, rW, outWD);
+        double wAlluv = outWD[0];
+        double dMean = outWD[1];
+        if (fj > 1e-4) {
+            double fjC = Math.min(1.0, fj);
+            wAlluv += (Discharge.halfWidth(q) - wAlluv) * fjC;
+            dMean += (Discharge.baseMeanDepth(q) - dMean) * fjC;
+        }
+        double wsSup = 26.0 * sstep01((sf - 10.0) / 70.0);
+        double hLvl = Double.isFinite(lv) ? lv : SEA;
+        double brEnv = (1.0 - sstep01(fj / 0.08)) * sstep01((wsSup - 6.0) / 14.0)
+            * (1.0 - sstep01((relief - 0.75) / 0.10)) * sstep01((wAlluv - 5.5) / 2.5)
+            * sstep01((hLvl - SEA - 8.0) / 8.0) * (1.0 - fallSteep) * (1.0 - sstep01((s - 0.012) / 0.018));
+        double wBraid = wAlluv * (1.0 + 0.22 * brEnv);
+        double headScale = (applyHeadTaper && pc.headTaperWidth) ? (0.48 + 0.52 * sstep01(t / 0.45)) : 1.0;
+        outWD[0] = Math.max(Discharge.HW0, wBraid * fw * headScale) + poolWid;
+        outWD[1] = Discharge.thalwegDepth(dMean);
+        outWD[2] = dMean;
+    }
+
+    /** 随河宽温和收敛的单口潮汐喇叭口（中小河 ×2.0–2.4，巨河收敛至 ~130–140 格全宽软封顶；分汊三角洲同步压低 0.35×）。 */
+    private static double computeMouthEstScale(double[] mo, double q, double sedFlux, double est, double tm,
+                                               boolean wash, double seaCliffW, boolean deltaBranched) {
         if (wash || Double.isNaN(tm) || mo == null) return est;
         double waveE = com.wegener.erosion.CoastalDynamics.mouthWaveEnergy(mo[0], mo[1], mo[2], mo[3]);
         double sedNorm = sstep01((sedFlux - 12.0) / 83.0);
         double estuaryF = sstep01((waveE - 0.32) / 0.40) * (1.0 - 0.65 * sedNorm);
-        return EST_SEA * (1.0 + 0.95 * estuaryF) * (1.0 - sstep01(seaCliffW / 0.40));
+        double wRef = Discharge.halfWidth(Math.max(0.0, q));
+        double estBase = 0.36 + 0.96 / (1.0 + Math.pow(wRef / 14.0, 1.5));
+        double rawScale = estBase * (1.0 + 0.32 * estuaryF) * (1.0 - sstep01(seaCliffW / 0.40));
+        if (deltaBranched) rawScale *= 0.35;
+        double wPlainEst = Discharge.manningHalfWidth(Math.max(0.0, q), Discharge.S_MIN, Discharge.N_MIN, 1.15);
+        double maxScale = Math.max(0.25, 70.0 / Math.max(1.0, wPlainEst) - 1.0);
+        return Math.min(rawScale, maxScale);
     }
 
     /** 地质/地形耦合瀑布跌水坎判定 {fallDrop, fallT, fallHw, fallHwV, fallPoolT, poolDepthMax, poolWidthMax}。 */
@@ -1623,9 +1796,22 @@ public final class MacroHydro {
                                  double l0, double l1, double l2, double q0, double q1, double q2,
                                  boolean wash, HCell c, double est, int taper, double[] jn,
                                  boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib) {
+        addPiece(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz, list, p0x, p0z, p1x, p1z, p2x, p2z,
+            l0, l1, l2, q0, q1, q2, wash, c, est, taper, jn, straitPiece, isHead, losingEnd, isConfluenceTrib,
+            isHead && !wash, false, false, null);
+    }
+
+    private static void addPiece(State st, int ownerCx, int ownerCz, int inCx, int inCz, int outCx, int outCz,
+                                 java.util.List<Piece> list,
+                                 double p0x, double p0z, double p1x, double p1z, double p2x, double p2z,
+                                 double l0, double l1, double l2, double q0, double q1, double q2,
+                                 boolean wash, HCell c, double est, int taper, double[] jn,
+                                 boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib,
+                                 boolean headTaperWidth, boolean washTermEnd, boolean deltaBranched, Poly reusePl) {
         Piece pc = new Piece(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz,
             p0x, p0z, p1x, p1z, p2x, p2z, l0, l1, l2, q0, q1, q2,
-            wash, c, est, taper, jn, straitPiece, isHead, losingEnd, isConfluenceTrib);
+            wash, c, est, taper, jn, straitPiece, isHead, losingEnd, isConfluenceTrib,
+            headTaperWidth, washTermEnd, deltaBranched, reusePl);
         if (!pc.offshore) list.add(pc);
     }
 
@@ -1772,57 +1958,39 @@ public final class MacroHydro {
         }
         boolean tapEndTransition = (!wash && dnWash) || (wash && dnRiver) || dnStraitPl != null;
         boolean losingEnd = !wash && dnWash;
+        boolean washTermEnd = wash && c.dir >= 0 && c.dir <= 7 && !dnRiver && !dnWash
+            && !cell(state, ccx + NEIGHBORS[c.dir][0], ccz + NEIGHBORS[c.dir][1]).lake
+            && cell(state, ccx + NEIGHBORS[c.dir][0], ccz + NEIGHBORS[c.dir][1]).dir >= 0;
+        if (washTermEnd) qOut = 0.0;
         int outCx = (c.dir >= 0 && c.dir <= 7) ? ccx + NEIGHBORS[c.dir][0] : Integer.MIN_VALUE;
         int outCz = (c.dir >= 0 && c.dir <= 7) ? ccz + NEIGHBORS[c.dir][1] : Integer.MIN_VALUE;
-        // 上游端（可能多条：各支流一段）；无上游 → 从格心起；外流湿湖溢流至此 → 从湖心起（0063j 湖-河接触）
+        // 上游端（陆地支流与溢出湿湖统一并入 ins[] 按流量降序分账，杜绝同格重复领用整格 qC）；无上游 → 从格心起
         int nPieces = 0, nIn = 0;
-        double[][] ins = new double[8][];   // 0080i：{inX, inZ, lvIn, qIn, 上游格 q, upWashDiff(1/0), ux, uz}
-        for (int u = -1; u < 8; u++) {
-            double inX, inZ, lvIn, qIn;
-            int lakeInCx = Integer.MIN_VALUE, lakeInCz = Integer.MIN_VALUE;
-            if (u < 0) {
-                int lk = findSpillingLakeNeighbor(state, ccx, ccz);
-                if (lk < 0) continue;
-                lakeInCx = ccx - NEIGHBORS[lk][0];
-                lakeInCz = ccz - NEIGHBORS[lk][1];
-                inX = cellCenter(lakeInCx);
-                inZ = cellCenter(lakeInCz);
-                lvIn = lvC;
-                qIn = qC;
-            } else {
-                if ((d8InMask(state, ccx, ccz) & (1 << u)) == 0) continue;
-                int ux = ccx - NEIGHBORS[u][0], uz = ccz - NEIGHBORS[u][1];   // 邻格 u 沿方向 u 流入本格
-                HCell up = cell(state, ux, uz);   // 按需求解并读最新状态（CELLS 有记忆，不缓存其派生量）
-                if ((!up.river && !up.wash) || up.dir != u) continue;
-                inX = 0.5 * (ccX + cellCenter(ux));
-                inZ = 0.5 * (ccZ + cellCenter(uz));
-                qIn = Math.max(0, up.q);   // 0080o：格边界流量 = 上游格自身流量
-                boolean upWash = up.wash && !up.river;
-                double lvUp = upWash || Double.isNaN(up.level) ? height(state, ux, uz) : up.level;
-                lvIn = (!wash && !upWash && up.river)
-                    ? midLevel(state, lvUp, lvC, ux, uz, u, 0.5 * (qC + qIn))
-                    : 0.5 * (lvUp + lvC);
-                ins[nIn++] = new double[]{inX, inZ, lvIn, qIn, Math.max(0, up.q), upWash != wash ? 1.0 : 0.0, ux, uz};
+        double[][] ins = new double[8][];   // 0080i：{inX, inZ, lvIn, qIn, 上游格 q, upWashDiff(1/0), ux, uz, isLake(1/0)}
+        int dMask = d8InMask(state, ccx, ccz);
+        for (int u = 0; u < 8; u++) {
+            if ((dMask & (1 << u)) == 0) continue;
+            int ux = ccx - NEIGHBORS[u][0], uz = ccz - NEIGHBORS[u][1];
+            HCell up = cell(state, ux, uz);
+            if (up.lake) {
+                if (up.dryLake || !isExorheicWetLakeCell(state, ux, uz)) continue;
+                double qLake = flow(state, ux, uz);
+                if (qLake < riverNeed(ux, uz, runoffP(state, ux, uz))) continue;
+                double lakeLv = lakeLevelOf(state, ux, uz);
+                if (Double.isNaN(lakeLv)) lakeLv = lvC;
+                ins[nIn++] = new double[]{cellCenter(ux), cellCenter(uz), lakeLv, qLake, qLake, 0.0, ux, uz, 1.0};
                 continue;
             }
-            nPieces++;
-            int lTaper = combineTaper(false, tapEndTransition);
-            double[] lTrim = trimDoubleSeaMouth(state, inX, inZ, ccX, ccZ, outX, outZ,
-                lvIn, lvC, lvOut, qIn, qC, qOut, est, wash, c, lTaper,
-                ccx, ccz, lakeInCx, lakeInCz, outCx, outCz);
-            double lp1x = lTrim != null ? lTrim[0] : ccX, lp1z = lTrim != null ? lTrim[1] : ccZ;
-            double lp2x = lTrim != null ? lTrim[2] : outX, lp2z = lTrim != null ? lTrim[3] : outZ;
-            double ll1 = lTrim != null ? lTrim[4] : lvC, ll2 = lTrim != null ? lTrim[5] : lvOut;
-            double lq1 = lTrim != null ? lTrim[6] : qC, lq2 = lTrim != null ? lTrim[7] : qOut;
-            double[] lStr = trimToStrait(state, dnStraitPl, inX, inZ, lp1x, lp1z, lp2x, lp2z,
-                est, wash, c, lTaper, qIn, lq1, lq2, ccx, ccz, lakeInCx, lakeInCz, outCx, outCz);
-            if (lStr != null) { lp1x = lStr[0]; lp1z = lStr[1]; lp2x = lStr[2]; lp2z = lStr[3]; lTaper = (int) lStr[4]; }
-            int lIdx = list.size();
-            addPiece(state, ccx, ccz, lakeInCx, lakeInCz, outCx, outCz, list, inX, inZ, lp1x, lp1z, lp2x, lp2z,
-                lvIn, ll1, ll2, qIn, lq1, lq2, wash, c, est, lTaper, null, false, false, losingEnd);
-            Piece lakePc = list.size() > lIdx ? list.get(lIdx) : null;
-            addCurvedDeltaBranches(state, list, lakePc, inX, inZ, lp1x, lp1z, lp2x, lp2z,
-                lvIn, ll1, ll2, qIn, lq1, lq2, est, wash, c, null);
+            if ((!up.river && !up.wash) || up.dir != u) continue;
+            double inX = 0.5 * (ccX + cellCenter(ux));
+            double inZ = 0.5 * (ccZ + cellCenter(uz));
+            double qIn = Math.max(0.0, up.q);   // 0080o：格边界流量 = 上游格自身流量
+            boolean upWash = up.wash && !up.river;
+            double lvUp = upWash || Double.isNaN(up.level) ? height(state, ux, uz) : up.level;
+            double lvIn = (!wash && !upWash && up.river)
+                ? midLevel(state, lvUp, lvC, ux, uz, u, 0.5 * (qC + qIn))
+                : 0.5 * (lvUp + lvC);
+            ins[nIn++] = new double[]{inX, inZ, lvIn, qIn, qIn, upWash != wash ? 1.0 : 0.0, ux, uz, 0.0};
         }
         if (nIn > 0) {
             java.util.Arrays.sort(ins, 0, nIn, (p, q) -> Double.compare(q[4], p[4]));
@@ -1832,7 +2000,7 @@ public final class MacroHydro {
             int mainTaper = combineTaper(m[5] > 0.5, tapEndTransition);
             double mp0x = m[0], mp0z = m[1], mp1x = ccX, mp1z = ccZ, mp2x = outX, mp2z = outZ;
             double ml0 = m[2], ml1 = lvC, ml2 = lvOut;
-            double mq0 = qM, mq1 = qM, mq2 = qC;
+            double mq0 = qM, mq2 = qOut, mq1 = 0.5 * (mq0 + mq2);
             double[] mTrim = trimDoubleSeaMouth(state, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
                 ml0, ml1, ml2, mq0, mq1, mq2, est, wash, c, mainTaper,
                 ccx, ccz, mInCx, mInCz, outCx, outCz);
@@ -1853,105 +2021,143 @@ public final class MacroHydro {
                 nPieces++;
                 int mIdx = list.size();
                 addPiece(state, ccx, ccz, mInCx, mInCz, outCx, outCz, list, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
-                    ml0, ml1, ml2, mq0, mq1, mq2, wash, c, est, mainTaper, null, false, false, losingEnd);
-                Piece mainPc = list.size() > mIdx ? list.get(mIdx) : null;
-                addCurvedDeltaBranches(state, list, mainPc, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
+                    ml0, ml1, ml2, mq0, mq1, mq2, wash, c, est, mainTaper, null, false, false, losingEnd, false,
+                    false, washTermEnd, false, null);
+                addCurvedDeltaBranches(state, list, mIdx, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
                     ml0, ml1, ml2, mq0, mq1, mq2, est, wash, c, null);
             } else {
-                Piece mainPre = new Piece(state, ccx, ccz, mInCx, mInCz, outCx, outCz, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
-                    ml0, ml1, ml2, mq0, mq1, mq2, wash, c, est, mainTaper, null, false, false, losingEnd);
-                Poly mainPoly0 = mainPre.pl;
-                double tjMax = !Double.isNaN(mainPre.tMouth) ? Math.max(0.08, Math.min(0.90, mainPre.tMouth - 0.02)) : 0.90;
-                if (est == EST_SEA && !Double.isNaN(mainPre.tCoast)) {
-                    double estuaryMarginT = 220.0 / Math.max(1.0, mainPoly0.arcLen);
-                    tjMax = Math.max(0.08, Math.min(tjMax, mainPre.tCoast - estuaryMarginT));
+                boolean trimmedForSea = mTrim != null;
+                for (int trimTry = 0; trimTry < 2; trimTry++) {
+                    Piece mainPre = new Piece(state, ccx, ccz, mInCx, mInCz, outCx, outCz, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
+                        ml0, ml1, ml2, mq0, mq1, mq2, wash, c, est, mainTaper, null, false, false, losingEnd, false,
+                        false, washTermEnd, false, null);
+                    Poly mainPoly0 = mainPre.pl;
+                    double tjMax = !Double.isNaN(mainPre.tMouth) ? Math.max(0.08, Math.min(0.90, mainPre.tMouth - 0.02)) : 0.90;
+                    if (est == EST_SEA && !Double.isNaN(mainPre.tCoast)) {
+                        double estuaryMarginT = 220.0 / Math.max(1.0, mainPoly0.arcLen);
+                        tjMax = Math.max(0.08, Math.min(tjMax, mainPre.tCoast - estuaryMarginT));
+                    }
+                    double[] joins = new double[nIn];
+                    double[][] indepOutlet = new double[nIn][];
+                    java.util.List<Double> jnList0 = new java.util.ArrayList<>();
+                    double qTrib0 = 0.0, qIndep0 = 0.0;
+                    for (int k = 1; k < nIn; k++) {
+                        double[] tr = ins[k];
+                        int tInCx = (int) tr[6], tInCz = (int) tr[7];
+                        double ux = ccX - tr[0], uz = ccZ - tr[1];
+                        double ul = Math.max(1e-6, Math.hypot(ux, uz));
+                        double[] s0 = tribEntryStart(state, tr, ux, uz, ul, wash, ccx, ccz, tInCx, tInCz);
+                        double[] cp = closestOnPolyVec(mainPoly0, s0[0], s0[1]);
+                        double dNear = cp[0], tNear = cp[1];
+                        double lead = Math.min(210.0, Math.max(52.0, 0.85 * dNear)) / Math.max(1.0, mainPoly0.arcLen);
+                        double tj = Math.max(0.08, Math.min(tjMax, tNear + lead));
+                        if (dNear < 85.0) {
+                            double[] rayHit0 = firstRayHitOnPoly(s0[0], s0[1], s0[0] + 0.18 * ux, s0[1] + 0.18 * uz, mainPoly0);
+                            if (rayHit0 != null && rayHit0[1] >= 0.05 && rayHit0[1] <= tjMax && rayHit0[1] < tj) {
+                                tj = Math.max(0.08, Math.min(tj, rayHit0[1] + 0.04));
+                            }
+                        }
+                        double maxRidge = 0.0;
+                        if (trimmedForSea) {
+                            double[] jp0 = polyAt(mainPoly0, tj);
+                            double lvJ0 = quadLevel(ml0, ml1, ml2, tj);
+                            double refWater = Math.max(Double.isNaN(tr[2]) ? SEA : tr[2], Double.isNaN(lvJ0) ? SEA : lvJ0);
+                            for (int sIdx = 1; sIdx <= 8; sIdx++) {
+                                double sf = sIdx / 9.0;
+                                double sx = s0[0] + (jp0[0] - s0[0]) * sf, sz = s0[1] + (jp0[1] - s0[1]) * sf;
+                                double[] ru = unwarp(state, sx, sz);
+                                double ridge = MacroTerrain.height(ru[0], ru[1]) - refWater;
+                                if (ridge > maxRidge) maxRidge = ridge;
+                            }
+                            if (dNear > 260.0 || maxRidge > 10.0) {
+                                indepOutlet[k] = findIndependentSeaOutlet(state, ccx, ccz, tInCx, tInCz, s0, tr, c, wash, mainPoly0);
+                            }
+                        }
+                        if (indepOutlet[k] != null) {
+                            joins[k] = Double.NaN;
+                            qIndep0 += tr[4];
+                            continue;
+                        }
+                        final double joinSep = 0.06;
+                        for (int guard = 0; guard < 12; guard++) {
+                            boolean clash = false;
+                            for (int j = 1; j < k; j++) {
+                                if (!Double.isNaN(joins[j]) && Math.abs(joins[j] - tj) < joinSep) { clash = true; break; }
+                            }
+                            if (!clash) break;
+                            double cand = tj + joinSep;
+                            if (cand > tjMax) cand = 0.08 + ((cand - 0.08) % Math.max(0.06, tjMax - 0.08));
+                            tj = Math.max(0.08, Math.min(tjMax, cand));
+                        }
+                        joins[k] = tj;
+                        jnList0.add(tj);
+                        jnList0.add(tr[4]);
+                        qTrib0 += tr[4];
+                    }
+                    double[] jn0 = new double[jnList0.size()];
+                    for (int i = 0; i < jnList0.size(); i++) jn0[i] = jnList0.get(i);
+                    double mq2Net0 = Math.max(0.0, mq2 - qIndep0);
+                    double[] bal0 = balanceMainConfluence(mq0, mq2Net0, qTrib0, jn0);
+                    double qEnd0 = bal0[0], mq1_0 = bal0[1];
+                    // 二阶段汇流：第一遍先在含初版 jn0 的主干试用曲线上求得截短后最终汇流参数，再据实重写 mainPc.jn 与 qEnd
+                    Piece mainTrial = new Piece(state, ccx, ccz, mInCx, mInCz, outCx, outCz, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
+                        ml0, ml1, ml2, mq0, mq1_0, qEnd0, wash, c, est, mainTaper, jn0, false, false, losingEnd, false,
+                        false, washTermEnd, false, null);
+                    double[] finalJnStats = solveTributariesPass(state, ccx, ccz, ccX, ccZ, c, wash,
+                        ins, nIn, joins, indepOutlet, tjMax, ml0, ml1, ml2, mainTrial, mainTrial.pl, list, false, 1.0);
+                    double qTribFinal = finalJnStats[0];
+                    double qIndepFinal = finalJnStats[1];
+                    double[] jn = new double[finalJnStats.length - 2];
+                    System.arraycopy(finalJnStats, 2, jn, 0, jn.length);
+                    double mq2Net = Math.max(0.0, mq2 - qIndepFinal);
+                    double[] bal = balanceMainConfluence(mq0, mq2Net, qTribFinal, jn);
+                    double qEnd = bal[0], mq1Final = bal[1], tribLossScale = bal[2];
+                    Piece mainFinal = new Piece(state, ccx, ccz, mInCx, mInCz, outCx, outCz, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
+                        ml0, ml1, ml2, mq0, mq1Final, qEnd, wash, c, est, mainTaper, jn, false, false, losingEnd, false,
+                        false, washTermEnd, false, null);
+                    if (trimTry == 0 && !wash && est == EST_SEA && !Double.isNaN(mainFinal.tMouth)
+                            && hasDoubleSeaMouth(state, mainFinal.pl)) {
+                        double[] postTrim = trimDoubleSeaMouth(state, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
+                            ml0, ml1, ml2, mq0, mq1Final, qEnd, est, wash, c, mainTaper,
+                            ccx, ccz, mInCx, mInCz, outCx, outCz, jn);
+                        if (postTrim != null) {
+                            mp1x = postTrim[0]; mp1z = postTrim[1];
+                            mp2x = postTrim[2]; mp2z = postTrim[3];
+                            ml1 = postTrim[4]; ml2 = postTrim[5];
+                            double tc = postTrim[8], omt = 1.0 - tc;
+                            mq2 = omt * omt * mq0 + 2.0 * omt * tc * mq1 + tc * tc * mq2;
+                            mq1 = 0.5 * (mq0 + mq2);
+                            trimmedForSea = true;
+                            double[] postStr = trimToStrait(state, dnStraitPl, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
+                                est, wash, c, mainTaper, mq0, mq1, mq2, ccx, ccz, mInCx, mInCz, outCx, outCz);
+                            if (postStr != null) {
+                                mp1x = postStr[0]; mp1z = postStr[1];
+                                mp2x = postStr[2]; mp2z = postStr[3];
+                                mainTaper = (int) postStr[4];
+                            }
+                            continue;
+                        }
+                    }
+                    nPieces++;
+                    int mIdx = list.size();
+                    if (!mainFinal.offshore) list.add(mainFinal);
+                    Piece mainPc = list.size() > mIdx ? list.get(mIdx) : null;
+                    Poly mainPoly = mainFinal.pl;
+                    nPieces += (int) solveTributariesPass(state, ccx, ccz, ccX, ccZ, c, wash,
+                        ins, nIn, joins, indepOutlet, tjMax, ml0, ml1, ml2, mainPc, mainPoly, list, true, tribLossScale)[0];
+                    addCurvedDeltaBranches(state, list, mIdx, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
+                        ml0, ml1, ml2, mq0, mq1Final, qEnd, est, wash, c, jn);
+                    break;
                 }
-                double[] joins = new double[nIn];
-                double[][] indepOutlet = new double[nIn][];
-                java.util.List<Double> jnList0 = new java.util.ArrayList<>();
-                double qTrib0 = 0;
-                for (int k = 1; k < nIn; k++) {
-                    double[] tr = ins[k];
-                    int tInCx = (int) tr[6], tInCz = (int) tr[7];
-                    double ux = ccX - tr[0], uz = ccZ - tr[1];
-                    double ul = Math.max(1e-6, Math.hypot(ux, uz));
-                    double[] s0 = tribEntryStart(state, tr, ux, uz, ul, wash, ccx, ccz, tInCx, tInCz);
-                    double[] cp = closestOnPolyVec(mainPoly0, s0[0], s0[1]);
-                    double dNear = cp[0], tNear = cp[1];
-                    double lead = Math.min(210.0, Math.max(52.0, 0.85 * dNear)) / Math.max(1.0, mainPoly0.arcLen);
-                    double tj = Math.max(0.08, Math.min(tjMax, tNear + lead));
-                    if (dNear < 85.0) {
-                        double[] rayHit0 = firstRayHitOnPoly(s0[0], s0[1], s0[0] + 0.18 * ux, s0[1] + 0.18 * uz, mainPoly0);
-                        if (rayHit0 != null && rayHit0[1] >= 0.05 && rayHit0[1] <= tjMax && rayHit0[1] < tj) {
-                            tj = Math.max(0.08, Math.min(tj, rayHit0[1] + 0.04));
-                        }
-                    }
-                    double maxRidge = 0.0;
-                    if (mTrim != null) {
-                        double[] jp0 = polyAt(mainPoly0, tj);
-                        double lvJ0 = quadLevel(ml0, ml1, ml2, tj);
-                        double refWater = Math.max(Double.isNaN(tr[2]) ? SEA : tr[2], Double.isNaN(lvJ0) ? SEA : lvJ0);
-                        for (int sIdx = 1; sIdx <= 8; sIdx++) {
-                            double sf = sIdx / 9.0;
-                            double sx = s0[0] + (jp0[0] - s0[0]) * sf, sz = s0[1] + (jp0[1] - s0[1]) * sf;
-                            double[] ru = unwarp(state, sx, sz);
-                            double ridge = MacroTerrain.height(ru[0], ru[1]) - refWater;
-                            if (ridge > maxRidge) maxRidge = ridge;
-                        }
-                        if (dNear > 260.0 || maxRidge > 10.0) {
-                            indepOutlet[k] = findIndependentSeaOutlet(state, ccx, ccz, tInCx, tInCz, s0, tr, c, wash, mainPoly0);
-                        }
-                    }
-                    if (indepOutlet[k] != null) {
-                        joins[k] = Double.NaN;
-                        continue;
-                    }
-                    final double joinSep = 0.06;
-                    for (int guard = 0; guard < 12; guard++) {
-                        boolean clash = false;
-                        for (int j = 1; j < k; j++) {
-                            if (!Double.isNaN(joins[j]) && Math.abs(joins[j] - tj) < joinSep) { clash = true; break; }
-                        }
-                        if (!clash) break;
-                        double cand = tj + joinSep;
-                        if (cand > tjMax) cand = 0.08 + ((cand - 0.08) % Math.max(0.06, tjMax - 0.08));
-                        tj = Math.max(0.08, Math.min(tjMax, cand));
-                    }
-                    joins[k] = tj;
-                    jnList0.add(tj);
-                    jnList0.add(tr[4]);
-                    qTrib0 += tr[4];
-                }
-                double[] jn0 = new double[jnList0.size()];
-                for (int i = 0; i < jnList0.size(); i++) jn0[i] = jnList0.get(i);
-                double qEnd0 = Math.max(qM, mq2 - qTrib0);
-                // 二阶段汇流：第一遍先在含初版 jn0 的主干试用曲线上求得截短后最终汇流参数，再据实重写 mainPc.jn 与 qEnd
-                Piece mainTrial = new Piece(state, ccx, ccz, mInCx, mInCz, outCx, outCz, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
-                    ml0, ml1, ml2, mq0, mq1, qEnd0, wash, c, est, mainTaper, jn0, false, false, losingEnd);
-                double[] finalJnStats = solveTributariesPass(state, ccx, ccz, ccX, ccZ, c, wash,
-                    ins, nIn, joins, indepOutlet, tjMax, ml0, ml1, ml2, mainTrial, mainTrial.pl, list, false);
-                double qTribFinal = finalJnStats[0];
-                double[] jn = new double[finalJnStats.length - 1];
-                System.arraycopy(finalJnStats, 1, jn, 0, jn.length);
-                double qEnd = Math.max(qM, mq2 - qTribFinal);
-                nPieces++;
-                int mIdx = list.size();
-                addPiece(state, ccx, ccz, mInCx, mInCz, outCx, outCz, list, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
-                    ml0, ml1, ml2, mq0, mq1, qEnd, wash, c, est, mainTaper, jn, false, false, losingEnd);
-                Piece mainPc = list.size() > mIdx ? list.get(mIdx) : null;
-                Poly mainPoly = mainPc != null ? mainPc.pl
-                    : poly(state, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z, mq0, mq1, qEnd, est, wash, c.q, mainTaper, jn,
-                        ccx, ccz, mInCx, mInCz, outCx, outCz);
-                nPieces += (int) solveTributariesPass(state, ccx, ccz, ccX, ccZ, c, wash,
-                    ins, nIn, joins, indepOutlet, tjMax, ml0, ml1, ml2, mainPc, mainPoly, list, true)[0];
-                addCurvedDeltaBranches(state, list, mainPc, mp0x, mp0z, mp1x, mp1z, mp2x, mp2z,
-                    ml0, ml1, ml2, mq0, mq1, qEnd, est, wash, c, jn);
             }
         }
-        if (nPieces == 0) {   // 源头：从格心到下游中点的匀速线性贝塞尔（中点作控制点，消除 p0==p1 处 tv=√s 奇异跳变）
+        if (nPieces == 0) {   // 源头：从格心到下游中点的匀速线性贝塞尔（区分陆地汇水 vs 冰川/喀斯特涌泉起河）；区分尾闾干河床收没
             double midX = 0.5 * (ccX + outX), midZ = 0.5 * (ccZ + outZ);
             double lvMid = (Double.isNaN(lvC) || Double.isNaN(lvOut)) ? lvC : 0.5 * (lvC + lvOut);
             double qMid = 0.5 * (qC + qOut);
+            boolean glacialHead = !wash && MacroClimate.temperature(ccX, ccZ) < 1.5 && MacroTerrain.heightMacro(ccX, ccZ) >= 155.0;
+            boolean karstHead = !wash && com.wegener.terrain.Relief.geology(ccX, ccZ)[15] >= 0.35;
+            boolean headTaperWidth = !wash && !glacialHead && !karstHead;
             int headTaper = combineTaper(!wash, tapEndTransition);
             double[] hTrim = trimDoubleSeaMouth(state, ccX, ccZ, midX, midZ, outX, outZ,
                 lvC, lvMid, lvOut, qC, qMid, qOut, est, wash, c, headTaper,
@@ -1966,15 +2172,27 @@ public final class MacroHydro {
             int hIdx = list.size();
             addPiece(state, ccx, ccz, Integer.MIN_VALUE, Integer.MIN_VALUE, outCx, outCz, list,
                 ccX, ccZ, hp1x, hp1z, hp2x, hp2z, lvC, hl1, hl2, qC, hq1, hq2,
-                wash, c, est, headTaper, null, false, !wash, losingEnd);
-            Piece headPc = list.size() > hIdx ? list.get(hIdx) : null;
-            addCurvedDeltaBranches(state, list, headPc, ccX, ccZ, hp1x, hp1z, hp2x, hp2z,
+                wash, c, est, headTaper, null, false, !wash, losingEnd, false, headTaperWidth, washTermEnd, false, null);
+            addCurvedDeltaBranches(state, list, hIdx, ccX, ccZ, hp1x, hp1z, hp2x, hp2z,
                 lvC, hl1, hl2, qC, hq1, hq2, est, wash, c, null);
         }
         Piece[] p = list.isEmpty() ? NO_PIECES : list.toArray(NO_PIECES);
         if (state.cellPieces.size() > CACHE_MAX) state.cellPieces.clear();
         state.cellPieces.put(ck, p);
         return p;
+    }
+
+    private static double[] balanceMainConfluence(double qM, double mq2Net, double qTrib, double[] jn) {
+        if (mq2Net >= qTrib) {
+            double qEnd = mq2Net - qTrib;
+            return new double[]{qEnd, 0.5 * (qM + qEnd), 1.0};
+        }
+        double lossRatio = mq2Net / Math.max(1e-6, qM + qTrib);
+        double qEnd = qM * lossRatio;
+        if (jn != null) {
+            for (int i = 1; i < jn.length; i += 2) jn[i] *= lossRatio;
+        }
+        return new double[]{qEnd, 0.5 * (qM + qEnd), lossRatio};
     }
 
     private static double washBoundaryLevel(State state, int cx, int cz, double lvC, int ox, int oz, HCell other) {
@@ -2122,7 +2340,7 @@ public final class MacroHydro {
         }
         double tv = smoothQuadParam(wx, wz, pc, vd, tvHard);
         double behindWeight = backPlane > 0.0 ? sstep01(backPlane / 36.0) * (1.0 - sstep01(tv / 0.12)) : 0.0;
-        double w0V = wash ? 0.0 : Discharge.halfWidth(qAt(tv, q0, q1, q2, jn));
+        double qV = qAt(tv, q0, q1, q2, jn);
         double fwV;
         if (wash) {
             fwV = 1.0;
@@ -2132,10 +2350,15 @@ public final class MacroHydro {
         } else {
             fwV = 1 + est * tv * tv;
         }
-        double wBaseV = wash ? 10.0 : w0V * fwV;
         double vlvPre = lvNan
             ? (!Double.isNaN(l1) ? l1 : height(st, cellX(p1x), cellZ(p1z)))
             : (1 - tv) * (1 - tv) * l0 + 2 * tv * (1 - tv) * l1 + tv * tv * l2;
+        double reliefV = 1.0 - ((1.0 - tv) * (1.0 - tv) * pl.lw0 + 2.0 * tv * (1.0 - tv) * pl.lw1 + tv * tv * pl.lw2);
+        double[] hydV = wash ? null : new double[3];
+        if (!wash) {
+            evalPieceHydraulics(pc, tv, qV, 0.0, vlvPre, reliefV, 0.0, 0.0, fwV, 0.0, false, hydV);
+        }
+        double wBaseV = wash ? 10.0 : hydV[0];
         double endFade = ownerFade;
         if (!wash && !Double.isNaN(pc.tMouth)) {
             double fanLen = pc.seaCliffW >= 0.35
@@ -2163,7 +2386,7 @@ public final class MacroHydro {
         if (wash) {
             double vlvSnapUb = Double.isNaN(vlvPre) ? SEA : seaSnap(Math.min(vlvPre, Math.max(h1q - 1.0, SEA)));
             double cutUbW = Math.max(0.0, h1q - vlvSnapUb);
-            double wWashUb = Math.max(1.0, WASH_W0 + WASH_WQ * Math.sqrt(Math.max(0.0, Math.max(q0, Math.max(q1, q2)) + jnSum(jn))));
+            double wWashUb = Math.max(1.0, WASH_W0 + WASH_WQ * Math.sqrt(Math.max(0.0, Math.max(q0, Math.max(q1, q2)) + jnPosSum(jn))));
             double fpWMaxW = pl.amax + wWashUb + 9.0 + FP_W * wWashUb;
             double vBoundW = Math.min(WASH_VALLEY_MAX,
                 fpWMaxW + Math.max(2.0, Math.max(cutUbW / V_SLOPE, PLAIN_RUN * sstep01(cutUbW / 1.5))));
@@ -2173,7 +2396,7 @@ public final class MacroHydro {
             double cap0Lb = Math.max(h1q - Math.max(0.95 * seaRampPre, 1.0) - 2.1 * seaRampPre, SEA);
             double vlvSnapLb = Double.isNaN(vlvPre) ? SEA : seaSnap(Math.min(vlvPre, cap0Lb));
             double cutUb = Math.max(0.0, h1q - vlvSnapLb);
-            double wubUb = Math.max(pc.wMax * 1.35 + pc.poolWidthMax, w0V * fwV * 1.15);
+            double wubUb = Math.max(pc.wMax + pc.poolWidthMax, wBaseV * 1.15);
             double fpWMaxUb = pl.amax + Math.max(1.0, wubUb) + 9.0 + FP_W * wubUb;
             double vBoundUb = Math.min(VALLEY_MAX,
                 fpWMaxUb + Math.max(2.0, Math.max(cutUb / V_SLOPE, PLAIN_RUN * sstep01(cutUb / 1.5))));
@@ -2204,7 +2427,7 @@ public final class MacroHydro {
         ch.upZ = p0z;
         ch.behindWeight = behindWeight;
         if (wash) {
-            // 0064 干河床：窄浅刻床无水，沿程连续插值、独立干旱峡谷坡度、起点防后掏与出窗平滑零渐隐
+            // 0064 干河床：窄浅刻床无水，沿程连续插值、独立干旱峡谷坡度、起点防后掏、末端流量耗尽平滑收没入沙与出窗平滑零渐隐
             double qW = Math.max(0.0, qAt(t, q0, q1, q2, jn));
             double qWV = Math.max(0.0, qAt(tv, q0, q1, q2, jn));
             double lvW = (Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2))
@@ -2218,6 +2441,15 @@ public final class MacroHydro {
             ch.width = WASH_W0 + WASH_WQ * Math.sqrt(qW);
             ch.vwidth = WASH_W0 + WASH_WQ * Math.sqrt(qWV);
             ch.depth = 0.9 + 0.4 * Math.sqrt(qW);
+            if (pc.washTermEnd) {
+                double termFade = 1.0 - sstep01((t - 0.45) / 0.51);
+                double termFadeV = 1.0 - sstep01((tv - 0.45) / 0.51);
+                ch.width *= (0.25 + 0.75 * termFade);
+                ch.vwidth *= (0.25 + 0.75 * termFadeV);
+                ch.depth *= termFade;
+                ownerFade *= termFade;
+                if (ownerFade <= 1e-4) return best;
+            }
             ch.arid = pc.arid;
             ch.rockHard = pc.rockHard;
             ch.segSlope = pc.segSlope;
@@ -2278,8 +2510,7 @@ public final class MacroHydro {
                 lv = a0 * l0 + a1 * l1 + a2 * l2;
             }
         }
-        // 0080m 河口展宽；0080u 改按真实入海点：入海前 ~200 格内平滑展成喇叭口，最宽处在海岸线上。
-        // 原按段参数 (1+est·t²)，最宽处在已伸进海里的段尾，海里的河槽又渐隐（0080t）→ 河口展宽看不见（用户"河流在河口对地形的作用没有体现出来"）
+        // 0080m 河口展宽；0080u 改按真实入海点：入海前 ~200 格内平滑展成随宽收敛的潮汐喇叭口，最宽处在海岸线上。
         double fw;
         if (!Double.isNaN(pc.tMouth)) {
             double segLen = Math.max(1.0, pl.arcLen);
@@ -2288,10 +2519,7 @@ public final class MacroHydro {
         } else {
             fw = 1 + est * t * t;
         }
-        double w0 = Discharge.halfWidth(q);   // 0123 与小溪同一定律
-        // 0108 宽度沿程变化：弯道越急越宽（曲率 × 半宽 0.04→0.24 渐起，最多 +35%）+ 沿河 λ120 固定波长 ±~15%——原同一段河从头到尾等宽，像管子
-        double bendW = 1 + 0.35 * sstep01((Math.abs(kap) * w0 - 0.04) / 0.2) * (1.0 - wallSmooth);
-        double dpT = 0, longPool = 0, poolWid = 0, poolWidV = 0;
+        double dpT = 0, longPool = 0, poolWid = 0;
         if (pc.fallDrop > 0) {
             double tfPool = pc.fallPoolT;
             double tPool = dRaw > wBaseV ? tHard + (tSm - tHard) * sstep01((dRaw - wBaseV) / 10.0) : tHard;
@@ -2299,17 +2527,16 @@ public final class MacroHydro {
             double qPool = dpT > -1.0 && dpT < 1.0 ? 1.0 - dpT * dpT : 0.0;
             longPool = qPool * qPool;
             poolWid = pc.poolWidthMax * longPool;
-            double dpTV = (tv - tfPool) / 0.045;
-            double qPoolV = dpTV > -1.0 && dpTV < 1.0 ? 1.0 - dpTV * dpTV : 0.0;
-            double longPoolV = qPoolV * qPoolV;
-            poolWidV = pc.poolWidthMax * longPoolV;
             ch.fallSteep = 1.0 - sstep01((Math.abs(t - pc.fallT) - Math.max(0.12, pc.fallHw + 0.06)) / 0.08);
             ch.fallSlope = locFallSlope;
         }
-        ch.vwidth = w0V * fwV * 1.15;   // 谷底与峡湾宽度按平滑基宽定，不随局部瀑布潭 poolWidV 外鼓跳变
+        double[] hyd = new double[3];
+        evalPieceHydraulics(pc, t, q, 0.0, lv, ch.relief, ch.fallSteep, locFallSlope, fw, poolWid, true, hyd);
+        ch.vwidth = hydV[0] * 1.15;   // 谷底与峡湾宽度按平滑基宽定，不随局部瀑布潭 poolWid 外鼓跳变
         ch.vlevel = vlvFj;
         ch.segSlope = pc.segSlope;
-        ch.depth = Discharge.depth(q);
+        ch.width = hyd[0];
+        ch.depth = hyd[1];
         ch.level = lv;
         ch.arid = pc.arid;
         ch.rockHard = pc.rockHard;
@@ -2320,7 +2547,7 @@ public final class MacroHydro {
         double cap0 = Math.max(h1q - Math.max(1.45 * seaRamp0, 0.2 + 0.8 * ch.relief) - (0.95 * sInc0 + 1.15 * nonFallSteep0) * seaRamp0, SEA);
         double lvPoint0 = seaSnap(!Double.isNaN(lv) && lv > cap0 ? cap0 : lv);
         double vlvSnap0 = Double.isNaN(ch.vlevel) ? lvPoint0 : seaSnap(Math.min(ch.vlevel, cap0));
-        double wub = Math.max(w0 * fw * bendW * 1.15 + poolWid, ch.vwidth);
+        double wub = Math.max(hyd[0] * 1.15, ch.vwidth);
         double fpWMax = pl.amax + Math.max(1.0, wub) + 9.0 + FP_W * wub;
         double cut0 = Math.max(0, h1q - vlvSnap0 - FP_RISE * ch.relief);
         double kCan0 = canyon(ch, cut0);
@@ -2333,11 +2560,15 @@ public final class MacroHydro {
         if (Math.min(d, vd) / vBound >= thr) return best;
         ch.vlevel = vlvSnap0;
         ch.fj = computeFjord(pc, x, z, vlvFj, h1q, coarse);   // 0062 / 阶段3B：更新世古雪线冷湿峡湾 + 高山冰川 U 谷
+        if (ch.fj > 1e-4) {
+            evalPieceHydraulics(pc, t, q, ch.fj, lv, ch.relief, ch.fallSteep, locFallSlope, fw, poolWid, true, hyd);
+            ch.width = hyd[0];
+            ch.depth = hyd[1];
+            evalPieceHydraulics(pc, tv, qV, ch.fj, vlvPre, reliefV, 0.0, 0.0, fwV, 0.0, false, hydV);
+            ch.vwidth = hydV[0] * 1.15;
+        }
         ch.fjordSill = applyFjordSill(pc, ch, ch.fj, t);
-        boolean widthReady = false;
         if (longPool > 0.0) {
-            ch.width = evalChannelWidth(st, pc, cpx, cpz, t, w0, fw, bendW, wallSmooth, poolWid);
-            widthReady = true;
             double uTrans = d / Math.max(1.0, ch.width);
             if (uTrans < 1.0) {
                 double halfEllip = Math.sqrt(Math.max(0.0, 1.0 - dpT * dpT - uTrans * uTrans));
@@ -2369,9 +2600,6 @@ public final class MacroHydro {
             ch.norm = distNorm;
             ch.side = side; ch.kap = kap; ch.cpx = cpx; ch.cpz = cpz;
             return singleBest ? ch : insertTopK(best, ch);
-        }
-        if (!widthReady) {
-            ch.width = evalChannelWidth(st, pc, cpx, cpz, t, w0, fw, bendW, wallSmooth, poolWid);
         }
         double capEff = cap0;
         double slopeIncEff = sInc0;
@@ -2462,14 +2690,6 @@ public final class MacroHydro {
             if (vfUb > vBound0) vBound0 = vfUb;
         }
         return vBound0;
-    }
-
-    private static double evalChannelWidth(State st, Piece pc, double cpx, double cpz, double t,
-                                           double w0, double fw, double bendW, double wallSmooth, double poolWid) {
-        double varW = 1 + 0.3 * Math.max(-0.5, Math.min(0.5, com.wegener.terrain.Relief.fbmPublic(st.seed ^ 0x81D7L, cpx, cpz, 120, 2, 0.5))) * (1.0 - wallSmooth);
-        double headScale = pc.isHead ? (0.42 + 0.58 * sstep01(t / 0.45)) : 1.0;
-        double hwFloor = pc.isHead ? (1.8 + (Discharge.HW0 - 1.8) * sstep01(t / 0.45)) : Discharge.HW0;
-        return Math.max(hwFloor, w0 * fw * bendW * varW * headScale) + poolWid;
     }
 
     private static double pieceLevelAt(Piece pc, double t) {
@@ -2698,7 +2918,7 @@ public final class MacroHydro {
             len = Math.sqrt(dp10x * dp10x + dp10z * dp10z) + Math.sqrt(dp21x * dp21x + dp21z * dp21z);
         }
         // 点距随河宽：最细一层半波长 ~12 倍半宽，点距取其 1/4（夹在 POLY_STEP..12）——大河少点（W5 冷启动余量）
-        double wq = Discharge.halfWidth(Math.max(q0, Math.max(q1, q2)) + jnSum(jn));
+        double wq = Discharge.halfWidth(Math.max(q0, Math.max(q1, q2)) + jnPosSum(jn));
         double step = Math.max(POLY_STEP, Math.min(12, MEANDER_PER_W * wq / 4));
         int n = Math.max(8, Math.min(200, (int) (len / step)));
         double[] xs = new double[n + 1], zs = new double[n + 1], ts = new double[n + 1], kap = new double[n + 1];
@@ -2826,7 +3046,7 @@ public final class MacroHydro {
             if (Math.abs(lon) > lonMax) lonMax = Math.abs(lon);
         }
         double lonScale = 1.0;
-        double minClr = Math.max(8.0, 2.2 * wq);
+        double minClr = Math.max(8.0, 2.5 * wq);
         double minClr2 = minClr * minClr;
         int segIdxGap = Math.max(3, (int) Math.ceil((2.4 * minClr) / Math.max(1.0, step)));
         for (int attempt = 0; attempt < 4; attempt++) {
@@ -2890,6 +3110,89 @@ public final class MacroHydro {
             arcLen = Math.sqrt(sx1 * sx1 + sz1 * sz1);
         }
         kap[0] = kap[Math.min(1, n)]; kap[n] = kap[Math.max(0, n - 1)];
+        // 巨河急弯曲率限幅：2 遍有界抑制内部弯幅，保证 |κ|·W < 0.70 杜绝内岸折返尖刺（端点 i=0,n 严格锚定不变）
+        for (int cPass = 0; cPass < 2 && n >= 3; cPass++) {
+            double maxKW = 0.0;
+            for (int i = 1; i < n; i++) {
+                double wEst = 1.35 * Discharge.halfWidth(qAt(ts[i], q0, q1, q2, jn));
+                double kw = Math.abs(kap[i]) * wEst;
+                if (kw > maxKW) maxKW = kw;
+            }
+            if (maxKW <= 0.68) break;
+            double damp = 0.66 / maxKW;
+            for (int i = 1; i < n; i++) {
+                double t = ts[i];
+                double iw = sstep01(t / 0.15) * (1.0 - sstep01((t - 0.85) / 0.15));
+                double fScale = 1.0 - (1.0 - damp) * iw;
+                latArr[i] *= fScale;
+                lonArr[i] *= fScale;
+                double l = lonArr[i] * lonScale;
+                xs[i] = bxArr[i] + nxArr[i] * latArr[i] + txArr[i] * l;
+                zs[i] = bzArr[i] + nzArr[i] * latArr[i] + tzArr[i] * l;
+            }
+            minX = Double.MAX_VALUE; maxX = -Double.MAX_VALUE; minZ = Double.MAX_VALUE; maxZ = -Double.MAX_VALUE;
+            amax = 0.0;
+            for (int i = 0; i <= n; i++) {
+                amax = Math.max(amax, Math.hypot(latArr[i], lonArr[i] * lonScale));
+                minX = Math.min(minX, xs[i]); maxX = Math.max(maxX, xs[i]);
+                minZ = Math.min(minZ, zs[i]); maxZ = Math.max(maxZ, zs[i]);
+            }
+            arcLen = 0.0;
+            for (int i = 1; i < n; i++) {
+                double ex1 = xs[i] - xs[i - 1], ez1 = zs[i] - zs[i - 1], ex2 = xs[i + 1] - xs[i], ez2 = zs[i + 1] - zs[i];
+                double l1 = Math.sqrt(ex1 * ex1 + ez1 * ez1), l2 = Math.sqrt(ex2 * ex2 + ez2 * ez2);
+                arcLen += l1;
+                if (i == n - 1) arcLen += l2;
+                kap[i] = l1 < 1e-9 || l2 < 1e-9 ? 0 : (ex1 * ez2 - ez1 * ex2) / (l1 * l2) / (0.5 * (l1 + l2));
+            }
+            kap[0] = kap[Math.min(1, n)]; kap[n] = kap[Math.max(0, n - 1)];
+        }
+        // 若基础贝塞尔急拐（如 135° D8 折角）在弯幅归零后仍致巨河 |κ|·W > 0.68，对内部节点做有界对称拉普拉斯光顺（端点严格锚定）
+        if (n >= 4) {
+            double[] tmpX = null, tmpZ = null;
+            for (int sPass = 0; sPass < 24; sPass++) {
+                double maxIntKW = 0.0;
+                for (int i = 1; i < n; i++) {
+                    if (ts[i] < 0.15 || ts[i] > 0.85) continue;
+                    double wEst = 1.35 * Discharge.halfWidth(qAt(ts[i], q0, q1, q2, jn));
+                    double kw = Math.abs(kap[i]) * wEst;
+                    if (kw > maxIntKW) maxIntKW = kw;
+                }
+                if (maxIntKW <= 0.68) break;
+                if (tmpX == null) {
+                    tmpX = new double[n + 1];
+                    tmpZ = new double[n + 1];
+                }
+                tmpX[0] = xs[0]; tmpZ[0] = zs[0];
+                tmpX[n] = xs[n]; tmpZ[n] = zs[n];
+                for (int i = 1; i < n; i++) {
+                    double t = ts[i];
+                    double rw = 0.5 * sstep01(t / 0.10) * (1.0 - sstep01((t - 0.90) / 0.10));
+                    double mx = 0.5 * (xs[i - 1] + xs[i + 1]);
+                    double mz = 0.5 * (zs[i - 1] + zs[i + 1]);
+                    tmpX[i] = xs[i] + (mx - xs[i]) * rw;
+                    tmpZ[i] = zs[i] + (mz - zs[i]) * rw;
+                }
+                System.arraycopy(tmpX, 1, xs, 1, n - 1);
+                System.arraycopy(tmpZ, 1, zs, 1, n - 1);
+                minX = Double.MAX_VALUE; maxX = -Double.MAX_VALUE; minZ = Double.MAX_VALUE; maxZ = -Double.MAX_VALUE;
+                amax = 0.0;
+                for (int i = 0; i <= n; i++) {
+                    amax = Math.max(amax, Math.hypot(xs[i] - bxArr[i], zs[i] - bzArr[i]));
+                    minX = Math.min(minX, xs[i]); maxX = Math.max(maxX, xs[i]);
+                    minZ = Math.min(minZ, zs[i]); maxZ = Math.max(maxZ, zs[i]);
+                }
+                arcLen = 0.0;
+                for (int i = 1; i < n; i++) {
+                    double ex1 = xs[i] - xs[i - 1], ez1 = zs[i] - zs[i - 1], ex2 = xs[i + 1] - xs[i], ez2 = zs[i + 1] - zs[i];
+                    double l1 = Math.sqrt(ex1 * ex1 + ez1 * ez1), l2 = Math.sqrt(ex2 * ex2 + ez2 * ez2);
+                    arcLen += l1;
+                    if (i == n - 1) arcLen += l2;
+                    kap[i] = l1 < 1e-9 || l2 < 1e-9 ? 0 : (ex1 * ez2 - ez1 * ex2) / (l1 * l2) / (0.5 * (l1 + l2));
+                }
+                kap[0] = kap[Math.min(1, n)]; kap[n] = kap[Math.max(0, n - 1)];
+            }
+        }
         Poly pl = new Poly();
         pl.xs = xs; pl.zs = zs; pl.ts = ts; pl.kap = kap;
         double[] segLen = new double[n], invSl2 = new double[n];
@@ -2925,16 +3228,22 @@ public final class MacroHydro {
         return pl;
     }
 
-    /** 0080o 沿段流量：二次插值 + 各并入点（jn = {t, 支流流量, …}）处平滑台阶。 */
+    /** 0080o 沿段流量：二次/线性插值 + 各并入/分流点（jn = {t, ΔQ, …}）处平滑台阶（守恒扣流可为负，整体非负）。 */
     static double qAt(double t, double q0, double q1, double q2, double[] jn) {
         double q = (1 - t) * (1 - t) * q0 + 2 * t * (1 - t) * q1 + t * t * q2;
         if (jn != null) for (int i = 0; i + 1 < jn.length; i += 2) q += jn[i + 1] * sstep01((t - jn[i]) / JOIN_RAMP + 0.5);
-        return q;
+        return Math.max(0.0, q);
     }
 
     static double jnSum(double[] jn) {
         double s = 0;
         if (jn != null) for (int i = 1; i < jn.length; i += 2) s += jn[i];
+        return s;
+    }
+
+    static double jnPosSum(double[] jn) {
+        double s = 0;
+        if (jn != null) for (int i = 1; i < jn.length; i += 2) if (jn[i] > 0.0) s += jn[i];
         return s;
     }
 
@@ -3050,7 +3359,7 @@ public final class MacroHydro {
         return Math.max(MEANDER_MTN_MIN, 1.0 / (1.0 + Math.sqrt(gx * gx + gz * gz) * (1.0 / (512.0 * MEANDER_FLAT))));
     }
 
-    static final double[] MW_K = {24, 48, 96, 192, 384};   // 0080n 蜿蜒噪声格距（≈ 半波长）
+    static final double[] MW_K = {24, 48, 96, 192, 384, 768};   // 0080n 蜿蜒噪声格距（含巨河 λ768 档）
     static final double MEANDER_PER_W = 12;                // 偏好格距 = 12 × 半宽（≈ 6 × 全宽）
     static final double MEANDER_REL = 5.0;   // 0108 3.5→5.0：实测蜿蜒度中位 1.29、平原 1.35（真实平原曲流 1.5–2+）                 // 摆幅系数（× 格距 × 噪声；值噪声典型幅度 ~0.45 → 实际摆幅 ~0.9 × 格距）。试过 0.5 / 1.2：实测蜿蜒度中位 1.07 / 1.16
     static final double MEANDER_FULL_W = 4;                // 半宽 ≥4 格才用满摆幅
@@ -3124,20 +3433,30 @@ public final class MacroHydro {
      * 这里只在大河建设型平缓河口（q >= 28，无悬崖/低波浪溺谷/非峡湾）派生 1–2 条主分流弯曲汊道（taper 6），
      * 巨型大河（q >= 65）在较长主汊上再分出 1–2 条次级子汊。每条汊道须严格通过无悬崖、入开阔海、无回爬及零交叉校验。
      */
-    private static void addCurvedDeltaBranches(State st, java.util.List<Piece> list, Piece mainPc,
+    private record DeltaCand(double sx, double sz, double mx, double mz, double ex, double ez,
+                             int outCx, int outCz, double ls, Poly poly, double seaLen, double cosTheta) {}
+
+    /**
+     * 0080m / 沿程流量守恒版 三角洲分汊：收紧为高产沙巨河（qMouth >= DELTA_Q=40、sedFlux >= 28、低波浪/弱潮汐河口）才分汊，
+     * 绝大多数河流保持干净单口入海；分汊按入海比降与顺直度 w_i ∝ L_i^(-1/2)·max(0.35, cosθ_i) 物理分水（严格 ΣQ_i = Q_分汊），
+     * 主干在 tApex、主汊在 tSub 均以对称平滑负台阶扣除实发子汊流量并压低主干喇叭口。
+     */
+    private static void addCurvedDeltaBranches(State st, java.util.List<Piece> list, int mIdx,
                                                double p0x, double p0z, double p1x, double p1z, double p2x, double p2z,
                                                double l0, double l1, double l2, double q0, double q1, double qOut,
                                                double est, boolean wash, HCell c, double[] jn) {
+        Piece mainPc = (mIdx >= 0 && mIdx < list.size()) ? list.get(mIdx) : null;
         if (DELTA_BRANCHES_OFF || wash || est != EST_SEA || mainPc == null || mainPc.offshore) return;
         if (Double.isNaN(mainPc.tMouth) || mainPc.mouth == null) return;
-        double qMouth = qOut + jnSum(jn);
-        if (qMouth < DELTA_Q) return;
+        double qMouth = Math.max(0.0, qAt(mainPc.tMouth, q0, q1, qOut, jn));
+        if (qMouth < DELTA_Q || mainPc.sedFlux < 28.0) return;
 
         double[] mo = mainPc.mouth;
         double waveE = com.wegener.erosion.CoastalDynamics.mouthWaveEnergy(mo[0], mo[1], mo[2], mo[3]);
+        if (waveE >= 0.62) return;
         double sedNorm = sstep01((mainPc.sedFlux - 12.0) / 83.0);
         double estuaryW = sstep01((waveE - 0.32) / 0.40) * (1.0 - 0.65 * sedNorm);
-        if (estuaryW >= 0.45) return;
+        if (estuaryW >= 0.38) return;
 
         double hMo = MacroTerrain.height(mo[0], mo[1]);
         if (hMo >= SEA) return;
@@ -3165,6 +3484,9 @@ public final class MacroHydro {
         }
         if (sp == null) return;
 
+        double qFork = Math.max(0.0, qAt(tApex, q0, q1, qOut, jn));
+        if (qFork < 20.0) return;
+
         double ls = quadLevel(l0, l1, l2, tApex);
         if (Double.isNaN(ls)) ls = SEA + 0.5;
         double[] mp = polyAt(parentPl, mainPc.tMouth);
@@ -3179,47 +3501,98 @@ public final class MacroHydro {
         double ux = vx / vl, uz = vz / vl;
         double baseLen = Math.max(145.0, Math.min(280.0, Math.max(vl * 1.1, Math.hypot(p2x - sp[0], p2z - sp[1]) * 0.95)));
 
-        double qBr = qMouth * 0.26;
-        java.util.List<Piece> prims = new java.util.ArrayList<>(2);
-        java.util.List<Double> primTs = new java.util.ArrayList<>(2);
+        java.util.List<DeltaCand> candPrims = new java.util.ArrayList<>(2);
+        java.util.List<Poly> extraBlocked = new java.util.ArrayList<>(4);
+        double qEstPrim = qFork * 0.28;
         for (int sgn = -1; sgn <= 1; sgn += 2) {
-            Piece br = tryEmitDeltaBranch(st, list, mainPc, parentPl, tApex,
-                sp[0], sp[1], ls, ux, uz, baseLen, sgn, qBr, c, true);
-            if (br != null) {
-                prims.add(br);
-                primTs.add(tApex);
+            DeltaCand cand = findDeltaBranchCandidate(st, list, extraBlocked, mainPc, parentPl, tApex,
+                sp[0], sp[1], ls, ux, uz, baseLen, sgn, qEstPrim, c, true);
+            if (cand != null) {
+                candPrims.add(cand);
+                extraBlocked.add(cand.poly());
             }
         }
-        if (qMouth >= 65.0 && !prims.isEmpty()) {
-            int subCount = 0;
-            double[] primSgn = new double[prims.size()];
-            for (int pi = 0; pi < prims.size() && subCount < 2; pi++) {
-                Piece prim = prims.get(pi);
-                if (prim.pl.arcLen < 145.0) continue;
+        if (candPrims.isEmpty()) return;
+
+        double mainRemLen = Math.max(20.0, parentPl.arcLen * Math.max(0.05, mainPc.tMouth - tApex));
+        double wMain = Math.pow(mainRemLen, -0.5);
+        double wSum = wMain;
+        double[] wP = new double[candPrims.size()];
+        for (int i = 0; i < candPrims.size(); i++) {
+            DeltaCand cp = candPrims.get(i);
+            wP[i] = Math.pow(Math.max(20.0, cp.seaLen()), -0.5) * Math.max(0.35, cp.cosTheta());
+            wSum += wP[i];
+        }
+        double[] qPrim = new double[candPrims.size()];
+        double qDeductMain = 0.0;
+        for (int i = 0; i < candPrims.size(); i++) {
+            qPrim[i] = qFork * (wP[i] / wSum);
+            qDeductMain += qPrim[i];
+        }
+
+        int subCount = 0;
+        for (int pi = 0; pi < candPrims.size(); pi++) {
+            DeltaCand cp = candPrims.get(pi);
+            double qPi = qPrim[pi];
+            double[] primJn = null;
+            if (qMouth >= 80.0 && subCount < 2 && cp.poly().arcLen >= 145.0 && qPi >= 14.0) {
                 double tSub = 0.42;
-                double[] subP = polyAt(prim.pl, tSub);
+                double[] subP = polyAt(cp.poly(), tSub);
                 double[] rSub = unwarp(st, subP[0], subP[1]);
                 double hSub = MacroTerrain.height(rSub[0], rSub[1]);
-                if (hSub < SEA - 0.5 || hSub >= SEA + 4.5) continue;
-                double[] subNext = polyAt(prim.pl, Math.min(1.0, tSub + 0.05));
-                double svx = subNext[0] - subP[0], svz = subNext[1] - subP[1];
-                double svl = Math.hypot(svx, svz);
-                if (svl < 1e-6) continue;
-                double crossSide = ux * svz - uz * svx;
-                int subSgn = crossSide >= 0 ? 1 : -1;
-                primSgn[pi] = subSgn;
-                double subLs = quadLevel(prim.l0, prim.l1, prim.l2, tSub);
-                Piece subBr = tryEmitDeltaBranch(st, list, mainPc, prim.pl, tSub,
-                    subP[0], subP[1], subLs, svx / svl, svz / svl,
-                    Math.max(115.0, prim.pl.arcLen * 0.68), subSgn, qBr * 0.55, c, false);
-                if (subBr != null) subCount++;
+                if (hSub >= SEA - 0.5 && hSub < SEA + 4.5) {
+                    double[] subNext = polyAt(cp.poly(), Math.min(1.0, tSub + 0.05));
+                    double svx = subNext[0] - subP[0], svz = subNext[1] - subP[1];
+                    double svl = Math.hypot(svx, svz);
+                    if (svl >= 1e-6) {
+                        double crossSide = ux * svz - uz * svx;
+                        int subSgn = crossSide >= 0 ? 1 : -1;
+                        double subLs = quadLevel(cp.ls(), 0.5 * (cp.ls() + SEA), SEA, tSub);
+                        DeltaCand subCand = findDeltaBranchCandidate(st, list, extraBlocked, mainPc, cp.poly(), tSub,
+                            subP[0], subP[1], subLs, svx / svl, svz / svl,
+                            Math.max(115.0, cp.poly().arcLen * 0.68), subSgn, qPi * 0.35, c, false);
+                        if (subCand != null) {
+                            double primRemLen = Math.max(20.0, Math.max(cp.seaLen(), cp.poly().arcLen) * (1.0 - tSub));
+                            double wPrimRem = Math.pow(primRemLen, -0.5);
+                            double wSub = Math.pow(Math.max(20.0, subCand.seaLen()), -0.5) * Math.max(0.35, subCand.cosTheta());
+                            double qSub = qPi * (wSub / (wPrimRem + wSub));
+                            primJn = new double[]{tSub, -qSub};
+                            extraBlocked.add(subCand.poly());
+                            addPiece(st, mainPc.ownerCx, mainPc.ownerCz, Integer.MIN_VALUE, Integer.MIN_VALUE, subCand.outCx(), subCand.outCz(),
+                                list, subCand.sx(), subCand.sz(), subCand.mx(), subCand.mz(), subCand.ex(), subCand.ez(),
+                                subCand.ls(), 0.5 * (subCand.ls() + SEA), SEA, qSub, qSub, qSub,
+                                false, c, EST_SEA * 0.35, 6, null, false, false, false, false, false, false, true, subCand.poly());
+                            subCount++;
+                        }
+                    }
+                }
             }
+            addPiece(st, mainPc.ownerCx, mainPc.ownerCz, Integer.MIN_VALUE, Integer.MIN_VALUE, cp.outCx(), cp.outCz(),
+                list, cp.sx(), cp.sz(), cp.mx(), cp.mz(), cp.ex(), cp.ez(),
+                cp.ls(), 0.5 * (cp.ls() + SEA), SEA, qPi, qPi, qPi,
+                false, c, EST_SEA * 0.35, 6, primJn, false, false, false, false, false, false, true, cp.poly());
         }
+
+        double[] updatedJn;
+        if (jn == null || jn.length == 0) {
+            updatedJn = new double[]{tApex, -qDeductMain};
+        } else {
+            updatedJn = new double[jn.length + 2];
+            System.arraycopy(jn, 0, updatedJn, 0, jn.length);
+            updatedJn[jn.length] = tApex;
+            updatedJn[jn.length + 1] = -qDeductMain;
+        }
+        Piece rebuiltMain = new Piece(st, mainPc.ownerCx, mainPc.ownerCz, mainPc.inCx, mainPc.inCz, mainPc.outCx, mainPc.outCz,
+            mainPc.p0x, mainPc.p0z, mainPc.p1x, mainPc.p1z, mainPc.p2x, mainPc.p2z,
+            mainPc.l0, mainPc.l1, mainPc.l2, mainPc.q0, mainPc.q1, mainPc.q2,
+            mainPc.wash, mainPc.c, mainPc.est, mainPc.taper, updatedJn, false, mainPc.isHead, mainPc.losingEnd, false,
+            mainPc.headTaperWidth, mainPc.washTermEnd, true, mainPc.pl);
+        list.set(mIdx, rebuiltMain);
     }
 
-    private static Piece tryEmitDeltaBranch(State st, java.util.List<Piece> list, Piece mainPc, Poly forkParentPl,
-                                              double forkParentT, double sx, double sz, double ls,
-                                              double ux, double uz, double baseLen, int sgn, double qBr, HCell c, boolean primary) {
+    private static DeltaCand findDeltaBranchCandidate(State st, java.util.List<Piece> list, java.util.List<Poly> extraBlocked,
+                                                      Piece mainPc, Poly forkParentPl, double forkParentT, double sx, double sz, double ls,
+                                                      double ux, double uz, double baseLen, int sgn, double qApprox, HCell c, boolean primary) {
         final double[] angs = primary ? new double[]{0.38, 0.52, 0.26, 0.65} : new double[]{0.34, 0.48, 0.24};
         final double[] scales = {1.0, 1.28, 1.60, 1.95};
         final double[] bows = {0.18, 0.26, 0.10};
@@ -3239,22 +3612,34 @@ public final class MacroHydro {
                 for (double bow : bows) {
                     double mx = 0.5 * (sx + ex) + px * (sgn * bow * dist);
                     double mz = 0.5 * (sz + ez) + pz * (sgn * bow * dist);
-                    Poly cand = poly(st, sx, sz, mx, mz, ex, ez, qBr, qBr, qBr, EST_SEA * 0.45, false, c.q, 6, null,
+                    Poly cand = poly(st, sx, sz, mx, mz, ex, ez, qApprox, qApprox, qApprox, EST_SEA * 0.35, false, c.q, 6, null,
                         mainPc.ownerCx, mainPc.ownerCz, Integer.MIN_VALUE, Integer.MIN_VALUE, outCx, outCz);
-                    if (!isValidDeltaPoly(st, cand, list, mainPc, forkParentPl, forkParentT)) continue;
-                    int idx = list.size();
-                    addPiece(st, mainPc.ownerCx, mainPc.ownerCz, Integer.MIN_VALUE, Integer.MIN_VALUE, outCx, outCz,
-                        list, sx, sz, mx, mz, ex, ez, ls, 0.5 * (ls + SEA), SEA,
-                        qBr, qBr, qBr, false, c, EST_SEA * 0.45, 6, null, false, false, false);
-                    if (list.size() > idx) return list.get(idx);
+                    if (!isValidDeltaPoly(st, cand, list, extraBlocked, mainPc, forkParentPl)) continue;
+                    double seaLen = deltaSeaEntryLength(st, cand);
+                    double cdx = ex - sx, cdz = ez - sz;
+                    double cl = Math.max(1e-6, Math.hypot(cdx, cdz));
+                    double cosTheta = (ux * cdx + uz * cdz) / cl;
+                    return new DeltaCand(sx, sz, mx, mz, ex, ez, outCx, outCz, ls, cand, seaLen, cosTheta);
                 }
             }
         }
         return null;
     }
 
-    private static boolean isValidDeltaPoly(State st, Poly cand, java.util.List<Piece> list,
-                                            Piece mainPc, Poly forkParentPl, double forkParentT) {
+    private static double deltaSeaEntryLength(State st, Poly cand) {
+        double len = 0.0;
+        for (int i = 1; i < cand.xs.length; i++) {
+            len += Math.hypot(cand.xs[i] - cand.xs[i - 1], cand.zs[i] - cand.zs[i - 1]);
+            double[] r = unwarp(st, cand.xs[i], cand.zs[i]);
+            if (MacroTerrain.height(r[0], r[1]) < SEA - 1.5 && isOpenOceanAt(r[0], r[1])) {
+                return Math.max(20.0, len);
+            }
+        }
+        return Math.max(20.0, cand.arcLen);
+    }
+
+    private static boolean isValidDeltaPoly(State st, Poly cand, java.util.List<Piece> list, java.util.List<Poly> extraBlocked,
+                                            Piece mainPc, Poly forkParentPl) {
         int n = cand.xs.length;
         if (n < 4) return false;
         double[] rEnd = unwarp(st, cand.xs[n - 1], cand.zs[n - 1]);
@@ -3279,6 +3664,9 @@ public final class MacroHydro {
         for (Piece other : list) {
             if (deltaCrossesPoly(cand, other.pl, other.pl == forkParentPl)) return false;
         }
+        for (Poly ep : extraBlocked) {
+            if (deltaCrossesPoly(cand, ep, ep == forkParentPl)) return false;
+        }
         if (mainPc.pl != forkParentPl && deltaCrossesPoly(cand, mainPc.pl, false)) return false;
         return true;
     }
@@ -3301,11 +3689,11 @@ public final class MacroHydro {
         return false;
     }
 
-    public static final double DELTA_Q_PUBLIC = 28;               // 给 W4 沉积层用（= DELTA_Q）
-    static final double EST_SEA = 2.0, EST_LAKE = 1.0;            // 0080m：入海段到河口宽 ×3、入湖段 ×2
+    public static final double DELTA_Q_PUBLIC = 40;               // 给 W4 沉积层用（= DELTA_Q）
+    static final double EST_SEA = 2.0, EST_LAKE = 1.0;            // 0080m：入海段到河口宽基线 / 入湖段倍率
     static final boolean DELTA_BRANCHES_OFF = false;
     static final int MOUTH_STRIDE = 6;                // 0080w 入海点粗扫步长（折线点）
-    static final double DELTA_Q = 28, DELTA_ANG = 0.5, DELTA_QF = 0.4;   // 0080m：成三角洲的河口流量 / 汊道偏角 / 汊道流量份额
+    static final double DELTA_Q = 40, DELTA_ANG = 0.5, DELTA_QF = 0.4;   // 仅高产沙巨河口（Q>=40, sedFlux>=28）分汊
 
     /** 把候选按 norm 升序插入完整重叠加链（不再固定 TOP_K=4 驱逐 norm <= 1 的相交河段，消除多河汇聚处硬裁断）。 */
     private static Channel insertTopK(Channel best, Channel cand) {
@@ -4098,7 +4486,7 @@ public final class MacroHydro {
         }
         double[] jn = pc.jn;
         double q0 = pc.q0, q1 = pc.q1, q2 = pc.q2, est = pc.est;
-        double w0V = Discharge.halfWidth(qAt(tv, q0, q1, q2, jn));
+        double qV = qAt(tv, q0, q1, q2, jn);
         double fwV;
         if (!Double.isNaN(pc.tMouth)) {
             double dTV = Math.min(0.5, 200.0 / Math.max(1.0, pl.arcLen));
@@ -4106,7 +4494,14 @@ public final class MacroHydro {
         } else {
             fwV = 1 + est * tv * tv;
         }
-        double wBaseV = w0V * fwV;
+        double l0 = pc.l0, l1 = pc.l1, l2 = pc.l2;
+        double vlvFj = (Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2))
+            ? (!Double.isNaN(l1) ? l1 : height(st, cellX(p1x), cellZ(p1z)))
+            : (1 - tv) * (1 - tv) * l0 + 2 * tv * (1 - tv) * l1 + tv * tv * l2;
+        double reliefV = 1.0 - ((1.0 - tv) * (1.0 - tv) * pl.lw0 + 2.0 * tv * (1.0 - tv) * pl.lw1 + tv * tv * pl.lw2);
+        double[] hydV = new double[3];
+        evalPieceHydraulics(pc, tv, qV, 0.0, vlvFj, reliefV, 0.0, 0.0, fwV, 0.0, false, hydV);
+        double wBaseV = hydV[0];
         double tStart = Math.max(10.0, wBaseV * 1.25);
         double tHard = pl.ts[bi] + (pl.ts[bi + 1] - pl.ts[bi]) * bu;
         boolean needPoolSmooth = pc.fallDrop > 0.0 && dRaw > wBaseV;
@@ -4114,19 +4509,12 @@ public final class MacroHydro {
         double wallSmooth = dRaw > tStart ? sstep01((dRaw - tStart) / 18.0) : 0.0;
         double t = wallSmooth > 0.0 ? tHard + (tSm - tHard) * wallSmooth : tHard;
         double a0 = (1 - t) * (1 - t), a1 = 2 * t * (1 - t), a2 = t * t;
-        double sgx = pl.xs[bi + 1] - pl.xs[bi], sgz = pl.zs[bi + 1] - pl.zs[bi];
-        double cpx = pl.xs[bi] + sgx * bu, cpz = pl.zs[bi] + sgz * bu;
-        double kap = pl.kap[bi] + (pl.kap[bi + 1] - pl.kap[bi]) * bu;
         double q = qAt(t, q0, q1, q2, jn);
-        double l0 = pc.l0, l1 = pc.l1, l2 = pc.l2;
-        double lv, vlvFj;
+        double lv;
         double locFallSlope = 0.0;
         if (Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2)) {
-            lv = !Double.isNaN(l1) ? l1 : height(st, cellX(p1x), cellZ(p1z));
-            vlvFj = lv;
+            lv = vlvFj;
         } else {
-            double b0 = (1 - tv) * (1 - tv), b1 = 2 * tv * (1 - tv), b2 = tv * tv;
-            vlvFj = b0 * l0 + b1 * l1 + b2 * l2;
             if (pc.fallDrop > 0) {
                 double tf = pc.fallT, hw = pc.fallHw;
                 double uFall = (t - (tf - hw)) / (2.0 * hw);
@@ -4158,9 +4546,8 @@ public final class MacroHydro {
         } else {
             fw = 1 + est * t * t;
         }
-        double w0 = Discharge.halfWidth(q);
-        double bendW = 1 + 0.35 * sstep01((Math.abs(kap) * w0 - 0.04) / 0.2) * (1.0 - wallSmooth);
         double dpT = 0, longPool = 0, poolWid = 0;
+        double chFallSteep = 0.0;
         if (pc.fallDrop > 0) {
             double tfPool = pc.fallPoolT;
             double tPool = dRaw > wBaseV ? tHard + (tSm - tHard) * sstep01((dRaw - wBaseV) / 10.0) : tHard;
@@ -4168,13 +4555,19 @@ public final class MacroHydro {
             double qPool = dpT > -1.0 && dpT < 1.0 ? 1.0 - dpT * dpT : 0.0;
             longPool = qPool * qPool;
             poolWid = pc.poolWidthMax * longPool;
+            chFallSteep = 1.0 - sstep01((Math.abs(t - pc.fallT) - Math.max(0.12, pc.fallHw + 0.06)) / 0.08);
         }
-        double varW = 1 + 0.3 * Math.max(-0.5, Math.min(0.5, com.wegener.terrain.Relief.fbmPublic(st.seed ^ 0x81D7L, cpx, cpz, 120, 2, 0.5))) * (1.0 - wallSmooth);
-        double headScale = pc.isHead ? (0.42 + 0.58 * sstep01(t / 0.45)) : 1.0;
-        double hwFloor = pc.isHead ? (1.8 + (Discharge.HW0 - 1.8) * sstep01(t / 0.45)) : Discharge.HW0;
-        double chWidth = Math.max(hwFloor, w0 * fw * bendW * varW * headScale) + poolWid;
-        double chVwidth = w0V * fwV * 1.15;
-        double chDepth = Discharge.depth(q);
+        double h1q = h1(h1box, x, z);
+        double chFj = pc.canFjord ? computeFjord(pc, x, z, vlvFj, h1q, true) : 0.0;
+        double relief = 1 - ((1 - t) * (1 - t) * pl.lw0 + 2 * t * (1 - t) * pl.lw1 + t * t * pl.lw2);
+        double[] hyd = new double[3];
+        evalPieceHydraulics(pc, t, q, chFj, lv, relief, chFallSteep, locFallSlope, fw, poolWid, true, hyd);
+        if (chFj > 1e-4) {
+            evalPieceHydraulics(pc, tv, qV, chFj, vlvFj, reliefV, 0.0, 0.0, fwV, 0.0, false, hydV);
+        }
+        double chWidth = hyd[0];
+        double chVwidth = hydV[0] * 1.15;
+        double chDepth = hyd[1];
         double chBedMorph = 0.0;
         double chValleyMorph = 0.0;
         double effWetW = Math.max(1.0, chWidth);
@@ -4196,14 +4589,13 @@ public final class MacroHydro {
             if (uDry > 0.0) effWetW = chWidth * (1.0 - uDry);
         }
         if (d > effWetW + pad) return false;
-        double h1q = h1(h1box, x, z);
         double vMax = Math.min(VALLEY_MAX, pc.fpWMax + Math.max(PLAIN_RUN, Math.max(0, h1q - SEA) / V_SLOPE));
         if (pc.canFjord) {
             vMax = Math.max(vMax, Math.min(VALLEY_MAX, pl.amax + Math.max(3.2 * pc.wMax + Math.max(pc.dMax / 0.649, Math.max(0, h1q - SEA) / 0.45), FJORD_MIN_HALF)));
         }
         if (Math.min(d, vd) / vMax >= 1.000001) return false;
         Channel ch = new Channel();
-        ch.relief = 1 - ((1 - t) * (1 - t) * pl.lw0 + 2 * t * (1 - t) * pl.lw1 + t * t * pl.lw2);
+        ch.relief = relief;
         ch.dist = d;
         ch.vdist = vd;
         ch.belt = pl.amax;
@@ -4228,7 +4620,7 @@ public final class MacroHydro {
         double cap0 = Math.max(h1q - Math.max(1.45 * seaRamp0, 0.2 + 0.8 * ch.relief), SEA);
         double lvSnap0 = seaSnap(!Double.isNaN(lv) && lv > cap0 ? cap0 : lv);
         double vlvSnap0 = Double.isNaN(vlvFj) ? lvSnap0 : seaSnap(Math.min(vlvFj, cap0));
-        double wub = Math.max(w0 * fw * bendW * 1.15 + poolWid, ch.vwidth);
+        double wub = Math.max(chWidth * 1.15, ch.vwidth);
         double fpWMax = pl.amax + Math.max(1.0, wub) + BANK_W * 4 + FP_W * wub;
         double cut0 = Math.max(0, h1q - vlvSnap0 - FP_RISE * ch.relief);
         double kCan0 = canyon(ch, cut0);
@@ -4242,7 +4634,7 @@ public final class MacroHydro {
         ch.rawLevel = lv;
         ch.level = lvSnap0;
         ch.vlevel = vlvSnap0;
-        ch.fj = computeFjord(pc, x, z, vlvFj, h1q, true);
+        ch.fj = chFj;
         ch.fjordSill = applyFjordSill(pc, ch, ch.fj, t);
         double backNorm = 0.0;
         if (backPlane > 0.0) {
@@ -4434,6 +4826,7 @@ public final class MacroHydro {
             com.wegener.util.HashKeys.of(gx, gz) ^ (st.seed * 0x9E3779B97F4A7C15L) ^ 0x0B0B1L);
         Piece[] win = window(st, hcx, hcz);
         double[] tmpOut = new double[2];
+        double[] hydOx = new double[3];
         double bestScore = -1.0;
         Piece bestPc = null;
         int bestI = -1;
@@ -4459,8 +4852,11 @@ public final class MacroHydro {
                 if (ex < xMin - 48 || ex > xMax + 48 || ez < zMin - 48 || ez > zMax + 48) continue;
                 double lw = (1 - t) * (1 - t) * pl.lw0 + 2 * t * (1 - t) * pl.lw1 + t * t * pl.lw2;
                 if (lw < 0.45) continue;
+                double a0 = (1 - t) * (1 - t), a1 = 2 * t * (1 - t), a2 = t * t;
+                double lvRawOx = a0 * pc.l0 + a1 * pc.l1 + a2 * pc.l2;
                 double q = qAt(t, pc.q0, pc.q1, pc.q2, pc.jn);
-                double w = Discharge.halfWidth(q);
+                evalPieceHydraulics(pc, t, q, 0.0, lvRawOx, 1.0 - lw, 0.0, 0.0, 1.0, 0.0, false, hydOx);
+                double w = hydOx[0];
                 if (w < 6.0) continue;
                 double kw = Math.abs(pl.kap[i]) * w;
                 if (kw > 0.18) continue;
@@ -4491,8 +4887,7 @@ public final class MacroHydro {
                     if (tmpOut[0] < 135.0 * 135.0) { nearOther = true; break; }
                 }
                 if (nearOther) continue;
-                double a0 = (1 - t) * (1 - t), a1 = 2 * t * (1 - t), a2 = t * t;
-                double lv = seaSnap(a0 * pc.l0 + a1 * pc.l1 + a2 * pc.l2);
+                double lv = seaSnap(lvRawOx);
                 if (lv < 64.2 || lv > 135.0) continue;
                 double[] r = unwarp(st, px, pz);
                 double rx = r[0], rz = r[1];
@@ -4590,8 +4985,8 @@ public final class MacroHydro {
             if (!isLakeCell(st, cx, cz, h, fill)) {
                 res = Double.NaN;
             } else {
-                double[] eb = endoBasinBalance(st, cx, cz, fill);
-                res = eb[1] > 0.5 ? Double.NaN : eb[0];
+                BasinBalance eb = lakeBasinBalance(st, cx, cz, fill);
+                res = eb.dry() ? Double.NaN : eb.eqLevel();
             }
         }
         if (st.lakeLv.size() > CACHE_MAX) st.lakeLv.clear();
@@ -4612,8 +5007,8 @@ public final class MacroHydro {
             if (!isLakeCell(st, cx, cz, h, fill)) {
                 res = Double.NaN;
             } else {
-                double[] eb = endoBasinBalance(st, cx, cz, fill);
-                res = eb[1] > 0.5 ? fill : Double.NaN;
+                BasinBalance eb = lakeBasinBalance(st, cx, cz, fill);
+                res = eb.dry() ? fill : Double.NaN;
             }
         }
         if (st.dryLakeLv.size() > CACHE_MAX) st.dryLakeLv.clear();
@@ -4621,10 +5016,14 @@ public final class MacroHydro {
         return res;
     }
 
-    /** 纯函数判定 (cx,cz) 是否为外流湿湖格（湿湖且所在洼地属外流气候）。 */
+    /** 统一单遍水量收支裁定的溢出湿湖溢流口判定：非干盐湖、Q_out > 0 且本粗格即为规范溢出格。 */
     static boolean isExorheicWetLakeCell(State st, int cx, int cz) {
-        if (!isExorheicBasin(st, cx, cz)) return false;
-        return !Double.isNaN(lakeLevelOf(st, cx, cz));
+        double h = height(st, cx, cz);
+        if (h < SEA || drainsRaw(st, cx, cz)) return false;
+        double fill = fillLevel(st, cx, cz);
+        if (!isLakeCell(st, cx, cz, h, fill)) return false;
+        BasinBalance eb = lakeBasinBalance(st, cx, cz, fill);
+        return !eb.dry() && eb.qOut() > 0.0 && rawKey(cx, cz) == eb.spillKey();
     }
 
     private static TileState ensureTile(State st, int tx, int tz) {
@@ -4634,23 +5033,7 @@ public final class MacroHydro {
         return computeTile(st, tx, tz);
     }
 
-    private static boolean isExorheicBasin(State st, int cx, int cz) {
-        long k = key(cx, cz);
-        TileState ts = st.tiles;
-        BasinInfo info = ts.basinInfo.get(k);
-        if (info == null) {
-            int tx = Math.floorDiv(cx, TILE), tz = Math.floorDiv(cz, TILE);
-            long tk = com.wegener.util.HashKeys.of(tx, tz);
-            if (!ts.tiles.containsKey(tk)) {
-                ts = computeTile(st, tx, tz);
-            }
-            info = ts.basinInfo.get(k);
-        }
-        double p = info == null ? precip(st, cx, cz) : precip(st, (int) info.low(), (int) (info.low() >> 32));
-        return p >= ENDORHEIC_P;
-    }
-
-    /** 找出经 D8 溢出至 (cx,cz) 的最大流量外流湿湖邻格在 d8InMask 中的方向下标，无则 -1（自由排水邻格短路跳过 d8InMask）。 */
+    /** 找出经 D8 溢出至 (cx,cz) 的最大流量湿湖溢流邻格在 d8InMask 中的方向下标，无则 -1。 */
     static int findSpillingLakeNeighbor(State st, int cx, int cz) {
         int bestU = -1;
         double bestQ = -Double.MAX_VALUE;
@@ -4663,6 +5046,7 @@ public final class MacroHydro {
             if (!isExorheicWetLakeCell(st, ux, uz)) continue;
             if (cd == null && d8(st, ux, uz, uh) != u) continue;
             double uq = flow(st, ux, uz);
+            if (uq < riverNeed(ux, uz, runoffP(st, ux, uz))) continue;
             if (uq > bestQ) {
                 bestQ = uq;
                 bestU = u;
@@ -4848,9 +5232,8 @@ public final class MacroHydro {
         // 不再靠"谁先泛洪到"（那会让同一格在两种生成顺序下被河链或湖泛洪认领）。
         double fill = fillLevel(st, cx, cz);
         if (isLakeCell(st, cx, cz, h, fill)) {
-            double[] eb = endoBasinBalance(st, cx, cz, fill);
-            boolean dry = eb[1] > 0.5;
-            return store(st, new HCell(-2, 0, dry ? fill : eb[0], false, true, dry), cx, cz);
+            BasinBalance eb = lakeBasinBalance(st, cx, cz, fill);
+            return store(st, new HCell(-2, 0, eb.dry() ? fill : eb.eqLevel(), false, true, eb.dry()), cx, cz);
         }
         int dir = d8(st, cx, cz, h);
         if (dir < 0) return store(st, new HCell(-2, 0, h, false, true, true), cx, cz);   // 兜底（理论到不了）
@@ -4876,10 +5259,9 @@ public final class MacroHydro {
             }
             double fl = fillLevel(st, x, z);
             if (isLakeCell(st, x, z, hh, fl)) {   // 下游是湖（纯函数判定，不依赖是否已入库）
-                double[] eb = endoBasinBalance(st, x, z, fl);
-                boolean dry = eb[1] > 0.5;
-                double lv = dry ? fl : eb[0];
-                HCell lc = store(st, new HCell(-2, 0, lv, false, true, dry), x, z);
+                BasinBalance eb = lakeBasinBalance(st, x, z, fl);
+                double lv = eb.dry() ? fl : eb.eqLevel();
+                HCell lc = store(st, new HCell(-2, 0, lv, false, true, eb.dry()), x, z);
                 if (chain.isEmpty()) return lc;
                 anchor = lv;
                 break;
@@ -4951,17 +5333,16 @@ public final class MacroHydro {
         return depth >= need;
     }
 
-    /** 阶段 3B 内流盆地水平衡 Q_in = A(E - P)：干盐湖 vs 收缩平衡湖 vs 外源雪融保水湖。 */
+    /** 统一单遍湖泊水平衡（外流与内流共用唯一水文内核 P3/D6）：无迭代扣减湖面蒸发，自然区分干盐湖 / 收缩封闭湖 / 满溢外流湖。 */
     static boolean isDryLake(State st, int cx, int cz) {
         double h = height(st, cx, cz);
         if (h < SEA) return false;
         double fill = fillLevel(st, cx, cz);
         if (!isLakeCell(st, cx, cz, h, fill)) return false;
-        return endoBasinBalance(st, cx, cz, fill)[1] > 0.5;
+        return lakeBasinBalance(st, cx, cz, fill).dry();
     }
 
-    private static double[] endoBasinBalance(State st, int cx, int cz, double fill) {
-        if (isExorheicBasin(st, cx, cz)) return new double[]{fill, 0.0};
+    private static BasinBalance lakeBasinBalance(State st, int cx, int cz, double fill) {
         TileState ts = st.tiles;
         BasinInfo info = ts.basinInfo.get(key(cx, cz));
         if (info == null) {
@@ -4969,7 +5350,7 @@ public final class MacroHydro {
             info = ts.basinInfo.get(key(cx, cz));
         }
         long anchorKey = info != null ? info.low() : rawKey(cx, cz);
-        double[] cached = st.endoBal.get(anchorKey);
+        BasinBalance cached = st.endoBal.get(anchorKey);
         if (cached != null) return cached;
 
         int cap = LAKE_ENDO_MAX + 4;
@@ -4996,7 +5377,9 @@ public final class MacroHydro {
         }
         java.util.Arrays.sort(cells, 0, tail);
 
-        double hMin = Double.POSITIVE_INFINITY, pSum = 0.0, tSum = 0.0;
+        long spillKey = Long.MIN_VALUE;
+        double bestDnH = Double.MAX_VALUE;
+        double hMin = Double.POSITIVE_INFINITY, pSum = 0.0, qDirect = 0.0, eLake = 0.0;
         long[] extIn = new long[tail * 8];
         int nExt = 0;
         for (int i = 0; i < tail; i++) {
@@ -5004,8 +5387,28 @@ public final class MacroHydro {
             int bx = (int) rk, bz = (int) (rk >> 32);
             double bh = height(st, bx, bz);
             if (bh < hMin) hMin = bh;
-            pSum += precip(st, bx, bz);
-            tSum += MacroClimate.temperatureAtHeight(cellCenter(bx), cellCenter(bz), fill);
+            double pB = precip(st, bx, bz);
+            double tB = MacroClimate.temperatureAtHeight(cellCenter(bx), cellCenter(bz), fill);
+            double cLake = Math.min(1.0, budykoRunoffCoeff(pB, tB));
+            pSum += pB;
+            qDirect += pB * cLake * AREA_UNIT;
+            eLake += potentialEvapRaw(tB, pB) * AREA_UNIT;
+            int bd = d8(st, bx, bz, bh);
+            if (bd >= 0 && bd <= 7) {
+                int enx = bx + NEIGHBORS[bd][0], enz = bz + NEIGHBORS[bd][1];
+                long erk = rawKey(enx, enz);
+                boolean exitsBasin = true;
+                for (int j = 0; j < tail; j++) {
+                    if (cells[j] == erk) { exitsBasin = false; break; }
+                }
+                if (exitsBasin) {
+                    double dnH = height(st, enx, enz);
+                    if (dnH < bestDnH - 1e-9 || (Math.abs(dnH - bestDnH) <= 1e-9 && (spillKey == Long.MIN_VALUE || rk < spillKey))) {
+                        bestDnH = dnH;
+                        spillKey = rk;
+                    }
+                }
+            }
             for (int d = 0; d < 8; d++) {
                 int ux = bx + NEIGHBORS[d][0], uz = bz + NEIGHBORS[d][1];
                 long urk = rawKey(ux, uz);
@@ -5024,35 +5427,35 @@ public final class MacroHydro {
             }
         }
         java.util.Arrays.sort(extIn, 0, nExt);
-        double qExo = 0.0;
+        double pMean = pSum / Math.max(1, tail);
+        double basinArid = sstep01((ENDORHEIC_P - pMean) / 0.06);
+        double qExo = 0.0, sedExo = 0.0;
         for (int i = 0; i < nExt; i++) {
             long urk = extIn[i];
-            double qCell = flow(st, (int) urk, (int) (urk >> 32));
-            if (qCell > WASH_Q) {
-                qExo += qCell * sstep01((qCell - WASH_Q) / (RIVER_Q - WASH_Q));
-            }
+            double[] uqs = flowPair(st, (int) urk, (int) (urk >> 32));
+            double qCell = uqs[0];
+            double chTrans = qCell > WASH_Q ? sstep01((qCell - WASH_Q) / (RIVER_Q - WASH_Q)) : 0.0;
+            double deliver = 1.0 - basinArid * (1.0 - chTrans);
+            qExo += qCell * deliver;
+            sedExo += uqs[1] * deliver;
         }
-        double a = tail;
-        double pMean = pSum / a;
-        double tMean = tSum / a;
-        double cRun = 0.45 + 0.55 * sstep01((pMean - 0.08) / 0.22);
-        double qIn = pMean * cRun * AREA_UNIT * a + qExo;
-        double ePot = (0.09 + 0.56 * sstep01((tMean + 6.0) / 34.0)) * AREA_UNIT;
-        double ratio = qIn / Math.max(1e-6, a * ePot);
+        double qIn = qDirect + qExo;
+        double qOut = Math.max(0.0, qIn - eLake);
+        double ratio = qIn / Math.max(1e-6, eLake);
 
-        double[] res;
+        BasinBalance res;
         if (ratio < 0.22) {
-            res = new double[]{fill, 1.0};
-        } else if (ratio >= 1.0) {
-            res = new double[]{fill, 0.0};
+            res = new BasinBalance(fill, true, 0.0, 0.0, Long.MIN_VALUE);
+        } else if (qOut > 0.0) {
+            res = new BasinBalance(fill, false, qOut, sedExo * 0.20, spillKey);
         } else {
             double maxDepth = Math.max(0.5, fill - hMin);
             double fillFrac = 0.40 + 0.60 * sstep01((ratio - 0.22) / 0.78);
             double eqLevel = Math.max(SEA + 0.5, Math.min(fill, hMin + Math.max(2.5, maxDepth * fillFrac)));
-            res = new double[]{eqLevel, 0.0};
+            res = new BasinBalance(eqLevel, false, 0.0, 0.0, Long.MIN_VALUE);
         }
         if (st.endoBal.size() > CACHE_MAX) st.endoBal.clear();
-        double[] prev = st.endoBal.putIfAbsent(anchorKey, res);
+        BasinBalance prev = st.endoBal.putIfAbsent(anchorKey, res);
         return prev != null ? prev : res;
     }
 
@@ -5343,15 +5746,51 @@ public final class MacroHydro {
         return res;
     }
 
-    private static double cellEvapDecay(double pRaw) {
-        double aridW = 1.0 - sstep01((pRaw - 0.12) / 0.10);
-        double rate = 0.022 + (EVAP_MAX - 0.022) * aridW;
-        return 1.0 - rate * Math.max(0.0, Math.min(1.0, (0.4 - pRaw) / 0.4));
+    private static final double BUDYKO_CREF = budykoRaw(0.55, 12.0);
+
+    static double potentialEvapRaw(double temp, double climP) {
+        return (0.08 + 0.62 * sstep01((temp + 6.0) / 36.0)) * (1.12 - 0.20 * sstep01(climP / 0.80));
+    }
+
+    private static double budykoRaw(double pEff, double temp) {
+        double ep = 0.40 * potentialEvapRaw(temp, pEff);
+        double phi = ep / Math.max(0.02, pEff);
+        return 1.0 / (1.0 + phi);
+    }
+
+    /** 温带湿润基准归一化的 Budyko 径流系数 ∈ [0.25, 1.25]（P3/D6 唯一共享水文内核）。 */
+    static double budykoRunoffCoeff(double pEff, double temp) {
+        return Math.min(1.25, Math.max(0.25, budykoRaw(pEff, temp) / BUDYKO_CREF));
+    }
+
+    /** 沿程非线性失水（P3/D6）：干旱区岩性相关比例渗漏 + 有水河道水面宽 W(Q) 绝对蒸发扣减（干河床坡面免扣虚蒸发，保干床连通）。 */
+    private static double cellChannelLoss(State st, int cx, int cz, double qIn, double pClim, double temp) {
+        if (qIn <= 1e-9) return 0.0;
+        double aridW = sstep01((0.28 - pClim) / 0.22);
+        if (aridW <= 1e-4 && pClim >= 0.35) return 0.0;
+        double ePot = potentialEvapRaw(temp, pClim);
+        double perm = 0.5;
+        double karstLeak = 0.0;
+        if (qIn > 0.25) {
+            double ccx = cellCenter(cx), ccz = cellCenter(cz);
+            double[] tg = MacroTerrain.geology(ccx, ccz);
+            double[] gq = com.wegener.terrain.Geology.fromGeology(tg, pClim, temp);
+            double gCarb = gq[com.wegener.terrain.Geology.CARBONATE];
+            perm = Math.max(0.0, Math.min(1.0,
+                0.45 * gq[com.wegener.terrain.Geology.SOFT] + 0.35 * tg[2]
+                + 0.45 * gCarb + 0.15 * (1.0 - gq[com.wegener.terrain.Geology.BASEMENT])));
+            karstLeak = 0.015 * Math.max(0.0, gCarb) * (1.0 - sstep01((pClim - 0.25) / 0.30));
+        }
+        double seep = qIn * (0.030 * aridW * (0.35 + 0.65 * perm) + karstLeak);
+        double openWater = sstep01((qIn - 2.8) / 3.2);
+        double evap = 0.048 * ePot * aridW * openWater * (2.0 * Discharge.halfWidth(qIn));
+        return Math.min(qIn, seep + evap);
     }
 
     private static double riverNeed(int cx, int cz, double pHere) {
-        double aridDef = Math.max(0.0, 0.30 - pHere) / 0.30;
-        if (aridDef <= 0.0) return STREAM_Q;
+        double aridLin = Math.max(0.0, 0.30 - pHere) / 0.30;
+        if (aridLin <= 0.0) return STREAM_Q;
+        double aridDef = Math.pow(aridLin, 1.35);
         double ccx = cellCenter(cx), ccz = cellCenter(cz);
         double latDeg = MacroClimate.geoLatitudeDeg(ccz);
         double rawH = MacroTerrain.heightMacro(ccx, ccz);
@@ -5871,7 +6310,7 @@ public final class MacroHydro {
     }
 
     /** 流量与产沙通量（记忆化单遍迭代 DFS）：{Q, sedFlux}。
-     *  外流湿湖通过严格递减的路由面 {@code d8} 汇流至溢出格（纯函数、无环、与求解顺序无关）；内流/干盐湖不对外输出径流与泥沙。 */
+     *  外流与内流湿湖统一走单遍水平衡（扣减湖面绝对蒸发，净溢出沿路由面 {@code d8} 下传；泥沙沉降滞留 80%）。 */
     static double flow(State st, int cx, int cz) {
         return flowPair(st, cx, cz)[0];
     }
@@ -5888,11 +6327,11 @@ public final class MacroHydro {
             long[] e = stack.pop();
             int x = (int) e[0], z = (int) e[1];
             long k = key(x, z);
-            if (e[2] == 1) {   // 合并：单遍同步累积水量与上游产沙通量；中途并发清表时按局部快照重展开，绝不截断上游
+            if (e[2] == 1) {   // 合并：单遍同步累积水量与上游产沙通量，再统一扣减沿程渗漏与水面蒸发
+                double pClim = precip(st, x, z);
                 double pRaw = runoffP(st, x, z);
-                double p = pRaw * AREA_UNIT;
-                double decay = cellEvapDecay(pRaw);
-                double q = p * decay;
+                double tCell = cellTemp(st, x, z);
+                double qIn = pRaw * budykoRunoffCoeff(pRaw, tCell) * AREA_UNIT;
                 double h = height(st, x, z);
                 double sed = cellSedProduction(st, x, z, h, pRaw);
                 double sedKeep = cellSedKeep(st, x, z, h);
@@ -5916,11 +6355,14 @@ public final class MacroHydro {
                             stack.push(new long[]{ux, uz, 0, 0});
                         }
                     } else if (!missing) {
-                        q += uqs[0] * decay;
+                        qIn += uqs[0];
                         sed += uqs[1] * sedKeep;
                     }
                 }
                 if (missing) continue;
+                double loss = cellChannelLoss(st, x, z, qIn, pClim, tCell);
+                double q = Math.max(0.0, qIn - loss);
+                if (q <= 1e-6) sed = 0.0;
                 double[] pair = new double[]{q, sed};
                 localQS.put(k, pair);
                 st.qSed.put(k, pair);
@@ -5932,6 +6374,18 @@ public final class MacroHydro {
             if (cachedNode != null) {
                 localQS.put(k, cachedNode);
                 continue;
+            }
+            double hx = height(st, x, z);
+            if (hx >= SEA && !drainsRaw(st, x, z)) {
+                double fl = fillLevel(st, x, z);
+                if (isLakeCell(st, x, z, hx, fl)) {
+                    BasinBalance eb = lakeBasinBalance(st, x, z, fl);
+                    boolean isSpill = !eb.dry() && eb.qOut() > 0.0 && rawKey(x, z) == eb.spillKey();
+                    double[] pair = isSpill ? new double[]{eb.qOut(), eb.sedOut()} : new double[]{0.0, 0.0};
+                    localQS.put(k, pair);
+                    st.qSed.put(k, pair);
+                    continue;
+                }
             }
             onStack.put(k, Boolean.TRUE);
             int inMask = 0;
@@ -5958,7 +6412,9 @@ public final class MacroHydro {
         double[] rootQS = localQS.get(root);
         if (rootQS != null) return rootQS;
         double[] qs = st.qSed.get(root);
-        return qs != null ? qs : new double[]{runoffP(st, cx, cz) * AREA_UNIT, 0.0};
+        if (qs != null) return qs;
+        double pRaw0 = runoffP(st, cx, cz);
+        return new double[]{pRaw0 * budykoRunoffCoeff(pRaw0, cellTemp(st, cx, cz)) * AREA_UNIT, 0.0};
     }
 
     /** (ux,uz) 是否经 D8 流向 (x,z)（其自身流量未解时才展开——已解格由合并阶段吸收）。 */
@@ -5967,7 +6423,7 @@ public final class MacroHydro {
         return flowsInto(st, ux, uz, x, z);
     }
 
-    /** (ux,uz) 的流向指向 (x,z)？（纯地形与纯湖判定函数，零 CELLS 与零 endoBal 依赖：非外流湖返回 false，外流湿湖与陆格同按严格递减的 d8）。 */
+    /** (ux,uz) 的流向指向 (x,z)？（100% 纯地形 route DAG，绝不反读流量或水位平衡，严格无环）。 */
     static boolean flowsInto(State st, int ux, int uz, int x, int z) {
         double h = height(st, ux, uz);
         if (h < SEA) return false;
@@ -5979,12 +6435,7 @@ public final class MacroHydro {
             if (drainsRaw(st, ux, uz) && h <= height(st, x, z)) return false;
             d = d8(st, ux, uz, h);
         }
-        if (d < 0 || ux + NEIGHBORS[d][0] != x || uz + NEIGHBORS[d][1] != z) return false;
-        if (!drainsRaw(st, ux, uz)) {
-            double fill = fillLevel(st, ux, uz);
-            if (isLakeCell(st, ux, uz, h, fill) && !isExorheicBasin(st, ux, uz)) return false;
-        }
-        return true;
+        return d >= 0 && ux + NEIGHBORS[d][0] == x && uz + NEIGHBORS[d][1] == z;
     }
 
     static final int INLAND_MAX = 24;   // 0101 封闭海区上限（粗格数）
@@ -6508,7 +6959,7 @@ public final class MacroHydro {
                             int[] u = upQ.poll();
                             double rpRaw = runoffP(st, u[0], u[1]);
                             double rp = rpRaw * AREA_UNIT;
-                            double dec = cellEvapDecay(rpRaw);
+                            double dec = budykoRunoffCoeff(rpRaw, cellTemp(st, u[0], u[1]));
                             eq += rp * dec;
                             for (int d = 0; d < 8 && seenUp.size() < UPSTREAM_CAP; d++) {
                                 int vx = u[0] - NEIGHBORS[d][0], vz = u[1] - NEIGHBORS[d][1];
@@ -6712,16 +7163,27 @@ public final class MacroHydro {
     static final double PEAK_FLOOR = 140.0;   // 0063d：只保留 >180 格的山峰（低丘走平滑面）
 
     static double precip(State st, int cx, int cz) {
-        // 0080i 按格缓存（纯函数）：流量 DFS、干盐湖判据（3×3）、短水系判据都反复取同一格的降水——W5 剖面里占 35%
+        // 0080i 按格缓存（纯函数）：流量 DFS、干盐湖判据（3×3）、短水系判据都反复取同一格的降水与气温——W5 剖面里占 35%
         long k = key(cx, cz);
         double[] cached = st.cellp.get(k);
         if (cached != null) return cached[0];
         double cxX = cellCenter(cx), cxZ = cellCenter(cz);
         double p = MacroClimate.precipitation(cxX, cxZ);
         double r = p + mountainRunoff(cxX, cxZ, p);
+        double t = MacroClimate.temperature(cxX, cxZ);
         if (st.cellp.size() > CACHE_MAX) st.cellp.clear();
-        st.cellp.put(k, new double[]{p, r});
+        st.cellp.put(k, new double[]{p, r, t});
         return p;
+    }
+
+    static double cellTemp(State st, int cx, int cz) {
+        long k = key(cx, cz);
+        double[] cached = st.cellp.get(k);
+        if (cached != null) return cached[2];
+        precip(st, cx, cz);
+        double[] c2 = st.cellp.get(k);
+        if (c2 != null) return c2[2];
+        return MacroClimate.temperature(cellCenter(cx), cellCenter(cz));
     }
 
     /**
@@ -6846,22 +7308,65 @@ public final class MacroHydro {
         return null;
     }
 
+    private static boolean hasDoubleSeaMouth(State st, Poly pl) {
+        boolean seenSea = false, seenLand = false;
+        double[] xs = pl.xs, zs = pl.zs;
+        for (int i = 0; i < xs.length; i++) {
+            double[] u = unwarp(st, xs[i], zs[i]);
+            double h1 = MacroTerrain.height(u[0], u[1]);
+            boolean seaPt = h1 < SEA - 1.5 && isOpenOceanAt(u[0], u[1]);
+            if (!seenSea && seaPt) seenSea = true;
+            else if (seenSea && !seenLand && h1 >= 64.5) seenLand = true;
+            else if (seenLand && seaPt) return true;
+        }
+        return false;
+    }
+
+    private static double[] rescaleJn(double[] jn, double tCut) {
+        if (jn == null || jn.length == 0 || tCut <= 1e-6) return jn;
+        double[] scaled = new double[jn.length];
+        int m = 0;
+        double inv = 1.0 / tCut;
+        for (int i = 0; i + 1 < jn.length; i += 2) {
+            if (jn[i] < tCut + 0.5 * JOIN_RAMP) {
+                scaled[m++] = Math.min(1.0, jn[i] * inv);
+                scaled[m++] = jn[i + 1];
+            }
+        }
+        return m == 0 ? null : (m == scaled.length ? scaled : java.util.Arrays.copyOf(scaled, m));
+    }
+
     private static double[] trimDoubleSeaMouth(State st,
                                                double p0x, double p0z, double p1x, double p1z, double p2x, double p2z,
                                                double l0, double l1, double l2, double q0, double q1, double q2,
                                                double est, boolean wash, HCell c, int taper,
                                                int selfCx, int selfCz, int inCx, int inCz, int outCx, int outCz) {
+        return trimDoubleSeaMouth(st, p0x, p0z, p1x, p1z, p2x, p2z, l0, l1, l2, q0, q1, q2,
+            est, wash, c, taper, selfCx, selfCz, inCx, inCz, outCx, outCz, null);
+    }
+
+    private static double[] trimDoubleSeaMouth(State st,
+                                               double p0x, double p0z, double p1x, double p1z, double p2x, double p2z,
+                                               double l0, double l1, double l2, double q0, double q1, double q2,
+                                               double est, boolean wash, HCell c, int taper,
+                                               int selfCx, int selfCz, int inCx, int inCz, int outCx, int outCz,
+                                               double[] jn) {
         double[] res = trimDoubleSeaMouthOnce(st, p0x, p0z, p1x, p1z, p2x, p2z,
             l0, l1, l2, q0, q1, q2, est, wash, c, taper,
-            selfCx, selfCz, inCx, inCz, outCx, outCz, false);
+            selfCx, selfCz, inCx, inCz, outCx, outCz, false, jn);
         if (res == null) return null;
-        for (int pass = 1; pass <= 2; pass++) {
+        double tCum = res[8];
+        double[] curJn = rescaleJn(jn, res[8]);
+        for (int pass = 1; pass <= 3; pass++) {
             double[] next = trimDoubleSeaMouthOnce(st, p0x, p0z, res[0], res[1], res[2], res[3],
                 l0, res[4], res[5], q0, res[6], res[7], est, wash, c, taper,
-                selfCx, selfCz, inCx, inCz, outCx, outCz, true);
+                selfCx, selfCz, inCx, inCz, outCx, outCz, true, curJn);
             if (next == null) break;
+            tCum *= next[8];
+            curJn = rescaleJn(curJn, next[8]);
             res = next;
         }
+        res[8] = Math.max(0.06, Math.min(0.98, tCum));
         return res;
     }
 
@@ -6870,9 +7375,9 @@ public final class MacroHydro {
                                                    double l0, double l1, double l2, double q0, double q1, double q2,
                                                    double est, boolean wash, HCell c, int taper,
                                                    int selfCx, int selfCz, int inCx, int inCz, int outCx, int outCz,
-                                                   boolean onlyIfClimbs) {
+                                                   boolean onlyIfClimbs, double[] jn) {
         if (wash || (est != EST_SEA && est != EST_LAKE) || taper == 1 || taper == 4 || taper == 5 || taper == 6) return null;
-        Poly pl = poly(st, p0x, p0z, p1x, p1z, p2x, p2z, q0, q1, q2, est, false, c.q, taper, null,
+        Poly pl = poly(st, p0x, p0z, p1x, p1z, p2x, p2z, q0, q1, q2, est, false, c.q, taper, jn,
             selfCx, selfCz, inCx, inCz, outCx, outCz);
         int n = pl.xs.length;
         if (n < 3) return null;
@@ -6965,9 +7470,9 @@ public final class MacroHydro {
         double nl1 = (Double.isNaN(l0) || Double.isNaN(l1)) ? l1 : omt * l0 + tCut * l1;
         double nl2 = Math.min(SEA, (Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2))
             ? SEA : omt * omt * l0 + 2.0 * omt * tCut * l1 + tCut * tCut * l2);
-        double nq1 = omt * q0 + tCut * q1;
         double nq2 = omt * omt * q0 + 2.0 * omt * tCut * q1 + tCut * tCut * q2;
-        return new double[]{np1x, np1z, np2x, np2z, nl1, nl2, nq1, nq2};
+        double nq1 = 0.5 * (q0 + nq2);
+        return new double[]{np1x, np1z, np2x, np2z, nl1, nl2, nq1, nq2, tCut};
     }
 
     private static double distPointToSeg(double px, double pz, double ax, double az, double bx, double bz) {
@@ -7032,7 +7537,7 @@ public final class MacroHydro {
 
     private static double[] tribEntryStart(State st, double[] tr, double ux, double uz, double ul, boolean wash,
                                            int selfCx, int selfCz, int inCx, int inCz) {
-        if (tr[5] > 0.5) return new double[]{tr[0], tr[1]};
+        if (tr[5] > 0.5 || (tr.length > 8 && tr[8] > 0.5)) return new double[]{tr[0], tr[1]};
         double w0 = wash ? (WASH_W0 + WASH_WQ * Math.sqrt(Math.max(0.0, tr[4]))) : Discharge.halfWidth(Math.max(0.0, tr[4]));
         double nx = -uz / ul, nz = ux / ul;
         double lat0 = meanderOffset(st, tr[0], tr[1], w0) * lowland(tr[0], tr[1]);
@@ -7056,7 +7561,7 @@ public final class MacroHydro {
     private static double[] solveTributariesPass(State state, int ccx, int ccz, double ccX, double ccZ, HCell c, boolean wash,
                                                 double[][] ins, int nIn, double[] joins, double[][] indepOutlet, double tjMax,
                                                 double ml0, double ml1, double ml2, Piece mainPc, Poly mainPoly,
-                                                java.util.List<Piece> list, boolean emit) {
+                                                java.util.List<Piece> list, boolean emit, double tribLossScale) {
         Poly[] acceptedTribs = new Poly[nIn];
         double[][] acceptedTribLv = new double[nIn][];
         double[] acceptedTribW = new double[nIn];
@@ -7096,6 +7601,7 @@ public final class MacroHydro {
             }
         }
         int addedPieces = 0;
+        double qIndepOut = 0.0;
         for (int k = 1; k < nIn; k++) {
             double[] tr = ins[k];
             int tInCx = (int) tr[6], tInCz = (int) tr[7];
@@ -7133,6 +7639,7 @@ public final class MacroHydro {
                     acceptedTribs[k] = ioPoly;
                     acceptedTribLv[k] = new double[]{tr[2], ioMidLv, SEA};
                     acceptedTribW[k] = wTrib;
+                    qIndepOut += tr[4];
                     continue;
                 }
             }
@@ -7147,15 +7654,17 @@ public final class MacroHydro {
             double joinTargetT = tj;
             double[] jp = polyAt(mainPoly, tj);
             double lvJ = mainPc != null ? pieceLevelAt(mainPc, tj) : quadLevel(ml0, ml1, ml2, tj);
-            double touchClrMain = 1.35 * (wTrib + wMain);
+            double touchClrMain = Math.min(1.15 * (wTrib + wMain), (wTrib + wMain) + 12.0);
             int tribTaper = 5;
+            double tqEnd = tr[4] * tribLossScale;
+            double tqMid = 0.5 * (tr[4] + tqEnd);
             double armScale = 1.0;
             double[] chd = new double[4];
             for (int iter = 0; iter < 6; iter++) {
                 chd = computeConfluenceCubicHandles(s0[0], s0[1], dirX, dirZ, jp[0], jp[1],
                     joinTargetPoly, joinTargetT, armScale);
                 Poly tribPoly = polyCubic(state, s0[0], s0[1], chd[0], chd[1], chd[2], chd[3], jp[0], jp[1],
-                    tr[4], tr[4], tr[4], 0, wash, c.q, tribTaper, null,
+                    tr[4], tqMid, tqEnd, 0, wash, c.q, tribTaper, null,
                     ccx, ccz, tInCx, tInCz, Integer.MIN_VALUE, Integer.MIN_VALUE);
                 double bestHitPos = Double.POSITIVE_INFINITY;
                 int hitTarget = -1;
@@ -7170,7 +7679,8 @@ public final class MacroHydro {
                 for (int j = 1; j < k; j++) {
                     Poly prev = acceptedTribs[j];
                     if (prev == null) continue;
-                    double[] crossT = firstPolyConflict(tribPoly, prev, 1.35 * (wTrib + acceptedTribW[j]));
+                    double tClr = Math.min(1.15 * (wTrib + acceptedTribW[j]), (wTrib + acceptedTribW[j]) + 10.0);
+                    double[] crossT = firstPolyConflict(tribPoly, prev, tClr);
                     if (crossT != null && crossT[0] < bestHitPos) {
                         bestHitPos = crossT[0];
                         hitTarget = j;
@@ -7228,18 +7738,53 @@ public final class MacroHydro {
                 }
                 armScale *= 0.5;
             }
-            chd = computeConfluenceCubicHandles(s0[0], s0[1], dirX, dirZ, jp[0], jp[1],
-                joinTargetPoly, joinTargetT, armScale);
+            Poly finalTrib = null;
+            for (int fixIter = 0; fixIter < 4; fixIter++) {
+                chd = computeConfluenceCubicHandles(s0[0], s0[1], dirX, dirZ, jp[0], jp[1],
+                    joinTargetPoly, joinTargetT, armScale);
+                finalTrib = polyCubic(state, s0[0], s0[1], chd[0], chd[1], chd[2], chd[3], jp[0], jp[1],
+                    tr[4], tqMid, tqEnd, 0, wash, c.q, tribTaper, null,
+                    ccx, ccz, tInCx, tInCz, Integer.MIN_VALUE, Integer.MIN_VALUE);
+                double bestHit = Double.POSITIVE_INFINITY;
+                int hitIdx = -1;
+                double hitT = 0.0, hx = 0.0, hz = 0.0;
+                double[] cm = firstPolyCrossing(finalTrib, mainPoly, false, 0.0);
+                if (cm != null && cm[0] < bestHit) {
+                    bestHit = cm[0]; hitIdx = 0; hitT = cm[1]; hx = cm[2]; hz = cm[3];
+                }
+                for (int j = 1; j < k; j++) {
+                    Poly prev = acceptedTribs[j];
+                    if (prev == null) continue;
+                    double[] ct = firstPolyCrossing(finalTrib, prev, false, 0.0);
+                    if (ct != null && ct[0] < bestHit) {
+                        bestHit = ct[0]; hitIdx = j; hitT = ct[1]; hx = ct[2]; hz = ct[3];
+                    }
+                }
+                if (hitIdx < 0) break;
+                if (hitIdx == 0) {
+                    mainJoinT = Math.max(0.0, Math.min(1.0, hitT));
+                    joinTargetPoly = mainPoly;
+                    joinTargetT = mainJoinT;
+                    jp = new double[]{hx, hz};
+                    lvJ = mainPc != null ? pieceLevelAt(mainPc, mainJoinT) : quadLevel(ml0, ml1, ml2, mainJoinT);
+                } else {
+                    if (!Double.isNaN(resolvedMainT[hitIdx])) mainJoinT = resolvedMainT[hitIdx];
+                    joinTargetPoly = acceptedTribs[hitIdx];
+                    joinTargetT = hitT;
+                    jp = new double[]{hx, hz};
+                    double[] plv = acceptedTribLv[hitIdx];
+                    lvJ = quadLevel(plv[0], plv[1], plv[2], hitT);
+                }
+                armScale = fixIter == 0 ? 0.25 * armScale : 0.0;
+            }
             double lvT = (Double.isNaN(tr[2]) || Double.isNaN(lvJ)) ? lvJ : Math.max(lvJ, 0.5 * (tr[2] + lvJ));
             if (emit) {
                 addedPieces++;
                 addCubicPiece(state, ccx, ccz, tInCx, tInCz, Integer.MIN_VALUE, Integer.MIN_VALUE, list,
                     s0[0], s0[1], chd[0], chd[1], chd[2], chd[3], jp[0], jp[1],
-                    tr[2], lvT, lvJ, tr[4], tr[4], tr[4], wash, c, 0, tribTaper, null, false, false, false, true);
+                    tr[2], lvT, lvJ, tr[4], tqMid, tqEnd, wash, c, 0, tribTaper, null, false, false, false, true);
             }
-            acceptedTribs[k] = polyCubic(state, s0[0], s0[1], chd[0], chd[1], chd[2], chd[3], jp[0], jp[1],
-                tr[4], tr[4], tr[4], 0, wash, c.q, tribTaper, null,
-                ccx, ccz, tInCx, tInCz, Integer.MIN_VALUE, Integer.MIN_VALUE);
+            acceptedTribs[k] = finalTrib;
             acceptedTribLv[k] = new double[]{tr[2], lvT, lvJ};
             acceptedTribW[k] = wTrib;
             resolvedMainT[k] = mainJoinT;
@@ -7249,14 +7794,15 @@ public final class MacroHydro {
         double qTrib = 0.0;
         for (int k = 1; k < nIn; k++) {
             if (!Double.isNaN(resolvedMainT[k])) {
-                jnOut.add(resolvedMainT[k]);
+                jnOut.add(Math.max(0.05, Math.min(0.95, resolvedMainT[k])));
                 jnOut.add(ins[k][4]);
                 qTrib += ins[k][4];
             }
         }
-        double[] res = new double[1 + jnOut.size()];
+        double[] res = new double[2 + jnOut.size()];
         res[0] = qTrib;
-        for (int i = 0; i < jnOut.size(); i++) res[1 + i] = jnOut.get(i);
+        res[1] = qIndepOut;
+        for (int i = 0; i < jnOut.size(); i++) res[2 + i] = jnOut.get(i);
         return res;
     }
 
@@ -7279,7 +7825,7 @@ public final class MacroHydro {
                                                           double armScale) {
         double dxJ = jx - sx, dzJ = jz - sz;
         double distJ = Math.hypot(dxJ, dzJ);
-        if (distJ < 2.0) {
+        if (distJ < 2.0 || armScale <= 1e-4) {
             return new double[]{
                 sx + dxJ / 3.0, sz + dzJ / 3.0,
                 sx + (2.0 * dxJ) / 3.0, sz + (2.0 * dzJ) / 3.0

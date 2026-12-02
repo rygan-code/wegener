@@ -979,8 +979,8 @@ public final class MacroClimate {
         }
         if (!coarse && landOrInland) {
             double cwl = Double.isNaN(hKnown)
-                ? com.wegener.erosion.Drainage.wideCreekWater(x, z, 2.8)
-                : com.wegener.erosion.Drainage.wideCreekWaterForBed(x, z, 2.8, hKnown);
+                ? com.wegener.erosion.Drainage.wideCreekWater(x, z, 2.1)
+                : com.wegener.erosion.Drainage.wideCreekWaterForBed(x, z, 2.1, hKnown);
             if (!Double.isNaN(cwl) && (Double.isNaN(hKnown) || hKnown < cwl)) {
                 return temperatureAtHeight(x, z, cwl) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
             }

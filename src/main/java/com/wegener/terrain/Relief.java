@@ -1179,6 +1179,24 @@ public final class Relief {
         double fx = x / GEO, fz = z / GEO;
         int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
         double tx = fx - i, tz = fz - j;
+        if (tx == 0.0 && tz == 0.0) {
+            double[] a = node(i, j);
+            System.arraycopy(a, 0, r, 0, 16);
+            r[16] = a[29];
+            return;
+        }
+        if (tx == 0.0) {
+            double[] a = node(i, j), c = node(i, j + 1);
+            for (int k = 0; k < 16; k++) r[k] = a[k] + (c[k] - a[k]) * tz;
+            r[16] = a[29] + (c[29] - a[29]) * tz;
+            return;
+        }
+        if (tz == 0.0) {
+            double[] a = node(i, j), b = node(i + 1, j);
+            for (int k = 0; k < 16; k++) r[k] = a[k] + (b[k] - a[k]) * tx;
+            r[16] = a[29] + (b[29] - a[29]) * tx;
+            return;
+        }
         double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
         for (int k = 0; k < 16; k++) {
             double h0 = a[k] + (b[k] - a[k]) * tx, h1 = c[k] + (d[k] - c[k]) * tx;

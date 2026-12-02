@@ -53,17 +53,17 @@ final class Creeks {
     static final double W0 = 2.25, W1 = 2.25; // 半宽 = W0 + W1·√(上游长/W_LREF)（封顶 1）。0080t 用户"水面得差不多 5 格宽"；0107 原按本溪自身长度的比例渐宽
                                               // （48 格的短溪末端也 9 格宽，像大流量）→ 按离源实际距离 + 已汇入支流总长：短溪 ~4.5 格、长溪/汇流后到 9 格
     static final double W_LREF = 800;   // 0123 只剩蜿蜒幅度的参考半宽用（溪宽改由 Discharge 按流量定）
-    static final double W_MAX = 7.5;      // 小溪最大半宽（含加宽支流与喀斯特暗河涌泉出口 10–15 格全宽），查询外扩用
+    static final double W_MAX = 9.5;      // 小溪最大半宽（Manning 缓坡支流与喀斯特涌泉出口同步扩容），查询外扩用
     static final double MEANDER_K = 1.2, MEANDER_A0 = 2.0, MEANDER_SLOPE = 0.012;   // 0107 小溪蜿蜒：幅 (A0 + K·半宽)·平地系数，坡 0.012 时减半
     static final double MEANDER_LAM_BASE = 32, MEANDER_LAM_W = 8;
     static final double MEANDER_MAIN_SHARE = 0.75, MEANDER_HARM_SHARE = 0.25, MEANDER_HARM_RATIO = 0.47;
     static final double D0 = 1.3, D1 = 0.5; // 深：源头 → 汇口（0085：1.0/0.4 → 1.3/0.5，随宽加深）
     static final double WALL = 0.85;         // 岸坡（< 1.0 缓坡防超限）
-    static final double MARGIN = 2 * W_MAX + 60.0;   // 查询包围盒外扩（75 格：包络 ≥40 格深峡与 56 格水掩膜高速缓存）
-    static final double TRACE_BOUND = 686.0;   // 溪追踪最大可达包络半径（含海岸延伸及 MARGIN 外扩，供 SEEDS 预筛用）
+    static final double MARGIN = 2 * W_MAX + 60.0;   // 查询包围盒外扩（79 格：包络 ≥40 格深峡与宽溪水掩膜高速缓存）
+    static final double TRACE_BOUND = 690.0;   // 溪追踪最大可达包络半径（含海岸延伸及 MARGIN 外扩，供 SEEDS 预筛用）
     static final int MTN_MAX_STEPS = 32;       // 山地溪流最长追迹步数（32 * 24 = 768 格）
-    static final double MTN_TRACE_BOUND = 980.0; // 山地溪流最大可达包络半径（768+24 末步 + 96 海岸延伸 + 75 MARGIN + ~17 蜿蜒，< 2*CELL = 1024）
-    static final double SAFE_5X5_PAD = MARGIN + 48.0; // 123 格安全内边距（保证 5×5 查询窗内 [cx-2..cx+3] 外扩与摆动绝不越出 ring<=2 窗）
+    static final double MTN_TRACE_BOUND = 984.0; // 山地溪流最大可达包络半径（768+24 末步 + 96 海岸延伸 + 79 MARGIN + ~17 蜿蜒，< 2*CELL = 1024）
+    static final double SAFE_5X5_PAD = MARGIN + 48.0; // 127 格安全内边距（保证 5×5 查询窗内 [cx-2..cx+3] 外扩与摆动绝不越出 ring<=2 窗）
     static final double HW_MAX_REACH = 420.0;  // 干流源头山区支流最大放源半径
     static final double HW_LOW_REACH = 680.0;  // 河源普通支流实际最大包络（164 + 16*STEP + 132）
     static final double HW_MTN_REACH = 1010.0; // 河源山地支流实际最大包络（350 + 22*STEP + 132）
@@ -87,8 +87,10 @@ final class Creeks {
         private volatile double[] tribCum;   // 0107 各节点处汇入的支流上游总长（0126 改为首次查宽时按键收集本格 + 低优先级邻格的支流，存前缀和）
         private volatile double[] eff;
         private volatile float[] slopeInc;
+        private volatile float[] smoothSlope;
+        private volatile double[] hydroAttrs;
         private volatile HeadMeta headMeta;
-        private volatile double karstExitW = -1.0;
+        private volatile double karstQ = -1.0;
         final double minRawLv;
         Creek(State state, double[] xs, double[] zs, double[] lv, double joinLv, Creek into, int intoSeg, double intoT, boolean fromLake) {
             this.state = state;
@@ -165,40 +167,87 @@ final class Creeks {
             }
         }
 
-        double karstExitHalfW() {
-            double k = karstExitW;
+        private double[] hydroAttrs() {
+            double[] h = hydroAttrs;
+            if (h != null) return h;
+            int mid = xs.length / 2;
+            double mx = xs[mid], mz = zs[mid];
+            double[] rg = com.wegener.terrain.Relief.geology(mx, mz);
+            double rh = Math.max(0.0, Math.min(1.0, (1.0 - rg[13]) * 0.72 + rg[12] * 0.18 + rg[15] * 0.15));
+            double tM = rg[5];
+            double pM = rg[6];
+            double veg = sstep01((pM - 0.14) / 0.34) * sstep01((tM + 4.0) / 10.0);
+            double wet = 0.65 * sstep01((pM - 0.42) / 0.30) * sstep01((tM + 1.0) / 8.0)
+                * (1.0 - sstep01((lv[mid] - SEA - 12.0) / 20.0));
+            h = new double[]{rh, veg, wet};
+            hydroAttrs = h;
+            return h;
+        }
+
+        /** 喀斯特暗河涌泉基准实流量 Q_karst（统一走 Discharge(Q, S) 定宽深，消除涌泉口与下游溪道宽度台阶）。 */
+        double karstBaseQ() {
+            double k = karstQ;
             if (k >= 0.0) return k;
             if (fromLake) {
-                karstExitW = 0.0;
+                karstQ = 0.0;
                 return 0.0;
             }
             double[] geo = com.wegener.terrain.Geology.at(xs[0], zs[0]);
             if (geo[com.wegener.terrain.Geology.CARBONATE] < 0.28 || geo[com.wegener.terrain.Geology.VOLC] >= 0.30) {
-                karstExitW = 0.0;
+                karstQ = 0.0;
                 return 0.0;
             }
             HeadMeta hm = headMeta();
-            k = hm.kind == Drainage.HEAD_KARST_CAVE ? Math.min(5.5, Math.max(3.5, 0.68 * Math.max(5.0, hm.poolR))) : 0.0;
-            karstExitW = k;
+            k = hm.kind == Drainage.HEAD_KARST_CAVE
+                ? Math.max(0.35, 0.14 * Math.max(5.0, hm.poolR) * Math.max(0.45, p))
+                : 0.0;
+            karstQ = k;
             return k;
+        }
+
+        double karstExitHalfW() {
+            return karstBaseQ() > 0.0 ? halfWidth(0.0) : 0.0;
         }
 
         double halfWidth(double pp) {
             double L = upLen(pp);
-            double kw = karstExitHalfW();
-            if (kw > 0.0) {
-                double fullW = com.wegener.hydro.Discharge.halfWidth(q(L + 220.0));
-                return Math.min(W_MAX, Math.max(kw, fullW));
-            }
-            double fullW = com.wegener.hydro.Discharge.halfWidth(q(L));
+            double kbq = karstBaseQ();
+            double qq = q(L) + kbq;
+            double slp = smoothSlopeAt(pp);
+            double[] ha = hydroAttrs();
+            double n = com.wegener.hydro.Discharge.bedRoughness(slp, ha[0], ha[2], qq);
+            double rW = com.wegener.hydro.Discharge.aspectRatioRW(ha[0], 0.0, ha[1]);
+            double fullW = com.wegener.hydro.Discharge.manningHalfWidth(qq, slp, n, rW);
+            if (kbq > 0.0) return Math.min(W_MAX, fullW);
             if (fromLake) {
-                double wMin = 2.2;
-                return Math.min(W_MAX, wMin + (fullW - wMin) * sstep01(L / 90.0));
+                double fL = sstep01(L / 90.0);
+                double wMin = Math.min(2.2, fullW);
+                return Math.min(W_MAX, wMin + (fullW - wMin) * fL);
             }
-            // 非湖发源：前 ~145 格内由 ~1.8–2 格细流长距平滑展宽至 ≥8 格，避免钝头断槽
             double u = Math.max(0.0, Math.min(1.0, L / 145.0));
-            double wMin = 0.92;
-            return Math.min(W_MAX, wMin + (fullW - wMin) * (0.20 * u + 0.80 * sstep01(u)));
+            double fU = 0.20 * u + 0.80 * sstep01(u);
+            double wMin = Math.min(0.92, fullW);
+            return Math.min(W_MAX, wMin + (fullW - wMin) * fU);
+        }
+
+        double depthAt(double pp) {
+            double L = upLen(pp);
+            double kbq = karstBaseQ();
+            double qq = q(L) + kbq;
+            double slp = smoothSlopeAt(pp);
+            double[] ha = hydroAttrs();
+            double n = com.wegener.hydro.Discharge.bedRoughness(slp, ha[0], ha[2], qq);
+            double rW = com.wegener.hydro.Discharge.aspectRatioRW(ha[0], 0.0, ha[1]);
+            double fullD = com.wegener.hydro.Discharge.thalwegDepth(
+                com.wegener.hydro.Discharge.manningMeanDepth(qq, slp, n, rW));
+            if (kbq > 0.0) return fullD;
+            if (fromLake) {
+                double fL = sstep01(L / 90.0);
+                return fullD * (0.85 + 0.15 * fL);
+            }
+            double u = Math.max(0.0, Math.min(1.0, L / 145.0));
+            double fU = 0.20 * u + 0.80 * sstep01(u);
+            return fullD * (0.75 + 0.25 * fU);
         }
 
         /** 0123 上游长度 → 流量（Hack 定律，同河流的流量单位与宽深定律）。 */
@@ -247,6 +296,7 @@ final class Creeks {
             double[] gCross = new double[n];
             double[] dynCut = new double[n];
             double[] dynInsetArr = new double[n];
+            double[] ha = hydroAttrs();
             for (int i = 0; i < n; i++) {
                 double slp = n == 1 ? 0.0
                     : (i == 0 ? 0.7 * rawSlp[0] + 0.3 * rawSlp[1]
@@ -257,11 +307,14 @@ final class Creeks {
                 double tl = Math.sqrt(tx * tx + tz * tz);
                 double nx = tl > 1e-9 ? -tz / tl : 0.0;
                 double nz = tl > 1e-9 ? tx / tl : 1.0;
-                double fullW = com.wegener.hydro.Discharge.halfWidth(q(cum[i]));
+                double qi = q(cum[i]);
+                double ni = com.wegener.hydro.Discharge.bedRoughness(slp, ha[0], ha[2], qi);
+                double rWi = com.wegener.hydro.Discharge.aspectRatioRW(ha[0], 0.0, ha[1]);
+                double fullW = com.wegener.hydro.Discharge.manningHalfWidth(qi, slp, ni, rWi);
                 double uW = Math.max(0.0, Math.min(1.0, cum[i] / 145.0));
                 double estW = fromLake
-                    ? Math.min(W_MAX, 2.2 + (fullW - 2.2) * sstep01(cum[i] / 90.0))
-                    : Math.min(W_MAX, 0.92 + (fullW - 0.92) * (0.20 * uW + 0.80 * sstep01(uW)));
+                    ? Math.min(W_MAX, Math.min(2.2, fullW) + (fullW - Math.min(2.2, fullW)) * sstep01(cum[i] / 90.0))
+                    : Math.min(W_MAX, Math.min(0.92, fullW) + (fullW - Math.min(0.92, fullW)) * (0.20 * uW + 0.80 * sstep01(uW)));
                 double ws = Math.min(W_MAX, Math.max(estW, Math.min(7.0, 1.3 + 4.0 * sstep01(cum[i] / 145.0)))) + 1.5;
                 double h1c = com.wegener.terrain.macro.MacroTerrain.height(xs[i], zs[i]);
                 double h1L = com.wegener.terrain.macro.MacroTerrain.height(xs[i] + ws * nx, zs[i] + ws * nz);
@@ -318,9 +371,44 @@ final class Creeks {
                 run = Math.min(run, Math.max(lvFloor, Math.min(gs[i], gCross[i]) - localCut));
                 e[i] = Math.max(run, end);
             }
+            float[] ss = new float[n];
+            if (n > 1) {
+                double[] segSlp = new double[n - 1];
+                for (int i = 0; i < n - 1; i++) {
+                    double dLv = Math.max(0.0, MacroHydro.seaSnap(e[i]) - MacroHydro.seaSnap(e[i + 1]));
+                    double sRaw = dLv / Math.max(4.0, cum[i + 1] - cum[i]);
+                    segSlp[i] = Math.min(com.wegener.hydro.Discharge.S_MAX, sRaw);
+                }
+                for (int i = 0; i < n; i++) {
+                    double sNode = i == 0 ? segSlp[0]
+                        : (i == n - 1 ? segSlp[n - 2] : 0.5 * (segSlp[i - 1] + segSlp[i]));
+                    ss[i] = (float) sNode;
+                }
+                float[] ss0 = ss.clone();
+                for (int i = 0; i < n; i++) {
+                    double sL = i > 0 ? ss0[i - 1] : ss0[i];
+                    double sR = i + 1 < n ? ss0[i + 1] : ss0[i];
+                    ss[i] = (float) (0.25 * sL + 0.5 * ss0[i] + 0.25 * sR);
+                }
+            }
+            this.smoothSlope = ss;
             this.slopeInc = sIncArr;
             this.eff = e;
             return e;
+        }
+
+        double smoothSlopeAt(double pp) {
+            float[] ss = this.smoothSlope;
+            if (ss == null) {
+                eff();
+                ss = this.smoothSlope;
+            }
+            if (ss == null || ss.length == 0) return com.wegener.hydro.Discharge.S_REF;
+            int n = ss.length;
+            if (n == 1) return ss[0];
+            int i = Math.min(n - 2, Math.max(0, (int) pp));
+            double f = Math.max(0.0, Math.min(1.0, pp - i));
+            return ss[i] + (ss[i + 1] - ss[i]) * f;
         }
 
         double levelAt(int seg, double t) {
@@ -710,7 +798,7 @@ final class Creeks {
     private static final int[] NO_I = new int[0];
     private static final double TILE_R = Math.hypot(8.0, 8.0) + 1e-6;
     private static final int COL_CACHE_MAX = 96_000;
-    private static final double EDGE_W_BOUND = 9.0;   // 0132 粗预筛安全半宽上界（实际 W_MAX=7.5）
+    private static final double EDGE_W_BOUND = 11.0;   // 0132 粗预筛安全半宽上界（实际 W_MAX=9.5）
     private static final java.util.concurrent.atomic.AtomicLong EPOCH = new java.util.concurrent.atomic.AtomicLong();
     private static volatile State STATE = new State(0L, 0L);
 
@@ -1801,10 +1889,9 @@ final class Creeks {
                         double pp = c.sp[k] + (c.sp[k + 1] - c.sp[k]) * tk;   // 原折线参数
                         int i = Math.min(n - 2, (int) pp);
                         double t = pp - i;
-                        double qq = c.q(c.upLen(pp) + (c.karstExitHalfW() > 0.0 ? 220.0 : 0.0));   // 0123 按流量（喀斯特涌泉叠加上游暗河虚流量以保证通航宽度与水深）
                         double w = c.halfWidth(pp);
                         double lv = c.levelAt(i, t);
-                        double dep = (d <= w || d - w < edge) ? com.wegener.hydro.Discharge.depth(qq) * Math.min(1.0, Math.max(0.55, w / 3.2)) : 0;
+                        double dep = (d <= w || d - w < edge) ? c.depthAt(pp) : 0;
                         double seaR = sstep01((lv - SEA - 0.5) / 2.5);
                         double seaZeroC = lv <= SEA + 1e-4 ? 1.0 : 0.0;
                         double sInc = c.slopeIncAt(i, t) * seaR;
