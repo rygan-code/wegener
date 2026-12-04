@@ -39,6 +39,8 @@ final class LakeShore {
         final long[] path = new long[MAX_STEPS];
         final double[] outS = new double[4];
         final double[] outL = new double[4];
+        final double[] outDepth = new double[4];
+        final double[] outK = new double[4];
     }
 
     private static final ThreadLocal<QuadMemo> QM = ThreadLocal.withInitial(QuadMemo::new);
@@ -49,7 +51,7 @@ final class LakeShore {
         STATE = new State(GEN.incrementAndGet());
     }
 
-    /** 连续湖床雕刻与低鞍部闭合（供 finalHeightUncached 使用；多湖交汇平滑融合，消除单胜者截断）。 */
+    /** 连续湖床雕刻与低鞍部闭合（供 finalHeightUncached 使用；按湖成因平滑分档刻深，多湖交汇平滑融合，消除单胜者截断）。 */
     static double applyBed(double x, double z, double h, MacroHydro.Channel ch) {
         State st = STATE;
         QuadMemo m = QM.get();
@@ -59,8 +61,10 @@ final class LakeShore {
         for (int i = 0; i < cnt; i++) {
             double L = m.outL[i];
             if (h < L) {
-                double cut = Math.min(MacroHydro.LAKE_DEPTH, MacroHydro.LAKE_SHORE_K * (L - h));
-                double cand = Math.min(h, L - m.outS[i] * cut);
+                double maxD = m.outDepth[i];
+                double kSh = m.outK[i];
+                double cut = maxD * Math.tanh((kSh * (L - h)) / Math.max(1.0, maxD));
+                double cand = Math.min(h, Math.max(-48.0, L - m.outS[i] * cut));
                 if (cand < hCarved) hCarved = cand;
             }
         }
@@ -165,8 +169,16 @@ final class LakeShore {
                          + ((m01 + (m11 - m01) * tx) * tz);
             if (wQuad <= 0.0) continue;
             double dMin = Double.MAX_VALUE;
+            double genDepth = MacroHydro.LAKE_DEPTH, genK = MacroHydro.LAKE_SHORE_K;
             for (MacroHydro.WetLake b : wl) {
-                if (sameLevel(b.level, L)) dMin = Math.min(dMin, b.distToBox(x, z));
+                if (sameLevel(b.level, L)) {
+                    double bd = b.distToBox(x, z);
+                    if (bd < dMin) {
+                        dMin = bd;
+                        genDepth = b.maxDepth;
+                        genK = b.shoreK;
+                    }
+                }
             }
             if (dMin >= MacroHydro.LAKE_SHORE_RANGE) continue;
             double wEnv = 1.0 - MacroHydro.sstep01((dMin - ENV_FULL) / (MacroHydro.LAKE_SHORE_RANGE - ENV_FULL));
@@ -174,6 +186,8 @@ final class LakeShore {
             if (s > 0.0) {
                 m.outS[cnt] = s;
                 m.outL[cnt] = L;
+                m.outDepth[cnt] = genDepth;
+                m.outK[cnt] = genK;
                 cnt++;
             }
         }

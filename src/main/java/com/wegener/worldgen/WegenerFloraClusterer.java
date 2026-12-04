@@ -17,6 +17,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -31,6 +32,7 @@ public final class WegenerFloraClusterer {
     private WegenerFloraClusterer() {}
 
     private static final ResourceKey<Biome> K_BOREAL_BOG = modBiome("boreal_bog");
+    private static final ResourceKey<Biome> K_GREAT_MARSH = modBiome("great_marsh");
     private static final ResourceKey<Biome> K_TEMPERATE_STEPPE = modBiome("temperate_steppe");
     private static final ResourceKey<Biome> K_REDWOOD_FOREST = modBiome("redwood_forest");
     private static final ResourceKey<Biome> K_EXTINCT_VOLCANO = modBiome("extinct_volcano");
@@ -52,6 +54,7 @@ public final class WegenerFloraClusterer {
         REDWOOD(0.47),
         JUNGLE(0.42),
         SWAMP(0.49),
+        GREAT_MARSH(0.41),
         BOREAL_BOG(0.50),
         SPARSE_HILLS(0.61);
 
@@ -119,6 +122,8 @@ public final class WegenerFloraClusterer {
         boolean hasActiveVolcano = WegenerSurfaceFeatures.hasNearActiveVolcano(x0, z0);
         Block featherGrass = WegenerBlocks.FEATHER_GRASS.get();
         Block cottongrass = WegenerBlocks.COTTONGRASS.get();
+        Block cattail = WegenerBlocks.CATTAIL.get();
+        Block marshReed = WegenerBlocks.MARSH_REED.get();
         Block peatBlock = WegenerBlocks.PEAT_BLOCK.get();
 
         for (int lz = 0; lz < 16; lz++) {
@@ -166,7 +171,7 @@ public final class WegenerFloraClusterer {
 
                 double roll = FloraClusterField.hash01(seed, wx, wz, 0xF10A4L);
                 Block plant = pickSpecies(prof, zone, shaded, ground, peatBlock, featherGrass, cottongrass,
-                    concavity, moistureBoost, roll);
+                    cattail, marshReed, concavity, moistureBoost, roll);
                 placePlant(chunk, bp, wx, y0, wz, maxBuildY, plant);
             }
         }
@@ -174,6 +179,7 @@ public final class WegenerFloraClusterer {
 
     private static Profile profileOf(Holder<Biome> bh) {
         if (bh.is(K_BOREAL_BOG)) return Profile.BOREAL_BOG;
+        if (bh.is(K_GREAT_MARSH)) return Profile.GREAT_MARSH;
         if (bh.is(K_TEMPERATE_STEPPE)) return Profile.STEPPE;
         if (bh.is(K_REDWOOD_FOREST) || bh.is(Biomes.OLD_GROWTH_PINE_TAIGA) || bh.is(Biomes.OLD_GROWTH_SPRUCE_TAIGA)) {
             return Profile.REDWOOD;
@@ -377,7 +383,10 @@ public final class WegenerFloraClusterer {
                 || st.is(Blocks.PODZOL) || st.is(Blocks.ROOTED_DIRT) || st.is(Blocks.MOSS_BLOCK)) {
             return true;
         }
-        return (prof == Profile.BOREAL_BOG || prof == Profile.SWAMP)
+        if (prof == Profile.GREAT_MARSH && (st.is(Blocks.CLAY) || st.is(Blocks.SAND))) {
+            return true;
+        }
+        return (prof == Profile.BOREAL_BOG || prof == Profile.SWAMP || prof == Profile.GREAT_MARSH)
             && (st.is(peatBlock) || st.is(Blocks.MUD) || st.is(Blocks.MUDDY_MANGROVE_ROOTS));
     }
 
@@ -392,6 +401,7 @@ public final class WegenerFloraClusterer {
 
     private static Block pickSpecies(Profile prof, int zone, boolean shaded, BlockState ground,
                                      Block peatBlock, Block featherGrass, Block cottongrass,
+                                     Block cattail, Block marshReed,
                                      double concavity, double moistureBoost, double r) {
         switch (prof) {
             case PLAINS:
@@ -429,6 +439,21 @@ public final class WegenerFloraClusterer {
                     return r < 0.48 ? Blocks.TALL_GRASS : (r < 0.80 ? Blocks.SHORT_GRASS : Blocks.FERN);
                 }
                 return r < 0.70 ? Blocks.SHORT_GRASS : Blocks.FERN;
+            case GREAT_MARSH:
+                if (zone == 3) {
+                    if (r < 0.42) return marshReed;
+                    if (r < 0.64) return cattail;
+                    if (r < 0.86) return Blocks.TALL_GRASS;
+                    return r < 0.94 ? Blocks.SHORT_GRASS : Blocks.BLUE_ORCHID;
+                }
+                if (zone == 2) {
+                    if (r < 0.28) return marshReed;
+                    if (r < 0.44) return cattail;
+                    if (r < 0.70) return Blocks.TALL_GRASS;
+                    return r < 0.90 ? Blocks.SHORT_GRASS : Blocks.FERN;
+                }
+                if (r < 0.14) return marshReed;
+                return r < 0.82 ? Blocks.SHORT_GRASS : Blocks.FERN;
             case BOREAL_BOG: {
                 boolean wetSoil = ground.is(peatBlock) || ground.is(Blocks.MUD) || ground.is(Blocks.MUDDY_MANGROVE_ROOTS);
                 if (zone == 3) {
@@ -457,12 +482,18 @@ public final class WegenerFloraClusterer {
 
     private static void placePlant(ChunkAccess chunk, BlockPos.MutableBlockPos bp,
                                    int wx, int y0, int wz, int maxBuildY, Block plant) {
-        if (plant == Blocks.TALL_GRASS || plant == Blocks.LARGE_FERN) {
+        if (plant instanceof DoublePlantBlock) {
             if (y0 + 2 < maxBuildY && chunk.getBlockState(bp.set(wx, y0 + 2, wz)).isAir()) {
-                chunk.setBlockState(bp.set(wx, y0 + 1, wz),
-                    plant.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER), false);
-                chunk.setBlockState(bp.set(wx, y0 + 2, wz),
-                    plant.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER), false);
+                BlockState lower = plant.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER);
+                if (lower.hasProperty(BlockStateProperties.WATERLOGGED)) {
+                    lower = lower.setValue(BlockStateProperties.WATERLOGGED, false);
+                }
+                BlockState upper = plant.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER);
+                if (upper.hasProperty(BlockStateProperties.WATERLOGGED)) {
+                    upper = upper.setValue(BlockStateProperties.WATERLOGGED, false);
+                }
+                chunk.setBlockState(bp.set(wx, y0 + 1, wz), lower, false);
+                chunk.setBlockState(bp.set(wx, y0 + 2, wz), upper, false);
                 return;
             }
             Block fallback = plant == Blocks.LARGE_FERN ? Blocks.FERN : Blocks.SHORT_GRASS;

@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "half=lower,waterlogged=false": {
+      "model": "wegener:block/marsh_reed_bottom"
+    },
+    "half=lower,waterlogged=true": {
+      "model": "wegener:block/marsh_reed_bottom"
+    },
+    "half=upper,waterlogged=false": {
+      "model": "wegener:block/marsh_reed_top"
+    },
+    "half=upper,waterlogged=true": {
+      "model": "wegener:block/marsh_reed_top"
+    }
+  }
+}

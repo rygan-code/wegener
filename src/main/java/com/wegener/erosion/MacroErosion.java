@@ -62,6 +62,7 @@ public final class MacroErosion {
         final com.wegener.util.ChunkDoubleCache bcolsInt = new com.wegener.util.ChunkDoubleCache(2048);
         final java.util.concurrent.ConcurrentHashMap<Long, double[]> bcolsFrac = new java.util.concurrent.ConcurrentHashMap<>();   // 0080j 刻溪前
         final java.util.concurrent.ConcurrentHashMap<Long, java.util.List<double[]>> fans = new java.util.concurrent.ConcurrentHashMap<>();
+        final java.util.concurrent.ConcurrentHashMap<Long, java.util.List<double[]>> lakeDeltas = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.ConcurrentHashMap<Long, double[][]> depCells = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.ConcurrentHashMap<Long, Double> talusNodes = new java.util.concurrent.ConcurrentHashMap<>();
         volatile CraterState craterState;
@@ -117,7 +118,10 @@ public final class MacroErosion {
         CoastalDynamics.bindSeed(seed);
         SaltPlayas.bindSeed(seed);
         GlacialCirques.bindSeed(seed);
+        GlacialPiedmontLakes.bindSeed(seed);
+        GreatMarshes.bindSeed(seed);
         KarstTarns.bindSeed(seed);   // 喀斯特封闭溶潭
+        PiedmontSprings.bindSeed(seed);
         A3Dissection.bindSeed(seed);   // 0074：解剖层缓存随种子失效（P6）
     }
 
@@ -132,7 +136,10 @@ public final class MacroErosion {
         CoastalDynamics.clearState();
         SaltPlayas.clearState();
         GlacialCirques.clearState();
+        GlacialPiedmontLakes.clearState();
+        GreatMarshes.clearState();
         KarstTarns.clearState();
+        PiedmontSprings.clearState();
         A3Dissection.clearState();
     }
 
@@ -196,7 +203,8 @@ public final class MacroErosion {
         }
         double rivW = sstep(2.0, 18.0, MacroHydro.riverEdgeDistance(x, z));
         double deltaProtect = sstep(1.15, 1.35, deltaU(x, z));
-        double chanW = lakeW * pondW * rivW * crkW * oxW * deltaProtect;
+        double marshProtect = GreatMarshes.reliefFade(x, z);
+        double chanW = lakeW * pondW * rivW * crkW * oxW * deltaProtect * marshProtect;
         if (chanW <= 1e-4) return h;
 
         double sagLift = 0.0;
@@ -254,7 +262,9 @@ public final class MacroErosion {
             result = postCoastHeight(sx, sz);
             result = SaltPlayas.carve(sx, sz, result);
             result = GlacialCirques.carve(sx, sz, result);
+            result = GlacialPiedmontLakes.carve(sx, sz, result);
             result = KarstTarns.carve(sx, sz, result);
+            result = PiedmontSprings.carve(sx, sz, result);
             // 0087 最终地形软上限 450（用户指示）：广域 C2 代数收尖代替窄 tanh，防止极高峰顶变成平顶台地
             if (result > TOP_SOFT) {
                 double d = result - TOP_SOFT, span = TOP_MAX - TOP_SOFT;
@@ -286,8 +296,9 @@ public final class MacroErosion {
         double sf = h < 60.5 ? com.wegener.terrain.Relief.seafloorRelief(x, z, h) : 0.0;
         double fc = WaterMask.inlandReliefFade(x, z, h);
         if (fc <= 0 && dk <= 0 && sf == 0.0) {
-            return h + shorelineIrregularity(seed, x, z, h, Double.NaN, Double.NaN, false)
+            double hBase = h + shorelineIrregularity(seed, x, z, h, Double.NaN, Double.NaN, false)
                 + inlandFlatBasinMicroRelief(seed, x, z, h, Double.NaN, Double.NaN, false);
+            return hBase + salinePaleoTerrace(x, z, hBase, Double.NaN);
         }
         double osFade = -1.0;
         double seaMask = 1.0;
@@ -303,8 +314,9 @@ public final class MacroErosion {
             }
         }
         if (fc <= 0 && dk <= 0) {
-            return h + sf + shorelineIrregularity(seed, x, z, h, Double.NaN, Double.NaN, false)
+            double hBase = h + sf + shorelineIrregularity(seed, x, z, h, Double.NaN, Double.NaN, false)
                 + inlandFlatBasinMicroRelief(seed, x, z, h, Double.NaN, Double.NaN, false);
+            return hBase + salinePaleoTerrace(x, z, hBase, Double.NaN);
         }
         double riverFade = MacroHydro.riverReliefFade(x, z);
         if (riverFade <= 0) return h + sf;
@@ -319,15 +331,17 @@ public final class MacroErosion {
             dk = seaMask <= 1e-4 ? 0.0 : WaterMask.relief(x, z, h, dk, riverFade, creekDist) * seaMask;
         }
         if (fc <= 0) {
-            return h + dk + sf + shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false)
+            double hBase = h + dk + sf + shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false)
                 + inlandFlatBasinMicroRelief(seed, x, z, h, riverFade, creekDist, false);
+            return hBase + salinePaleoTerrace(x, z, hBase, riverFade);
         }
         double[] rp = workMemo(STATE).rp4;
         com.wegener.terrain.Relief.partsInto4(x, z, h, rp);
         double rp0 = rp[0], rp1 = rp[1], rp2 = rp[2], rp3 = rp[3];
         if (rp0 == 0 && rp1 == 0 && rp2 == 0 && rp3 == 0) {
-            return h + dk + sf + shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false)
+            double hBase = h + dk + sf + shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false)
                 + inlandFlatBasinMicroRelief(seed, x, z, h, riverFade, creekDist, false);
+            return hBase + salinePaleoTerrace(x, z, hBase, riverFade);
         }
         // 0083 谷—岭：离最近水道（河谷边缘 / 溪槽边）越远越高，1 − e^(−d/70) 饱和到谷—岭幅度——水道是谷底、分水岭是山脊；随机起伏降到六成作细节
         // 距离只用溪/干沟（按外扩包围盒算，封顶 DRAIN_MAX，距离场连续）。0084：原也用"到河谷边缘的距离"——河段只在谷内（归一距离 <1）查得到，
@@ -354,7 +368,21 @@ public final class MacroErosion {
         double res = h + WaterMask.relief(x, z, h, r, riverFade, creekDist) + dk + sf;   // 0115 近水渐隐/保护集中到 WaterMask（规则与沿革见该类）
         double shoreJit = shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false);
         double basinMicro = inlandFlatBasinMicroRelief(seed, x, z, h, riverFade, creekDist, false);
-        return res + shoreJit + basinMicro;
+        double out = res + shoreJit + basinMicro;
+        return out + salinePaleoTerrace(x, z, out, riverFade);
+    }
+
+    /** 退缩内流咸水湖古湖岸波切阶地（仅在退缩环带内以单调保序小幅正弦台阶显现，零悬崖）。 */
+    private static double salinePaleoTerrace(double x, double z, double h, double riverFade) {
+        double[] ctx = MacroHydro.lakeShoreContext(x, z, h);
+        if (ctx == null || ctx[3] <= 0.5) return 0.0;
+        double above = h - ctx[0];
+        double span = Math.min(9.5, ctx[1] - ctx[0]);
+        if (above <= 0.6 || above >= span) return 0.0;
+        double rf = Double.isNaN(riverFade) ? MacroHydro.riverReliefFade(x, z) : riverFade;
+        if (rf <= 1e-4) return 0.0;
+        double env = sstep(0.6, 1.6, above) * (1.0 - sstep(span - 1.5, span, above)) * rf;
+        return 0.32 * Math.sin(2.0 * Math.PI * above / 2.8) * env;
     }
 
     /** 深内陆平缓低盆地（y=62..63）温和纯正向微起伏：打破大面积平贴草地，绝不把地面压低至水面以下。 */
@@ -675,7 +703,7 @@ public final class MacroErosion {
     }
 
     private static double coarsePreCrater(State st, double x, double z) {
-        double result = preTalus(st, x, z);
+        double result = GreatMarshes.carve(x, z, preTalus(st, x, z));
         if (result < 60.5) {
             double sf = com.wegener.terrain.Relief.seafloorRelief(x, z, result);
             if (sf != 0.0) {
@@ -746,7 +774,7 @@ public final class MacroErosion {
         double riverFadeCoarse = MacroHydro.riverReliefFade(x, z);
         result += shorelineIrregularity(seed, x, z, hPreRelief, riverFadeCoarse, 999.0, true)
             + inlandFlatBasinMicroRelief(seed, x, z, hPreRelief, riverFadeCoarse, 999.0, true);
-        return result;
+        return result + salinePaleoTerrace(x, z, result, riverFadeCoarse);
     }
 
     static final double DRAIN_L = 130, DRAIN_MAX = 240;   // 0083 谷—岭 e 折距离 / 距离封顶（格；100→130 放缓溪畔上坡度，保持窗口 240 不增加搜索开销）
@@ -831,6 +859,11 @@ public final class MacroErosion {
         return Ponds.water(x, z, finalBed);
     }
 
+    /** 小湖岸线上下文：{rho, level, radius, depth, genesis}，超出湖岸邻域返回 {@code null}。 */
+    public static double[] pondShoreContext(double x, double z) {
+        return Ponds.shoreContext(x, z);
+    }
+
     /** 0106 牛轭湖水面（湖内且地面低于水面），否则 NaN。 */
     public static double oxbowWater(double x, double z) {
         return Oxbows.water(x, z, finalHeight(x, z));
@@ -886,6 +919,16 @@ public final class MacroErosion {
         return GlacialCirques.water(x, z, finalBed);
     }
 
+    /** 封闭山麓冰川指状湖水位（无或地面高于水面返回 NaN）。 */
+    public static double piedmontLakeWater(double x, double z) {
+        return GlacialPiedmontLakes.water(x, z, finalHeight(x, z));
+    }
+
+    /** 以已知最终地面判封闭山麓冰川指状湖水位。 */
+    public static double piedmontLakeWater(double x, double z, double finalBed) {
+        return GlacialPiedmontLakes.water(x, z, finalBed);
+    }
+
     /** 干盐湖盐滩状态透传，无则返回 null。 */
     public static double[] saltPlayaInfo(double x, double z) {
         return SaltPlayas.infoAt(x, z);
@@ -919,6 +962,51 @@ public final class MacroErosion {
     /** 高山冰斗状态透传，无则返回 null。 */
     public static double[] glacialCirqueInfo(double x, double z) {
         return GlacialCirques.infoAt(x, z);
+    }
+
+    /** 山麓冰川湖/终碛状态透传，无则返回 null。 */
+    public static double[] glacialPiedmontInfo(double x, double z) {
+        return GlacialPiedmontLakes.infoAt(x, z);
+    }
+
+    /** 山前泉眼绿洲/岩溶接触泉水面（无或地面未低于水面返回 NaN）。 */
+    public static double piedmontSpringWater(double x, double z) {
+        return PiedmontSprings.water(x, z, finalHeight(x, z));
+    }
+
+    /** 以已知最终地面判山前泉眼/接触泉水面。 */
+    public static double piedmontSpringWater(double x, double z, double finalBed) {
+        return PiedmontSprings.water(x, z, finalBed);
+    }
+
+    /** 山前泉眼绿洲/岩溶接触泉状态透传，无则返回 null。 */
+    public static double[] piedmontSpringInfo(double x, double z) {
+        return PiedmontSprings.infoAt(x, z);
+    }
+
+    /** 山前泉眼单元探针摘要透传。 */
+    public static double[] piedmontSpringCell(int gx, int gz) {
+        return PiedmontSprings.probeCell(gx, gz);
+    }
+
+    /** 0.5.0 大泽湿地水位（主大泽浅湖/伴生泊/分汊水道内且低于水面 → 水位，否则 NaN）。 */
+    public static double greatMarshWater(double x, double z) {
+        return GreatMarshes.water(x, z, finalHeight(x, z));
+    }
+
+    /** 以已知最终地面判大泽湿地水面。 */
+    public static double greatMarshWater(double x, double z, double finalBed) {
+        return GreatMarshes.water(x, z, finalBed);
+    }
+
+    /** 0.5.0 大泽湿地地貌状态透传 {wetlandWeight, waterDepth, distToWaterEdge, mode, marshWL}，无则返回 null。 */
+    public static double[] greatMarshInfo(double x, double z) {
+        return GreatMarshes.infoAt(x, z);
+    }
+
+    /** 0.5.0 大泽湿地粗格摘要透传（供单测与水文预览使用）。 */
+    public static double[] greatMarshCellSummary(int cx, int cz) {
+        return GreatMarshes.cellSummary(cx, cz);
     }
 
     /** 结构化地质勘探采样结果（纯 Java 离线可测，供地质锤与服务端同步包复用）。 */
@@ -987,6 +1075,8 @@ public final class MacroErosion {
         if (guyotInfo(x, z) != null) features.add("平顶海山(Guyot)");
         if (coldSeepInfo(x, z) != null) features.add("深海冷泉盐池(Cold Seep)");
         if (glacialCirqueInfo(x, z) != null) features.add("高山冰斗/终碛");
+        if (glacialPiedmontInfo(x, z) != null) features.add("冰川山麓湖/终碛");
+        if (piedmontSpringInfo(x, z) != null) features.add("山前泉眼绿洲/岩溶接触泉");
         if (karstSinkholeInfo(x, z) != null) features.add("喀斯特落水洞(Doline)");
         if ((int) Math.round(tg[8]) == 2 && tg[7] <= 180.0 && hFinal < 38.0) features.add("洋中脊热液黑烟囱带");
         else if (zone == ClimateZone.KELP_FOREST_OCEAN) features.add("巨藻岩礁带");
@@ -1138,6 +1228,10 @@ public final class MacroErosion {
             landform = "cold_seep";
         } else if (glacialCirqueInfo(x, z) != null) {
             landform = "glacial_cirque";
+        } else if (glacialPiedmontInfo(x, z) != null) {
+            landform = "glacial_piedmont";
+        } else if (piedmontSpringInfo(x, z) != null) {
+            landform = "piedmont_spring";
         } else if ((int) Math.round(tg[8]) == 2 && tg[7] <= 180.0 && hFinal < 38.0) {
             landform = "hydrothermal_ridge";
         } else if (zone == ClimateZone.KELP_FOREST_OCEAN) {
@@ -1178,6 +1272,11 @@ public final class MacroErosion {
         return Ponds.list(gx, gz);
     }
 
+    /** 0.5.0 探针：单元 (gx,gz) 的小湖成因深度与水量平衡详情。 */
+    public static java.util.List<double[]> pondDetails(int gx, int gz) {
+        return Ponds.listDetails(gx, gz);
+    }
+
     /** 0080j 渲染/探针：粗格 (cx,cz) 撒出的溪线，每条 {xs, zs}。 */
     public static java.util.List<double[][]> creekLines(int cx, int cz) {
         return Creeks.polylines(cx, cz);
@@ -1202,6 +1301,10 @@ public final class MacroErosion {
     }
 
     static double compute(State st, double x, double z) {
+        return GreatMarshes.carve(x, z, computePreMarsh(st, x, z));
+    }
+
+    private static double computePreMarsh(State st, double x, double z) {
         double h = preTalus(st, x, z);
         // 0062b：河谷壁不受 talus 钳制。0080g：原"±300 格探到水即整列跳过"是硬开关（相邻列一跳一不跳 → 6–7 格台阶），
         // 改为按河谷几何连续减弱：河谷内（≤0.6 倍谷宽）不做、0.6–1.0 倍谷宽渐变、谷外照常
@@ -1621,17 +1724,96 @@ public final class MacroErosion {
         return prev != null ? prev : v;
     }
 
+    private static java.util.List<double[]> lakeDeltasNear(State st, int cx, int cz) {
+        long k = com.wegener.util.HashKeys.of(cx, cz);
+        java.util.List<double[]> v = st.lakeDeltas.get(k);
+        if (v != null) return v;
+        v = java.util.Collections.emptyList();
+        java.util.ArrayList<double[]> list = null;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                double[] lm = MacroHydro.lakeMouthAt(cx + dx, cz + dz);
+                if (lm == null || lm[4] < 3.5 || lm[5] < 6.0) continue;
+                double sedNorm = sstep(6.0, 48.0, lm[5]);
+                double lr = Math.min(72.0, 20.0 + 4.2 * Math.sqrt(lm[4]) * (0.65 + 0.55 * sedNorm));
+                double reach = 1.75 * 1.30 * 1.25 * lr;
+                double nx = Math.max(cx * 512.0, Math.min(cx * 512.0 + 512.0, lm[0]));
+                double nz = Math.max(cz * 512.0, Math.min(cz * 512.0 + 512.0, lm[1]));
+                double dxm = nx - lm[0], dzm = nz - lm[1];
+                if (dxm * dxm + dzm * dzm < reach * reach) {
+                    if (list == null) list = new java.util.ArrayList<>(4);
+                    list.add(new double[]{lm[0], lm[1], lm[2], lm[3], lm[4], lm[5], lm[6], lr});
+                }
+            }
+        }
+        if (list != null) v = list;
+        if (st.lakeDeltas.size() > 48_000) st.lakeDeltas.clear();
+        java.util.List<double[]> prev = st.lakeDeltas.putIfAbsent(k, v);
+        return prev != null ? prev : v;
+    }
+
+    private static double lakeDeltaU(double[] ld, double x, double z) {
+        double fx = x - ld[0], fz = z - ld[1];
+        double al = fx * ld[2] + fz * ld[3], ac = -fx * ld[3] + fz * ld[2];
+        double ang = Math.atan2(ac, al);
+        double lobe = 1.0 + 0.14 * Math.cos(2.0 * ang + ld[0] * 0.013) + 0.08 * Math.cos(3.0 * ang + ld[1] * 0.017);
+        double ua = al / (1.30 * ld[7]), uc = ac / (0.85 * ld[7]);
+        return Math.sqrt(ua * ua + uc * uc) / lobe;
+    }
+
+    /** 入湖三角洲查询：返回 {u, lakeLevel, sedFlux, axialNorm}，不在入湖扇区返回 null。 */
+    public static double[] lacustrineDeltaInfo(double x, double z) {
+        State st = STATE;
+        int cx = (int) Math.floor(x / 512.0), cz = (int) Math.floor(z / 512.0);
+        java.util.List<double[]> lds = lakeDeltasNear(st, cx, cz);
+        if (lds.isEmpty()) return null;
+        double bestU = 1.25;
+        double[] best = null;
+        for (double[] ld : lds) {
+            double u = lakeDeltaU(ld, x, z);
+            if (u < bestU) {
+                bestU = u;
+                best = ld;
+            }
+        }
+        if (best == null) return null;
+        double al = ((x - best[0]) * best[2] + (z - best[1]) * best[3]) / best[7];
+        return new double[]{bestU, best[6], best[5], al};
+    }
+
     static double deposit(State st, double x, double z, double h3) {
         final double h3Orig = h3;
         int cx = (int) Math.floor(x / 512.0), cz = (int) Math.floor(z / 512.0);
         double[][] deps = depCellsNear(st, cx, cz);
         java.util.List<double[]> fans = h3 < 63.0 + MFAN_TOP ? fansNear(st, cx, cz) : java.util.Collections.emptyList();
-        if (deps.length == 0 && fans.isEmpty()) return h3;
+        java.util.List<double[]> lakeDs = lakeDeltasNear(st, cx, cz);
+        if (deps.length == 0 && fans.isEmpty() && lakeDs.isEmpty()) return h3;
         double[] prof = MacroHydro.channelGeom(x, z);
         double inThreadW = (prof != null && prof[4] < 0.5)
             ? (1.0 - sstep(prof[1] + 0.5, prof[1] + 4.5, prof[0])) : 0.0;
         // 河槽线在 61.5..62.5 格处按槽缘距离平滑收起（替代二值 inThread + 硬截断），消除河口中央拦门沙与滨海冲积扇台阶
         double threadFade = 1.0 - inThreadW * sstep(61.5, 62.5, h3Orig);
+        if (threadFade <= 0.0 && lakeDs.isEmpty()) return h3;
+        for (double[] ld : lakeDs) {
+            double u = lakeDeltaU(ld, x, z);
+            if (u >= 1.55) continue;
+            double lakeLv = ld[6], sedFlux = ld[5], lr = ld[7];
+            double al = (x - ld[0]) * ld[2] + (z - ld[1]) * ld[3];
+            double fwdW = sstep(-0.20 * lr, 0.15 * lr, al);
+            if (fwdW <= 0.0) continue;
+            double upCap = 1.0 - sstep(lakeLv + 0.2, lakeLv + 2.5, h3);
+            if (upCap <= 0.0) continue;
+            double lakeThreadFade = 1.0 - inThreadW;
+            if (lakeThreadFade <= 0.0) continue;
+            double depthFade = sstep(lakeLv - 18.0, lakeLv - 3.0, h3);
+            if (depthFade <= 0.0) continue;
+            double top = lakeLv + 0.25 + 0.42 * sstep(6.0, 55.0, sedFlux);
+            double surf = top - 2.8 * sstep(0.22, 1.45, u);
+            if (surf > h3) {
+                double apW = 1.0 - sstep(0.35, 1.55, u);
+                h3 += (surf - h3) * apW * fwdW * upCap * depthFade * lakeThreadFade;
+            }
+        }
         if (threadFade <= 0.0) return h3;
         // 0080u 三角洲扇：流量 ≥ MFAN_Q 的入海河，以真实入海点为心堆一片略高于海面的扇形低地，河槽线只在扇出水处刻成穿扇水道。
         for (double[] mo : fans) {

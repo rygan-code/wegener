@@ -13,13 +13,17 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.neoforged.neoforge.event.entity.player.BonemealEvent;
 
 /**
  * 群系骨粉植被再生事件：
  * 在 {@code wegener:temperate_steppe}（干草原）对草方块施用骨粉会成簇长出金色针茅 {@link WegenerBlocks#FEATHER_GRASS} 与草原野花；
- * 在 {@code wegener:boreal_bog}（北方酸沼）对草方块、泥炭、灰化土、苔藓或泥巴施用骨粉会长出羊胡子草 {@link WegenerBlocks#COTTONGRASS}、蕨与苔藓毯。
+ * 在 {@code wegener:boreal_bog}（北方酸沼）对草方块、泥炭、灰化土、苔藓或泥巴施用骨粉会长出羊胡子草 {@link WegenerBlocks#COTTONGRASS}、蕨与苔藓毯；
+ * 在 {@code wegener:great_marsh}（大泽湿地）对草方块、泥巴、粘土或沙子施用骨粉会长出泽苇 {@link WegenerBlocks#MARSH_REED}、香蒲 {@link WegenerBlocks#CATTAIL}、高草丛与兰花。
  */
 public final class WegenerBonemealEvents {
     private WegenerBonemealEvents() {}
@@ -30,6 +34,9 @@ public final class WegenerBonemealEvents {
     public static final ResourceKey<Biome> K_BOREAL_BOG = ResourceKey.create(
         Registries.BIOME, ResourceLocation.fromNamespaceAndPath(Wegener.MODID, "boreal_bog"));
 
+    public static final ResourceKey<Biome> K_GREAT_MARSH = ResourceKey.create(
+        Registries.BIOME, ResourceLocation.fromNamespaceAndPath(Wegener.MODID, "great_marsh"));
+
     public static void onBonemeal(BonemealEvent event) {
         Level level = event.getLevel();
         BlockPos pos = event.getPos();
@@ -37,13 +44,15 @@ public final class WegenerBonemealEvents {
 
         boolean steppeGround = clicked.is(Blocks.GRASS_BLOCK);
         boolean bogGround = isBogGround(clicked);
-        if (!steppeGround && !bogGround) return;
+        boolean marshGround = isMarshGround(clicked);
+        if (!steppeGround && !bogGround && !marshGround) return;
         if (!level.getBlockState(pos.above()).isAir()) return;
 
         Holder<Biome> biome = level.getBiome(pos);
         boolean isSteppe = biome.is(K_TEMPERATE_STEPPE) && steppeGround;
         boolean isBog = biome.is(K_BOREAL_BOG) && bogGround;
-        if (!isSteppe && !isBog) return;
+        boolean isMarsh = biome.is(K_GREAT_MARSH) && marshGround;
+        if (!isSteppe && !isBog && !isMarsh) return;
 
         if (level instanceof ServerLevel sl) {
             RandomSource rng = sl.getRandom();
@@ -61,10 +70,32 @@ public final class WegenerBonemealEvents {
                     if (!ground.is(Blocks.GRASS_BLOCK)) continue;
                     Block plant = pickSteppePlant(rng);
                     sl.setBlock(target, plant.defaultBlockState(), 3);
-                } else {
+                } else if (isBog) {
                     if (!isBogPlacementGround(ground)) continue;
                     Block plant = pickBogPlant(rng, ground);
                     sl.setBlock(target, plant.defaultBlockState(), 3);
+                } else {
+                    if (!isMarshGround(ground)) continue;
+                    Block plant = pickMarshPlant(rng);
+                    if (plant instanceof DoublePlantBlock) {
+                        BlockPos up = target.above();
+                        if (sl.isInWorldBounds(up) && sl.getBlockState(up).isAir()) {
+                            BlockState lower = plant.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER);
+                            if (lower.hasProperty(BlockStateProperties.WATERLOGGED)) {
+                                lower = lower.setValue(BlockStateProperties.WATERLOGGED, false);
+                            }
+                            BlockState upper = plant.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER);
+                            if (upper.hasProperty(BlockStateProperties.WATERLOGGED)) {
+                                upper = upper.setValue(BlockStateProperties.WATERLOGGED, false);
+                            }
+                            sl.setBlock(target, lower, 3);
+                            sl.setBlock(up, upper, 3);
+                        } else {
+                            sl.setBlock(target, Blocks.SHORT_GRASS.defaultBlockState(), 3);
+                        }
+                    } else {
+                        sl.setBlock(target, plant.defaultBlockState(), 3);
+                    }
                 }
             }
             if (!(clicked.getBlock() instanceof net.minecraft.world.level.block.BonemealableBlock)) {
@@ -111,5 +142,19 @@ public final class WegenerBonemealEvents {
         if (r < cottonCut + 0.28) return Blocks.FERN;
         if (r < cottonCut + 0.42) return Blocks.SHORT_GRASS;
         return Blocks.MOSS_CARPET;
+    }
+
+    private static boolean isMarshGround(BlockState st) {
+        return st.is(Blocks.GRASS_BLOCK) || st.is(Blocks.MOSS_BLOCK) || st.is(Blocks.MUD)
+            || st.is(Blocks.CLAY) || st.is(Blocks.SAND);
+    }
+
+    private static Block pickMarshPlant(RandomSource rng) {
+        double r = rng.nextDouble();
+        if (r < 0.28) return WegenerBlocks.MARSH_REED.get();
+        if (r < 0.48) return WegenerBlocks.CATTAIL.get();
+        if (r < 0.74) return Blocks.TALL_GRASS;
+        if (r < 0.92) return Blocks.SHORT_GRASS;
+        return Blocks.BLUE_ORCHID;
     }
 }

@@ -3,6 +3,7 @@ package com.wegener.mixin;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.wegener.climate.ClimateZone;
+import com.wegener.climate.GreatMarshColors;
 import com.wegener.climate.MacroClimate;
 import com.wegener.climate.TundraColors;
 import com.wegener.terrain.Relief;
@@ -180,8 +181,16 @@ public abstract class BiomeMixin {
     @Inject(method = "getGrassColor", at = @At("HEAD"), cancellable = true)
     private void wegener$tundraGrassColor(double x, double z, CallbackInfoReturnable<Integer> cir) {
         var opt = specialEffects.getGrassColorOverride();
-        if (opt.isPresent() && TundraColors.isTundraGrassSentinel(opt.get())) {
-            cir.setReturnValue(TundraColors.mixTundraGrass(opt.get(), x, z));
+        if (opt.isPresent()) {
+            int base = opt.get();
+            if (TundraColors.isTundraGrassSentinel(base)) {
+                cir.setReturnValue(TundraColors.mixTundraGrass(base, x, z));
+                return;
+            }
+            if (WegenerClimateSync.isWegenerClimateActiveForBiomeQuery()
+                    && GreatMarshColors.isGreatMarshGrassSentinel(base)) {
+                cir.setReturnValue(GreatMarshColors.mixGreatMarshGrass(base, x, z));
+            }
         }
     }
 }

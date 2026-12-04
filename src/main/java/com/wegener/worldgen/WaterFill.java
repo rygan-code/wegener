@@ -33,6 +33,8 @@ public final class WaterFill {
         return topForBed(x, z, MacroErosion.finalHeight(x, z), false);
     }
 
+    private static final ThreadLocal<double[]> BASIN_EQ_SCRATCH = ThreadLocal.withInitial(() -> new double[1]);
+
     /** 以已知最终地面 {@code hBed} 判定精确河湖水顶 y（含，无水 {@link #NONE}），避免调用方重复求 {@link MacroErosion#finalHeight}。 */
     public static int topForBed(int x, int z, double hBed, boolean checkCrater) {
         if (checkCrater) {
@@ -40,7 +42,7 @@ public final class WaterFill {
             if (cf != null) return cf[1] == 0 ? cf[0] : NONE;
         }
         double wl = com.wegener.erosion.Drainage.surfaceWaterForBed(x, z, hBed);   // 0123 河 → 小湖 → 小溪 → 牛轭湖（统一入口）
-        return finishWaterTop(wl, hBed);
+        return finishWaterTop(x, z, wl, hBed);
     }
 
     /** 粗尺度 LOD 专用水顶 y（含，检火山口湖、主干河/大湖与宏观干盐湖，跳过小溪/小湖/牛轭湖/溶潭/冰斗微缓存）。 */
@@ -53,17 +55,43 @@ public final class WaterFill {
         if (Double.isNaN(wl)) {
             wl = MacroErosion.saltPlayaWaterCoarse(x, z, hBed);
         }
-        return finishWaterTop(wl, hBed);
+        if (Double.isNaN(wl)) {
+            wl = MacroErosion.greatMarshWater(x, z, hBed);
+        }
+        return finishWaterTop(x, z, wl, hBed);
     }
 
-    private static int finishWaterTop(double wl, double hBed) {
+    /** 0.5.0 统一海面与低于海平面内陆盆地基础水顶 y（含，无水 {@link #NONE}；外海退回 {@code seaLevel-1}，干盆返回 {@link #NONE}，海下湖返回 {@code eqWL}）。 */
+    public static int columnSeaOrInlandTop(int x, int z, double hBed, int seaLevel) {
+        int solidTop = (int) Math.ceil(hBed) - 1;
+        int maxBaseWater = seaLevel - 1;
+        if (solidTop >= maxBaseWater) return NONE;
+        double[] eq = BASIN_EQ_SCRATCH.get();
+        int kind = MacroHydro.inlandBasinInfoForBed(x, z, hBed, eq);
+        if (kind == MacroHydro.INLAND_DRY_DEPRESSION) return NONE;
+        if (kind == MacroHydro.INLAND_SUB_SEA_LAKE) {
+            if (!Double.isFinite(eq[0])) return NONE;
+            int lakeTop = Math.min(maxBaseWater, (int) Math.ceil(eq[0]) - 1);
+            return lakeTop > solidTop ? lakeTop : NONE;
+        }
+        return maxBaseWater;
+    }
+
+    /** 判定指定列在当前地面 {@code hBed} 下是否被海水、低于海平面内陆湖或河湖水体淹没。 */
+    public static boolean isSubmergedColumn(int x, int z, double hBed) {
+        return columnSeaOrInlandTop(x, z, hBed, SEA) != NONE || topForBed(x, z, hBed, false) != NONE;
+    }
+
+    private static int finishWaterTop(int x, int z, double wl, double hBed) {
         // 0066：有限性守卫（NaN/±∞ 不灌水）
-        if (!Double.isFinite(wl) || wl < SEA) return NONE;
-        // 0080m：最高水块 = ⌈水位⌉ − 1（水面 wl 处于该块顶面或其下）。原取 ⌊水位⌋，水位恰为整数时高一格——
-        // 入海段水位钳在 63.0，河水顶在 y=63、海水顶在 y=62 → 装饰阶段把海边一列填成坝，河口与海被一格土隔开
+        if (!Double.isFinite(wl)) return NONE;
         int t = (int) Math.ceil(wl) - 1;
-        if (t < SEA) return NONE;   // 水面就在海平面：海水本身（底盘默认流体）已经填满
-        return t >= (int) Math.ceil(hBed) ? t : NONE;
+        if (t < (int) Math.ceil(hBed)) return NONE;
+        if (t >= SEA) return t;
+        int baseTop = columnSeaOrInlandTop(x, z, hBed, SEA);
+        if (baseTop != NONE && baseTop >= t) return NONE;
+        if (MacroHydro.isOpenOceanAt(x, z)) return NONE;
+        return t;
     }
 
     /** 0082 本列活火山火山口岩浆顶 y（含），无 {@link #NONE}。 */
@@ -88,7 +116,7 @@ public final class WaterFill {
         return (int) Math.ceil(MacroErosion.finalHeight(x, z));
     }
 
-    /** 近水护岸参考水面：返回 {@code >= SEA - 1} 表示须受湿河/溪水际保护的参考水面，{@link #NONE} 表示非水际岸。 */
+    /** 近水护岸参考水面：返回须受湿河/溪水际保护的参考水面（含内陆低于海平面流域），{@link #NONE} 表示非水际岸。 */
     public static int waterBankReferenceLevel(int x, int z, int ym, int yp, int zm, int zp,
                                               boolean adjWater, int adjWaterY) {
         if (adjWater) return adjWaterY;
@@ -107,7 +135,11 @@ public final class WaterFill {
                 refWaterY = Math.max(refWaterY, (int) Math.ceil(clv) - 1);
             }
         }
-        return refWaterY >= SEA - 1 ? refWaterY : NONE;
+        double[] gm = MacroErosion.greatMarshInfo(x, z);
+        if (gm != null && gm[2] <= 4.0 && Double.isFinite(gm[4])) {
+            refWaterY = Math.max(refWaterY, (int) Math.ceil(gm[4]) - 1);
+        }
+        return (refWaterY != NONE && (refWaterY >= SEA - 1 || !MacroHydro.isOpenOceanAt(x, z))) ? refWaterY : NONE;
     }
 
     /** 纯 Java 单列陡坡露石决策：将湿邻水柱高度钳至水面并保护常规河/溪岸保留群系原生表层。 */
@@ -120,7 +152,13 @@ public final class WaterFill {
             int ym2, int yp2, int zm2, int zp2,
             int wXm2, int wXp2, int wZm2, int wZp2,
             boolean isSurfaceAridSand) {
-        if (y0 < 64) return null;
+        if (y0 < 64) {
+            if (y0 < -56) return null;
+            double hBed = MacroErosion.finalHeight(x, z);
+            if (columnSeaOrInlandTop(x, z, hBed, SEA) != NONE || topForBed(x, z, hBed, false) != NONE) {
+                return null;
+            }
+        }
         boolean adjWater = false;
         int adjWaterY = NONE;
         if (wXm != NONE) { ym = Math.max(ym, wXm); hXm = Math.max(hXm, wXm + 1.0); adjWater = true; if (wXm > adjWaterY) adjWaterY = wXm; }
@@ -171,7 +209,8 @@ public final class WaterFill {
             ? (slope >= 1.25 || (slope + 0.55 * patch >= 1.42))
             : (slope >= 1.85 || (slope + 0.55 * patch >= 2.05));
         int minNb = Math.min(Math.min(ym, yp), Math.min(zm, zp));
-        int yBot = steepRock ? Math.max(60, Math.min(y0 - 2, minNb + 1)) : y0;
+        int minRockBot = y0 < 64 ? -60 : 60;
+        int yBot = steepRock ? Math.max(minRockBot, Math.min(y0 - 2, minNb + 1)) : y0;
         if (refWaterY != NONE) {
             yBot = Math.max(yBot, refWaterY + 2);
             if (yBot > y0) return null;
@@ -339,10 +378,12 @@ public final class WaterFill {
 
     /** 预测外环列在 {@code buildSurface} 末期的真实表层家族编码（与区块内实块判定同源，消除跨边界雪误判）。 */
     public static byte predictHaloFamily(int x, int z, int y0) {
-        if (y0 < 62 || top(x, z) != NONE || lavaTop(x, z) != NONE) {
+        double h0 = MacroErosion.finalHeight(x, z);
+        if ((y0 < 62 && columnSeaOrInlandTop(x, z, h0, SEA) != NONE)
+                || topForBed(x, z, h0, true) != NONE
+                || lavaTopForBed(x, z, h0) != NONE) {
             return 0;
         }
-        double h0 = MacroErosion.finalHeight(x, z);
         com.wegener.climate.ClimateZone cz = com.wegener.climate.MacroClimate.classify(x, z, h0);
         if (cz == com.wegener.climate.ClimateZone.ACTIVE_VOLCANO || cz == com.wegener.climate.ClimateZone.EXTINCT_VOLCANO
                 || cz == com.wegener.climate.ClimateZone.GEOTHERMAL_CALDERA || cz == com.wegener.climate.ClimateZone.VOLCANIC_ISLAND

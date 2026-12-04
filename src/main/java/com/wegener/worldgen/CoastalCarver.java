@@ -140,7 +140,9 @@ public final class CoastalCarver {
                     || up.is(WegenerBlocks.REINDEER_LICHEN.get())
                     || up.is(WegenerBlocks.ARCTIC_LICHEN.get())
                     || up.is(WegenerBlocks.FEATHER_GRASS.get())
-                    || up.is(WegenerBlocks.COTTONGRASS.get())) {
+                    || up.is(WegenerBlocks.COTTONGRASS.get())
+                    || up.is(WegenerBlocks.CATTAIL.get())
+                    || up.is(WegenerBlocks.MARSH_REED.get())) {
                 chunk.setBlockState(np, Blocks.AIR.defaultBlockState(), false);
             } else {
                 break;

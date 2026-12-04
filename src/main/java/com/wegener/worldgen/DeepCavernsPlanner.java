@@ -1000,7 +1000,9 @@ public final class DeepCavernsPlanner {
 
                 int colIdx = (lz << 4) | lx;
                 int sTop = surfFloor[colIdx];
-                boolean hasWater = sTop <= 62 || WaterFill.top(wx, wz) != WaterFill.NONE
+                boolean hasWater = (sTop < 62 && WaterFill.columnSeaOrInlandTop(wx, wz, sTop + 0.5, 63) != WaterFill.NONE)
+                    || (sTop == 62 && !MacroHydro.inlandSea(wx, wz))
+                    || WaterFill.top(wx, wz) != WaterFill.NONE
                     || !Double.isNaN(MacroHydro.waterLevel(wx, wz))
                     || !Double.isNaN(MacroHydro.lakeWaterLevel(wx, wz));
                 boolean hasCraterLava = !hasWater && sTop >= 64 && WaterFill.lavaTop(wx, wz) != WaterFill.NONE;

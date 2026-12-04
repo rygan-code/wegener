@@ -977,6 +977,16 @@ public final class MacroClimate {
         if (!Double.isNaN(wl) && landOrInland && (Double.isNaN(hKnown) || hKnown < wl)) {
             return temperatureAtHeight(x, z, wl) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
         }
+        if (landOrInland) {
+            double[] gm = com.wegener.erosion.MacroErosion.greatMarshInfo(x, z);
+            if (gm != null && gm[0] >= 0.25) {
+                double hRef = !Double.isNaN(hKnown) ? hKnown : (!Double.isNaN(gm[4]) ? gm[4] : Math.max(63.0, mh));
+                double gmT = temperatureAtHeight(x, z, hRef);
+                if (gmT >= 3.0 && gmT <= 32.5) {
+                    return ClimateZone.GREAT_MARSH;
+                }
+            }
+        }
         if (!coarse && landOrInland) {
             double cwl = Double.isNaN(hKnown)
                 ? com.wegener.erosion.Drainage.wideCreekWater(x, z, 2.1)
@@ -1041,13 +1051,35 @@ public final class MacroClimate {
         return climateZoneInternal(x, z, oxHint, hKnown, false);
     }
 
+    private static final ThreadLocal<double[]> BASIN_EQ_SCRATCH = ThreadLocal.withInitial(() -> new double[1]);
+
+    private static boolean isWetInlandSubSea(double x, double z, double hL, boolean coarse) {
+        double[] eq = BASIN_EQ_SCRATCH.get();
+        int kind = com.wegener.hydro.MacroHydro.inlandBasinInfoForBed(x, z, hL, eq);
+        if (kind == com.wegener.hydro.MacroHydro.INLAND_DRY_DEPRESSION) {
+            return com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)
+                || (!coarse && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5);
+        }
+        if (kind == com.wegener.hydro.MacroHydro.INLAND_SUB_SEA_LAKE) {
+            if (Double.isFinite(eq[0])) {
+                int solidTop = (int) Math.ceil(hL) - 1;
+                int lakeTop = Math.min(62, (int) Math.ceil(eq[0]) - 1);
+                if (lakeTop > solidTop) return true;
+            }
+            return com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)
+                || (!coarse && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5);
+        }
+        return true;
+    }
+
     private static ClimateZone climateZoneInternal(double x, double z, int oxHint, double hKnown, boolean coarse) {
         double[] sm = smoothedClassification(x, z);
         double hL = Double.isNaN(hKnown)
             ? (coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z) : com.wegener.erosion.MacroErosion.finalHeight(x, z))
             : hKnown;
         // 0080y 三角洲湿地：优先判红树/沼泽及 4 格无根缓冲航道（不因平滑场偏高而在陡岸三角洲跳过）
-        if (hL >= 60.0 && hL < 67.0 && sm[0] < 95.0 && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.0) {
+        if (hL >= 60.0 && hL < 67.0 && sm[0] < 95.0 && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.0
+                && (hL > 62.0 || !com.wegener.hydro.MacroHydro.inlandSea(x, z) || isWetInlandSubSea(x, z, hL, coarse))) {
             double td = temperatureAtHeight(x, z, hL);
             if (inMangroveClearChannel(x, z, 4.0, coarse)) {
                 if (hL <= 62.0) {
@@ -1065,29 +1097,46 @@ public final class MacroClimate {
                     }
                     return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
                 }
+                if (td >= 4.0 && td < 20.0) {
+                    return valueNoise(requireState().seed ^ 0x64EA73L, x, z, 640.0) > 0.05
+                        ? ClimateZone.GREAT_MARSH : ClimateZone.SWAMP;
+                }
                 if (td >= 3) return ClimateZone.SWAMP;
             } else {
                 if (td >= 20) return ClimateZone.MANGROVE_SWAMP;
+                if (td >= 4.0 && valueNoise(requireState().seed ^ 0x64EA73L, x, z, 640.0) > 0.05) {
+                    return ClimateZone.GREAT_MARSH;
+                }
                 if (td >= 3) return ClimateZone.SWAMP;
             }
         }
-        // 0080t/陡崖海脚修复：真海水（hL <= 62）不再受 sm[0] < 72 限制，消除断崖/峡湾脚下真海域误判成陆地群系
+        // 0080t/陡崖海脚修复：真海水（hL <= 62）不再受 sm[0] < 72 限制，干涸/露出内陆盆地归陆地分类
         if (hL <= 62.0) {
-            double td = temperatureAtHeight(x, z, hL);
-            if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
-            if (com.wegener.terrain.macro.MacroTerrain.height(x, z) >= 62.6
-                    && ((!coarse && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5)
-                        || com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z))) {
-                return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+            if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) {
+                if (isWetInlandSubSea(x, z, hL, coarse)) {
+                    double td = temperatureAtHeight(x, z, hL);
+                    return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+                }
+            } else {
+                double td = temperatureAtHeight(x, z, hL);
+                if (com.wegener.terrain.macro.MacroTerrain.height(x, z) >= 62.6
+                        && ((!coarse && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5)
+                            || com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z))) {
+                    return td < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+                }
+                ClimateZone oz = classifyOceanAt(x, z, td, Math.min(sm[0], hL));
+                if (oz == ClimateZone.WARM_OCEAN
+                        && (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15
+                            || com.wegener.erosion.CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25)) {
+                    return ClimateZone.LUKEWARM_OCEAN;
+                }
+                if (oz == ClimateZone.KELP_FOREST_OCEAN
+                        && (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15
+                            || com.wegener.erosion.CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25)) {
+                    return ClimateZone.ocean(td, Math.min(sm[0], hL));
+                }
+                return oz;
             }
-            ClimateZone oz = classifyOceanAt(x, z, td, Math.min(sm[0], hL));
-            if (oz == ClimateZone.WARM_OCEAN && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15) {
-                return ClimateZone.LUKEWARM_OCEAN;
-            }
-            if (oz == ClimateZone.KELP_FOREST_OCEAN && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15) {
-                return ClimateZone.ocean(td, Math.min(sm[0], hL));
-            }
-            return oz;
         }
         if (sm[0] < 72.0 && hL >= 64.2 && isIsolatedOceanIsland(x, z)) return ClimateZone.MUSHROOM_FIELDS;
         double[] cd = null;
@@ -1177,6 +1226,20 @@ public final class MacroClimate {
         // 老年牛轭沼泽半淤浅滩及两端淤塞古河道凹槽：湿润区自然演替为沼泽/湿林
         if (t >= 4 && p >= 0.36 && oxHint == 2) {
             return t >= 23 && p >= 0.50 && vMicro > 0.45 ? ClimateZone.MANGROVE_SWAMP : ClimateZone.SWAMP;
+        }
+        // 0.5.0 地理成因大泽湿地：仅在水文耦合的 GreatMarshes 盆地（含奥卡万戈/苏德暖干内流绿洲大泽 4–31.5 °C）
+        // 或真实入湖冲积三角洲触发，彻底废除旱地平滑漫滩/普通湖滨的任意噪声大泽。
+        double tClim = tp[0] + plateauWarm;
+        double[] gmZone = com.wegener.erosion.MacroErosion.greatMarshInfo(x, z);
+        if (gmZone != null && gmZone[0] >= 0.25 && t >= 4.0 && t <= 31.5 && hL >= 60.0 && hL <= 118.0) {
+            return ClimateZone.GREAT_MARSH;
+        }
+        if (tClim >= 4.0 && tClim <= 28.0 && t >= 4.0 && t <= 28.0 && p >= 0.36
+                && hL >= 62.2 && hL <= 98.0 && sm[0] < 98.0 && slopeL < 0.16 && steep < 7.5) {
+            double[] ldi = com.wegener.erosion.MacroErosion.lacustrineDeltaInfo(x, z);
+            if (ldi != null && ldi[0] < 1.15 && hL >= ldi[1] - 0.8 && hL <= ldi[1] + 3.0) {
+                return ClimateZone.GREAT_MARSH;
+            }
         }
         // 0085 / 阶段 2 竹林斑块：向东岸季风湿热低山（coastMon>0.12）或对应区系（vMicro>0.58）收敛；局部斑块仍记②
         if (t >= 16 && t <= 28 && p >= 0.64 && hL >= 68 && hL < 165
@@ -1334,7 +1397,7 @@ public final class MacroClimate {
         double dt = -0.8 * Math.max(0, -k) - 0.4 * Math.max(0, k) + 1.8 * asp;
         double dp = -0.10 * k - 0.05 * asp + 0.15 * wet - 0.07 * crat + 0.04 * sed;
         double dv = 0.25 * (crat - 0.5 * sed) + 0.10 * k;
-        return new double[] {dt, dp, dv, k, Math.hypot(gx, gz)};
+        return new double[] {dt, dp, dv, k, Math.hypot(gx, gz), pr};
     }
 
     /**

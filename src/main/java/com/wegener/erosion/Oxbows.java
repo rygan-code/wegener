@@ -573,6 +573,7 @@ final class Oxbows {
             }
             double[] pn = Ponds.near(x, z);
             if (pn != null && pn[0] < 1.35) return Double.NEGATIVE_INFINITY;
+            if (!Double.isNaN(GreatMarshes.rawWaterLevel(x, z))) return Double.NEGATIVE_INFINITY;
         }
 
         double[] gs = new double[NP + 1];

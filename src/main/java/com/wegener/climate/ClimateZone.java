@@ -49,6 +49,7 @@ public enum ClimateZone {
     TUNDRA("wegener:tundra"),
     PERIGLACIAL_BARRENS("wegener:periglacial_barrens"),
     BOREAL_BOG("wegener:boreal_bog"),
+    GREAT_MARSH("wegener:great_marsh"),
     TEMPERATE_STEPPE("wegener:temperate_steppe"),
     REDWOOD_FOREST("wegener:redwood_forest"),
     // 山麓与山地

@@ -200,7 +200,9 @@ public final class DeepCaverns {
                     || up.is(WegenerBlocks.REINDEER_LICHEN.get())
                     || up.is(WegenerBlocks.ARCTIC_LICHEN.get())
                     || up.is(WegenerBlocks.FEATHER_GRASS.get())
-                    || up.is(WegenerBlocks.COTTONGRASS.get())) {
+                    || up.is(WegenerBlocks.COTTONGRASS.get())
+                    || up.is(WegenerBlocks.CATTAIL.get())
+                    || up.is(WegenerBlocks.MARSH_REED.get())) {
                 chunk.setBlockState(np, Blocks.AIR.defaultBlockState(), false);
             } else {
                 break;
@@ -391,8 +393,12 @@ public final class DeepCaverns {
                 if (WaterFill.lavaTop(nwx, nwz) >= y) return true;
                 if (!lavaOnly) {
                     if (WaterFill.top(nwx, nwz) >= y) return true;
-                    if (y <= 62 && (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(nwx, nwz)) - 1 < y) {
-                        return true;
+                    if (y <= 62) {
+                        double nh = com.wegener.erosion.MacroErosion.finalHeight(nwx, nwz);
+                        int baseW = WaterFill.columnSeaOrInlandTop(nwx, nwz, nh, 63);
+                        if (baseW != WaterFill.NONE && baseW >= y && (int) Math.ceil(nh) - 1 < y) {
+                            return true;
+                        }
                     }
                 }
             }

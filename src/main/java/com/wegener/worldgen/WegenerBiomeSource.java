@@ -113,6 +113,7 @@ public final class WegenerBiomeSource extends BiomeSource {
             case FROZEN_RIVER -> new ClimateZone[]{ClimateZone.RIVER};
             case FOREST_TUNDRA, TUNDRA, PERIGLACIAL_BARRENS -> new ClimateZone[]{ClimateZone.SNOWY_PLAINS, ClimateZone.SNOWY_TAIGA};
             case BOREAL_BOG -> new ClimateZone[]{ClimateZone.TAIGA, ClimateZone.SWAMP};
+            case GREAT_MARSH -> new ClimateZone[]{ClimateZone.SWAMP, ClimateZone.PLAINS};
             case REDWOOD_FOREST -> new ClimateZone[]{ClimateZone.OLD_GROWTH_SPRUCE_TAIGA, ClimateZone.TAIGA};
             case ACTIVE_VOLCANO, EXTINCT_VOLCANO, GEOTHERMAL_CALDERA, VOLCANIC_ISLAND -> new ClimateZone[]{ClimateZone.STONY_PEAKS};
             default -> isOceanZone(zone) ? new ClimateZone[]{ClimateZone.OCEAN} : new ClimateZone[0];
@@ -380,7 +381,8 @@ public final class WegenerBiomeSource extends BiomeSource {
     }
 
     private static boolean isHydroWaterZone(ClimateZone z) {
-        return z == ClimateZone.RIVER || z == ClimateZone.FROZEN_RIVER || z == ClimateZone.SWAMP || z == ClimateZone.MANGROVE_SWAMP;
+        return z == ClimateZone.RIVER || z == ClimateZone.FROZEN_RIVER
+            || z == ClimateZone.SWAMP || z == ClimateZone.MANGROVE_SWAMP || z == ClimateZone.GREAT_MARSH;
     }
 
     private ClimateZone zoneForHolder(Holder<Biome> holder) {
@@ -396,6 +398,7 @@ public final class WegenerBiomeSource extends BiomeSource {
     private static double zoneMinTempBound(ClimateZone z) {
         return switch (z) {
             case WARM_OCEAN, MANGROVE_SWAMP -> 18.0;
+            case GREAT_MARSH -> 3.0;
             case BAMBOO_JUNGLE, JUNGLE, SPARSE_JUNGLE -> 15.5;
             case DESERT -> 14.5;
             case TEMPERATE_STEPPE -> 1.5;
@@ -419,6 +422,7 @@ public final class WegenerBiomeSource extends BiomeSource {
             case SNOWY_TAIGA -> -2.0;
             case FROZEN_OCEAN, DEEP_FROZEN_OCEAN, SNOWY_BEACH -> -1.5;
             case BOREAL_BOG -> 8.5;
+            case GREAT_MARSH -> 26.0;
             case PERIGLACIAL_BARRENS, FROZEN_RIVER -> 0.5;
             case TUNDRA, FOREST_TUNDRA -> 4.0;
             case COLD_OCEAN, DEEP_COLD_OCEAN -> 4.5;
@@ -448,6 +452,7 @@ public final class WegenerBiomeSource extends BiomeSource {
             case STONY_SHORE -> 215.0;
             case SWAMP, MANGROVE_SWAMP -> 155.0;
             case BOREAL_BOG -> 120.0;
+            case GREAT_MARSH -> 108.0;
             case REDWOOD_FOREST -> 185.0;
             default -> Double.POSITIVE_INFINITY;
         };

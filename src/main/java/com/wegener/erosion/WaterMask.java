@@ -88,7 +88,7 @@ public final class WaterMask {
         if (f <= 0) return 0;
         double lp = lakeReliefFade(x, z, h);
         if (lp <= 0) return 0;
-        return f * lp * MacroHydro.riverReliefFade(x, z);
+        return f * lp * MacroHydro.riverReliefFade(x, z) * GreatMarshes.reliefFade(x, z);
     }
 
     // ===== 破火山口底（湖相沉积平原）=====
@@ -136,6 +136,7 @@ public final class WaterMask {
         }
         if (r != 0) r *= calderaFloor(x, z, 0.3);
         if (r != 0) r *= youngVolcanoConeFade(x, z);
+        if (r != 0) r *= GreatMarshes.reliefFade(x, z);
         if (r == 0) return 0;
         r *= Ponds.reliefFactor(x, z, h, r > 0);
         if (r == 0) return 0;

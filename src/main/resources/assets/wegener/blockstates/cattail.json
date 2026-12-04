@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "half=lower,waterlogged=false": {
+      "model": "wegener:block/cattail_bottom"
+    },
+    "half=lower,waterlogged=true": {
+      "model": "wegener:block/cattail_bottom"
+    },
+    "half=upper,waterlogged=false": {
+      "model": "wegener:block/cattail_top"
+    },
+    "half=upper,waterlogged=true": {
+      "model": "wegener:block/cattail_top"
+    }
+  }
+}

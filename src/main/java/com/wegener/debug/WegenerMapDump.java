@@ -167,6 +167,9 @@ public final class WegenerMapDump {
         if (com.wegener.climate.TundraColors.isTundraGrassSentinel(base)) {
             return com.wegener.climate.TundraColors.mixTundraGrass(base, x, z);
         }
+        if (com.wegener.climate.GreatMarshColors.isGreatMarshGrassSentinel(base)) {
+            return com.wegener.climate.GreatMarshColors.mixGreatMarshGrass(base, x, z);
+        }
         return effects.getGrassColorModifier().modifyColor(x, z, base);
     }
 

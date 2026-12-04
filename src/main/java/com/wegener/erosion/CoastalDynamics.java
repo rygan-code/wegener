@@ -27,11 +27,13 @@ public final class CoastalDynamics {
     static final double SEA = 63.0;
     private static final int CELL = 32;
     private static final int CACHE_MAX = 64_000;
+    private static final double PLUME_MAX_LEN = 480.0;
     private static final double[] NO_COAST = new double[12];
 
     private static final class State {
         final long seed;
         final ConcurrentHashMap<Long, double[]> cells = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, java.util.List<double[]>> plumes = new ConcurrentHashMap<>();
         State(long seed) { this.seed = seed; }
     }
 
@@ -56,6 +58,99 @@ public final class CoastalDynamics {
     /** 粗尺度 LOD 专用海岸动力学参数查询：跳过小溪/小湖/牛轭湖微缓存探针。 */
     public static double[] infoCoarse(double x, double z) {
         return evalRawInfo(STATE, x, z, true, false);
+    }
+
+    /** 0.5.0 障壁岛后浅水潟湖连续权重 ∈ [0, 1]，非潟湖返回 0。 */
+    public static double lagoonWeight(double x, double z) {
+        return lagoonWeightInternal(STATE, x, z, true);
+    }
+
+    /** 粗尺度 LOD 专用潟湖权重 ∈ [0, 1]。 */
+    public static double lagoonWeightCoarse(double x, double z) {
+        return lagoonWeightInternal(STATE, x, z, false);
+    }
+
+    private static double[] barrierParams(long s, double x, double z, double bar) {
+        double dBar = -(38.0 + 42.0 * (0.5 + 0.5 * Relief.fbmPublic(s ^ 0xBA42L, x, z, 280.0, 2, 0.5)));
+        double barHW = 6.5 + 6.0 * bar;
+        double inletNoise = Relief.fbmPublic(s ^ 0x1A1E7L, x, z, 110.0, 2, 0.5);
+        double inletOpen = sstep(0.46, 0.72, inletNoise);
+        return new double[]{dBar, barHW, inletOpen};
+    }
+
+    private static double lagoonWeightInternal(State st, double x, double z, boolean includeFineHydro) {
+        if (MacroTerrain.heightMacro(x, z) >= 70.0) return 0.0;
+        double[] c = evalRawInfo(st, x, z, true, includeFineHydro);
+        if (c == NO_COAST || c[1] <= 0.12) return 0.0;
+        double d = c[5];
+        if (d >= -0.5) return 0.0;
+        double bar = c[1];
+        double[] bp = barrierParams(st.seed, x, z, bar);
+        double dBar = bp[0], barHW = bp[1], inletOpen = bp[2];
+        return clamp01(bar * sstep(dBar - 2.0, dBar + barHW, d)
+            * (1.0 - sstep(-10.0, -1.0, d)) * (1.0 - 0.85 * inletOpen));
+    }
+
+    /** 0.5.0 高产沙大河河口离岸浑浊泥沙羽流权重 ∈ [0, 1]（无羽流返回 0），用于压制近河口清水珊瑚与巨藻。 */
+    public static double sedimentPlumeWeight(double x, double z) {
+        if (MacroTerrain.heightMacro(x, z) >= 70.0) return 0.0;
+        State st = STATE;
+        int cx = Math.floorDiv((int) Math.floor(x), 512);
+        int cz = Math.floorDiv((int) Math.floor(z), 512);
+        java.util.List<double[]> near = plumesNear(st, cx, cz);
+        if (near.isEmpty()) return 0.0;
+        double best = 0.0;
+        for (double[] p : near) {
+            double dx = x - p[0], dz = z - p[1];
+            double al = dx * p[2] + dz * p[3];
+            double plumeR = p[4];
+            if (al < -48.0 || al > plumeR) continue;
+            double ac = -dx * p[3] + dz * p[2];
+            double fwdW = sstep(-48.0, 12.0, al) * (1.0 - sstep(0.45 * plumeR, plumeR, al));
+            double latHalf = plumeR * (0.20 + 0.30 * sstep(0.0, 0.55 * plumeR, al));
+            double latW = 1.0 - sstep(0.35 * latHalf, latHalf, Math.abs(ac));
+            double w = p[5] * fwdW * latW;
+            if (w > best) best = w;
+        }
+        return best;
+    }
+
+    private static java.util.List<double[]> plumesNear(State st, int cx, int cz) {
+        long k = HashKeys.of(cx, cz);
+        java.util.List<double[]> cached = st.plumes.get(k);
+        if (cached != null) return cached;
+        double minX = cx * 512.0, maxX = minX + 512.0;
+        double minZ = cz * 512.0, maxZ = minZ + 512.0;
+        java.util.ArrayList<double[]> list = null;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int ax = cx + dx, az = cz + dz;
+                double[] mo = MacroHydro.mouthAt(ax, az);
+                if (mo == null || mo[4] < 4.0) continue;
+                double sedFlux = mo.length > 5 ? mo[5] : MacroHydro.cellSedFlux(ax, az);
+                if (sedFlux < 16.0) continue;
+                double plumeR = Math.min(PLUME_MAX_LEN, 140.0 + 3.2 * sedFlux + 16.0 * Math.sqrt(mo[4]));
+                double nx = Math.max(minX, Math.min(maxX, mo[0]));
+                double nz = Math.max(minZ, Math.min(maxZ, mo[1]));
+                double bx = nx - mo[0], bz = nz - mo[1];
+                if (bx * bx + bz * bz >= (plumeR + 48.0) * (plumeR + 48.0)) continue;
+                double[] uw = MacroClimate.windUpwindPublic(mo[1]);
+                double px = 0.72 * mo[2] + 0.28 * (-uw[0]);
+                double pz = 0.72 * mo[3] + 0.28 * (-uw[1]);
+                double pl = Math.hypot(px, pz);
+                if (pl > 1e-6) {
+                    px /= pl; pz /= pl;
+                } else {
+                    px = mo[2]; pz = mo[3];
+                }
+                if (list == null) list = new java.util.ArrayList<>(2);
+                list.add(new double[]{mo[0], mo[1], px, pz, plumeR, sstep(16.0, 75.0, sedFlux)});
+            }
+        }
+        java.util.List<double[]> out = list == null ? java.util.Collections.emptyList() : list;
+        if (st.plumes.size() > CACHE_MAX) st.plumes.clear();
+        java.util.List<double[]> prev = st.plumes.putIfAbsent(k, out);
+        return prev != null ? prev : out;
     }
 
     /** 在连续侵蚀面 {@code h} 上施加风浪海岸侵蚀与沉积地貌塑形。 */
@@ -106,10 +201,8 @@ public final class CoastalDynamics {
 
         // 2. 离岸障壁岛 + 周期性潮汐口 + 浅水潟湖
         if (bar > 0.02) {
-            double dBar = -(38.0 + 42.0 * (0.5 + 0.5 * Relief.fbmPublic(s ^ 0xBA42L, x, z, 280.0, 2, 0.5)));
-            double barHW = 6.5 + 6.0 * bar;
-            double inletNoise = Relief.fbmPublic(s ^ 0x1A1E7L, x, z, 110.0, 2, 0.5);
-            double inletOpen = sstep(0.46, 0.72, inletNoise);
+            double[] bp = barrierParams(s, x, z, bar);
+            double dBar = bp[0], barHW = bp[1], inletOpen = bp[2];
             double seaMask = 1.0 - sstep(61.5, 63.0, h);
             double barEnv = (1.0 - sstep(0.35 * barHW, 1.35 * barHW, Math.abs(d - dBar)))
                 * (1.0 - inletOpen) * (1.0 - sstep(-12.0, -3.0, d)) * seaMask;
@@ -117,8 +210,17 @@ public final class CoastalDynamics {
                 double barH = 64.4 + 2.6 * barEnv + 0.6 * Relief.fbmPublic(s ^ 0xBA43L, x, z, 22.0, 2, 0.5);
                 if (barH > out) out += (barH - out) * (bar * barEnv);
             }
+            if (inletOpen > 0.05 && d >= dBar - 2.2 * barHW && d <= dBar + 2.6 * barHW && seaMask > 1e-4) {
+                double inletEnv = sstep(dBar - 2.2 * barHW, dBar - 0.4 * barHW, d)
+                    * (1.0 - sstep(dBar + 0.6 * barHW, dBar + 2.6 * barHW, d)) * seaMask;
+                if (inletEnv > 1e-4) {
+                    double inletBed = 57.8 + 0.65 * (0.5 + 0.5 * Relief.fbmPublic(s ^ 0x1A1E9L, x, z, 28.0, 2, 0.5));
+                    if (inletBed < out) out += (inletBed - out) * (bar * inletOpen * inletEnv * 0.85);
+                }
+            }
             if (d > dBar - 4.0 && d < -1.0 && seaMask > 1e-4) {
-                double lagEnv = sstep(dBar - 4.0, dBar + barHW, d) * (1.0 - sstep(-10.0, -1.0, d)) * seaMask;
+                double lagEnv = sstep(dBar - 4.0, dBar + barHW, d) * (1.0 - sstep(-10.0, -1.0, d))
+                    * (1.0 - 0.85 * inletOpen) * seaMask;
                 if (lagEnv > 1e-4) {
                     double lagH = 59.8 + 1.1 * (0.5 + 0.5 * Relief.fbmPublic(s ^ 0x1A60L, x, z, 36.0, 2, 0.5));
                     if (lagH > out) out += (lagH - out) * (bar * lagEnv * 0.85);

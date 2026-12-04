@@ -15,6 +15,8 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.TagKey;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.CreativeModeTabs;
@@ -24,14 +26,26 @@ import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.BushBlock;
 import net.minecraft.world.level.block.CarpetBlock;
+import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.GlowLichenBlock;
+import net.minecraft.world.level.block.SimpleWaterloggedBlock;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.StateDefinition;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.BooleanProperty;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.level.material.PushReaction;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
@@ -47,6 +61,7 @@ import org.jetbrains.annotations.Nullable;
  *   <li>{@link #ARCTIC_LICHEN} / {@link #REINDEER_LICHEN}：极地冻原壳状与石蕊地衣；</li>
  *   <li>{@link #FEATHER_GRASS}：温带干草原专属金色针茅草；</li>
  *   <li>{@link #COTTONGRASS}：北方酸沼专属羊胡子草；</li>
+ *   <li>{@link #CATTAIL} / {@link #MARSH_REED}：大泽湿地两格高挺水湿生植物（香蒲与泽苇）；</li>
  *   <li>{@link #PEAT_BLOCK}：北方酸沼纤维泥炭块（可作熔炉燃料）。</li>
  * </ul>
  */
@@ -103,6 +118,97 @@ public final class WegenerBlocks {
         }
     }
 
+    /** 大泽湿地两格高挺水植物：下半截可含水生于 1 格浅水淤泥/粘土/沙底，上半截须处于空气中。 */
+    public static final class EmergentMarshPlantBlock extends DoublePlantBlock implements SimpleWaterloggedBlock {
+        public static final MapCodec<EmergentMarshPlantBlock> CODEC = simpleCodec(EmergentMarshPlantBlock::new);
+        public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
+
+        public EmergentMarshPlantBlock(BlockBehaviour.Properties properties) {
+            super(properties);
+            this.registerDefaultState(this.stateDefinition.any()
+                .setValue(HALF, DoubleBlockHalf.LOWER)
+                .setValue(WATERLOGGED, false));
+        }
+
+        @Override
+        public MapCodec<EmergentMarshPlantBlock> codec() {
+            return CODEC;
+        }
+
+        @Override
+        protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+            builder.add(HALF, WATERLOGGED);
+        }
+
+        @Override
+        protected boolean mayPlaceOn(BlockState state, BlockGetter level, BlockPos pos) {
+            return state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT) || state.is(Blocks.COARSE_DIRT)
+                || state.is(Blocks.PODZOL) || state.is(Blocks.ROOTED_DIRT) || state.is(Blocks.MUD)
+                || state.is(Blocks.CLAY) || state.is(Blocks.SAND) || state.is(Blocks.GRAVEL)
+                || state.is(Blocks.MUDDY_MANGROVE_ROOTS) || state.is(Blocks.MOSS_BLOCK)
+                || state.is(PEAT_BLOCK.get());
+        }
+
+        @Override
+        protected boolean canSurvive(BlockState state, LevelReader level, BlockPos pos) {
+            if (state.getValue(HALF) == DoubleBlockHalf.UPPER) {
+                if (state.getValue(WATERLOGGED)) {
+                    return false;
+                }
+                return super.canSurvive(state, level, pos);
+            }
+            return mayPlaceOn(level.getBlockState(pos.below()), level, pos.below())
+                && (!state.getValue(WATERLOGGED) || level.getFluidState(pos).is(Fluids.WATER));
+        }
+
+        @Override
+        @Nullable
+        public BlockState getStateForPlacement(BlockPlaceContext context) {
+            BlockPos pos = context.getClickedPos();
+            Level level = context.getLevel();
+            if (pos.getY() >= level.getMaxBuildHeight() - 1) {
+                return null;
+            }
+            if (!level.getBlockState(pos.above()).canBeReplaced(context)
+                    || !level.getFluidState(pos.above()).isEmpty()) {
+                return null;
+            }
+            FluidState fs = level.getFluidState(pos);
+            boolean wet = fs.is(Fluids.WATER) && fs.isSource();
+            if (!fs.isEmpty() && !wet) {
+                return null;
+            }
+            return this.defaultBlockState().setValue(HALF, DoubleBlockHalf.LOWER).setValue(WATERLOGGED, wet);
+        }
+
+        @Override
+        public void setPlacedBy(Level level, BlockPos pos, BlockState state, @Nullable LivingEntity placer, ItemStack stack) {
+            level.setBlock(pos.above(), this.defaultBlockState()
+                .setValue(HALF, DoubleBlockHalf.UPPER)
+                .setValue(WATERLOGGED, false), 3);
+        }
+
+        @Override
+        protected BlockState updateShape(BlockState state, Direction facing, BlockState facingState,
+                                         LevelAccessor level, BlockPos currentPos, BlockPos facingPos) {
+            if (state.getValue(WATERLOGGED)) {
+                level.scheduleTick(currentPos, Fluids.WATER, Fluids.WATER.getTickDelay(level));
+            }
+            return super.updateShape(state, facing, facingState, level, currentPos, facingPos);
+        }
+
+        @Override
+        protected FluidState getFluidState(BlockState state) {
+            return state.getValue(WATERLOGGED) ? Fluids.WATER.getSource(false) : super.getFluidState(state);
+        }
+
+        @Override
+        public boolean canPlaceLiquid(@Nullable Player player, BlockGetter level, BlockPos pos, BlockState state, Fluid fluid) {
+            return state.getValue(HALF) == DoubleBlockHalf.LOWER
+                && SimpleWaterloggedBlock.super.canPlaceLiquid(player, level, pos, state, fluid);
+        }
+    }
+
     public static final DeferredBlock<GlowLichenBlock> ARCTIC_LICHEN = BLOCKS.register("arctic_lichen",
         () -> new ArcticLichenBlock(BlockBehaviour.Properties.of()
             .mapColor(MapColor.GLOW_LICHEN)
@@ -154,6 +260,32 @@ public final class WegenerBlocks {
 
     public static final DeferredItem<BlockItem> COTTONGRASS_ITEM =
         ITEMS.registerSimpleBlockItem(COTTONGRASS);
+
+    public static final DeferredBlock<EmergentMarshPlantBlock> CATTAIL = BLOCKS.register("cattail",
+        () -> new EmergentMarshPlantBlock(BlockBehaviour.Properties.of()
+            .mapColor(MapColor.PLANT)
+            .noCollission()
+            .instabreak()
+            .sound(SoundType.GRASS)
+            .offsetType(BlockBehaviour.OffsetType.XZ)
+            .ignitedByLava()
+            .pushReaction(PushReaction.DESTROY)));
+
+    public static final DeferredItem<BlockItem> CATTAIL_ITEM =
+        ITEMS.registerSimpleBlockItem(CATTAIL);
+
+    public static final DeferredBlock<EmergentMarshPlantBlock> MARSH_REED = BLOCKS.register("marsh_reed",
+        () -> new EmergentMarshPlantBlock(BlockBehaviour.Properties.of()
+            .mapColor(MapColor.PLANT)
+            .noCollission()
+            .instabreak()
+            .sound(SoundType.GRASS)
+            .offsetType(BlockBehaviour.OffsetType.XZ)
+            .ignitedByLava()
+            .pushReaction(PushReaction.DESTROY)));
+
+    public static final DeferredItem<BlockItem> MARSH_REED_ITEM =
+        ITEMS.registerSimpleBlockItem(MARSH_REED);
 
     /** 含水厌氧腐殖泥炭方块：黑暗封闭环境下缓慢向水平邻接浸水湿泥蔓延。 */
     public static final class PeatBlock extends Block {
@@ -219,6 +351,8 @@ public final class WegenerBlocks {
             event.accept(REINDEER_LICHEN.get());
             event.accept(FEATHER_GRASS.get());
             event.accept(COTTONGRASS.get());
+            event.accept(CATTAIL.get());
+            event.accept(MARSH_REED.get());
             event.accept(PEAT_BLOCK.get());
         } else if (event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES) {
             event.accept(GEOLOGIST_HAMMER.get());

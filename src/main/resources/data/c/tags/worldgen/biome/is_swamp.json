@@ -1,6 +1,7 @@
 {
   "replace": false,
   "values": [
-    "wegener:boreal_bog"
+    "wegener:boreal_bog",
+    "wegener:great_marsh"
   ]
 }

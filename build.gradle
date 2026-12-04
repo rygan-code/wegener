@@ -128,6 +128,15 @@ tasks.register('determinismCheck', JavaExec) {
     systemProperty 'stdout.encoding', 'UTF-8'
 }
 
+tasks.register('hydroConservationCheck', JavaExec) {
+    description = '河流沿程流量守恒、Manning 不变量、跨 512 格连续性与单调性验证'
+    group = 'verification'
+    mainClass = 'com.wegener.hydro.HydroConservationProbeTest'
+    classpath = sourceSets.test.runtimeClasspath
+    dependsOn 'compileTestJava'
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
 tasks.register('featureOrderCheck', JavaExec) {
     description = '特征排序与数据包静态门禁：校验 PlacedFeature 无环/无重复/无缺失/无孤儿文件'
     group = 'verification'
@@ -162,6 +171,40 @@ tasks.register('contourPreview', JavaExec) {
         (project.findProperty('cx') ?: '0').toString(),
         (project.findProperty('cz') ?: '0').toString(),
         'build/contour-preview'
+    )
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.register('waterNetworkPreview', JavaExec) {
+    description = '导出指定种子的水网与地貌诊断图（用法: ./gradlew waterNetworkPreview -Pseed=2115 -Ptag=phase0）'
+    group = 'verification'
+    mainClass = 'com.wegener.debug.WaterNetworkPreview'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+    args(
+        'render',
+        (project.findProperty('seed') ?: '2115').toString(),
+        (project.findProperty('outDir') ?: 'build/water-preview').toString(),
+        (project.findProperty('tag') ?: 'phase0').toString(),
+        (project.findProperty('macroCx') ?: 'auto').toString(),
+        (project.findProperty('macroCz') ?: 'auto').toString(),
+        (project.findProperty('detailCx') ?: 'auto').toString(),
+        (project.findProperty('detailCz') ?: 'auto').toString()
+    )
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.register('waterNetworkCompare', JavaExec) {
+    description = '将 Phase 0 与 Phase 1 水网图并排合成为对比图'
+    group = 'verification'
+    mainClass = 'com.wegener.debug.WaterNetworkPreview'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+    args(
+        'compare',
+        (project.findProperty('outDir') ?: 'build/water-preview').toString(),
+        (project.findProperty('seed') ?: '2115').toString(),
+        (project.findProperty('artDir') ?: 'build/water-preview').toString()
     )
     systemProperty 'stdout.encoding', 'UTF-8'
 }

@@ -230,7 +230,7 @@ public final class WegenerStructureRules {
 
         if ("minecraft:trail_ruins".equals(id)) {
             double hTrail = MacroErosion.finalHeight(sx, sz);
-            if (hTrail < 62.05
+            if (SiteRules.isSubmergedWater(sx, sz, hTrail)
                     || !Double.isNaN(Drainage.surfaceWaterForBed(sx, sz, hTrail))
                     || MacroHydro.isRiverWetColumn(sx, sz)
                     || MacroTerrain.activeVolcanoWithin(sx, sz, 220.0)
@@ -308,7 +308,7 @@ public final class WegenerStructureRules {
         double hSurf = MacroErosion.finalHeight(sx, sz);
 
         if (!(structure instanceof SwampHutStructure)) {
-            if (hSurf < 62.05 || !Double.isNaN(Drainage.surfaceWaterForBed(sx, sz, hSurf))
+            if (SiteRules.isSubmergedWater(sx, sz, hSurf) || !Double.isNaN(Drainage.surfaceWaterForBed(sx, sz, hSurf))
                     || MacroHydro.isRiverWetColumn(sx, sz)) {
                 return Optional.empty();
             }
@@ -356,7 +356,7 @@ public final class WegenerStructureRules {
             double minH = Double.MAX_VALUE, maxH = -Double.MAX_VALUE;
             for (int[] p : pts) {
                 double h = MacroErosion.finalHeight(p[0], p[1]);
-                if (h < 62.05
+                if (SiteRules.isSubmergedWater(p[0], p[1], h)
                         || !Double.isNaN(Drainage.surfaceWaterForBed(p[0], p[1], h))
                         || MacroHydro.isRiverWetColumn(p[0], p[1])
                         || MacroTerrain.inActiveVolcanoCore(p[0], p[1], 36.0)
@@ -408,8 +408,12 @@ public final class WegenerStructureRules {
     public static final class SiteRules {
         private SiteRules() {}
 
+        public static boolean isSubmergedWater(int px, int pz, double h) {
+            return h < 62.05 && WaterFill.columnSeaOrInlandTop(px, pz, h, 63) != WaterFill.NONE;
+        }
+
         public static boolean isPointClearOfWater(int px, int pz, double h, double waterClearance) {
-            if (h < 62.05) return false;
+            if (isSubmergedWater(px, pz, h)) return false;
             if (!Double.isNaN(Drainage.surfaceWaterForBed(px, pz, h))) return false;
             if (MacroHydro.isRiverWetColumn(px, pz)) return false;
             if (Drainage.creekSignedEdgeDistance(px, pz) <= waterClearance) return false;
@@ -468,7 +472,7 @@ public final class WegenerStructureRules {
         /** 掠夺者前哨站选址净空判定：避开陡崖峭壁与穿行河溪（含外围 20–24 格环带）。 */
         public static boolean isOutpostSiteClearOfWaterAndCliffs(int sx, int sz) {
             double h0 = MacroErosion.finalHeight(sx, sz);
-            if (h0 < 62.05 || !isPointClearOfWater(sx, sz, h0, 18.0)) return false;
+            if (isSubmergedWater(sx, sz, h0) || !isPointClearOfWater(sx, sz, h0, 18.0)) return false;
             if (localHeightSpan(sx, sz, 12) > 11.0 || localHeightSpan(sx, sz, 24) > 16.0) return false;
             int[][] rings = {
                 {14, 0}, {-14, 0}, {0, 14}, {0, -14}, {10, 10}, {10, -10}, {-10, 10}, {-10, -10},
@@ -709,7 +713,9 @@ public final class WegenerStructureRules {
         int[][] offs = {{12, 0}, {-12, 0}, {0, 12}, {0, -12}};
         for (int[] o : offs) {
             double hi = MacroErosion.finalHeight(wx + o[0], wz + o[1]);
-            if (hi < 63.0 || !Double.isNaN(Drainage.surfaceWaterForBed(wx + o[0], wz + o[1], hi))) return false;
+            if ((hi < 63.0 && (!MacroHydro.inlandSea(wx + o[0], wz + o[1])
+                    || WaterFill.columnSeaOrInlandTop(wx + o[0], wz + o[1], hi, 63) != WaterFill.NONE))
+                    || !Double.isNaN(Drainage.surfaceWaterForBed(wx + o[0], wz + o[1], hi))) return false;
             if (MacroHydro.isRiverWetColumn(wx + o[0], wz + o[1])) return false;
             if (Math.abs(hi - h0) > 6.5) return false;
             if (hi < hMin) hMin = hi;
@@ -746,7 +752,7 @@ public final class WegenerStructureRules {
                 double ang = k * (Math.PI * 0.25);
                 double px = wx + r * Math.cos(ang);
                 double pz = wz + r * Math.sin(ang);
-                if (MacroErosion.finalHeight(px, pz) <= 62.5) {
+                if (MacroErosion.finalHeight(px, pz) <= 62.5 && !MacroHydro.inlandSea(px, pz)) {
                     return true;
                 }
             }

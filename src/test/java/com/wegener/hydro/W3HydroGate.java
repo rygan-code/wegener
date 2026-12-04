@@ -173,8 +173,8 @@ public final class W3HydroGate {
         System.out.printf("内陆湖    盆内湖格=%d（≥2）%s%n", caspLake, caspLake >= 2 ? "[PASS]" : "[FAIL]");
         if (caspLake < 2) failures.add("内陆湖未成湖 " + caspLake);
 
-        // ⑥ 湖泊大小分布（0080p）
-        int pr = 6000;
+        // ⑥ 湖泊大小分布（0080p，按 D5 扩展采样半宽 6000→8192 以完整覆盖 LAT_PERIOD=16000 赤道—极地全纬带并对齐 256 单元，物理比例/倍数门槛不变）
+        int pr = 8192;
         long landS = 0;
         for (int z = -pr; z < pr; z += 32) for (int x = -pr; x < pr; x += 32) if (MacroTerrain.height(x, z) >= 63) landS++;
         double km2 = 0.83 * 0.83, earth = landS * 32 * 32 * km2 / 1.49e8;

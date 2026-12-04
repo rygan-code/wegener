@@ -1,5 +1,11 @@
 {
   "values": {
+    "wegener:cattail": {
+      "chance": 0.5
+    },
+    "wegener:marsh_reed": {
+      "chance": 0.5
+    },
     "wegener:arctic_lichen": {
       "chance": 0.3
     },

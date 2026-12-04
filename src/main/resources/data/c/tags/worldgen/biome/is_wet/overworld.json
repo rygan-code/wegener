@@ -2,6 +2,7 @@
   "replace": false,
   "values": [
     "wegener:boreal_bog",
+    "wegener:great_marsh",
     "wegener:redwood_forest",
     "wegener:geothermal_caldera"
   ]

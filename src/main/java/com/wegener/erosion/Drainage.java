@@ -55,6 +55,7 @@ public final class Drainage {
     /** 地表水面：水道（河优先；溪与小湖重叠时取较高水面以免低小湖掩盖高小溪）→ 小湖 → 牛轭湖；灌水用。 */
     public static double surfaceWater(double x, double z) {
         double wl = MacroHydro.waterLevel(x, z);
+        if (Double.isNaN(wl)) wl = MacroErosion.greatMarshWater(x, z);
         if (Double.isNaN(wl)) {
             double pw = MacroErosion.pondWater(x, z);
             double cw = Creeks.water(x, z);
@@ -64,12 +65,15 @@ public final class Drainage {
         if (Double.isNaN(wl)) wl = MacroErosion.karstTarnWater(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.saltPlayaWater(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.glacialTarnWater(x, z);
+        if (Double.isNaN(wl)) wl = MacroErosion.piedmontLakeWater(x, z);
+        if (Double.isNaN(wl)) wl = MacroErosion.piedmontSpringWater(x, z);
         return wl;
     }
 
     /** 按已知最终地面 {@code finalBed} 求地表水面（灌水热路径使用，保证河/溪水体与最终地形一致）。 */
     public static double surfaceWaterForBed(double x, double z, double finalBed) {
         double wl = MacroHydro.waterLevelForBed(x, z, finalBed);
+        if (Double.isNaN(wl)) wl = MacroErosion.greatMarshWater(x, z, finalBed);
         if (Double.isNaN(wl)) {
             double pw = MacroErosion.pondWater(x, z, finalBed);
             double cw = Creeks.waterForBed(x, z, finalBed);
@@ -79,6 +83,8 @@ public final class Drainage {
         if (Double.isNaN(wl)) wl = MacroErosion.karstTarnWater(x, z, finalBed);
         if (Double.isNaN(wl)) wl = MacroErosion.saltPlayaWater(x, z, finalBed);
         if (Double.isNaN(wl)) wl = MacroErosion.glacialTarnWater(x, z, finalBed);
+        if (Double.isNaN(wl)) wl = MacroErosion.piedmontLakeWater(x, z, finalBed);
+        if (Double.isNaN(wl)) wl = MacroErosion.piedmontSpringWater(x, z, finalBed);
         return wl;
     }
 
@@ -116,8 +122,9 @@ public final class Drainage {
     /** 供盐盘/冰斗/溶斗/牛轭湖等后置微地貌按距湿河床与湿溪边缘做平滑避让（[0,1]，槽内 0 避让、远离 1 全效）。 */
     static double riverAvoidFade(double x, double z, double rIn, double rOut) {
         double[] cg = MacroHydro.channelGeom(x, z);
-        if (cg == null || cg[4] >= 0.5) return 1.0;
-        return sstep01((cg[0] - cg[1] - rIn) / Math.max(1e-6, rOut - rIn));
+        double rFade = (cg == null || cg[4] >= 0.5)
+            ? 1.0 : sstep01((cg[0] - cg[1] - rIn) / Math.max(1e-6, rOut - rIn));
+        return rFade * GreatMarshes.reliefFade(x, z);
     }
 
     static double hydroAvoidFade(double x, double z, boolean includeCreek, double rIn, double rOut) {

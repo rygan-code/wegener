@@ -42,21 +42,24 @@ final class Ponds {
     static final int CELL = 256;
     static final double R_MIN = 3, R_MAX = 96;    // 0134 上限由 140 收紧至 96，既留住 1000+ km² 大湖尾部又抑制异常巨湖
     static final double REACH_MAX = 248;          // 外廓上限 < 单元 256（查询看 3×3 单元，外廓再大会被截成直边）
-    static final double TRIES = 40;               // 每单元陆上候选数（满密度）：地球 N(≥A) ≈ 3×10⁵/A（全球陆地）→ 每 4.5 万 km² 约 4.5 个 ≥20 km²；按实测通过率标定（Phase 2 overlapsBigger 去幽灵遮挡 + PET 有效湿度重标保持 →40）
+    static final double TRIES = 34;               // 每单元陆上候选数（全纬带地球幂律 N(≥A) ≈ 3×10⁵/A 校准 + Budyko/冰蚀分带调制）
     static final double CHAIN_R_MIN = 18;         // 0080r 湖串：作为汇入目标的最小半径（杜绝小水洼吞溪成内流短河）
     static final int RIM_N = 24;                  // 湖岸取样角数
     static final int HARM = 6;                    // 谐波 k = 2..7
     static final double LOBE = 1.45;              // 谐波形状因子上限（Σ 幅度 ≤ 0.42）
     static final double MTN_DRAIN_MAX = 24.0, MTN_LIFT_MAX = 28.0;   // 阶段 3：预估 withRelief 强正拔高上限（剔除谷—岭陡坎穿坑）
     static final double DEPTH_BASE = 1.5, DEPTH_K = 0.12, DEPTH_CAP = 14.0, DEPTH_MTN_CAP = 5.5;   // 阶段 3：山地最大刻深收窄
+    // 0.5.0 成因分类（断陷深盆 / 陨石破火口深坑 / 冰蚀洼槽 / 冲积泛滥浅池 / 标准坡面凹地）
+    static final byte GEN_ALLUVIAL = 0, GEN_RIFT = 1, GEN_CRATER = 2, GEN_GLACIAL = 3, GEN_STANDARD = 4;
     // 原始候选布局
     static final int I_X = 0, I_Z = 1, I_R = 2, I_EX = 3, I_ANG = 4, I_AMP = 5, I_PH = I_AMP + HARM, I_OUT = I_PH + HARM, I_ANG_JIT = I_OUT + 1, RAW_N = I_ANG_JIT + 1;
 
-    /** 一个湖：中心、名义半径、形状、湖面、深。 */
+    /** 一个湖：中心、名义半径、形状、湖面、深、成因。 */
     static final class Pond {
         final State state;
         final RawCell cell;
         final double cx, cz, r, ex, ang, level, depth, island;
+        final byte genesis;
         final double[] amp, ph;
         final double[] rawQ;
         final int cellGx, cellGz, candIdx;
@@ -64,9 +67,12 @@ final class Ponds {
         private volatile byte drainState;   // 0=未算, 1=无出流溪, 2=有出流溪
         private volatile byte inflowState;  // 0=未算, 1=无湖串入流, 2=有湖串入流
         Pond(State state, double[] q, double level, double depth) {
-            this(state, null, q, level, depth, 0, 0, -1);
+            this(state, null, q, level, depth, GEN_STANDARD, 0, 0, -1);
         }
         Pond(State state, RawCell cell, double[] q, double level, double depth, int gx, int gz, int idx) {
+            this(state, cell, q, level, depth, GEN_STANDARD, gx, gz, idx);
+        }
+        Pond(State state, RawCell cell, double[] q, double level, double depth, byte genesis, int gx, int gz, int idx) {
             this.state = state;
             this.cell = cell;
             this.rawQ = q;
@@ -76,6 +82,7 @@ final class Ponds {
             this.amp = java.util.Arrays.copyOfRange(q, I_AMP, I_AMP + HARM);
             this.ph = java.util.Arrays.copyOfRange(q, I_PH, I_PH + HARM);
             this.level = level; this.depth = depth;
+            this.genesis = genesis;
             this.island = 1.5 + 0.04 * r;
         }
 
@@ -262,7 +269,10 @@ final class Ponds {
         // 0080q：湖区内湖底至少在湖面下 1 格——湖缘 ρ 0.85→1 与岛屿岸线 e→c0 双双平滑收零，消除 1 格阶跃台阶
         double islandFrac = Math.max(0.0, 1.0 - Math.max(0.0, e) / c0);
         double minBed = edgeFade * islandFrac;
-        return Math.min(h, p.level - Math.max(minBed, p.depth * (1 - rho * rho) * islandFrac));
+        double rhoPow = (p.genesis == GEN_RIFT || p.genesis == GEN_CRATER)
+            ? Math.pow(rho, 2.4)
+            : (p.genesis == GEN_ALLUVIAL ? Math.pow(rho, 1.5) : rho * rho);
+        return Math.min(h, p.level - Math.max(minBed, p.depth * (1.0 - rhoPow) * islandFrac));
     }
 
     /** 小湖水面：湖内且地面低于湖面 → 湖面，否则 NaN。 */
@@ -323,6 +333,55 @@ final class Ponds {
             }
         }
         return Double.isNaN(lv) ? null : new double[] {best, lv, rad};
+    }
+
+    /** 小湖岸线与成因上下文：{rho, level, radius, depth, genesis}（无 ρ ≤ 1.28 命中则返回 null）。 */
+    static double[] shoreContext(double x, double z) {
+        State st = STATE;
+        int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
+        double best = 1.28, lv = Double.NaN, rad = 0.0, dep = 0.0;
+        byte gen = GEN_STANDARD;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
+                int ox = gx + dx, oz = gz + dz;
+                double cdx = 0.0, cdz = 0.0;
+                if (outer) {
+                    cdx = cellAxisDist(x, ox);
+                    cdz = cellAxisDist(z, oz);
+                    if (cdx >= MAX_RELIEF_REACH_BOUND || cdz >= MAX_RELIEF_REACH_BOUND) continue;
+                }
+                RawCell rc = rawCell(st, ox, oz);
+                double[][] raw = rc.q;
+                if (raw.length == 0) continue;
+                if (x < rc.minInfX || x > rc.maxInfX || z < rc.minInfZ || z > rc.maxInfZ) continue;
+                if (outer && (rc.maxReach <= CELL || cdx > rc.maxReach || cdz > rc.maxReach)) continue;
+                Object[] ev = rc.eval;
+                double[] infR = rc.infReach;
+                for (int i = 0; i < raw.length; i++) {
+                    Object o = OBJ_ARR.getAcquire(ev, i);
+                    if (o == REJECT) continue;
+                    double[] q = raw[i];
+                    double reach = infR[i];
+                    if (outer && reach <= CELL) continue;
+                    if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
+                    double rho;
+                    Pond p;
+                    if (o != null) {
+                        p = (Pond) o;
+                        rho = p.rho(x, z);
+                        if (rho >= best) continue;
+                    } else {
+                        rho = rawRho(q, x, z);
+                        if (rho >= best) continue;
+                        p = eval(st, rc, ox, oz, i);
+                        if (p == null) continue;
+                    }
+                    best = rho; lv = p.level; rad = p.r; dep = p.depth; gen = p.genesis;
+                }
+            }
+        }
+        return Double.isNaN(lv) ? null : new double[] {best, lv, rad, dep, gen};
     }
 
     /**
@@ -607,6 +666,7 @@ final class Ponds {
             if (!macroOk(st, rc, gx, gz, i)
                     || MacroHydro.hasChannel(q[I_X], q[I_Z])
                     || !Double.isNaN(MacroHydro.lakeWaterLevel(q[I_X], q[I_Z]))
+                    || !Double.isNaN(GreatMarshes.rawWaterLevel(q[I_X], q[I_Z]))
                     || overlapsBigger(st, gx, gz, i, q)) {
                 v = Double.NaN;
             } else {
@@ -689,6 +749,7 @@ final class Ponds {
             double[] q = rc.q[i];
             boolean ok = q[I_R] >= CHAIN_R_MIN && macroOk(st, rc, gx, gz, i)
                 && !MacroHydro.hasChannel(q[I_X], q[I_Z]) && Double.isNaN(MacroHydro.lakeWaterLevel(q[I_X], q[I_Z]))
+                && Double.isNaN(GreatMarshes.rawWaterLevel(q[I_X], q[I_Z]))
                 && !overlapsBigger(st, gx, gz, i, q);
             b = (byte) (ok ? 2 : 1);
             BYTE_ARR.setRelease(t, i, b);
@@ -880,8 +941,27 @@ final class Ponds {
      * 但 1 格 ≈ 0.83 km，连着小湖的多是几百米宽以下的溪，在这个尺度上画不出来（小溪层每条都相当于几百米以上的河）——
      * 最小一档按地下水 / 亚格尺度的溪处理，不画出流。
      */
-    static double pOut(double r) {
-        return sstep((r - 8) / 7);   // r ≤ 8（~140 km²）为 0 → r ≥ 15 为 1。0080r 试过 6→12：中等湖相连 8%→20%，但出流溪追踪量翻倍、W5 冷启动 ×2
+    /** Budyko 区域水分盈余比（降水实径流补给 / 潜在蒸发）。 */
+    static double budykoSurplusRatio(double cx, double cz, double r) {
+        double p = MacroClimate.precipitation(cx, cz);
+        double t = MacroClimate.temperature(cx, cz);
+        double runoff = Math.min(1.0, MacroHydro.budykoRunoff(p, t));
+        double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, p));
+        double catchF = 1.0 + 0.35 * sstep((r - 8.0) / 16.0);
+        return (p * (0.60 + 0.60 * runoff) * catchF) / pet;
+    }
+
+    /** 有出流溪的概率：几何尺度 sstep((r-8)/7) × Budyko P/PET 水分盈余门槛（半干旱 P/PET < 0.85 截断至 0）。 */
+    static double pOut(double r, double cx, double cz) {
+        double sizeProb = sstep((r - 8) / 7);
+        if (sizeProb <= 0.0) return 0.0;
+        return sizeProb * sstep((budykoSurplusRatio(cx, cz, r) - 0.85) / 0.75);
+    }
+
+    /** 出流溪沿程湖泊蒸发损耗分数 ∈ [0, 0.85]。 */
+    static double chainEvapLossFraction(double cx, double cz, double r) {
+        double ratio = budykoSurplusRatio(cx, cz, r);
+        return Math.max(0.0, Math.min(0.85, 1.0 / Math.max(1.0, ratio)));
     }
 
     /** 出口：宏观面上湖岸（ρ=1.15，24 点）最低的方向，{湖内 ρ=0.9 点, 湖岸外 ρ=1.15 溢出点}。只用原始候选（Creeks 撒溪源用，不能依赖选址）。 */
@@ -941,7 +1021,7 @@ final class Ponds {
             q[I_AMP + k] = 0.15 / Math.pow(k + 1, 0.8) * hash01(seedVal, gx, gz, tag * 31 + 101 + k);
             q[I_PH + k] = 2 * Math.PI * hash01(seedVal, gx, gz, tag * 31 + 201 + k);
         }
-        q[I_OUT] = hash01(seedVal, gx, gz, tag * 31 + 301) < pOut(r) ? 1 : 0;
+        q[I_OUT] = hash01(seedVal, gx, gz, tag * 31 + 301) < pOut(r, cx, cz) ? 1 : 0;
         return q;
     }
 
@@ -952,9 +1032,23 @@ final class Ponds {
 
     private static double climate(int gx, int gz, double cold) {
         double x = (gx + 0.5) * CELL, z = (gz + 0.5) * CELL;
-        double pMin = 0.20 - 0.08 * cold;
-        double wet = sstep((MacroClimate.precipitation(x, z) - pMin) / 0.24);
-        return wet * (1.0 + 3.6 * cold);
+        double p = MacroClimate.precipitation(x, z);
+        double t = MacroClimate.temperature(x, z);
+        double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, p));
+        double wet = sstep((p / pet - 0.35) / 0.85);
+        if (wet <= 0.0) return 0.0;
+        double lat = MacroClimate.geoLatitudeDeg(z);
+        double lgmIce = Math.max(cold, sstep((lat - 44.0) / 14.0) * sstep((11.0 - t) / 9.0));
+        double[] tg = MacroTerrain.geology(x, z);
+        double hM = MacroTerrain.heightMacro(x, z);
+        double alluvialB = 0.35 * sstep((tg[2] - 0.30) / 0.35)
+            * (1.0 - sstep((tg[0] - 0.15) / 0.25)) * (1.0 - sstep((hM - 78.0) / 24.0));
+        double riftSig = Math.max(tg[14], Math.max(Math.round(tg[8]) == 5 ? 0.85 : 0.0,
+            Math.max(0.75 * tg[5], 0.80 * tg[18])));
+        double riftB = 0.45 * sstep((riftSig - 0.25) / 0.40);
+        double karstB = 0.28 * sstep((tg[17] - 0.35) / 0.35);
+        double geomBase = 0.22 + Math.max(alluvialB, Math.max(riftB, karstB));
+        return wet * (geomBase + 3.6 * lgmIce);
     }
 
     static double coldness(int gx, int gz) {
@@ -969,6 +1063,18 @@ final class Ponds {
         dz += latGrad;
         if (Math.abs(dx) < 1e-6 && Math.abs(dz) < 1e-6) return 0.0;
         return Math.atan2(dz, dx);
+    }
+
+    private static double dirBound(double[] q, double dx, double dz, double d) {
+        double maxF = 1.0 + q[I_AMP] + q[I_AMP + 1] + q[I_AMP + 2]
+            + q[I_AMP + 3] + q[I_AMP + 4] + q[I_AMP + 5];
+        if (d < 1e-6) return 1.15 * q[I_R] * maxF * q[I_EX];
+        double ang = ensureAng(q);
+        double c = Math.cos(ang), s = Math.sin(ang);
+        double lx = (dx * c + dz * s) / d;
+        double lz = (-dx * s + dz * c) / d;
+        double ex = q[I_EX];
+        return 1.15 * q[I_R] * maxF / Math.hypot(lx / ex, lz * ex);
     }
 
     /** 与通过宏观预筛 macroOk 的更大候选（半径大者优先，同半径按单元序、编号）外廓相交 → 让位（±2 环按 maxBaseReach + rq + 4 > 256 门控）。只看纯地形缓存 macroOk → 无递归/水文依赖，避免山地失效巨候选空占谷地小湖位。 */
@@ -1001,7 +1107,14 @@ final class Ponds {
                         boolean wins = o[I_R] > q[I_R] || (o[I_R] == q[I_R] && (earlierCell || (same && j < i)));
                         if (!wins) continue;
                         double dxo = o[I_X] - q[I_X], dzo = o[I_Z] - q[I_Z], limO = rq + baseR[j] + 4;
-                        if (dxo * dxo + dzo * dzo < limO * limO && macroOk(st, rc, ox, oz, j)) return true;
+                        double d2 = dxo * dxo + dzo * dzo;
+                        if (d2 < limO * limO) {
+                            double d = Math.sqrt(d2);
+                            if (d < dirBound(o, dxo, dzo, d) + dirBound(q, dxo, dzo, d) + 4.0
+                                    && macroOk(st, rc, ox, oz, j)) {
+                                return true;
+                            }
+                        }
                     }
                 }
             }
@@ -1016,6 +1129,7 @@ final class Ponds {
         // 大湖岸点离区块远（~100–250 格），每个点求最终面都要连带求解新的水文粗格——W5 实测一个 r=101 的候选让冷启动 +45 ms/chunk
         if (MacroHydro.hasChannel(cx, cz)) return Double.NaN;
         if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return Double.NaN;
+        if (!Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))) return Double.NaN;
         double[] p = new double[2];
         double[] rx = new double[RIM_N], rz = new double[RIM_N];
         for (int k = 0; k < RIM_N; k += 4) {
@@ -1023,6 +1137,7 @@ final class Ponds {
             rx[k] = p[0]; rz[k] = p[1];
             if (MacroHydro.hasChannel(rx[k], rz[k])) return Double.NaN;
             if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx[k], rz[k]))) return Double.NaN;
+            if (!Double.isNaN(GreatMarshes.rawWaterLevel(rx[k], rz[k]))) return Double.NaN;
         }
         double hc = surf(cx, cz);
         if (hc < SEA + 3) return Double.NaN;
@@ -1071,12 +1186,54 @@ final class Ponds {
         if (q[I_R] < CHAIN_R_MIN) {
             double[] cr = Creeks.at(cx, cz);
             if (cr[0] <= cr[1] + 2.0 && cr[2] < level - 1.0) return null;
+            if (Double.isFinite(cr[0]) && cr[0] <= reach(q) + cr[1] + 16.0 && cr[2] < level - 0.25) {
+                double[] rp = new double[2];
+                for (int k = 0; k < 12; k++) {
+                    double ang = 2.0 * Math.PI * k / 12.0;
+                    rawPoint(q, 1.08, ang, rp);
+                    if (Creeks.carve(rp[0], rp[1], surf(rp[0], rp[1])) < level + 0.15) return null;
+                    rawPoint(q, 1.25, ang, rp);
+                    if (Creeks.carve(rp[0], rp[1], surf(rp[0], rp[1])) < level + 0.05) return null;
+                }
+            }
         }
         double drainU = Relief.staticDrain(cx, cz, level);
         double mtnDamp = sstep((drainU - 8.0) / 14.0);
-        double cap = DEPTH_CAP - (DEPTH_CAP - DEPTH_MTN_CAP) * mtnDamp;
-        double depth = Math.min(cap, DEPTH_BASE + (DEPTH_K - 0.05 * mtnDamp) * q[I_R]);
-        return new Pond(st, rc, q, level, depth, gx, gz, idx);
+        double[] tg = MacroTerrain.geology(cx, cz);
+        double[] ca = MacroTerrain.calderaAt(cx, cz);
+        double cold = coldness(gx, gz);
+        double temp = MacroClimate.temperature(cx, cz);
+        double lat = MacroClimate.geoLatitudeDeg(cz);
+        byte genesis;
+        double cap, baseD, kD;
+        if (tg[14] >= 0.28 || Math.round(tg[8]) == 5 || tg[5] >= 0.45 || tg[18] >= 0.45) {
+            genesis = GEN_RIFT;
+            cap = 22.0 - 6.0 * mtnDamp;
+            baseD = 4.0;
+            kD = 0.36;
+        } else if ((ca != null && ca[1] < 2.2) || tg[9] > 0.5 || tg[16] > 0.5) {
+            genesis = GEN_CRATER;
+            cap = 16.0 - 4.0 * mtnDamp;
+            baseD = 3.5;
+            kD = 0.28;
+        } else if (cold >= 0.38 || (temp < 2.5 && (lat >= 46.0 || tg[0] >= 0.32))) {
+            genesis = GEN_GLACIAL;
+            cap = 15.0 - 4.0 * mtnDamp;
+            baseD = 2.8;
+            kD = 0.24;
+        } else if (tg[2] >= 0.32 && tg[0] < 0.28 && level < 92.0) {
+            genesis = GEN_ALLUVIAL;
+            cap = 4.2;
+            baseD = 1.4;
+            kD = 0.08;
+        } else {
+            genesis = GEN_STANDARD;
+            cap = DEPTH_CAP - (DEPTH_CAP - DEPTH_MTN_CAP) * mtnDamp;
+            baseD = DEPTH_BASE;
+            kD = DEPTH_K;
+        }
+        double depth = Math.min(cap, baseD + Math.max(0.02, kD - 0.05 * mtnDamp) * q[I_R]);
+        return new Pond(st, rc, q, level, depth, genesis, gx, gz, idx);
     }
 
     private static boolean computeDrain(double[] q) {
@@ -1104,6 +1261,37 @@ final class Ponds {
         return MacroErosion.baseFinal(x, z);
     }
 
+    /** 单湖实时水量平衡 {qIn, eLake, qOut, surplusRatio}（非递归汇总 3×3 单元终端入流小溪）。 */
+    static double[] pondWaterBudget(Pond p) {
+        double pClim = MacroClimate.precipitation(p.cx, p.cz);
+        double t = MacroClimate.temperature(p.cx, p.cz);
+        double runoff = Math.min(1.0, MacroHydro.budykoRunoff(pClim, t));
+        double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, pClim));
+        double catchF = 1.0 + 0.35 * sstep((p.r - 8.0) / 16.0);
+        double area = Math.PI * p.r * p.r;
+        double qDirect = area * pClim * (0.60 + 0.60 * runoff) * catchF * 0.004;
+        double eLake = area * pet * 0.004;
+        double qInflow = 0.0;
+        int c0x = Math.floorDiv((int) Math.floor(p.cx), Creeks.CELL);
+        int c0z = Math.floorDiv((int) Math.floor(p.cz), Creeks.CELL);
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (Creeks.Creek c : Creeks.creeksOf(c0x + dx, c0z + dz)) {
+                    int n = c.xs.length - 1;
+                    if (n < 1) continue;
+                    if (rawRho(p.rawQ, c.xs[n], c.zs[n]) < 0.95
+                            && rawRho(p.rawQ, c.xs[0], c.zs[0]) >= 0.98) {
+                        qInflow += c.outletDischarge();
+                    }
+                }
+            }
+        }
+        double qIn = qDirect + qInflow;
+        double qOut = Math.max(0.0, qIn - eLake);
+        double surplusRatio = qIn / Math.max(1e-9, eLake);
+        return new double[] {qIn, eLake, qOut, surplusRatio};
+    }
+
     /** 渲染/探针：单元 (gx,gz) 的湖 {cx, cz, r, level, 有出流?1:0, 有湖串入流?1:0}。 */
     static List<double[]> list(int gx, int gz) {
         State st = STATE;
@@ -1112,6 +1300,24 @@ final class Ponds {
         for (int i = 0; i < rc.q.length; i++) {
             Pond p = eval(st, rc, gx, gz, i);
             if (p != null) out.add(new double[]{p.cx, p.cz, p.r, p.level, p.hasDrain() ? 1 : 0, p.hasInflow() ? 1 : 0});
+        }
+        return out;
+    }
+
+    /** 探针详情：单元 (gx,gz) 的湖 {cx, cz, r, level, depth, genesis, hasDrain?1:0, qIn, eLake, qOut, surplusRatio}。 */
+    static List<double[]> listDetails(int gx, int gz) {
+        State st = STATE;
+        RawCell rc = rawCell(st, gx, gz);
+        List<double[]> out = new ArrayList<>();
+        for (int i = 0; i < rc.q.length; i++) {
+            Pond p = eval(st, rc, gx, gz, i);
+            if (p != null) {
+                double[] wb = pondWaterBudget(p);
+                out.add(new double[]{
+                    p.cx, p.cz, p.r, p.level, p.depth, p.genesis, p.hasDrain() ? 1.0 : 0.0,
+                    wb[0], wb[1], wb[2], wb[3]
+                });
+            }
         }
         return out;
     }

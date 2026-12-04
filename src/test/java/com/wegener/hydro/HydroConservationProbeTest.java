@@ -115,8 +115,8 @@ public final class HydroConservationProbeTest {
         double[] hydUp = new double[3];
         double[] hydDn = new double[3];
 
-        for (int cz = -24; cz <= 24; cz++) {
-            for (int cx = -24; cx <= 24; cx++) {
+        for (int cz = -28; cz <= 28; cz++) {
+            for (int cx = -28; cx <= 28; cx++) {
                 double h = MacroHydro.height(st, cx, cz);
                 if (h < MacroHydro.SEA) continue;
                 MacroHydro.HCell c = MacroHydro.cell(st, cx, cz);

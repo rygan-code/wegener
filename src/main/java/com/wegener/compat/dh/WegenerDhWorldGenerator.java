@@ -17,6 +17,7 @@ import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.CoastalDynamics;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.erosion.OceanLandforms;
+import com.wegener.erosion.PiedmontSprings;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
 import com.wegener.terrain.Relief;
@@ -280,8 +281,13 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                         isLavaFluid = true;
                     }
                 }
-                boolean isSea = (wTop == WaterFill.NONE && solidTop < 62);
-                int fluidTop = isSea ? 62 : (wTop != WaterFill.NONE ? Math.min(maxY - 2, wTop) : Integer.MIN_VALUE);
+                int baseWaterTop = (wTop == WaterFill.NONE && solidTop < 62)
+                    ? WaterFill.columnSeaOrInlandTop(wx, wz, fh, 63)
+                    : WaterFill.NONE;
+                boolean isSea = (baseWaterTop == 62 && !MacroHydro.inlandSea(wx, wz));
+                int fluidTop = wTop != WaterFill.NONE
+                    ? Math.min(maxY - 2, wTop)
+                    : (baseWaterTop != WaterFill.NONE ? Math.min(maxY - 2, baseWaterTop) : Integer.MIN_VALUE);
 
                 int[] iceCol = null;
                 if (isSea && fluidTop == 62) {
@@ -292,7 +298,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 double[] lavaFlow = (tileHasActiveVolcano && fluidTop == Integer.MIN_VALUE && solidTop >= 65)
                     ? VolcanicLavaFlows.sample(seed, wx, wz) : null;
 
-                // 北方酸沼密集水潭在远景的浅水马赛克体现
+                // 北方酸沼密集水潭在远景的浅水马赛克体现（大泽湿地已改由真实 GreatMarshes 浅湖与分汊水道统一灌水）
                 if (zone == ClimateZone.BOREAL_BOG && fluidTop == Integer.MIN_VALUE
                         && solidTop >= 63 && solidTop <= 103 && slope < 0.25) {
                     double bogN = Relief.fbmPublic(seed ^ 0xB06D4L, wx, wz, 18.0, 2, 0.5);
@@ -302,7 +308,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                     }
                 }
 
-                double[] playa = solidTop >= 64
+                double[] playa = (fluidTop == Integer.MIN_VALUE && (solidTop >= 64 || solidTop < 62))
                     ? MacroErosion.saltPlayaInfoForBed(wx, wz, fh, coarseLod) : null;
 
                 BlockState[] sideRockOut = new BlockState[1];
@@ -335,7 +341,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 int canopyTop = -1;
                 BlockState leafSt = null;
                 if (fluidTop == Integer.MIN_VALUE && lavaFlow == null
-                        && solidTop >= 64 && solidTop < maxY - 12 && slope < 0.65
+                        && (solidTop >= 64 || solidTop < 62) && solidTop < maxY - 12 && slope < 0.65
                         && canSupportCanopy(topBlock, zone)) {
                     int[] can = pickCanopy(zone, wx, wz, solidTop);
                     if (can != null) {
@@ -383,10 +389,10 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                     }
 
                     if (fluidTop > solidTop) {
-                        boolean freezeSurface = !isLavaFluid && fluidTop >= 63
+                        boolean freezeSurface = !isLavaFluid && !isSea
                             && zone != ClimateZone.GEOTHERMAL_CALDERA
                             && (playa == null || playa[1] <= 0.5)
-                            && MacroClimate.temperatureAtHeight(wx, wz, fluidTop) < -1.5;
+                            && MacroClimate.temperatureAtHeight(wx, wz, fluidTop) < (fluidTop >= 63 ? -1.5 : -4.0);
                         if (freezeSurface) {
                             push(pts, curTop, minY, fluidTop, 0, 15, iceCapSt, bWrap);
                             if (fluidTop - 1 > solidTop) {
@@ -411,7 +417,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                     push(pts, curTop, minY, topBot, topBlockLight, topSkyLight, topBlock, bWrap);
                 }
                 if (sideRockBlock != null && curTop[0] > minY) {
-                    int rockBot = Math.max(minY, Math.max(62, minNbSolid));
+                    int rockBot = Math.max(minY, solidTop < 62 ? minNbSolid : Math.max(62, minNbSolid));
                     if (rockBot < curTop[0]) {
                         push(pts, curTop, minY, rockBot, 0, topSkyLight, sideRockBlock, bWrap);
                     }
@@ -492,6 +498,14 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                     if (cz == 2) return Blocks.CALCITE.defaultBlockState();
                     return Blocks.TUFF.defaultBlockState();
                 }
+                if (y0 >= 57 && CoastalDynamics.lagoonWeightCoarse(x, z) > 0.30) {
+                    double ln = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x1A605L, x, z, 18.0, 2, 0.5);
+                    return (ln < 0.58 ? Blocks.MUD : Blocks.CLAY).defaultBlockState();
+                }
+                if (y0 >= 44 && CoastalDynamics.sedimentPlumeWeight(x, z) > 0.40) {
+                    double pn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x9103EL, x, z, 20.0, 2, 0.5);
+                    return (pn < 0.62 ? Blocks.MUD : Blocks.CLAY).defaultBlockState();
+                }
             }
             double bn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xBED1L, x, z, 20.0, 2, 0.5);
             if (zone == ClimateZone.HYDROTHERMAL_RIDGE_OCEAN) {
@@ -557,7 +571,37 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
             double gn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x6E07L, x, z, 24.0, 2, 0.5);
             return (gn < 0.24 ? Blocks.CALCITE : (gn < 0.58 ? Blocks.PODZOL : Blocks.GRASS_BLOCK)).defaultBlockState();
         }
-        if (y0 >= 64) {
+        double[] lctx = MacroHydro.lakeShoreContext(x, z, y0 + 0.5);
+        if (!underFluid && lctx != null && lctx[3] > 0.5
+                && y0 >= lctx[0] && y0 <= Math.min(lctx[1], lctx[0] + 9.5)) {
+            double above = y0 - lctx[0];
+            double ring = (above % 2.8) / 2.8 + 0.16 * Relief.fbmPublic(seed ^ 0x5A17E0L, x, z, 14.0, 2, 0.5);
+            return (ring < 0.30 ? Blocks.CALCITE
+                : ring < 0.58 ? Blocks.WHITE_TERRACOTTA
+                : ring < 0.80 ? Blocks.SAND
+                : Blocks.PACKED_MUD).defaultBlockState();
+        }
+        double[] ldi = MacroErosion.lacustrineDeltaInfo(x, z);
+        if (!underFluid && ldi != null && ldi[0] < 1.05
+                && y0 >= (int) Math.floor(ldi[1]) - 1 && y0 <= (int) Math.ceil(ldi[1]) + 2) {
+            return (ldi[3] < 0.45 ? Blocks.SAND : Blocks.MUD).defaultBlockState();
+        }
+        double[] pi = MacroErosion.glacialPiedmontInfo(x, z);
+        if (!underFluid && pi != null && pi[1] > 0.28) {
+            double tn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x91ED1L, x, z, 16.0, 2, 0.5);
+            return (tn < 0.34 ? Blocks.GRAVEL
+                : tn < 0.68 ? Blocks.ANDESITE
+                : Blocks.TUFF).defaultBlockState();
+        }
+        double[] psi = MacroErosion.piedmontSpringInfo(x, z);
+        if (!underFluid && psi != null && psi[3] > 0.20) {
+            double sn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x594E51L, x, z, 12.0, 2, 0.5);
+            if ((int) psi[0] == PiedmontSprings.KIND_FAN_TOE) {
+                return (sn < 0.68 ? Blocks.GRASS_BLOCK : Blocks.MOSS_BLOCK).defaultBlockState();
+            }
+            return (sn < 0.45 ? Blocks.CALCITE : Blocks.MOSS_BLOCK).defaultBlockState();
+        }
+        if (y0 >= 64 || y0 < 62) {
             if (playa != null && playa[0] > 0.35) {
                 return (playa[2] < 0.72 ? Blocks.CALCITE : Blocks.WHITE_TERRACOTTA).defaultBlockState();
             }
@@ -711,15 +755,15 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 if (exposedDrop >= 2) {
                     topThickOut[0] = Math.max(1, Math.min(exposedDrop, Math.max(3, step)));
                     if (exposedDrop >= topThickOut[0]) {
-                        sideRockOut[0] = pickCliffRockBlock(x, Math.max(63, y0 - topThickOut[0]), z, y0 >= 245, false);
+                        sideRockOut[0] = pickCliffRockBlock(x, y0 < 62 ? (y0 - topThickOut[0]) : Math.max(63, y0 - topThickOut[0]), z, y0 >= 245, false);
                     }
                 }
                 return Blocks.SNOW_BLOCK.defaultBlockState();
             }
-            if (zone == ClimateZone.DESERT && y0 > 65) {
+            if (zone == ClimateZone.DESERT && (y0 > 65 || y0 < 62)) {
                 double erg = Relief.aridErgFactor(x, z);
                 if (erg >= 0.0 && erg <= 0.45 && Relief.badlands(x, z) <= 0.35) {
-                    double coastFade = sstep01((y0 - 65.5) / 5.5);
+                    double coastFade = y0 < 62 ? 1.0 : sstep01((y0 - 65.5) / 5.5);
                     double hamW = sstep01((0.45 - erg) / 0.14);
                     double drift = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3A1L, x * 0.68, z * 1.12, 56.0, 2, 0.5);
                     double cover = hamW * coastFade * (0.35 + 0.95 * drift);
@@ -750,6 +794,13 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xB06501L, x, z, 15.0, 2, 0.5);
                 yield n < 0.30 ? WegenerBlocks.PEAT_BLOCK.get().defaultBlockState()
                     : (n < 0.56 ? Blocks.MOSS_BLOCK.defaultBlockState() : Blocks.PODZOL.defaultBlockState());
+            }
+            case GREAT_MARSH -> {
+                double[] gm = MacroErosion.greatMarshInfo(x, z);
+                if (gm != null && (gm[2] <= 2.5 || gm[1] > 0.0)) {
+                    yield Blocks.MUD.defaultBlockState();
+                }
+                yield Blocks.GRASS_BLOCK.defaultBlockState();
             }
             default -> Blocks.GRASS_BLOCK.defaultBlockState();
         };
@@ -785,6 +836,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
             case SWAMP -> { p = 0.24; minH = 3; spanH = 3; leafKind = 0; }
             case MANGROVE_SWAMP -> { p = 0.42; minH = 4; spanH = 4; leafKind = 5; }
             case CHERRY_GROVE -> { p = 0.36; minH = 4; spanH = 4; leafKind = 6; }
+            case GREAT_MARSH -> { p = 0.006; minH = 3; spanH = 3; leafKind = 0; }
             case BOREAL_BOG -> { p = 0.14; minH = 3; spanH = 3; leafKind = 1; }
             case SAVANNA, SAVANNA_PLATEAU, WINDSWEPT_SAVANNA -> { p = 0.10; minH = 4; spanH = 3; leafKind = 7; }
             case WOODED_BADLANDS, WINDSWEPT_FOREST, FOREST_TUNDRA -> { p = 0.18; minH = 3; spanH = 3; leafKind = zone == ClimateZone.FOREST_TUNDRA ? 1 : 0; }
