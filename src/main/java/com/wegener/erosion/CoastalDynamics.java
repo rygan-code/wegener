@@ -306,11 +306,14 @@ public final class CoastalDynamics {
         if (withLocalMask) {
             double af = CoralAtolls.atollFade(x, z);
             if (af <= 1e-4) return NO_COAST;
-            double lp = MacroHydro.lakeProtectFade(x, z, 68.0, 4.0);
+            double hTerrain = MacroTerrain.height(x, z);
+            double lp = MacroHydro.lakeProtectFade(x, z, hTerrain, 4.0);
             if (lp <= 1e-4) return NO_COAST;
+            double gmf = GreatMarshes.reliefFade(x, z);
+            if (gmf <= 1e-4) return NO_COAST;
             double cf = WaterMask.calderaFloor(x, z, 0.0);
             if (cf <= 1e-4) return NO_COAST;
-            double baseMask = af * lp * cf;
+            double baseMask = af * lp * gmf * cf;
             double erPre = e0 > 1e-4 ? MacroHydro.riverChannelFade(x, z) : 0.0;
             double depoPre = 0.0;
             if (e1 + e2 + e3 + e4 > 1e-4) {

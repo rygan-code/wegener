@@ -237,7 +237,9 @@ public final class WegenerMapDump {
                     double wl = com.wegener.hydro.MacroHydro.waterLevel(gx, gz);
                     if (!Double.isNaN(wl)) {
                         // 0063l：湖色=湖面连通分量水（含亚格岸带延伸），河道水才走河/冻河色
-                        if (lakeCell || wl == com.wegener.hydro.MacroHydro.lakeWaterLevel(gx, gz)) {
+                        double lwl = com.wegener.hydro.MacroHydro.lakeWaterLevel(gx, gz);
+                        if (lakeCell || (!Double.isNaN(lwl)
+                                && Math.abs(wl - com.wegener.util.ElevationCap.softTopCap(lwl)) < 1e-4)) {
                             rgb = rgb(45, 135, 190);                   // 湖（含穿流湖出流格）
                         } else if (com.wegener.climate.MacroClimate.temperature(gx, gz) < 0) {
                             rgb = rgb(150, 202, 228);                  // 冻河

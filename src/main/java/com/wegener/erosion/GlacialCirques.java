@@ -111,8 +111,10 @@ public final class GlacialCirques {
     static double water(double x, double z, double ground) {
         if (ground < 120.0) return Double.NaN;
         Cirque c = at(x, z);
-        if (c == null || !c.hasTarn || ground >= c.tarnLevel || c.rho(x, z) >= 0.88) return Double.NaN;
-        return c.tarnLevel;
+        if (c == null || !c.hasTarn || c.rho(x, z) >= 0.92) return Double.NaN;
+        double lv = MacroErosion.softTopCap(c.tarnLevel);
+        if (ground >= lv) return Double.NaN;
+        return lv;
     }
 
     /**
@@ -165,19 +167,32 @@ public final class GlacialCirques {
         double prec = MacroClimate.precipitation(cx, cz);
         double lgmDrop = 4.5 * sstep(35.0, 55.0, MacroClimate.geoLatitudeDeg(cz)) * sstep(0.28, 0.55, prec);
         if (MacroClimate.temperature(cx, cz) - lgmDrop >= -6.0 || prec < 0.30) return null;
-        if (MacroTerrain.inActiveVolcanoCore(cx, cz, 80.0)) return null;
+        for (double[] vo : MacroTerrain.volcanoCandidates(cx, cz)) {
+            double dv = Math.hypot(cx - vo[0], cz - vo[1]);
+            if (vo.length > 7 && vo[7] == 2) {
+                if (dv < 1.15 * vo[2] + r) return null;
+            } else if (MacroTerrain.volcanoKind((int) vo[4]) != MacroTerrain.VOLC_OLD) {
+                if (dv < 0.35 * vo[2] + r + 40.0) return null;
+            }
+        }
         double fjW = MacroHydro.fjordWeight(cx, cz);
         boolean atUValley = fjW >= 0.35;
-        if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return null;
+        if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))
+                || !Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))) return null;
         if (!atUValley) {
-            if (MacroHydro.valleyNorm(cx, cz) < 2.2) return null;
+            if (MacroHydro.valleyNorm(cx, cz) < 2.2
+                    || MacroHydro.nearestRiverEdgeWithin(cx, cz, r + 12.0, true) < r + 8.0) return null;
         } else {
-            if (MacroHydro.valleyNorm(cx, cz) < 0.65 || MacroHydro.riverEdgeDistance(cx, cz) < r + 8.0) return null;
+            if (MacroHydro.valleyNorm(cx, cz) < 0.65
+                    || MacroHydro.nearestRiverEdgeWithin(cx, cz, r + 12.0, true) < r + 8.0) return null;
         }
-        if (Creeks.edgeDistance(cx, cz, 14, false) < 14.0 || Ponds.at(cx, cz) != null) return null;
+        if (Creeks.edgeDistance(cx, cz, 14, false) < 14.0
+                || Ponds.at(cx, cz) != null
+                || Oxbows.coastalFade(cx, cz) < 0.99) return null;
 
         double hCenter = MacroErosion.postCoastHeight(cx, cz);
         if (hCenter < 145.0) return null;
+        if (SaltPlayas.infoAtForBed(cx, cz, hCenter, false) != null) return null;
 
         // 局部下坡方向（冰川倾泻口朝向）
         double hxP = MacroErosion.postCoastHeight(cx + 22.0, cz);
@@ -217,13 +232,20 @@ public final class GlacialCirques {
             double ux = Math.cos(cAng), uz = Math.sin(cAng);
             double rx = cx + rr * ux, rz = cz + rr * uz;
             if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
+                    || !Double.isNaN(GreatMarshes.rawWaterLevel(rx, rz))
+                    || MacroHydro.nearestRiverEdgeWithin(rx, rz, 12.0, true) < 8.0
                     || Creeks.edgeDistance(rx, rz, 12, false) < 5.0) {
+                return null;
+            }
+            double[] rpn = Ponds.near(rx, rz);
+            if ((rpn != null && rpn[0] < 1.05)
+                    || ((k & 1) == 0 && Ponds.at(cx + 0.55 * rr * ux, cz + 0.55 * rr * uz) != null)) {
                 return null;
             }
             if (!atUValley) {
                 if (MacroHydro.valleyNorm(rx, rz) < 1.8) return null;
             } else {
-                if (MacroHydro.valleyNorm(rx, rz) < 0.45 || MacroHydro.riverEdgeDistance(rx, rz) < 8.0) return null;
+                if (MacroHydro.valleyNorm(rx, rz) < 0.45) return null;
             }
             double rh = MacroErosion.postCoastHeight(rx, rz);
             if (rh < 130.0) return null;

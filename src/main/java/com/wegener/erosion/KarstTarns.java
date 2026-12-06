@@ -149,6 +149,10 @@ final class KarstTarns {
         double r = SINK_R_MIN + (SINK_R_MAX - SINK_R_MIN) * uR;
         double reach = r * SINK_LOBE;
         if (Math.abs(x - cx) > reach || Math.abs(z - cz) > reach) return null;
+        return getOrEvalSinkhole(st, s, gx, gz, cx, cz, r);
+    }
+
+    private static Sinkhole getOrEvalSinkhole(State st, long s, int gx, int gz, double cx, double cz, double r) {
         long key = HashKeys.of(gx, gz);
         Object cached = st.sinkholes.get(key);
         if (cached == null) {
@@ -161,15 +165,48 @@ final class KarstTarns {
         return cached == REJECT ? null : (Sinkhole) cached;
     }
 
+    /** 查询 {@code (x, z)} 半径 {@code rr} 内是否存在已成型的喀斯特落水洞。 */
+    static boolean anySinkholeWithin(double x, double z, double rr) {
+        State st = STATE;
+        long s = st.seed;
+        int gx = Math.floorDiv((int) Math.floor(x), SINK_GRID);
+        int gz = Math.floorDiv((int) Math.floor(z), SINK_GRID);
+        int span = 1 + (int) Math.ceil(rr / SINK_GRID);
+        for (int dz = -span; dz <= span; dz++) {
+            for (int dx = -span; dx <= span; dx++) {
+                int ox = gx + dx, oz = gz + dz;
+                long m = cellMix(s ^ 0x51A4L, ox, oz);
+                if ((m & 0xFFFFL) * (1.0 / 65536.0) >= SINK_P_KEEP) continue;
+                double uX = ((m >>> 16) & 0xFFFFL) * (1.0 / 65536.0);
+                double uZ = ((m >>> 32) & 0xFFFFL) * (1.0 / 65536.0);
+                double uR = ((m >>> 48) & 0xFFFFL) * (1.0 / 65536.0);
+                double cx = ox * (double) SINK_GRID + SINK_PAD + (SINK_GRID - 2.0 * SINK_PAD) * uX;
+                double cz = oz * (double) SINK_GRID + SINK_PAD + (SINK_GRID - 2.0 * SINK_PAD) * uZ;
+                double r = SINK_R_MIN + (SINK_R_MAX - SINK_R_MIN) * uR;
+                double reach = r * SINK_LOBE;
+                if (Math.hypot(x - cx, z - cz) > rr + reach) continue;
+                if (getOrEvalSinkhole(st, s, ox, oz, cx, cz, r) != null) return true;
+            }
+        }
+        return false;
+    }
+
     private static Sinkhole validateSinkhole(long s, int gx, int gz, double cx, double cz, double r) {
         if (MacroTerrain.height(cx, cz) < 72.0) return null;
         if (MacroTerrain.inActiveVolcanoCore(cx, cz, 80.0)) return null;
         double[] geo = Geology.at(cx, cz);
         if (geo[Geology.CARBONATE] < 0.42 || geo[Geology.VOLC] >= 0.25 || geo[Geology.U] >= 110.0) return null;
         if (MacroClimate.temperature(cx, cz) < 2.0 || MacroClimate.precipitation(cx, cz) < 0.26) return null;
-        if (MacroHydro.valleyNorm(cx, cz) < 1.6 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return null;
+        if (MacroHydro.valleyNorm(cx, cz) < 1.6 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))
+                || !Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))
+                || MacroHydro.nearestRiverEdgeWithin(cx, cz, r + 18.0, true) < r + 10.0
+                || Oxbows.coastalFade(cx, cz) < 0.99
+                || GlacialCirques.infoAt(cx, cz) != null
+                || GlacialPiedmontLakes.infoAt(cx, cz) != null) return null;
         if (Creeks.edgeDistance(cx, cz, 12, false) < 12.0 || Ponds.at(cx, cz) != null) return null;
         if (anyWithin(cx, cz, r * SINK_LOBE + 4.0)) return null;
+        double hCenter = MacroErosion.postCoastHeight(cx, cz);
+        if (hCenter < 68.5 || SaltPlayas.infoAtForBed(cx, cz, hCenter, false) != null) return null;
 
         double ang = 2.0 * Math.PI * hash01(s, gx, gz, 24);
         double a1 = 0.04 + 0.05 * hash01(s, gx, gz, 25);
@@ -182,7 +219,14 @@ final class KarstTarns {
             double th = (2.0 * Math.PI * k) / 8.0;
             double rr = r * (1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2));
             double rx = cx + rr * Math.cos(th + ang), rz = cz + rr * Math.sin(th + ang);
-            if (Creeks.edgeDistance(rx, rz, 8, false) < 5.0 || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))) {
+            double mx = cx + 0.55 * rr * Math.cos(th + ang), mz = cz + 0.55 * rr * Math.sin(th + ang);
+            double[] rpn = Ponds.near(rx, rz);
+            if (Creeks.edgeDistance(rx, rz, 8, false) < 5.0
+                    || MacroHydro.nearestRiverEdgeWithin(rx, rz, 12.0, true) < 8.0
+                    || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
+                    || !Double.isNaN(GreatMarshes.rawWaterLevel(rx, rz))
+                    || (rpn != null && rpn[0] < 1.05)
+                    || Ponds.at(mx, mz) != null) {
                 return null;
             }
             double rh = MacroErosion.postCoastHeight(rx, rz);
@@ -200,8 +244,10 @@ final class KarstTarns {
     /** 喀斯特溶潭水面高程；不在水面或地面未低于水面返回 {@code NaN}。 */
     static double water(double x, double z, double ground) {
         Tarn t = at(x, z);
-        if (t == null || t.level <= 63.0 || ground >= t.level || t.rho(x, z) >= 1.0) return Double.NaN;
-        return t.level;
+        if (t == null || t.level <= 63.0 || t.rho(x, z) >= 1.0) return Double.NaN;
+        double lv = MacroErosion.softTopCap(t.level);
+        if (ground >= lv) return Double.NaN;
+        return lv;
     }
 
     /** 查询 {@code (x, z)} 半径 {@code rr} 内是否存在已成型的喀斯特溶潭。 */
@@ -267,8 +313,6 @@ final class KarstTarns {
         double[] geo = Geology.at(cx, cz);
         if (geo[Geology.VOLC] >= 0.35 || geo[Geology.CARBONATE] < 0.30 || geo[Geology.U] >= 95.0) return null;
         if (MacroClimate.temperature(cx, cz) < 6.0 || MacroClimate.precipitation(cx, cz) < 0.34) return null;
-        if (MacroHydro.valleyNorm(cx, cz) < 2.2 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return null;
-        if (Creeks.edgeDistance(cx, cz, 12, false) < 12.0 || Ponds.at(cx, cz) != null) return null;
 
         double m1 = MacroTerrain.height(cx + r, cz);
         double m2 = MacroTerrain.height(cx - r, cz);
@@ -278,8 +322,17 @@ final class KarstTarns {
         double maxMacro = Math.max(Math.max(m1, m2), Math.max(m3, m4));
         if (minMacro < 66.0 || maxMacro - minMacro > 10.5) return null;
 
+        if (MacroHydro.valleyNorm(cx, cz) < 2.2 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))
+                || !Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))
+                || MacroHydro.nearestRiverEdgeWithin(cx, cz, r + 18.0, true) < r + 10.0
+                || Oxbows.coastalFade(cx, cz) < 0.99
+                || GlacialCirques.infoAt(cx, cz) != null
+                || GlacialPiedmontLakes.infoAt(cx, cz) != null) return null;
+        if (Creeks.edgeDistance(cx, cz, 12, false) < 12.0 || Ponds.at(cx, cz) != null) return null;
+
         double hCenter = MacroErosion.postCoastHeight(cx, cz);
         if (hCenter < 68.0) return null;
+        if (SaltPlayas.infoAtForBed(cx, cz, hCenter, false) != null) return null;
 
         double ang = 2.0 * Math.PI * hash01(s, gx, gz, 4);
         double a1 = 0.05 + 0.06 * hash01(s, gx, gz, 5);
@@ -292,8 +345,14 @@ final class KarstTarns {
             double th = (2.0 * Math.PI * k) / RIM_N;
             double rr = r * (1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2));
             double rx = cx + rr * Math.cos(th + ang), rz = cz + rr * Math.sin(th + ang);
-            if (MacroHydro.valleyNorm(rx, rz) < 1.8 || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
-                    || Creeks.edgeDistance(rx, rz, 12, false) < 4.0) {
+            double[] rpn = Ponds.near(rx, rz);
+            if (MacroHydro.valleyNorm(rx, rz) < 1.8
+                    || MacroHydro.nearestRiverEdgeWithin(rx, rz, 12.0, true) < 8.0
+                    || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
+                    || !Double.isNaN(GreatMarshes.rawWaterLevel(rx, rz))
+                    || Creeks.edgeDistance(rx, rz, 12, false) < 4.0
+                    || (rpn != null && rpn[0] < 1.05)
+                    || ((k & 1) == 0 && Ponds.at(cx + 0.55 * rr * Math.cos(th + ang), cz + 0.55 * rr * Math.sin(th + ang)) != null)) {
                 return null;
             }
             double rh = MacroErosion.postCoastHeight(rx, rz);

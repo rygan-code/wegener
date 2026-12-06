@@ -416,11 +416,17 @@ public final class Relief {
 
     /** 100% 无水文/解剖依赖的恶地地质与气候前置门控，供群系定位粗筛使用。 */
     public static boolean badlandsPreGate(double x, double z, double h1) {
-        if (h1 <= 72.0 || h1 >= 270.0) return false;
+        if (h1 <= 72.0 || h1 >= 265.0) return false;
         double[] g = MEMO.get().gStaticParts;
         geoInto(x, z, g);
         double sub = Math.max(g[2], 0.8 * g[1]);
-        return sub > 0.15 && g[14] > 0.50 && g[5] > 4.0 && g[0] < 80.0;
+        if (sub <= 0.15 || g[14] <= 0.50 || g[5] <= 4.0 || g[0] >= 80.0) return false;
+        double preW = sstep(0.15, 0.6, sub)
+            * sstep(0.50, 0.88, g[14])
+            * sstep(4, 10, g[5])
+            * (1.0 - sstep(30, 80, g[0]))
+            * sstep(72, 90, h1);
+        return preW > 0.5;
     }
 
     // ===== 0081b 陡崖与孤山（地质逻辑见各函数；都在覆盖层，水体附近由 MacroErosion.withRelief 渐隐）=====

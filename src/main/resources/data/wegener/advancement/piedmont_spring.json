@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:salt_playa",
+  "criteria": {
+    "enter_piedmont_spring": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "piedmont_spring"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.piedmont_spring.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:moss_block"
+    },
+    "title": {
+      "translate": "advancements.wegener.piedmont_spring.title"
+    }
+  }
+}

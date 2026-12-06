@@ -53,10 +53,10 @@ public final class WaterFill {
         }
         double wl = MacroHydro.waterLevelForBed(x, z, hBed);
         if (Double.isNaN(wl)) {
-            wl = MacroErosion.saltPlayaWaterCoarse(x, z, hBed);
+            wl = MacroErosion.greatMarshWater(x, z, hBed);
         }
         if (Double.isNaN(wl)) {
-            wl = MacroErosion.greatMarshWater(x, z, hBed);
+            wl = MacroErosion.saltPlayaWaterCoarse(x, z, hBed);
         }
         return finishWaterTop(x, z, wl, hBed);
     }
@@ -79,7 +79,7 @@ public final class WaterFill {
 
     /** 判定指定列在当前地面 {@code hBed} 下是否被海水、低于海平面内陆湖或河湖水体淹没。 */
     public static boolean isSubmergedColumn(int x, int z, double hBed) {
-        return columnSeaOrInlandTop(x, z, hBed, SEA) != NONE || topForBed(x, z, hBed, false) != NONE;
+        return columnSeaOrInlandTop(x, z, hBed, SEA) != NONE || topForBed(x, z, hBed, true) != NONE;
     }
 
     private static int finishWaterTop(int x, int z, double wl, double hBed) {
@@ -125,7 +125,7 @@ public final class WaterFill {
         if (rDist <= 4.0) {
             double[] cp = MacroHydro.channelGeom(x, z);
             if (cp != null && cp[4] < 0.5 && !Double.isNaN(cp[2])) {
-                refWaterY = Math.max(refWaterY, (int) Math.ceil(cp[2]) - 1);
+                refWaterY = Math.max(refWaterY, (int) Math.ceil(MacroErosion.softTopCap(cp[2])) - 1);
             }
         }
         double cDist = com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z);

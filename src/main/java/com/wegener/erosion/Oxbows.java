@@ -203,21 +203,17 @@ final class Oxbows {
                             cand = Math.min(cand, openBed);
                         }
                     } else {
+                        double rFade = Drainage.riverAvoidFade(x, z, 1.5, 9.0);
+                        double throatW = (stage == STAGE_CONNECTED) ? sstep(0.84, 0.96, sp) : 0.0;
                         if (cand > lv + 0.4 + SLOPE_RATE * e && e < 18.0) {
-                            double rimFade = sstep(18.0, 12.0, e);
+                            double rimFade = sstep(18.0, 12.0, e) * Math.max(rFade, throatW);
                             double slopeTarget = lv + 0.4 + SLOPE_RATE * e;
                             cand = Math.min(cand, cand + (slopeTarget - cand) * rimFade);
                         }
                         // 防外溢余弦平滑低堤：连通咽喉平滑让位，其余全段按母河边缘渐隐保护湿槽
-                        boolean mouthThroat = stage == STAGE_CONNECTED && sp > 0.86;
                         if (e <= LEVEE_W && cand < lv + 0.25) {
                             double fade = 0.5 * (1.0 + Math.cos(Math.PI * e / LEVEE_W));
-                            double lift = (lv + 0.25 - cand) * fade;
-                            if (mouthThroat) {
-                                lift *= 1.0 - sstep(0.86, 0.96, sp);
-                            } else {
-                                lift *= Drainage.riverAvoidFade(x, z, 1.5, 9.0);
-                            }
+                            double lift = (lv + 0.25 - cand) * fade * (1.0 - throatW) * rFade;
                             cand += Math.max(0.0, lift);
                         }
                     }
@@ -225,14 +221,16 @@ final class Oxbows {
                 if (nearScar) {
                     double sd = scarDist(s, x, z);
                     if (sd <= s.scarHW + 6.5) {
-                        double sw = 1.0 - sstep(s.scarHW * 0.5, s.scarHW + 6.5, sd);
+                        double sw = (1.0 - sstep(s.scarHW * 0.5, s.scarHW + 6.5, sd))
+                            * Drainage.riverAvoidFade(x, z, 1.5, 9.0);
                         double u = Math.min(1.0, sd / s.scarHW);
                         double scarFloor = lv + 0.52 + 0.48 * u * u;
                         if (cand > scarFloor) cand = cand + (scarFloor - cand) * sw;
                     }
                 }
                 if (nearOuterRaw && s.outerValid && od <= s.outerHW + 6.0) {
-                    double ow = 1.0 - sstep(s.outerHW * 0.55, s.outerHW + 6.0, od);
+                    double ow = (1.0 - sstep(s.outerHW * 0.55, s.outerHW + 6.0, od))
+                        * Drainage.riverAvoidFade(x, z, 1.5, 9.0);
                     double u = Math.min(1.0, od / Math.max(0.5, s.outerHW));
                     double nOuter = Relief.fbmPublic(st.seed ^ 0x0B4A2L, x, z, 16, 2, 0.5);
                     double outerFloor = lv + 0.12 + 0.24 * sstep(-0.4, 0.4, nOuter) + 0.48 * u * u;
@@ -256,8 +254,11 @@ final class Oxbows {
                 double[] q = nearestOnLoop(s, x, z);
                 double wLat = latWidth(q[2], q[3]);
                 if (q[0] >= wLat) continue;
-                double lv = s.level();
-                if (lv != Double.NEGATIVE_INFINITY && ground < lv) return lv;
+                double rawLv = s.level();
+                if (rawLv != Double.NEGATIVE_INFINITY) {
+                    double lv = MacroErosion.softTopCap(rawLv);
+                    if (ground < lv) return lv;
+                }
             }
         }
         return Double.NaN;
@@ -304,10 +305,11 @@ final class Oxbows {
                 double od = s.outerPx != null ? polyDist(s.outerPx, s.outerPz, x, z) : Double.POSITIVE_INFINITY;
                 boolean inOuterRaw = od <= s.outerHW + 2.0;
                 if (!inLoop && !inScar && !inOuterRaw) continue;
-                double lv = s.level();
-                if (lv == Double.NEGATIVE_INFINITY) continue;
+                double rawLv = s.level();
+                if (rawLv == Double.NEGATIVE_INFINITY) continue;
+                double lv = MacroErosion.softTopCap(rawLv);
                 if (Double.isNaN(ground)) ground = MacroErosion.finalHeight(x, z);
-                if (q[0] < wLat && ground < lv) {
+                if (q[0] < wLat && (int) Math.ceil(lv) - 1 >= (int) Math.ceil(ground)) {
                     if (s.effectiveStage == STAGE_MARSH && Math.abs(q[1]) > 0.45) hint = 2;
                     else return 1;
                 } else if (inScar || (s.effectiveStage == STAGE_MARSH && inLoop && ground <= lv + 1.1)
@@ -565,8 +567,8 @@ final class Oxbows {
             boolean connTail = s.stage == STAGE_CONNECTED && s.ps[k] > 0.74;
             if (!connTail) {
                 double[] q = MacroHydro.channelProfile(x, z);
-                if (q != null && q[0] < q[1] + Math.max(4.0, 0.55 * s.hw0 + 3.0)) return Double.NEGATIVE_INFINITY;
-                if (!Double.isNaN(MacroHydro.waterLevel(x, z))) return Double.NEGATIVE_INFINITY;
+                if (q != null && q[0] < q[1] + Math.max(6.0, 1.15 * s.hw0 + 3.5)) return Double.NEGATIVE_INFINITY;
+                if (!Double.isNaN(MacroHydro.waterLevelRaw(x, z))) return Double.NEGATIVE_INFINITY;
             } else {
                 // 下游连通端不得撞湖，只允许接入流动河道
                 if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return Double.NEGATIVE_INFINITY;
@@ -574,6 +576,25 @@ final class Oxbows {
             double[] pn = Ponds.near(x, z);
             if (pn != null && pn[0] < 1.35) return Double.NEGATIVE_INFINITY;
             if (!Double.isNaN(GreatMarshes.rawWaterLevel(x, z))) return Double.NEGATIVE_INFINITY;
+            if ((k & 1) == 0) {
+                int k0 = Math.max(0, k - 1), k1 = Math.min(NP, k + 1);
+                double tx = s.px[k1] - s.px[k0], tz = s.pz[k1] - s.pz[k0];
+                double tl = Math.hypot(tx, tz);
+                if (tl > 1e-6) {
+                    double nx = -tz / tl, nz = tx / tl;
+                    double bankOff = 1.15 * s.wArr[k] + LEVEE_W;
+                    for (int side = -1; side <= 1; side += 2) {
+                        double bx = x + side * nx * bankOff, bz = z + side * nz * bankOff;
+                        double[] bpn = Ponds.near(bx, bz);
+                        if (bpn != null && bpn[0] < 1.35) return Double.NEGATIVE_INFINITY;
+                        if (!Double.isNaN(GreatMarshes.rawWaterLevel(bx, bz))) return Double.NEGATIVE_INFINITY;
+                        if (!Double.isNaN(MacroHydro.lakeWaterLevel(bx, bz))) return Double.NEGATIVE_INFINITY;
+                        if (!connTail && MacroHydro.nearestRiverEdgeWithin(bx, bz, 12.0, true) < 6.0) {
+                            return Double.NEGATIVE_INFINITY;
+                        }
+                    }
+                }
+            }
         }
 
         double[] gs = new double[NP + 1];
@@ -583,6 +604,24 @@ final class Oxbows {
             if (g < 64.2) return Double.NEGATIVE_INFINITY;
             gs[gn++] = g;
         }
+        double outerRimMin = Double.POSITIVE_INFINITY;
+        for (int k = 0; k <= NP; k += 2) {
+            if (s.stage == STAGE_CONNECTED && s.ps[k] > 0.74) continue;
+            int k0 = Math.max(0, k - 1), k1 = Math.min(NP, k + 1);
+            double tx = s.px[k1] - s.px[k0], tz = s.pz[k1] - s.pz[k0];
+            double tl = Math.hypot(tx, tz);
+            if (tl <= 1e-6) continue;
+            double nx = -tz / tl, nz = tx / tl;
+            double rimOff = 1.15 * s.wArr[k] + 2.5;
+            for (int side = -1; side <= 1; side += 2) {
+                double rx = s.px[k] + side * nx * rimOff;
+                double rz = s.pz[k] + side * nz * rimOff;
+                double rh = MacroErosion.withCrater(rx, rz, MacroErosion.finalNoCrater(rx, rz));
+                if (rh < outerRimMin) outerRimMin = rh;
+            }
+        }
+        if (outerRimMin < 64.0) return Double.NEGATIVE_INFINITY;
+
         double[] sorted = java.util.Arrays.copyOf(gs, gn);
         java.util.Arrays.sort(sorted);
         double p25 = sorted[Math.max(0, (int) (0.25 * (gn - 1)))];
@@ -594,11 +633,13 @@ final class Oxbows {
             }
             double rLv = joinCh[2];
             // 交汇处母河水位需能与牛轭湖地面平顺衔接（防高水外溢或深挖悬坎）
-            if (rLv > sorted[0] + 1.2 || sorted[gn - 1] - rLv > 7.5) {
+            if (rLv > sorted[0] + 1.2 || rLv > outerRimMin - 0.10 || sorted[gn - 1] - rLv > 7.5) {
                 return Double.NEGATIVE_INFINITY;
             }
             level = rLv;
             s.effectiveStage = STAGE_CONNECTED;
+        } else {
+            level = Math.min(level, outerRimMin - 0.15);
         }
         for (int k = 0; k < gn; k++) {
             if (gs[k] - level > 7.5) return Double.NEGATIVE_INFINITY;
@@ -607,6 +648,32 @@ final class Oxbows {
 
         // 全域硬隔离：严禁任何小溪穿过或靠近牛轭湖环线与两端淤塞母河岸，亦禁止存在邻近支流或汇流口
         double hostMidX = 0.5 * (s.px[0] + s.px[NP]), hostMidZ = 0.5 * (s.pz[0] + s.pz[NP]);
+        if (s.scarAx != null) {
+            int mid = SCAR_NP / 2;
+            int[] sIdxs = {0, mid, SCAR_NP - 1};
+            for (int si : sIdxs) {
+                double sx = s.scarAx[si], sz = s.scarAz[si];
+                double[] spn = Ponds.near(sx, sz);
+                if (!Double.isNaN(GreatMarshes.rawWaterLevel(sx, sz))
+                        || !Double.isNaN(MacroHydro.lakeWaterLevel(sx, sz))
+                        || (spn != null && spn[0] < 1.35)) {
+                    return Double.NEGATIVE_INFINITY;
+                }
+            }
+        }
+        if (s.scarBx != null) {
+            int mid = SCAR_NP / 2;
+            int[] sIdxs = {0, mid, SCAR_NP - 1};
+            for (int si : sIdxs) {
+                double sx = s.scarBx[si], sz = s.scarBz[si];
+                double[] spn = Ponds.near(sx, sz);
+                if (!Double.isNaN(GreatMarshes.rawWaterLevel(sx, sz))
+                        || !Double.isNaN(MacroHydro.lakeWaterLevel(sx, sz))
+                        || (spn != null && spn[0] < 1.35)) {
+                    return Double.NEGATIVE_INFINITY;
+                }
+            }
+        }
         if (s.scarAx != null && s.scarBx != null) {
             hostMidX = 0.5 * (s.scarAx[0] + s.scarBx[SCAR_NP - 1]);
             hostMidZ = 0.5 * (s.scarAz[0] + s.scarBz[SCAR_NP - 1]);
@@ -629,8 +696,9 @@ final class Oxbows {
                 double oxp = s.outerPx[k], ozp = s.outerPz[k];
                 if (MacroHydro.valleyNorm(oxp, ozp) >= 0.92) { oOk = false; break; }
                 double[] q = MacroHydro.channelProfile(oxp, ozp);
-                if (q != null && q[0] < q[1] + 4.0) { oOk = false; break; }
-                if (!Double.isNaN(MacroHydro.waterLevel(oxp, ozp))) { oOk = false; break; }
+                if (q != null && q[0] < q[1] + s.outerHW + 3.5) { oOk = false; break; }
+                if (!Double.isNaN(MacroHydro.waterLevelRaw(oxp, ozp))) { oOk = false; break; }
+                if (!Double.isNaN(GreatMarshes.rawWaterLevel(oxp, ozp))) { oOk = false; break; }
                 if (Creeks.edgeDistance(oxp, ozp, 24, false) < 22.0) { oOk = false; break; }
                 if (MacroHydro.hasRiverConfluenceOrBranchNear(oxp, ozp, hostMidX, hostMidZ, 105.0)) { oOk = false; break; }
                 double[] pn = Ponds.near(oxp, ozp);

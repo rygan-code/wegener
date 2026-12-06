@@ -262,7 +262,8 @@ final class Ponds {
         double rho = p.rho(x, z);
         // 湖内高出湖面 e 的地面：e ≤ c0 刻到湖面下（越高刻得越浅），e > c0 留成湖心岛（岸线在 e = c0 处，连续）
         // 0080q：c0 在湖缘（ρ 0.85→1）收到 0——湖缘外地面与湖内刻面连续（原在 ρ=1 处可有 ~c0 格的台阶）
-        double edgeFade = Math.min(1.0, Math.max(0.0, (1.0 - rho) / 0.15));
+        double edgeW = Math.min(0.45, Math.max(0.15, 3.5 / Math.max(3.0, p.r)));
+        double edgeFade = Math.min(1.0, Math.max(0.0, (1.0 - rho) / edgeW));
         double e = h - p.level, c0 = p.island * edgeFade;
         if (e > c0) return Math.min(h, p.level + 2 * (e - c0));
         if (c0 <= 1e-9) return h;
@@ -275,11 +276,13 @@ final class Ponds {
         return Math.min(h, p.level - Math.max(minBed, p.depth * (1.0 - rhoPow) * islandFrac));
     }
 
-    /** 小湖水面：湖内且地面低于湖面 → 湖面，否则 NaN。 */
+    /** 小湖水面：湖内且地面低于湖面 → 湖面（施加全局高程软上限以对齐最终地面），否则 NaN。 */
     static double water(double x, double z, double ground) {
         Pond p = at(STATE, x, z);
-        if (p == null || ground >= p.level) return Double.NaN;
-        return p.level;
+        if (p == null) return Double.NaN;
+        double lv = MacroErosion.softTopCap(p.level);
+        if (ground >= lv) return Double.NaN;
+        return lv;
     }
 
     private static double cellAxisDist(double v, int cellCoord) {
@@ -438,7 +441,8 @@ final class Ponds {
                         }
                     } else if (de < 36.0) {
                         double f = Math.max(MacroErosion.sstep(p.level + 0.5, p.level + 12.0, h),
-                                            MacroErosion.sstep(18.0, 36.0, de));
+                                            MacroErosion.sstep(18.0, 36.0, de))
+                                 * MacroErosion.sstep(0.0, 12.0, de);
                         factor *= f;
                         if (factor <= 0.0) return 0.0;
                     }
@@ -1127,7 +1131,8 @@ final class Ponds {
         double cx = q[I_X], cz = q[I_Z], r = q[I_R];
         // 廉价预筛（只用解析宏观面，不碰水文）：最终面在宏观面上再刻沟谷、起伏只增不减，宏观面就已超限的不必再算。
         // 大湖岸点离区块远（~100–250 格），每个点求最终面都要连带求解新的水文粗格——W5 实测一个 r=101 的候选让冷启动 +45 ms/chunk
-        if (MacroHydro.hasChannel(cx, cz)) return Double.NaN;
+        if (MacroHydro.hasChannel(cx, cz)
+                || MacroHydro.nearestRiverEdgeWithin(cx, cz, 10.0, true) < 8.0) return Double.NaN;
         if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return Double.NaN;
         if (!Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))) return Double.NaN;
         double[] p = new double[2];
@@ -1135,7 +1140,8 @@ final class Ponds {
         for (int k = 0; k < RIM_N; k += 4) {
             rawPoint(q, 1.1, 2 * Math.PI * k / RIM_N, p);
             rx[k] = p[0]; rz[k] = p[1];
-            if (MacroHydro.hasChannel(rx[k], rz[k])) return Double.NaN;
+            if (MacroHydro.hasChannel(rx[k], rz[k])
+                    || MacroHydro.nearestRiverEdgeWithin(rx[k], rz[k], 10.0, true) < 8.0) return Double.NaN;
             if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx[k], rz[k]))) return Double.NaN;
             if (!Double.isNaN(GreatMarshes.rawWaterLevel(rx[k], rz[k]))) return Double.NaN;
         }
@@ -1152,6 +1158,10 @@ final class Ponds {
                 if (pass != 0) {
                     rawPoint(q, 1.1, 2 * Math.PI * k / RIM_N, p);
                     rx[k] = p[0]; rz[k] = p[1];
+                    if (MacroHydro.hasChannel(rx[k], rz[k])
+                            || MacroHydro.nearestRiverEdgeWithin(rx[k], rz[k], 10.0, true) < 8.0) return Double.NaN;
+                    if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx[k], rz[k]))) return Double.NaN;
+                    if (!Double.isNaN(GreatMarshes.rawWaterLevel(rx[k], rz[k]))) return Double.NaN;
                 }
                 double h = surf(rx[k], rz[k]);
                 if (h - 0.5 < SEA + 2) return Double.NaN;
@@ -1183,11 +1193,25 @@ final class Ponds {
     private static Pond buildPond(State st, RawCell rc, int gx, int gz, int idx, double[] q, double level) {
         if (level < SEA + 2) return null;
         double cx = q[I_X], cz = q[I_Z];
-        if (q[I_R] < CHAIN_R_MIN) {
+        if (q[I_R] < CHAIN_R_MIN || q[I_OUT] <= 0.5) {
+            boolean breachCheck = false;
             double[] cr = Creeks.at(cx, cz);
             if (cr[0] <= cr[1] + 2.0 && cr[2] < level - 1.0) return null;
             if (Double.isFinite(cr[0]) && cr[0] <= reach(q) + cr[1] + 16.0 && cr[2] < level - 0.25) {
-                double[] rp = new double[2];
+                breachCheck = true;
+            }
+            double[] rp = new double[2];
+            for (int k = 0; k < 12; k++) {
+                rawPoint(q, 1.08, 2.0 * Math.PI * k / 12.0, rp);
+                double[] rcr = Creeks.at(rp[0], rp[1]);
+                if (Double.isFinite(rcr[0]) && rcr[0] < 1e9) {
+                    if (rcr[0] <= rcr[1] + 4.0) return null;
+                    if (rcr[0] <= rcr[1] + 24.0 && rcr[2] < level - 0.25) {
+                        breachCheck = true;
+                    }
+                }
+            }
+            if (breachCheck) {
                 for (int k = 0; k < 12; k++) {
                     double ang = 2.0 * Math.PI * k / 12.0;
                     rawPoint(q, 1.08, ang, rp);

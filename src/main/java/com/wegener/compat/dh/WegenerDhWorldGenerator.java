@@ -308,7 +308,10 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                     }
                 }
 
-                double[] playa = (fluidTop == Integer.MIN_VALUE && (solidTop >= 64 || solidTop < 62))
+                boolean wantDryPlaya = fluidTop == Integer.MIN_VALUE && (solidTop >= 64 || solidTop < 62);
+                boolean wantWetBrine = fluidTop > solidTop && !isLavaFluid && !isSea && solidTop >= 62
+                    && MacroClimate.precipitation(wx, wz) < 0.24;
+                double[] playa = (wantDryPlaya || wantWetBrine)
                     ? MacroErosion.saltPlayaInfoForBed(wx, wz, fh, coarseLod) : null;
 
                 BlockState[] sideRockOut = new BlockState[1];

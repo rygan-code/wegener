@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:active_volcano",
+  "criteria": {
+    "visit_extinct_volcano": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "extinct_volcano"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.extinct_volcano.description"
+    },
+    "frame": "task",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:smooth_basalt"
+    },
+    "title": {
+      "translate": "advancements.wegener.extinct_volcano.title"
+    }
+  }
+}

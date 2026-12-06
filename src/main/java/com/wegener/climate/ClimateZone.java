@@ -83,6 +83,16 @@ public enum ClimateZone {
         this.biomeKey = biomeKey;
     }
 
+    /** 判断给定群系是否属于任意海洋/深海/海底地形分带。 */
+    public static boolean isOcean(ClimateZone z) {
+        return switch (z) {
+            case WARM_OCEAN, LUKEWARM_OCEAN, OCEAN, COLD_OCEAN, FROZEN_OCEAN,
+                 DEEP_LUKEWARM_OCEAN, DEEP_OCEAN, DEEP_COLD_OCEAN, DEEP_FROZEN_OCEAN,
+                 KELP_FOREST_OCEAN, HYDROTHERMAL_RIDGE_OCEAN, ABYSSAL_TRENCH_OCEAN -> true;
+            default -> false;
+        };
+    }
+
     /** 海洋按温度带与深度。 */
     static ClimateZone ocean(double t, double h) {
         boolean deep = h < -30;

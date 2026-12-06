@@ -141,24 +141,32 @@ public final class SaltPlayas {
         if (ground < 63.0) return Double.NaN;
         double prec = MacroClimate.precipitation(x, z);
         if (prec >= 0.24) return Double.NaN;
-        double primaryFill = MacroHydro.dryLakePrimaryLevel(x, z);
-        if (!Double.isNaN(primaryFill) && ground < primaryFill - 1.2
-                && MacroClimate.temperature(x, z) >= 1.0 && prec <= 0.22
+        double dryFill = MacroHydro.dryLakePrimaryLevel(x, z);
+        if (Double.isFinite(dryFill) && prec <= 0.22
                 && !MacroHydro.hasChannel(x, z)
                 && (!includeMeso || Drainage.creekSignedEdgeDistance(x, z) > 3.0)) {
-            double pn = 0.5 + 0.5 * Relief.fbmPublic(STATE.seed ^ 0x5A171L, x, z, 180.0, 2, 0.5);
-            if (pn > 0.58) {
-                double flatY = Math.max(65.0, primaryFill - 3.2);
-                double lv = flatY - 0.25;
-                if (ground < lv && lv <= primaryFill - 2.0) return lv;
+            double temp = MacroClimate.temperature(x, z);
+            double climW = sstep(0.0, 3.0, temp) * sstep(0.26, 0.20, prec);
+            double avoid = Drainage.hydroAvoidFade(x, z, includeMeso, 2.0, 14.0);
+            if (climW >= 0.85 && avoid >= 0.90 && ground < dryFill - 1.2) {
+                double pn = 0.5 + 0.5 * Relief.fbmPublic(STATE.seed ^ 0x5A171L, x, z, 180.0, 2, 0.5);
+                if (pn > 0.58) {
+                    double flatY = Math.max(65.0, dryFill - 3.2);
+                    double rawLv = flatY - 0.25;
+                    if (rawLv <= dryFill - 2.0) {
+                        double lv = MacroErosion.softTopCap(rawLv);
+                        if (ground < lv) return lv;
+                    }
+                }
             }
         }
         if (!includeMeso) return Double.NaN;
         double[] cg = MacroHydro.channelGeom(x, z);
         if (cg != null && cg[4] < 0.5) return Double.NaN;
         Playa p = at(x, z);
-        if (p == null || !p.hasBrine || ground >= p.brineLevel || p.rho(x, z) >= 0.45) return Double.NaN;
-        return p.brineLevel;
+        if (p == null || !p.hasBrine || p.rho(x, z) >= 0.45) return Double.NaN;
+        double lv = MacroErosion.softTopCap(p.brineLevel);
+        return ground < lv ? lv : Double.NaN;
     }
 
     /**
@@ -239,8 +247,11 @@ public final class SaltPlayas {
             if (cg == null || cg[4] < 0.5) return null;
         }
         if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return null;
+        if (!Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))) return null;
         if (!Double.isNaN(MacroHydro.nearDryLakeLevel(cx, cz))) return null;
+        if (MacroHydro.nearestRiverEdgeWithin(cx, cz, r + 18.0, true) < r + 10.0) return null;
         if (Creeks.edgeDistance(cx, cz, 14, false) < 14.0 || Ponds.at(cx, cz) != null) return null;
+        if (Oxbows.coastalFade(cx, cz) < 0.99) return null;
 
         double hCenter = MacroErosion.postCoastHeight(cx, cz);
         if (hCenter < 66.0) return null;
@@ -261,7 +272,15 @@ public final class SaltPlayas {
                 if (cgR == null || cgR[4] < 0.5) return null;
             }
             if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
-                    || Creeks.edgeDistance(rx, rz, 12, false) < 6.0) {
+                    || !Double.isNaN(GreatMarshes.rawWaterLevel(rx, rz))
+                    || MacroHydro.nearestRiverEdgeWithin(rx, rz, 14.0, true) < 10.0
+                    || Creeks.edgeDistance(rx, rz, 12, false) < 6.0
+                    || Oxbows.coastalFade(rx, rz) < 0.99) {
+                return null;
+            }
+            double[] rpn = Ponds.near(rx, rz);
+            if (rpn != null && rpn[0] < 1.05) return null;
+            if ((k & 1) == 0 && Ponds.at(cx + 0.55 * rr * Math.cos(th + ang), cz + 0.55 * rr * Math.sin(th + ang)) != null) {
                 return null;
             }
             double rh = MacroErosion.postCoastHeight(rx, rz);

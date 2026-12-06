@@ -68,11 +68,11 @@ public final class PiedmontSprings {
             this.vw = vw;
             this.haloRadius = haloRadius;
 
-            double reach = r * 1.15 + haloRadius + 4.0;
+            double reach = r * 1.25 + haloRadius + 4.0;
             double mnx = cx - reach, mxx = cx + reach;
             double mnz = cz - reach, mxz = cz + reach;
             for (int i = 0; i < vx.length; i++) {
-                double sr = vw[i] + haloRadius + 2.0;
+                double sr = vw[i] * 1.35 + haloRadius + 2.0;
                 mnx = Math.min(mnx, vx[i] - sr);
                 mxx = Math.max(mxx, vx[i] + sr);
                 mnz = Math.min(mnz, vz[i] - sr);
@@ -138,16 +138,17 @@ public final class PiedmontSprings {
 
     /** 在连续高程 {@code h} 上刻出山前泉池与严格下坡单调短距溢出细流（零抬升、零悬崖）。 */
     static double carve(double x, double z, double h) {
-        if (h <= 63.8 || h >= 182.0) return h;
+        if (h <= 63.8 || h >= 184.0) return h;
         SpringSite sp = at(x, z);
         if (sp == null) return h;
-        double avoid = Drainage.hydroAvoidFade(x, z, true, 2.0, 10.0);
+        double avoid = Drainage.hydroAvoidFade(x, z, true, 2.0, 10.0)
+            * sstep(63.8, 65.8, h) * (1.0 - sstep(172.0, 184.0, h));
         if (avoid <= 1e-4) return h;
 
         double target = h;
         double rho = sp.poolRho(x, z);
-        if (rho < 1.05) {
-            double w = sstep(1.05, 0.72, rho);
+        if (rho < 1.18) {
+            double w = sstep(1.18, 0.58, rho);
             double bed = sp.poolLevel - sp.poolDepth * Math.max(0.0, 1.0 - rho * rho);
             if (bed < target) {
                 target = h + (bed - h) * w;
@@ -157,8 +158,8 @@ public final class PiedmontSprings {
             double[] rs = new double[3];
             sp.runnelSample(x, z, rs);
             double u = rs[0], lv = rs[1];
-            if (u < 1.08 && Double.isFinite(lv)) {
-                double w = sstep(1.08, 0.25, u);
+            if (u < 1.35 && Double.isFinite(lv)) {
+                double w = sstep(1.35, 0.25, u);
                 double rDepth = sp.kind == KIND_FAN_TOE ? 1.55 : 1.85;
                 double bed = lv - rDepth * Math.max(0.0, 1.0 - Math.min(1.0, u) * Math.min(1.0, u));
                 double rTarget = h + (bed - h) * w;
@@ -263,26 +264,14 @@ public final class PiedmontSprings {
         double hm = MacroTerrain.height(cx, cz);
         if (hm < 64.5 || hm > 175.0) return null;
         if (MacroTerrain.inActiveVolcanoCore(cx, cz, 80.0) || MacroTerrain.calderaAt(cx, cz) != null) return null;
-        if (MacroHydro.openSeaFade(cx, cz) > 0.08 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return null;
-        if (MacroHydro.riverEdgeDistance(cx, cz) < 28.0) return null;
-        if (Creeks.edgeDistance(cx, cz, 22, false) < 18.0 || Ponds.at(cx, cz) != null) return null;
-        double hc = MacroErosion.postCoastHeight(cx, cz);
-        if (hc < 64.5 || hc > 176.0) return null;
-        if (SaltPlayas.infoAtForBed(cx, cz, hc, false) != null
-                || GlacialCirques.infoAt(cx, cz) != null
-                || GlacialPiedmontLakes.infoAt(cx, cz) != null
-                || KarstTarns.anyWithin(cx, cz, 32.0)) {
-            return null;
-        }
 
         double p = MacroClimate.precipitation(cx, cz);
         double t = MacroClimate.temperature(cx, cz);
-
-        int kind = 0;
+        boolean fanCandidate = false;
         if (p < 0.44 && t >= 4.0 && hm <= 155.0) {
             double[] fi = MacroErosion.alluvialFanInfo(cx, cz);
             if (fi != null && fi[0] >= 0.45 && fi[0] <= 1.25) {
-                kind = KIND_FAN_TOE;
+                fanCandidate = true;
             } else {
                 double[] wh = MacroHydro.nearestAridWashCell(cx, cz);
                 if (wh != null) {
@@ -292,24 +281,45 @@ public final class PiedmontSprings {
                         if (uh > upMax) upMax = uh;
                     }
                     if (upMax >= hm + 14.0) {
-                        kind = KIND_FAN_TOE;
+                        fanCandidate = true;
                     }
                 }
             }
         }
-        if (kind == 0 && p >= 0.30 && t >= 2.0 && hm >= 66.0 && hm <= 170.0) {
+        boolean karstCandidate = false;
+        if (!fanCandidate && p >= 0.30 && t >= 2.0 && hm >= 66.0 && hm <= 170.0) {
             double[] geo = Geology.at(cx, cz);
-            if (geo[Geology.CARBONATE] >= 0.36 && geo[Geology.VOLC] < 0.25) {
-                double maxH36 = Double.NEGATIVE_INFINITY, minH36 = Double.POSITIVE_INFINITY;
-                for (int k = 0; k < 8; k++) {
-                    double a = k * (Math.PI * 0.25);
-                    double h36 = MacroErosion.postCoastHeight(cx + 36.0 * Math.cos(a), cz + 36.0 * Math.sin(a));
-                    if (h36 > maxH36) maxH36 = h36;
-                    if (h36 < minH36) minH36 = h36;
-                }
-                if (maxH36 >= hc + 5.5 && minH36 <= hc + 1.5) {
-                    kind = KIND_KARST_CONTACT;
-                }
+            karstCandidate = geo[Geology.CARBONATE] >= 0.36 && geo[Geology.VOLC] < 0.25;
+        }
+        if (!fanCandidate && !karstCandidate) return null;
+
+        if (MacroHydro.openSeaFade(cx, cz) > 0.08 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))
+                || !Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))) return null;
+        if (MacroHydro.nearestRiverEdgeWithin(cx, cz, 32.0, true) < 28.0) return null;
+        if (Creeks.edgeDistance(cx, cz, 22, false) < 18.0
+                || Ponds.anyWithin(cx, cz, 14.0)
+                || Oxbows.coastalFade(cx, cz) < 0.99) return null;
+        double hc = MacroErosion.postCoastHeight(cx, cz);
+        if (hc < 64.5 || hc > 176.0) return null;
+        if (SaltPlayas.infoAtForBed(cx, cz, hc, false) != null
+                || GlacialCirques.infoAt(cx, cz) != null
+                || GlacialPiedmontLakes.infoAt(cx, cz) != null
+                || KarstTarns.anyWithin(cx, cz, 32.0)
+                || KarstTarns.anySinkholeWithin(cx, cz, 48.0)) {
+            return null;
+        }
+
+        int kind = fanCandidate ? KIND_FAN_TOE : 0;
+        if (kind == 0 && karstCandidate) {
+            double maxH36 = Double.NEGATIVE_INFINITY, minH36 = Double.POSITIVE_INFINITY;
+            for (int k = 0; k < 8; k++) {
+                double a = k * (Math.PI * 0.25);
+                double h36 = MacroErosion.postCoastHeight(cx + 36.0 * Math.cos(a), cz + 36.0 * Math.sin(a));
+                if (h36 > maxH36) maxH36 = h36;
+                if (h36 < minH36) minH36 = h36;
+            }
+            if (maxH36 >= hc + 5.5 && minH36 <= hc + 1.5) {
+                kind = KIND_KARST_CONTACT;
             }
         }
         if (kind == 0) return null;
@@ -334,11 +344,24 @@ public final class PiedmontSprings {
             double rr = r * shp * 1.12;
             double ux = Math.cos(th + ang), uz = Math.sin(th + ang);
             double rx = cx + rr * ux, rz = cz + rr * uz;
-            if (MacroHydro.riverEdgeDistance(rx, rz) < 16.0 || Creeks.edgeDistance(rx, rz, 8, false) < 6.0) {
+            double[] rpn = Ponds.near(rx, rz);
+            if (MacroHydro.nearestRiverEdgeWithin(rx, rz, 20.0, true) < 16.0
+                    || Creeks.edgeDistance(rx, rz, 8, false) < 6.0
+                    || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
+                    || !Double.isNaN(GreatMarshes.rawWaterLevel(rx, rz))
+                    || (rpn != null && rpn[0] < 1.10)
+                    || Oxbows.coastalFade(rx, rz) < 0.99) {
                 return null;
             }
             double rh = MacroErosion.postCoastHeight(rx, rz);
             if (rh < 64.5) return null;
+            if (SaltPlayas.infoAtForBed(rx, rz, rh, false) != null
+                    || GlacialCirques.infoAt(rx, rz) != null
+                    || GlacialPiedmontLakes.infoAt(rx, rz) != null
+                    || KarstTarns.anyWithin(rx, rz, 16.0)
+                    || KarstTarns.anySinkholeWithin(rx, rz, 16.0)) {
+                return null;
+            }
             rHeights[k] = rh;
             rThetas[k] = th + ang;
             if (rh < rimMin) rimMin = rh;
@@ -396,13 +419,25 @@ public final class PiedmontSprings {
                 }
             }
             if (!foundCand) break;
-            if (MacroHydro.riverEdgeDistance(bestNx, bestNz) < 14.0
-                    || Creeks.edgeDistance(bestNx, bestNz, 8, false) < 10.0) {
+            double[] bpn = Ponds.near(bestNx, bestNz);
+            if (MacroHydro.nearestRiverEdgeWithin(bestNx, bestNz, 18.0, true) < 14.0
+                    || Creeks.edgeDistance(bestNx, bestNz, 14, false) < 10.0
+                    || !Double.isNaN(MacroHydro.lakeWaterLevel(bestNx, bestNz))
+                    || !Double.isNaN(GreatMarshes.rawWaterLevel(bestNx, bestNz))
+                    || (bpn != null && bpn[0] < 1.10)
+                    || Oxbows.coastalFade(bestNx, bestNz) < 0.99) {
                 break;
             }
             double wSeg = rawW[0] * (1.0 - 0.58 * (step / (double) MAX_STEPS));
             double px = -bestDz, pz = bestDx;
             double hC = MacroErosion.postCoastHeight(bestNx, bestNz);
+            if (SaltPlayas.infoAtForBed(bestNx, bestNz, hC, false) != null
+                    || GlacialCirques.infoAt(bestNx, bestNz) != null
+                    || GlacialPiedmontLakes.infoAt(bestNx, bestNz) != null
+                    || KarstTarns.anyWithin(bestNx, bestNz, 16.0)
+                    || KarstTarns.anySinkholeWithin(bestNx, bestNz, 16.0)) {
+                break;
+            }
             double hL = MacroErosion.postCoastHeight(bestNx + (wSeg + 1.6) * px, bestNz + (wSeg + 1.6) * pz);
             double hR = MacroErosion.postCoastHeight(bestNx - (wSeg + 1.6) * px, bestNz - (wSeg + 1.6) * pz);
             double bankMin = Math.min(hC, Math.min(hL, hR));
@@ -414,6 +449,7 @@ public final class PiedmontSprings {
             if (lvNext < 63.8) break;
             if (prevLv - lvNext > 2.2) break;
             if (bankMin > prevLv + 3.0) break;
+            if (Math.max(hL, hR) > lvNext + 3.5) break;
             // 保证即使在本步结束，前缘围岩也完全高于水面 >= 0.85 格（零末梢外溢悬水）
             if (hFwd1 < lvNext + 0.85 || hFwd2 < lvNext + 0.85) break;
 

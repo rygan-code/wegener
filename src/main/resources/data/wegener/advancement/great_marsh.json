@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:boreal_bog",
+  "criteria": {
+    "enter_great_marsh": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "great_marsh"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.great_marsh.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "wegener:cattail"
+    },
+    "title": {
+      "translate": "advancements.wegener.great_marsh.title"
+    }
+  }
+}

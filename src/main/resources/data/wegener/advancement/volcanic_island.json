@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:extinct_volcano",
+  "criteria": {
+    "visit_volcanic_island": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "volcanic_island"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.volcanic_island.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:basalt"
+    },
+    "title": {
+      "translate": "advancements.wegener.volcanic_island.title"
+    }
+  }
+}

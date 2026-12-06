@@ -374,14 +374,23 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             travertine(chunk, x0, z0, bp, floorH, waterTop, lava);   // 0098
         }
         braidBars(chunk, x0, z0, bp, waterTop);    // 0105 辫状砾石滩 + 月牙点坝 + 牛轭沼泽淤泥
-        coastalReefs(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop); // 海岸潮间带礁石簇 + 岬角海蚀柱 + 沙滩边缘羽化
         coastalDynamicsSurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop); // 阶段 2B 海蚀崖/波切平台/潮坪/前沙丘表层同步
+        coastalReefs(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop); // 海岸潮间带礁石簇 + 岬角海蚀柱 + 沙滩边缘羽化
         marineKarstNotches(chunk, x0, z0, bp, floorH, maxFloor);   // 温暖湿润碳酸盐潮间带溶蚀海蚀凹槽与灰岩露头
         if (maxFloor >= 62 || hasSubSeaBasin) {
             tundraPeriglacialSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop);   // 冻原风积雪斑、冰核冻胀丘、多边形冻土、冰川漂砾与地衣
         }
         WegenerSurfaceFeatures.applyAll(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
         frozenOceanSurface(chunk, x0, z0, bp, floorH, minFloor, waterTop, lava);
+        minFloor = Integer.MAX_VALUE;
+        maxFloor = Integer.MIN_VALUE;
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int fh = floorH[lz][lx];
+                if (fh < minFloor) minFloor = fh;
+                if (fh > maxFloor) maxFloor = fh;
+            }
+        }
         paintSubsurfaceLithology(chunk, x0, z0, floorH, minFloor, maxFloor);
         if (!any) return;   // 本区块无河湖水
         int yMax = level.getMaxBuildHeight() - 2, yMin = level.getMinBuildHeight();
@@ -991,8 +1000,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 double cliffReach = Math.min(54.0, 14.0 + 0.42 * Math.max(0.0, yTop - 63.0));
                 double browJit = 2.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xC11FB1L, x, z, 22.0, 2, 0.5);
                 if (er > 0.35 && dCoast >= -28.0 && dEff <= cliffReach + browJit) {
-                    int xL = h[lz][Math.max(0, lx - 1)], xR = h[lz][Math.min(15, lx + 1)];
-                    int zD = h[Math.max(0, lz - 1)][lx], zU = h[Math.min(15, lz + 1)][lx];
+                    int xL = lx > 0 ? h[lz][lx - 1] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x - 1, z)) - 1;
+                    int xR = lx < 15 ? h[lz][lx + 1] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x + 1, z)) - 1;
+                    int zD = lz > 0 ? h[lz - 1][lx] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x, z - 1)) - 1;
+                    int zU = lz < 15 ? h[lz + 1][lx] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x, z + 1)) - 1;
                     int minNb = Math.min(Math.min(xL, xR), Math.min(zD, zU));
                     double locSlope = Math.hypot(0.5 * (xR - xL), 0.5 * (zU - zD));
                     boolean exposeCliff = yTop <= 72
@@ -1513,9 +1524,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 boolean warm = qWarm[lz >> 2][lx >> 2];
                 bp.set(x, y0 - 1, z);
                 if (chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.DIRT)) {
-                    double rSub = colHash01(seed, x, z, 0x9E0501L);
+                    double rSub = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x9E0501L, x, z, 10.0, 2, 0.5);
                     var subBlk = switch (dom) {
-                        case 1 -> rSub < 0.40 ? net.minecraft.world.level.block.Blocks.TUFF
+                        case 1 -> rSub < 0.42 ? net.minecraft.world.level.block.Blocks.TUFF
                             : (rSub < 0.72 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
                             : net.minecraft.world.level.block.Blocks.ROOTED_DIRT);
                         case 2 -> warm
@@ -1523,7 +1534,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                                 : net.minecraft.world.level.block.Blocks.COARSE_DIRT)
                             : (rSub < 0.55 ? net.minecraft.world.level.block.Blocks.CALCITE
                                 : net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA);
-                        default -> rSub < 0.42 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
+                        default -> rSub < 0.44 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
                             : (rSub < 0.74 ? net.minecraft.world.level.block.Blocks.GRANITE
                             : net.minecraft.world.level.block.Blocks.GRAVEL);
                     };
@@ -1539,7 +1550,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (dMax < 1) continue;
                 double patch = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x9E0502L, x, z, 18.0, 2, 0.5);
                 if (patch <= 0.76) continue;
-                double rTop = colHash01(seed, x, z, 0x9E0503L);
+                double rTop = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x9E0503L, x, z, 9.0, 2, 0.5);
                 var topBlk = switch (dom) {
                     case 1 -> rTop < 0.55 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
                         : net.minecraft.world.level.block.Blocks.TUFF;
@@ -2184,10 +2195,12 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     if (!mud) waterTop[lz][lx] = L;
                 } else {
                     double e = d - r;
+                    double rimFbm = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x407591L, x, z, 8.5, 2, 0.5);
+                    double rimKind = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x407592L, x, z, 10.0, 2, 0.5);
                     var nb = e <= 1 ? (mud ? net.minecraft.world.level.block.Blocks.BROWN_TERRACOTTA : net.minecraft.world.level.block.Blocks.YELLOW_TERRACOTTA)
                         : e <= 2 ? (mud ? net.minecraft.world.level.block.Blocks.PACKED_MUD : net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA)
-                        : (((hh >>> 33) % 10) < 10 - 6 * (e - 2) / best[5] ? (mud ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                            : ((hh >>> 40) & 1) == 0 ? net.minecraft.world.level.block.Blocks.CALCITE : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA) : null);
+                        : (rimFbm < (1.0 - 0.6 * (e - 2.0) / best[5]) ? (mud ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
+                            : rimKind < 0.5 ? net.minecraft.world.level.block.Blocks.CALCITE : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA) : null);
                     if (nb == null) continue;
                     bp.set(x, top, z);
                     chunk.setBlockState(bp, nb.defaultBlockState(), false);
@@ -2257,10 +2270,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     bp.set(x, y, z);
                     chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false);
                 }
-                long hh = (x * 0x9E3779B97F4A7C15L) ^ (z * 0xC2B2AE3D27D4EB4FL) ^ seed;
+                double trFbm = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7A4E71L, x, z, 10.0, 2, 0.5);
                 bp.set(x, L, z);
                 if (rim) {
-                    chunk.setBlockState(bp, (((hh >>> 41) & 7) < 2 ? net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA
+                    chunk.setBlockState(bp, (trFbm < 0.34 ? net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA
                         : net.minecraft.world.level.block.Blocks.CALCITE).defaultBlockState(), false);
                     bp.set(x, L - 1, z);
                     chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.CALCITE.defaultBlockState(), false);
@@ -2268,7 +2281,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 } else {
                     chunk.setBlockState(bp, hotWater(), false);
                     bp.set(x, L - 1, z);
-                    chunk.setBlockState(bp, (((hh >>> 37) & 7) < 1 ? net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA
+                    chunk.setBlockState(bp, (trFbm < 0.24 ? net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA
                         : net.minecraft.world.level.block.Blocks.CALCITE).defaultBlockState(), false);
                     floorH[lz][lx] = L - 1;
                     waterTop[lz][lx] = L;
@@ -2820,7 +2833,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         int yMax = level.getMaxBuildHeight() - 2;
         int minY = level.getMinBuildHeight();
 
-        boolean subSeaRiver = com.wegener.hydro.MacroHydro.chunkMayHaveSubSeaBasin(x0, z0);
+        boolean subSeaRiver = com.wegener.hydro.MacroHydro.chunkMayHaveSubSeaBasin(x0 - 16, z0 - 16)
+            || com.wegener.hydro.MacroHydro.chunkMayHaveSubSeaBasin(x0 + 16, z0 - 16)
+            || com.wegener.hydro.MacroHydro.chunkMayHaveSubSeaBasin(x0 - 16, z0 + 16)
+            || com.wegener.hydro.MacroHydro.chunkMayHaveSubSeaBasin(x0 + 16, z0 + 16);
         int minActiveWaterY = subSeaRiver ? (minY + 1) : WaterFill.SEA;
 
         // 预扫 3×3 区块在 minActiveWaterY 以上的区块段：海洋仅在 SEA - 1 (62) 处含水，常态块检查 SEA 切片 O(1) 免分配跳过纯洋区

@@ -212,6 +212,12 @@ public final class HydroPreviewBridge {
         for (MacroHydro.Piece pc : pcs) {
             if (pc.wash || pc.offshore || pc.pl.xs.length < 4) continue;
             int idx = pc.pl.xs.length / 2;
+            if (pc.fallDrop > 0.0 && Math.abs(pc.pl.ts[idx] - pc.fallT) <= Math.max(0.14, pc.fallHw + 0.08)) {
+                idx = pc.fallT >= 0.5
+                    ? Math.max(1, pc.pl.xs.length / 4)
+                    : Math.min(pc.pl.xs.length - 2, (3 * pc.pl.xs.length) / 4);
+                if (Math.abs(pc.pl.ts[idx] - pc.fallT) <= Math.max(0.14, pc.fallHw + 0.08)) continue;
+            }
             int i0 = Math.max(0, idx - 1), i1 = Math.min(pc.pl.xs.length - 1, idx + 1);
             double[] r0 = MacroHydro.unwarp(st, pc.pl.xs[i0], pc.pl.zs[i0]);
             double[] r1 = MacroHydro.unwarp(st, pc.pl.xs[i1], pc.pl.zs[i1]);

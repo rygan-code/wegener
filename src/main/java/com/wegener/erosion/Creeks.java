@@ -33,6 +33,7 @@ final class Creeks {
     static final int MIN_STEPS = 2;         // 最短 48 格
     static final int OUT_STEPS = MAX_STEPS; // 0080q 湖出流溪最多步数（480 格；试过 240：多数湖接不上任何溪/河/海）
     static final int SEA_MIN_STEPS = 14;    // 直接入海的溪最短 336 格，减少沿海梳状平行短溪，促使其优先汇入附近干流
+    static final int ISO_SEA_MIN_STEPS = 8; // 无干流邻域（riverEdgeDistance > 520）半岛/海岛直入海最短 192 格
     static final int STUCK_N = 5;           // 打转判据：最近 5 步
     static final double STUCK_NET = 2.5;    //           净位移 < 2.5 步长
     static final double GRAD = 24;          // 坡度差分半距（6 时溪会困在细地形的噪声小洼里打转；24 跟大一点尺度的坡）
@@ -103,7 +104,24 @@ final class Creeks {
             this.lakeEvapLoss = lakeEvapLoss;
             if (into != null) {   // 0107 并入点落到下游溪蜿蜒后的实际位置（原按其原折线定，蜿蜒后会偏开几格）
                 double[] q = into.pointAt(intoSeg + intoT);
-                xs[xs.length - 1] = q[0]; zs[zs.length - 1] = q[1];
+                int nPts = xs.length;
+                xs[nPts - 1] = q[0]; zs[nPts - 1] = q[1];
+                if (nPts >= 3) {
+                    int ti0 = Math.min(into.xs.length - 2, Math.max(0, intoSeg));
+                    double tx = into.xs[ti0 + 1] - into.xs[ti0];
+                    double tz = into.zs[ti0 + 1] - into.zs[ti0];
+                    double tl = Math.hypot(tx, tz);
+                    if (tl > 1e-6) {
+                        tx /= tl; tz /= tl;
+                        double sxv = xs[nPts - 1] - xs[nPts - 2];
+                        double szv = zs[nPts - 1] - zs[nPts - 2];
+                        double segLen = Math.hypot(sxv, szv);
+                        if (segLen > 1e-6 && (sxv * tx + szv * tz) / segLen < 0.25) {
+                            xs[nPts - 2] -= tx * (0.35 * segLen);
+                            zs[nPts - 2] -= tz * (0.35 * segLen);
+                        }
+                    }
+                }
             }
             this.xs = xs; this.zs = zs; this.lv = lv;
             this.joinLv = joinLv; this.into = into; this.intoSeg = intoSeg; this.intoT = intoT;
@@ -631,7 +649,7 @@ final class Creeks {
                 if (v != null) return v;
                 if (kind == 0) {
                     double[] q = pondCell.q[idx];
-                    if (!Ponds.macroOk(st.ponds, pondCell, gx, gz, idx)) {
+                    if (Double.isNaN(Ponds.accepted(st.ponds, pondCell, gx, gz, idx))) {
                         v = VerifiedSeed.INVALID;
                     } else {
                         double[][] os = Ponds.outletStart(q);
@@ -639,7 +657,8 @@ final class Creeks {
                     }
                 } else if (kind == 1) {
                     double[] q = pondCell.q[idx];
-                    if (Double.isNaN(Ponds.accepted(st.ponds, pondCell, gx, gz, idx))) {
+                    if (q[Ponds.I_R] < Ponds.CHAIN_R_MIN || q[Ponds.I_OUT] <= 0.5
+                            || Double.isNaN(Ponds.accepted(st.ponds, pondCell, gx, gz, idx))) {
                         v = VerifiedSeed.INVALID;
                     } else {
                         double p = MacroHydro.cellRunoffP(gx >> 1, gz >> 1);
@@ -887,7 +906,7 @@ final class Creeks {
         if (sInc <= 0.05 || lv <= preCreek - 0.25 || preCreek <= SEA + 0.5) return lv;
         double hugW = sstep01((sInc - 0.05) / 0.25) * sstep01((preCreek - (SEA + 0.5)) / 2.0);
         double target = preCreek - 0.25;
-        double mhWl = MacroHydro.waterLevel(x, z);
+        double mhWl = MacroHydro.waterLevelRaw(x, z);
         if (!Double.isNaN(mhWl)) target = Math.max(target, mhWl);
         return lv + (Math.min(lv, target) - lv) * hugW;
     }
@@ -905,7 +924,7 @@ final class Creeks {
             double lw = LEVEE_W + 1.0;
             if (d < w + lw && h >= SEA - 0.5 && lv > SEA - 0.5 && h < lv && lv - h < 4.0
                     && com.wegener.terrain.macro.MacroTerrain.height(x, z) >= SEA - 0.25
-                    && Double.isNaN(MacroHydro.waterLevel(x, z))) {
+                    && Double.isNaN(MacroHydro.waterLevelRaw(x, z))) {
                 double fade = (1.0 - sstep01((d - w) / lw))
                     * sstep01((h - (SEA - 0.5)) / 1.5)
                     * sstep01((lv - (SEA - 0.5)) / 1.5)
@@ -916,6 +935,7 @@ final class Creeks {
                     if (ch != null && ch[4] < 0.5 && !Double.isNaN(ch[2])) {
                         fade *= sstep01(((ch[0] - ch[1]) - 2.0) / (STEP * 0.6 - 2.0));
                     }
+                    fade *= GreatMarshes.reliefFade(x, z);
                     out = h + Math.min(2.0, Math.max(0.0, lv + LEVEE_H - h) * fade);
                 }
             }
@@ -959,6 +979,22 @@ final class Creeks {
                     }
                 }
             }
+            double[] gm = GreatMarshes.infoAt(x, z);
+            if (gm != null && gm[2] > 0.0 && gm[2] <= 22.0 && Double.isFinite(gm[4])) {
+                double wGm = sstep01(gm[2] / 3.0) * (1.0 - sstep01((gm[2] - 2.0) / 20.0));
+                double wCr = Math.max(sstep01((d - w) / 4.0), sstep01(((gm[4] - 0.15) - lv) / 0.8));
+                if (wGm > 1e-6 && wCr > 1e-6) {
+                    double minRim = gm[4] + 0.45;
+                    double underCutGm = minRim - carved;
+                    if (underCutGm > 0.0) {
+                        double carveDepth = out - carved;
+                        if (carveDepth > 0.0) {
+                            double lift = Math.min(carveDepth, underCutGm);
+                            carved = carved + lift * (wGm * wCr);
+                        }
+                    }
+                }
+            }
         }
         return Math.min(out, carved);
     }
@@ -983,27 +1019,49 @@ final class Creeks {
 
     static double referenceLevel(double x, double z) {
         double[] r = at(STATE, x, z);
-        return r[0] == Double.MAX_VALUE ? Double.NaN : r[2];
+        if (r[0] == Double.MAX_VALUE) return Double.NaN;
+        double lv = r[2];
+        if (r[0] <= r[1] && r[5] > 0.05) {
+            double preCreek = MacroErosion.baseFinal(x, z);
+            lv = effectiveCreekWaterLevel(x, z, lv, r[5], preCreek);
+        }
+        return MacroErosion.softTopCap(lv);
     }
 
     /** 以已知最终地面 {@code finalBed} 判溪水面（{@code NaN} 时退回刻溪前地面 {@link MacroErosion#baseFinal}）。 */
     static double waterForBed(double x, double z, double finalBed) {
         double[] r = at(STATE, x, z);
         if (r[0] >= r[1]) return Double.NaN;
-        double bed = Double.isNaN(finalBed) ? MacroErosion.baseFinal(x, z) : finalBed;
-        double wl = r[2];
+        double rawWl = r[2];
+        double rawBedRef = r[4];
+        double preCreek = Double.NaN;
+        if (r[5] > 0.05) {
+            preCreek = MacroErosion.baseFinal(x, z);
+            if (rawWl > preCreek - 0.25 && preCreek > SEA + 0.5) {
+                double effLv = effectiveCreekWaterLevel(x, z, rawWl, r[5], preCreek);
+                if (effLv < rawWl - 1e-6) {
+                    rawWl = effLv;
+                    rawBedRef = Math.min(rawBedRef, Drainage.carveBed(r[0], r[1], effLv, r[3]));
+                }
+            }
+        }
+        double wl = MacroErosion.softTopCap(rawWl);
+        double bed = Double.isNaN(finalBed)
+            ? MacroErosion.softTopCap(Double.isNaN(preCreek) ? MacroErosion.baseFinal(x, z) : preCreek)
+            : finalBed;
         if (wl - bed > r[3] + 3) {
-            if (Double.isNaN(finalBed) || bed < r[4] - 2.0) return Double.NaN;
-            double preCreek = MacroErosion.baseFinal(x, z);
-            if (wl - preCreek > r[3] + 3.5) return Double.NaN;
+            if (Double.isNaN(finalBed) || bed < MacroErosion.softTopCap(rawBedRef) - 2.0) return Double.NaN;
+            if (Double.isNaN(preCreek)) preCreek = MacroErosion.baseFinal(x, z);
+            if (rawWl - preCreek > r[3] + 3.5) return Double.NaN;
             double qNorm = r[0] / Math.max(1e-6, r[1]);
             double cascadeDepth = Math.max(1.05, r[3] * (1.0 - 0.35 * qNorm * qNorm));
             return Math.min(wl, bed + cascadeDepth);
         }
         // 入海末梢已落在真海水海床（bed < 61.98 → y=62 确有底盘海水）时水面压平至海平面，防止近岸水丘悬在海上；62..63 滩涂平滑衔接至海面
-        if (wl <= SEA + 4.5 && com.wegener.terrain.macro.MacroTerrain.height(x, z) < SEA - 0.5) {
+        if (wl <= SEA + 4.5 && com.wegener.terrain.macro.MacroTerrain.height(x, z) < SEA - 0.5
+                && com.wegener.hydro.MacroHydro.isOpenOceanAt(x, z)) {
             if (bed < SEA - 1.02) return SEA;
-            if (bed < SEA) return Math.min(wl, SEA + 0.05);
+            if (bed < SEA) return Math.min(wl, SEA);
         }
         return wl;
     }
@@ -1613,7 +1671,9 @@ final class Creeks {
                     for (int i = 0; i < raw.length; i++) {
                         double[] q = raw[i];
                         if (q[Ponds.I_OUT] >= 0.5) list.add(new SeedEntry(q[Ponds.I_X], q[Ponds.I_Z], Ponds.reach(q) * 1.15 + TRACE_BOUND, rc, gx, gz, i, 0));
-                        if (p >= POND_IN_P_MIN && climP >= POND_IN_CLIM_MIN && q[Ponds.I_R] >= 6.0) list.add(new SeedEntry(q[Ponds.I_X], q[Ponds.I_Z], Ponds.reach(q) + 90.0 + TRACE_BOUND, rc, gx, gz, i, 1));
+                        if (p >= POND_IN_P_MIN && climP >= POND_IN_CLIM_MIN && q[Ponds.I_R] >= Ponds.CHAIN_R_MIN && q[Ponds.I_OUT] > 0.5) {
+                            list.add(new SeedEntry(q[Ponds.I_X], q[Ponds.I_Z], Ponds.reach(q) + 90.0 + TRACE_BOUND, rc, gx, gz, i, 1));
+                        }
                     }
                 }
             }
@@ -1924,7 +1984,7 @@ final class Creeks {
                         double lv = c.levelAt(i, t);
                         double dep = (d <= w || d - w < edge) ? c.depthAt(pp) : 0;
                         double seaR = sstep01((lv - SEA - 0.5) / 2.5);
-                        double seaZeroC = lv <= SEA + 1e-4 ? 1.0 : 0.0;
+                        double seaZeroC = Math.abs(lv - SEA) <= 1e-4 ? 1.0 : 0.0;
                         double sInc = c.slopeIncAt(i, t) * seaR;
                         double steepC = sstep01((c.waterSlopeAt(i, t) - 0.08) / 0.24) * seaR;
                         double bankLift = 0.80 * sInc + 0.55 * steepC;
@@ -1974,7 +2034,11 @@ final class Creeks {
                             }
                         }
                         if (d < cMinD) cMinD = d;
-                        if (sEdge < cEdge) {
+                        if (sEdge < 0.0 && cEdge < 0.0) {
+                            if (sEdge < cEdge) cEdge = sEdge;
+                            if (sk < cBankFloor) cBankFloor = sk;
+                            cPeakEdge = cEdge;
+                        } else if (sEdge < cEdge) {
                             cEdge = sEdge;
                             cBankFloor = d <= w ? sk : ((lv - 0.55 * seaZeroC) + bankLift);
                             cPeakEdge = sEdge;
@@ -2081,7 +2145,7 @@ final class Creeks {
     }
 
     private static boolean isMtnFlankCell(double ccx, double ccz, double mtnF) {
-        return mtnF >= 0.30 && MacroHydro.cellInfo(ccx, ccz)[3] < 0.5;
+        return mtnF >= 0.30;
     }
 
     private static int creekSeedCount(long seed, int cx, int cz, double ccx, double ccz, double p, double mtnF) {
@@ -2092,7 +2156,7 @@ final class Creeks {
         }
         double carb = com.wegener.terrain.Relief.geology(ccx, ccz)[15];
         double karstSuppress = 1.0 - 0.62 * sstep01((carb - 0.34) / 0.36);
-        double pEff = p >= P_MIN ? Math.max(0.0, (p - 0.16) / 0.84) : p;
+        double pEff = p >= P_MIN ? Math.max(0.0, (p - 0.08) / 0.92) : p;
         return (int) Math.floor(SEEDS_PER_P * pEff * (0.75 + 1.75 * mtnF) * karstSuppress + hash01(seed, cx, cz, 0));
     }
 
@@ -2201,7 +2265,7 @@ final class Creeks {
                     Ponds.RawCell rc = Ponds.rawCell(state.ponds, gx, gz);
                     double[][] raw = rc.q;
                     for (int i = 0; i < raw.length; i++) {
-                        if (raw[i][Ponds.I_OUT] < 0.5 || !Ponds.macroOk(state.ponds, rc, gx, gz, i)) continue;   // 抽到出流的只有 r ≥ 8 的（少），预筛开销可忽略
+                        if (raw[i][Ponds.I_OUT] < 0.5 || Double.isNaN(Ponds.accepted(state.ponds, rc, gx, gz, i))) continue;
                         double[][] st = Ponds.outletStart(raw[i]);   // {湖内点, 湖岸外溢出点}
                         // 从湖岸外的溢出点往下追（湖本在洼地里，从湖内追会困在湖盆）；最多 OUT_STEPS 步——只需接上最近的溪/河，接不上就是渗流湖
                         Creek cr = trace(state, st[1][0], st[1][1], 0x0D0DL * 1_000_003L + gx * 7919L + gz * 104729L + i, out, cx, cz, extCells, OUT_STEPS, st[0],
@@ -2218,8 +2282,9 @@ final class Creeks {
                         double[][] raw = rc.q;
                         for (int i = 0; i < raw.length; i++) {
                             double[] q = raw[i];
+                            if (q[Ponds.I_R] < Ponds.CHAIN_R_MIN || q[Ponds.I_OUT] <= 0.5) continue;
                             double pondLv = Ponds.accepted(state.ponds, rc, gx, gz, i);
-                            if (q[Ponds.I_R] < 6 || Double.isNaN(pondLv)) continue;
+                            if (Double.isNaN(pondLv)) continue;
                             int nIn = p < 0.58 ? Math.min(2, 1 + (int) (q[Ponds.I_R] / 16)) : Math.min(4, 1 + (int) (q[Ponds.I_R] / 12));
                             // 溪源放在湖的上坡方向 ±60°（取向面梯度的反向）、湖外 40–90 格：顺坡就流向湖盆
                             double px0 = snap(q[Ponds.I_X]), pz0 = snap(q[Ponds.I_Z]);
@@ -2257,8 +2322,6 @@ final class Creeks {
     /**
      * 0126 单元优先级：按 (cx&1, cz&1) 分 4 类（王步邻接下相邻格必不同类——8 邻域的正常着色），4 类的先后按种子 SplitMix 打乱。
      * 建格时追踪可并入 8 邻域里优先级更高的格的终稿溪；更低的格看不见（它们反过来并入本格）。依赖成 DAG（链长 ≤ 3），与求解顺序无关。
-     * 为什么不按 (种子, cx, cz) 的散列随机定优先级：随机序上"单调升序路径"不封顶——模拟 2000 格，冷建一格平均要连带建 15 格、最多 93 格；
-     * 4 类着色平均 8 格、最多 17 格（与原本查询必建的 3×3 相当）。
      */
     static int rank(State st, int cx, int cz) {
         return st.rank[(cx & 1) | ((cz & 1) << 1)];
@@ -2343,17 +2406,25 @@ final class Creeks {
                 }
             }
             double jl = step == 0 ? Double.NaN : joinLevel(x, z);   // 0132 step=0 的 (x,z) 已在入口 inWater 验证非水
+            if (step > 0 && n >= 2 && Double.isNaN(jl)) {
+                double mx = 0.5 * (xs[n - 2] + x), mz = 0.5 * (zs[n - 2] + z);
+                double jlMid = joinLevel(mx, mz);
+                if (!Double.isNaN(jlMid)) {
+                    x = mx;
+                    z = mz;
+                    xs[n - 1] = mx;
+                    zs[n - 1] = mz;
+                    jl = jlMid;
+                }
+            }
             if (Double.isNaN(jl) && step > 0) {
                 if (targetPondQ != null && targetPondQ[Ponds.I_OUT] > 0.5 && targetPondQ[Ponds.I_R] >= Ponds.CHAIN_R_MIN
                         && Ponds.inPondInterior(targetPondQ, x, z)) {
                     join = targetPondLv;
                     break;
                 }
-                if (src != null) {
-                    // 仅排水湖出流溪串接下游大湖；普通坡面溪不再被封闭水洼截留成内流短溪
-                    double pj = Ponds.pondJoin(state.ponds, x, z, src);
-                    if (!Double.isNaN(pj)) { join = pj; break; }
-                }
+                double pj = Ponds.pondJoin(state.ponds, x, z, src);
+                if (!Double.isNaN(pj)) { join = pj; break; }
             }
             if (!Double.isNaN(jl)) {
                 join = jl;
@@ -2370,10 +2441,10 @@ final class Creeks {
             // 并入本格先追出的溪（同一条谷里的几条溪不再并排平行走——0080j 水文图实证）。格内追踪顺序固定，结果与求解顺序无关。
             // 0126 也并入更高优先级邻格的终稿溪（ext）：原只看本格，跨格的溪互相看不见，均匀坡上一排排平行（用户 4974871473676422092 (1649,10961)）
             if (step == 0 && aimTarget == null && head == null && src == null) {
-                if (nearCreek(state, earlier, cx, cz, extCells, x, z) != null) return null;
+                if (nearCreek(state, earlier, cx, cz, extCells, x, z, false) != null) return null;
             }
             if (step > 0 && (aimTarget == null || (aimTarget[0] - x) * (aimTarget[0] - x) + (aimTarget[1] - z) * (aimTarget[1] - z) > 48.0 * 48.0)) {
-                Object[] m = nearCreek(state, earlier, cx, cz, extCells, x, z);
+                Object[] m = nearCreek(state, earlier, cx, cz, extCells, x, z, true);
                 if (m != null) {
                     double[] p = (double[]) m[1];
                     into = (Creek) m[0]; intoSeg = (int) p[3]; intoT = p[4];
@@ -2520,9 +2591,19 @@ final class Creeks {
             double hn = dirSurf(state, x, z);
             // 入海按河槽面判：A3 从不刻到海平面以下，陆海由它定；廉价面按"全干满刻深"算，内陆近河处会低于海平面，
             // 首版拿它判海 → 溪在陆地中间"入海"收尾，成一截截孤立短线（0080j 水文图实证）
-            boolean seaLenOk = mtnTrace ? (distTraveled >= SEA_MIN_STEPS * STEP) : (step >= SEA_MIN_STEPS);
-            if (dirSurf(state, snap(x), snap(z)) < SEA - 1.0
-                    || (seaLenOk && hn < SEA + 20.0 && com.wegener.terrain.macro.MacroTerrain.height(x, z) < SEA - 1.0)) {   // 入海：够长才留（近岸短溪不要，免得又成梳状）
+            boolean seaLenStrict = mtnTrace ? (distTraveled >= SEA_MIN_STEPS * STEP) : (step >= SEA_MIN_STEPS);
+            boolean seaLowSurf = dirSurf(state, snap(x), snap(z)) < SEA - 1.0;
+            boolean seaLowMacro = !seaLowSurf && hn < SEA + 20.0
+                && com.wegener.terrain.macro.MacroTerrain.height(x, z) < SEA - 1.0;
+            boolean seaHit = seaLowSurf || (seaLowMacro && seaLenStrict);
+            boolean isoCoastCand = false;
+            if (!seaHit && seaLowMacro && !mtnTrace && step >= ISO_SEA_MIN_STEPS
+                    && !com.wegener.hydro.MacroHydro.inlandSea(x, z)
+                    && com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) > 520.0) {
+                seaHit = true;
+                isoCoastCand = true;
+            }
+            if (seaHit) {   // 入海：够长才留（近岸短溪不要，免得又成梳状）
                 double pxPrev = xs[Math.max(0, n - 1)], pzPrev = zs[Math.max(0, n - 1)];
                 double mpx = 0.5 * (pxPrev + x), mpz = 0.5 * (pzPrev + z);
                 double jlPre = step > 0 ? joinLevel(mpx, mpz) : Double.NaN;
@@ -2557,16 +2638,23 @@ final class Creeks {
                     if (e != null && n < xs.length) { xs[n] = e[0]; zs[n] = e[1]; hs[n] = jlEndPre + INSET; n++; }
                     break;
                 }
-                if (!seaLenOk) return null;
+                boolean isoCoast = isoCoastCand;
+                if (!seaLenStrict && !isoCoast) {
+                    if (mtnTrace || step < ISO_SEA_MIN_STEPS || com.wegener.hydro.MacroHydro.inlandSea(x, z)) return null;
+                    if (com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) <= 520.0) return null;
+                    isoCoast = true;
+                }
                 boolean liftedDryPit = !com.wegener.hydro.MacroHydro.isOpenOceanAt(x, z)
                     && com.wegener.hydro.MacroHydro.inlandBasinProtectFade(x, z) > 0.5;
                 if (liftedDryPit) return null;
                 if (!mtnTrace && !com.wegener.hydro.MacroHydro.inlandSea(x, z)) {
-                    if (hash01(state.seed, (long) Math.floorDiv((int) Math.floor(xs[0]), CELL),
-                            (long) Math.floorDiv((int) Math.floor(zs[0]), CELL), (long) tag * 31L + 77L) >= 0.25) {
+                    double rEdge = isoCoast ? Double.POSITIVE_INFINITY : com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z);
+                    if (rEdge <= 260.0) {
                         return null;
                     }
-                    if (com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) <= 260.0) {
+                    double keepProb = (isoCoast || rEdge > 520.0) ? 0.65 : 0.25;
+                    if (hash01(state.seed, (long) Math.floorDiv((int) Math.floor(xs[0]), CELL),
+                            (long) Math.floorDiv((int) Math.floor(zs[0]), CELL), (long) tag * 31L + 77L) >= keepProb) {
                         return null;
                     }
                 }
@@ -2599,12 +2687,21 @@ final class Creeks {
                     xs[n] = mx; zs[n] = mz; hs[n] = dirSurf(state, mx, mz); n++;
                 }
                 // 0112 沿惯性 + 宏观下坡梯度穿过滨海沙嘴直至 <60.2 真海（最多 24×4=96 格，每 12 格落一中间点）
+                boolean openOceanMarch = com.wegener.hydro.MacroHydro.isOpenOceanAt(x, z);
+                double marchFloor = SEA;
+                if (!openOceanMarch) {
+                    double[] eqB = new double[1];
+                    int bKind = com.wegener.hydro.MacroHydro.inlandBasinInfoForBed(x, z, com.wegener.terrain.macro.MacroTerrain.height(x, z), eqB);
+                    if (bKind == com.wegener.hydro.MacroHydro.INLAND_SUB_SEA_LAKE && Double.isFinite(eqB[0])) {
+                        marchFloor = eqB[0];
+                    }
+                }
                 double hx = rx, hz = rz;
                 double seaMinX = (cx - 2) * CELL + MARGIN + 18.0, seaMaxX = (cx + 3) * CELL - MARGIN - 18.0;
                 double seaMinZ = (cz - 2) * CELL + MARGIN + 18.0, seaMaxZ = (cz + 3) * CELL - MARGIN - 18.0;
                 boolean joinedRiverInMarch = false;
                 boolean hitBound = false;
-                for (int k = 0; k < 24 && (com.wegener.terrain.macro.MacroTerrain.height(x, z) >= 60.2 || dirSurf(state, snap(x), snap(z)) >= 61.6); k++) {
+                for (int k = 0; k < 24 && (com.wegener.terrain.macro.MacroTerrain.height(x, z) >= marchFloor - 2.8 || dirSurf(state, snap(x), snap(z)) >= marchFloor - 1.4); k++) {
                     double gxH = com.wegener.terrain.macro.MacroTerrain.height(x + 12, z) - com.wegener.terrain.macro.MacroTerrain.height(x - 12, z);
                     double gzH = com.wegener.terrain.macro.MacroTerrain.height(x, z + 12) - com.wegener.terrain.macro.MacroTerrain.height(x, z - 12);
                     double glH = Math.sqrt(gxH * gxH + gzH * gzH);
@@ -2639,13 +2736,25 @@ final class Creeks {
                     x = sxNext;
                     z = szNext;
                     if ((k % 3) == 2) {
-                        xs[n] = x; zs[n] = z; hs[n] = Math.max(SEA + INSET, dirSurf(state, x, z)); n++;
+                        xs[n] = x; zs[n] = z; hs[n] = Math.max(marchFloor + INSET, dirSurf(state, x, z)); n++;
                     }
                 }
-                if (!joinedRiverInMarch && hitBound && com.wegener.terrain.macro.MacroTerrain.height(x, z) >= SEA - 0.5) {
+                if (!joinedRiverInMarch && com.wegener.terrain.macro.MacroTerrain.height(x, z) >= SEA - 0.5) {
                     return null;
                 }
                 if (!joinedRiverInMarch) {
+                    if (!com.wegener.hydro.MacroHydro.isOpenOceanAt(x, z)) {
+                        double[] eqB = new double[1];
+                        int bKind = com.wegener.hydro.MacroHydro.inlandBasinInfoForBed(x, z, com.wegener.terrain.macro.MacroTerrain.height(x, z), eqB);
+                        if (bKind == com.wegener.hydro.MacroHydro.INLAND_DRY_DEPRESSION) {
+                            return null;
+                        }
+                        if (bKind == com.wegener.hydro.MacroHydro.INLAND_SUB_SEA_LAKE && Double.isFinite(eqB[0])) {
+                            xs[n] = x; zs[n] = z; hs[n] = eqB[0] + INSET; n++;
+                            join = eqB[0];
+                            break;
+                        }
+                    }
                     xs[n] = x; zs[n] = z; hs[n] = SEA + INSET; n++;
                     join = SEA;
                 }
@@ -2719,7 +2828,8 @@ final class Creeks {
     static double snap(double v) { return Math.floor(v / 8 + 0.5) * 8; }
 
     /** 离 (x,z) MERGE_D 以内的先前溪线（本格先追出的 + 0126 高优先级邻格的）上的最近点：{那条溪, {x, z, 廉价面水位, 段号, 段内参数}}，没有则 null。 */
-    private static Object[] nearCreek(State st, List<Creek> cs, int cx, int cz, Creek[][] extCells, double x, double z) {
+    private static Object[] nearCreek(State st, List<Creek> cs, int cx, int cz, Creek[][] extCells,
+                                      double x, double z, boolean sweepDownstream) {
         double[] best = {MERGE_D};
         Object[] r = null;
         for (int i = 0, n = cs.size(); i < n; i++) r = checkCreek(cs.get(i), x, z, best, r);
@@ -2737,6 +2847,44 @@ final class Creeks {
                 }
                 for (Creek c : nb) r = checkCreek(c, x, z, best, r);
             }
+        }
+        if (sweepDownstream && r != null && best[0] > 1.0) {
+            Creek target = (Creek) r[0];
+            double[] p = (double[]) r[1];
+            double remLead = Math.min(0.65 * best[0], 14.0);
+            int seg = (int) p[3];
+            double t = p[4];
+            double cx0 = p[0], cz0 = p[1];
+            while (remLead > 1e-6 && seg + 1 < target.xs.length) {
+                double ex = target.xs[seg + 1] - cx0;
+                double ez = target.zs[seg + 1] - cz0;
+                double remSeg = Math.hypot(ex, ez);
+                double segLenTotal = Math.hypot(target.xs[seg + 1] - target.xs[seg], target.zs[seg + 1] - target.zs[seg]);
+                if (remSeg >= remLead && segLenTotal > 1e-9) {
+                    t = Math.min(1.0, t + remLead / segLenTotal);
+                    cx0 = target.xs[seg] + (target.xs[seg + 1] - target.xs[seg]) * t;
+                    cz0 = target.zs[seg] + (target.zs[seg + 1] - target.zs[seg]) * t;
+                    remLead = 0.0;
+                } else {
+                    remLead -= remSeg;
+                    if (seg + 2 < target.xs.length) {
+                        seg++;
+                        t = 0.0;
+                        cx0 = target.xs[seg];
+                        cz0 = target.zs[seg];
+                    } else {
+                        t = 1.0;
+                        cx0 = target.xs[seg + 1];
+                        cz0 = target.zs[seg + 1];
+                        break;
+                    }
+                }
+            }
+            p[0] = cx0;
+            p[1] = cz0;
+            p[2] = target.lv[seg] + (target.lv[Math.min(target.lv.length - 1, seg + 1)] - target.lv[seg]) * t;
+            p[3] = seg;
+            p[4] = t;
         }
         return r;
     }

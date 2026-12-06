@@ -20,20 +20,27 @@ public final class WegenerTreeEcology {
         return 0.5 * Math.hypot(hx, hz);
     }
 
-    /** 判定点是否落在常流河（≤14 格）或有水小溪（≤10 格）生态廊道内（不含干枯河床）。 */
+    /** 判定点是否落在常流河（≤14 格）、有水小溪（≤10 格）或大泽湿缘（≤14 格）生态廊道内（不含干枯河床）。 */
     public static boolean isRiparianCorridor(int x, int z) {
         double[] pr = MacroHydro.channelProfile(x, z);
         if (pr != null && pr[4] < 0.5 && pr[0] - pr[1] <= 14.0) return true;
-        return Drainage.creekSignedEdgeDistance(x, z) <= 10.0;
+        if (Drainage.creekSignedEdgeDistance(x, z) <= 10.0) return true;
+        double[] gm = MacroErosion.greatMarshInfo(x, z);
+        return gm != null && gm[2] > 0.0 && gm[2] <= 14.0;
     }
 
-    /** 返回河岸廊林发育倍率：常流河/湿小溪返回 1.0，季节性干枯河床（≤12 格）降至 0.15，廊道外返回 0.0。 */
+    /** 返回河岸/大泽岸缘廊林发育倍率：常流河/湿小溪返回 1.0，大泽湿缘至 0.85，季节性干枯河床（≤12 格）降至 0.15，廊道外返回 0.0。 */
     public static double riparianTreeFactor(int x, int z) {
         double[] pr = MacroHydro.channelProfile(x, z);
-        if (pr != null && pr[4] < 0.5 && pr[0] - pr[1] <= 14.0) return 1.0;
-        if (Drainage.creekSignedEdgeDistance(x, z) <= 10.0) return 1.0;
-        if (pr != null && pr[4] >= 0.5 && pr[0] - pr[1] <= 12.0) return 0.15;
-        return 0.0;
+        double base = 0.0;
+        if (pr != null && pr[4] < 0.5 && pr[0] - pr[1] <= 14.0) base = 1.0;
+        else if (Drainage.creekSignedEdgeDistance(x, z) <= 10.0) base = 1.0;
+        else if (pr != null && pr[4] >= 0.5 && pr[0] - pr[1] <= 12.0) base = 0.15;
+        double[] gm = MacroErosion.greatMarshInfo(x, z);
+        if (gm != null && gm[2] > 0.0 && gm[2] <= 14.0) {
+            base = Math.max(base, 0.85 * Math.min(1.0, gm[0] * 1.4));
+        }
+        return base;
     }
 
     /** 判定点是否处于大河/干河床（≤16 格）或小溪（≤12 格）的近岸边滩检查带内。 */
@@ -49,8 +56,13 @@ public final class WegenerTreeEcology {
         if (VolcanicLavaFlows.sample(seed, x, z) != null) return 0.0;
         double slope = localSlope(x, z);
         if (slope >= 1.15) return 0.0;
+        double pLoc = MacroClimate.precipitation(x, z);
+        if (pLoc < 0.28 && MacroClimate.temperatureAtHeight(x, z, y) >= 20.0
+                && MacroErosion.greatMarshInfo(x, z) != null) {
+            return 0.0;
+        }
         double slopeKeep = slope <= 0.78 ? 1.0 : (1.0 - smooth01((slope - 0.78) / 0.37));
-        if (MacroClimate.precipitation(x, z) < 0.35 && isRiparianCorridor(x, z)) {
+        if (pLoc < 0.35 && isRiparianCorridor(x, z)) {
             return slopeKeep;
         }
         double margin = treelineMarginC(x, y, z);

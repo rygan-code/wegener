@@ -83,6 +83,11 @@ public abstract class BiomeMixin {
                 cir.setReturnValue(t > 0.5);
                 return;
             }
+            if (self.getBaseTemperature() <= 0.0F && specialEffects.getWaterColor() == 3750089) {
+                double tr = MacroClimate.riverTemperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
+                cir.setReturnValue(tr > 0.0);
+                return;
+            }
             double p = MacroClimate.precipitation(pos.getX(), pos.getZ());
             double thresh = ClimateZone.snowfallTemp(p);
             if (self.getBaseTemperature() < 0.15F) {
@@ -167,7 +172,7 @@ public abstract class BiomeMixin {
                 return false;
             }
             if (((Biome) (Object) this).getBaseTemperature() >= 0.15F && MacroClimate.isBound() && isWegenerOverworld(level)) {
-                double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
+                double t = MacroClimate.riverTemperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
                 if (t > -2.0) {
                     return false;
                 }

@@ -128,10 +128,12 @@ public final class GlacialPiedmontLakes {
 
     /** 山麓冰川湖水面；非湖柱或床高未低于水面返回 {@code NaN}。 */
     static double water(double x, double z, double ground) {
-        if (ground < 62.0 || ground > 160.0) return Double.NaN;
+        if (ground < 42.0 || ground > 160.0) return Double.NaN;
         Piedmont c = at(x, z);
-        if (c == null || ground >= c.lakeLevel || c.rho(x, z) >= 0.88) return Double.NaN;
-        return c.lakeLevel;
+        if (c == null || c.rho(x, z) >= 0.94) return Double.NaN;
+        double lv = MacroErosion.softTopCap(c.lakeLevel);
+        if (ground >= lv || Drainage.hydroAvoidFade(x, z, true, 2.0, 14.0) <= 0.5) return Double.NaN;
+        return lv;
     }
 
     /**
@@ -193,14 +195,18 @@ public final class GlacialPiedmontLakes {
         if (MacroTerrain.inActiveVolcanoCore(cx, cz, 90.0)) return null;
 
         if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))
-                || MacroHydro.riverEdgeDistance(cx, cz) < halfLen * 1.35 + 16.0
+                || !Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))
+                || MacroHydro.nearestRiverEdgeWithin(cx, cz, halfWid + 14.0, true) < halfWid + 10.0
                 || Creeks.edgeDistance(cx, cz, 16, false) < 16.0
-                || Ponds.at(cx, cz) != null) {
+                || Ponds.at(cx, cz) != null
+                || Oxbows.coastalFade(cx, cz) < 0.99
+                || GlacialCirques.infoAt(cx, cz) != null) {
             return null;
         }
 
         double hCenter = MacroErosion.postCoastHeight(cx, cz);
         if (hCenter < 68.0 || hCenter > 150.0) return null;
+        if (SaltPlayas.infoAtForBed(cx, cz, hCenter, false) != null) return null;
 
         double hxP = MacroErosion.postCoastHeight(cx + 36.0, cz);
         double hxM = MacroErosion.postCoastHeight(cx - 36.0, cz);
@@ -237,9 +243,18 @@ public final class GlacialPiedmontLakes {
             double[] pt = probe.pointAt(1.02, th);
             double rx = pt[0], rz = pt[1];
             if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
-                    || MacroHydro.riverEdgeDistance(rx, rz) < 18.0
-                    || Creeks.edgeDistance(rx, rz, 10, false) < 8.0) {
+                    || !Double.isNaN(GreatMarshes.rawWaterLevel(rx, rz))
+                    || MacroHydro.nearestRiverEdgeWithin(rx, rz, 14.0, true) < 10.0
+                    || Creeks.edgeDistance(rx, rz, 10, false) < 8.0
+                    || Oxbows.coastalFade(rx, rz) < 0.99
+                    || GlacialCirques.infoAt(rx, rz) != null) {
                 return null;
+            }
+            double[] rpn = Ponds.near(rx, rz);
+            if (rpn != null && rpn[0] < 1.05) return null;
+            if ((k & 3) == 0) {
+                double[] midPt = probe.pointAt(0.55, th);
+                if (Ponds.at(midPt[0], midPt[1]) != null) return null;
             }
             double rh = MacroErosion.postCoastHeight(rx, rz);
             if (rh < 66.0) return null;

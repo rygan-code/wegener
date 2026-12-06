@@ -61,6 +61,15 @@ public final class WegenerAdvancementEvents {
         if (MacroErosion.glacialCirqueInfo(x, z) != null) {
             trig.trigger(sp, "glacial_cirque");
         }
+        if (MacroErosion.glacialPiedmontInfo(x, z) != null) {
+            trig.trigger(sp, "glacial_piedmont");
+        }
+        if (MacroErosion.piedmontSpringInfo(x, z) != null) {
+            trig.trigger(sp, "piedmont_spring");
+        }
+        if (MacroErosion.greatMarshInfo(x, z) != null) {
+            trig.trigger(sp, "great_marsh");
+        }
         if (MacroHydro.fjordWeight(x, z) >= 0.45) {
             trig.trigger(sp, "fjord_wall");
         }
@@ -77,14 +86,21 @@ public final class WegenerAdvancementEvents {
         }
 
         ClimateZone zone = MacroClimate.classify(x, z);
-        if (zone == ClimateZone.REDWOOD_FOREST) {
-            trig.trigger(sp, "redwood_canopy");
-        } else if (zone == ClimateZone.TEMPERATE_STEPPE) {
-            trig.trigger(sp, "temperate_steppe");
-        } else if (zone == ClimateZone.KELP_FOREST_OCEAN) {
-            trig.trigger(sp, "kelp_forest_ocean");
-        } else if (zone == ClimateZone.ABYSSAL_TRENCH_OCEAN && y < -20.0) {
-            trig.trigger(sp, "abyssal_trench");
+        switch (zone) {
+            case REDWOOD_FOREST -> trig.trigger(sp, "redwood_canopy");
+            case TEMPERATE_STEPPE -> trig.trigger(sp, "temperate_steppe");
+            case KELP_FOREST_OCEAN -> trig.trigger(sp, "kelp_forest_ocean");
+            case ABYSSAL_TRENCH_OCEAN -> {
+                if (y < -20.0) trig.trigger(sp, "abyssal_trench");
+            }
+            case GREAT_MARSH -> trig.trigger(sp, "great_marsh");
+            case BOREAL_BOG -> trig.trigger(sp, "boreal_bog");
+            case EXTINCT_VOLCANO -> trig.trigger(sp, "extinct_volcano");
+            case VOLCANIC_ISLAND -> trig.trigger(sp, "volcanic_island");
+            case FOREST_TUNDRA -> trig.trigger(sp, "forest_tundra");
+            case TUNDRA -> trig.trigger(sp, "tundra");
+            case PERIGLACIAL_BARRENS -> trig.trigger(sp, "periglacial_barrens");
+            default -> {}
         }
 
         sl.getBiome(sp.blockPosition()).unwrapKey().ifPresent(biomeKey -> {

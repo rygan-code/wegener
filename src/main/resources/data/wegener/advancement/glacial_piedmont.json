@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:glacial_cirque",
+  "criteria": {
+    "enter_glacial_piedmont": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "glacial_piedmont"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.glacial_piedmont.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:ice"
+    },
+    "title": {
+      "translate": "advancements.wegener.glacial_piedmont.title"
+    }
+  }
+}

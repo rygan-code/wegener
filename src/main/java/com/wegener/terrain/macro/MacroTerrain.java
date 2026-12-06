@@ -82,7 +82,8 @@ public final class MacroTerrain {
     static final double CONT_ASSIGN_MARGIN = 0.08;  // 归属判定含陆架外缘（板界落在离岸处）
 
     // ===== 热点（0076：地幔固定，板块驶过留链）=====
-    static final double HS_GRID = 11000, HS_PROB = 0.40;
+    public static final double HS_GRID = 11000;
+    static final double HS_PROB = 0.40;
     static final double HS_TRAIL = 5200;            // 链长（格/单位速度）
     static final int HS_VOLCANOES = 6;              // 每链火山数（由新到老）
     // 0100 火山尺寸统一标定（方案 C，用户选定）：按 1 格 ≈ 0.83 km，原层状火山 ×16、盾状 ×5–6、黄石 ×5–7 倍放大不一——普通火山锥比黄石破火山口还大，

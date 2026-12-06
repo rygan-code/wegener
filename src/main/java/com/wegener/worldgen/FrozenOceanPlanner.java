@@ -211,7 +211,7 @@ public final class FrozenOceanPlanner {
                         if (qBase > qLim || (y > 62 && y > maxYHere)) continue;
                         byte act;
                         if (y == maxYHere && maxYHere >= 65 && slopeShift < -0.05) act = ACT_SNOW_BLOCK;
-                        else if (y <= 65 || (y >= maxYHere - 1 && (wx + wz + y) % 5 == 0)) act = ACT_BLUE_ICE;
+                        else if (y <= 65 || (y >= maxYHere - 1 && isBlueIceVein(seed, wx, y, wz))) act = ACT_BLUE_ICE;
                         else act = ACT_PACKED_ICE;
                         if (y < minIceY) minIceY = y;
                         maxIceY = y;
@@ -228,7 +228,7 @@ public final class FrozenOceanPlanner {
                         byte bodyWaist = maxIceY > 65 ? ACT_PACKED_ICE : ACT_BLUE_ICE;
                         byte topAct = (maxIceY == maxYHere && maxYHere >= 65 && slopeShift < -0.05)
                             ? ACT_SNOW_BLOCK
-                            : ((maxIceY <= 65 || (wx + wz + maxIceY) % 5 == 0) ? ACT_BLUE_ICE : ACT_PACKED_ICE);
+                            : ((maxIceY <= 65 || isBlueIceVein(seed, wx, maxIceY, wz)) ? ACT_BLUE_ICE : ACT_PACKED_ICE);
                         if (maxIceY > 65 && topAct != bodyWaist) {
                             return new int[]{minIceY, maxIceY, topAct, bodyWaist, maxIceY};
                         }
@@ -496,7 +496,7 @@ public final class FrozenOceanPlanner {
                 byte act;
                 if (y == maxYHere && maxYHere >= 65 && slopeShift < -0.05) {
                     act = ACT_SNOW_BLOCK;
-                } else if (y <= 65 || y >= maxYHere - 1 && (wx + wz + y) % 5 == 0) {
+                } else if (y <= 65 || y >= maxYHere - 1 && isBlueIceVein(seed, wx, y, wz)) {
                     act = ACT_BLUE_ICE;
                 } else {
                     act = ACT_PACKED_ICE;
@@ -506,6 +506,10 @@ public final class FrozenOceanPlanner {
             }
         }
         return placedAny;
+    }
+
+    private static boolean isBlueIceVein(long seed, int wx, int y, int wz) {
+        return Relief.fbmPublic(seed ^ 0x1B94L, wx + y * 0.65, wz - y * 0.65, 9.0, 2, 0.5) > 0.36;
     }
 
     private static double bergNormalizedRadius(long seed, IcebergSpec sp, double wx, double wz) {

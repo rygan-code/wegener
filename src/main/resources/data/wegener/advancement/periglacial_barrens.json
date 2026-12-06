@@ -1,0 +1,24 @@
+{
+  "parent": "wegener:tundra",
+  "criteria": {
+    "enter_periglacial_barrens": {
+      "trigger": "wegener:geology_event",
+      "conditions": {
+        "event": "periglacial_barrens"
+      }
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.wegener.periglacial_barrens.description"
+    },
+    "frame": "goal",
+    "icon": {
+      "count": 1,
+      "id": "wegener:arctic_lichen"
+    },
+    "title": {
+      "translate": "advancements.wegener.periglacial_barrens.title"
+    }
+  }
+}

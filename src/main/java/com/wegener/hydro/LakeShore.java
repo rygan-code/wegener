@@ -115,6 +115,23 @@ final class LakeShore {
         return fade;
     }
 
+    /** 连续湖岸平面不规则扰动包络 ∈ [0, 1]（在 s→0 及湖面上下端平稳归零，消灭 bed=L 与 s=0.25 岸线跳变）。 */
+    static double shoreIrregEnvelope(double x, double z, double h) {
+        State st = STATE;
+        QuadMemo m = QM.get();
+        int cnt = sampleAllLakes(st, x, z, m);
+        if (cnt == 0) return 0.0;
+        double env = 0.0;
+        for (int i = 0; i < cnt; i++) {
+            double L = m.outL[i];
+            double sW = MacroHydro.sstep01(m.outS[i] / RIM_PEAK);
+            double hW = MacroHydro.sstep01((h - (L - 4.2)) / 3.4) * (1.0 - MacroHydro.sstep01((h - (L + 0.6)) / 3.2));
+            double cand = sW * hW;
+            if (cand > env) env = cand;
+        }
+        return env;
+    }
+
     private static double channelRimClear(MacroHydro.Channel ch) {
         double clear = 1.0;
         for (MacroHydro.Channel c = ch; c != null; c = c.second) {

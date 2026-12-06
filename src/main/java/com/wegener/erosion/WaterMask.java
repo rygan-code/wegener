@@ -88,7 +88,7 @@ public final class WaterMask {
         if (f <= 0) return 0;
         double lp = lakeReliefFade(x, z, h);
         if (lp <= 0) return 0;
-        return f * lp * MacroHydro.riverReliefFade(x, z) * GreatMarshes.reliefFade(x, z);
+        return f * lp * MacroHydro.riverReliefFade(x, z);
     }
 
     // ===== 破火山口底（湖相沉积平原）=====
@@ -136,12 +136,31 @@ public final class WaterMask {
         }
         if (r != 0) r *= calderaFloor(x, z, 0.3);
         if (r != 0) r *= youngVolcanoConeFade(x, z);
-        if (r != 0) r *= GreatMarshes.reliefFade(x, z);
+        if (r != 0) r = GreatMarshes.applyReliefMask(x, z, h, r);
         if (r == 0) return 0;
         r *= Ponds.reliefFactor(x, z, h, r > 0);
         if (r == 0) return 0;
         if (r < 0) {
-            r *= MacroHydro.lakeProtectFade(x, z, h, 12.0);
+            double lp12 = MacroHydro.lakeProtectFade(x, z, h, 12.0);
+            double ls12 = MacroHydro.lakeShoreFade(x, z, h, 12.0);
+            r *= lp12 * ls12;
+            double[] pn = Ponds.near(x, z);
+            if (pn != null) {
+                double de = (pn[0] - 1.0) * pn[2];
+                if (de < 36.0) {
+                    double wP = 1.0 - MacroErosion.sstep(18.0, 36.0, de);
+                    double limP = Math.min(0.0, pn[1] + 0.5 - h);
+                    if (r < limP) r = r + (limP - r) * wP;
+                }
+            }
+            double nwl = MacroHydro.nearWetLakeLevel(x, z);
+            if (!Double.isNaN(nwl)) {
+                double wL = 1.0 - Math.min(lp12, ls12);
+                if (wL > 1e-4) {
+                    double limL = Math.min(0.0, nwl + 0.5 - h);
+                    if (r < limL) r = r + (limL - r) * wL;
+                }
+            }
             if (r < 0) {
                 double[] c = Creeks.at(x, z);
                 if (c[0] != Double.MAX_VALUE && !Double.isNaN(c[2])) {
