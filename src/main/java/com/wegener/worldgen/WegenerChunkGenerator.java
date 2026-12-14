@@ -76,8 +76,12 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     }
 
     private static boolean isPureMacroSettings(NoiseGeneratorSettings s) {
-        return !s.isAquifersEnabled() && !s.oreVeinsEnabled()
-            && s.noiseRouter().finalDensity() instanceof com.wegener.terrain.macro.WegenerMacroDensity;
+        if (s.isAquifersEnabled() || s.oreVeinsEnabled()) return false;
+        var df = s.noiseRouter().finalDensity();
+        while (df instanceof net.minecraft.world.level.levelgen.DensityFunctions.HolderHolder hh) {
+            df = hh.function().value();
+        }
+        return df instanceof com.wegener.terrain.macro.WegenerMacroDensity;
     }
 
     @Override
@@ -289,6 +293,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         var bp = new net.minecraft.core.BlockPos.MutableBlockPos();
         var airSt = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
         var waterBlk = net.minecraft.world.level.block.Blocks.WATER;
+        var lavaBlk = net.minecraft.world.level.block.Blocks.LAVA;
         boolean drained = false;
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
@@ -303,7 +308,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 int clearTop = Math.min(surfY, maxFluidY);
                 for (int y = clearTop; y >= clearFrom; y--) {
                     bp.set(x, y, z);
-                    if (chunk.getBlockState(bp).is(waterBlk)) {
+                    var curSt = chunk.getBlockState(bp);
+                    if (curSt.is(waterBlk) || curSt.is(lavaBlk)) {
                         chunk.setBlockState(bp, airSt, false);
                         drained = true;
                     }
@@ -2054,29 +2060,31 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                                    net.minecraft.core.BlockPos.MutableBlockPos bp,
                                    int[][] floorH, int[][] waterTop, boolean[][] lava) {
         if (!com.wegener.terrain.Geothermal.hasGeothermalPotential(x0 + 8, z0 + 8)
-            && !com.wegener.terrain.Geothermal.hasGeothermalPotential(x0 - 12, z0 - 12)
-            && !com.wegener.terrain.Geothermal.hasGeothermalPotential(x0 + 28, z0 + 28)
-            && !com.wegener.terrain.Geothermal.hasGeothermalPotential(x0 - 12, z0 + 28)
-            && !com.wegener.terrain.Geothermal.hasGeothermalPotential(x0 + 28, z0 - 12)) return;
+            && !com.wegener.terrain.Geothermal.hasGeothermalPotential(x0 - 16, z0 - 16)
+            && !com.wegener.terrain.Geothermal.hasGeothermalPotential(x0 + 32, z0 + 32)
+            && !com.wegener.terrain.Geothermal.hasGeothermalPotential(x0 - 16, z0 + 32)
+            && !com.wegener.terrain.Geothermal.hasGeothermalPotential(x0 + 32, z0 - 16)) return;
         long seed = com.wegener.climate.MacroClimate.seed();
-        java.util.List<double[]> sites = new java.util.ArrayList<>();   // {x, z, r, 水面 y, 泥泉 0/1, 硅华裙宽}
-        for (int gj = Math.floorDiv(z0 - 14, HS_G); gj <= Math.floorDiv(z0 + 30, HS_G); gj++) {
-            for (int gi = Math.floorDiv(x0 - 14, HS_G); gi <= Math.floorDiv(x0 + 30, HS_G); gi++) {
+        java.util.List<double[]> sites = new java.util.ArrayList<>();   // {x, z, r, 水面 L, 泥泉, 裙宽, 间歇泉, 坡麓护唇标志}
+        for (int gj = Math.floorDiv(z0 - 22, HS_G); gj <= Math.floorDiv(z0 + 38, HS_G); gj++) {
+            for (int gi = Math.floorDiv(x0 - 22, HS_G); gi <= Math.floorDiv(x0 + 38, HS_G); gi++) {
                 double[] c = springRaw(seed, gi, gj);
                 if (c == null) continue;
-                // 相邻格有更大的候选泉与之重叠 → 舍弃（各池水面按自己的池区定，重叠会两水面相接而漫流）；只用候选自身，跨区块一致
+                // 邻格较大候选重叠抑制（含 ±2 格以适配 r <= 9.5 的大棱镜热泉池），严格跨区块一致
                 boolean drop = false;
-                for (int dj = -1; dj <= 1 && !drop; dj++) {
-                    for (int di = -1; di <= 1 && !drop; di++) {
+                for (int dj = -2; dj <= 2 && !drop; dj++) {
+                    for (int di = -2; di <= 2 && !drop; di++) {
                         if (di == 0 && dj == 0) continue;
                         double[] o = springRaw(seed, gi + di, gj + dj);
                         if (o == null) continue;
-                        if ((o[2] > c[2] || (o[2] == c[2] && o[6] > c[6])) && Math.hypot(o[0] - c[0], o[1] - c[1]) < c[2] + o[2] + 2) drop = true;
+                        if ((o[2] > c[2] || (o[2] == c[2] && o[6] > c[6])) && Math.hypot(o[0] - c[0], o[1] - c[1]) < c[2] + o[2] + 2.5) drop = true;
                     }
                 }
                 if (drop) continue;
                 double sx = c[0], sz = c[1], r = c[2];
-                if (com.wegener.terrain.Geothermal.travertineZone(seed, sx, sz, com.wegener.terrain.macro.MacroTerrain.calderaAt(sx, sz)) >= 0.30) continue;
+                double[] caHere = com.wegener.terrain.macro.MacroTerrain.calderaAt(sx, sz);
+                if (com.wegener.terrain.Geothermal.travertineZone(seed, sx, sz, caHere) >= 0.25) continue;
+                if (VolcanicLavaFlows.sample(seed, sx, sz) != null) continue;
                 int pSx = (int) Math.floor(sx), pSz = (int) Math.floor(sz);
                 if (WaterFill.top(pSx, pSz) != WaterFill.NONE
                         || WaterFill.lavaTop(pSx, pSz) != WaterFill.NONE
@@ -2092,8 +2100,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     if (WaterFill.top(rx, rz) != WaterFill.NONE
                             || WaterFill.lavaTop(rx, rz) != WaterFill.NONE
                             || com.wegener.hydro.MacroHydro.isRiverWetColumn(rp[0], rp[1])
+                            || VolcanicLavaFlows.sample(seed, rp[0], rp[1]) != null
                             || com.wegener.terrain.Geothermal.travertineZone(
-                                seed, rp[0], rp[1], com.wegener.terrain.macro.MacroTerrain.calderaAt(rp[0], rp[1])) >= 0.30) {
+                                seed, rp[0], rp[1], com.wegener.terrain.macro.MacroTerrain.calderaAt(rp[0], rp[1])) >= 0.25) {
                         wetRim = true;
                         break;
                     }
@@ -2116,14 +2125,27 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 for (int dz = -R; dz <= R; dz++) {
                     for (int dx = -R; dx <= R; dx++) {
                         double d = Math.hypot(dx, dz);
-                        if (d > r + 2) continue;
+                        if (d > r + 2.0) continue;
                         int top = (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(sx + dx, sz + dz)) - 1;
-                        if (d <= r + 1.5) lv = Math.min(lv, top);
+                        lv = Math.min(lv, top);
                         hi = Math.max(hi, top);
                     }
                 }
-                if (hi - lv > 2 || lv < 64) continue;   // 只放在平坦处
-                sites.add(new double[] {sx, sz, r, lv, c[3], c[5], c[7]});
+                int span = hi - lv;
+                if (lv < 64) continue;
+                boolean mud = c[3] > 0.5, geyser = c[7] > 0.5;
+                boolean slopingFoothill = false;
+                int poolL = lv;
+                if (span > 2) {
+                    if (!mud && !geyser && span <= 6 && lv >= 65 && (caHere == null || caHere[1] >= 0.70)) {
+                        r = Math.min(r, 4.2);
+                        poolL = Math.min(lv + 2, (lv + hi) / 2);
+                        slopingFoothill = true;
+                    } else {
+                        continue;
+                    }
+                }
+                sites.add(new double[] {sx, sz, r, poolL, c[3], c[5], c[7], slopingFoothill ? 1.0 : 0.0});
             }
         }
         if (sites.isEmpty()) return;
@@ -2131,16 +2153,18 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             for (int lx = 0; lx < 16; lx++) {
                 if (waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]) continue;
                 int x = x0 + lx, z = z0 + lz;
+                if (VolcanicLavaFlows.sample(seed, x, z) != null) continue;
                 double[] best = null;
                 double bd = Double.MAX_VALUE;
                 for (double[] st : sites) {
                     double d = Math.hypot(x - st[0], z - st[1]);
-                    if (d <= st[2] + 2 + st[5] && d - st[2] < bd) { bd = d - st[2]; best = st; }
+                    if (d <= st[2] + 2.0 + st[5] && d - st[2] < bd) { bd = d - st[2]; best = st; }
                 }
                 if (best == null) continue;
                 double d = Math.hypot(x - best[0], z - best[1]), r = best[2];
                 int L = (int) best[3];
                 boolean mud = best[4] > 0.5;
+                boolean sloping = best[7] > 0.5;
                 double h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
                 int top = Integer.MIN_VALUE;
                 net.minecraft.world.level.block.state.BlockState stTop = null;
@@ -2150,12 +2174,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     if (!st.isAir()) { top = y; stTop = st; break; }
                 }
                 if (top == Integer.MIN_VALUE || !stTop.getFluidState().isEmpty()) continue;
-                long hh = (x * 0x9E3779B97F4A7C15L) ^ (z * 0xC2B2AE3D27D4EB4FL);
                 if (best[6] > 0.5 && d <= r) {
-                    // 0098 间歇泉（只用原版方块，不喷发）：方解石硅华锥，锥顶 1 格水口——灵魂沙上的上升气泡柱持续翻滚冒泡（气泡柱不是液体方块，不结冰）。
-                    // 以泉口中心列地面 B 为基准（各列地面可差 1–2 格）：中心 B+1 灵魂沙、B+2 气泡柱；四邻（d = 1）实心到 B+2 围住水口；外圈实心到 B+1
                     int B = (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(best[0], best[1])) - 1;
-                    if (B >= 447) continue;   // 严格 < 450 保护：间歇泉锥顶 B+2 不得达到或超过 450
+                    if (B >= 447) continue;
                     int capY = Math.min(448, d < 0.71 ? B : d < 1.2 ? B + 2 : B + 1);
                     for (int y = top + 1; y <= capY; y++) {
                         bp.set(x, y, z);
@@ -2178,9 +2199,14 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     continue;
                 }
                 if (d <= r) {
-                    int depth = mud ? 1 : (d < 0.5 * r ? 2 : 1);
+                    int depth = mud ? 1 : (r >= 4.5 ? (d < 0.35 * r ? 3 : d < 0.72 * r ? 2 : 1) : (d < 0.48 * r ? 2 : 1));
                     for (int y = top; y > L; y--) { bp.set(x, y, z); chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false); }
-                    for (int y = L; y > L - depth; y--) {
+                    int bedY = L - depth;
+                    for (int y = Math.min(top, bedY - 1) + 1; y < bedY; y++) {
+                        bp.set(x, y, z);
+                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.CALCITE.defaultBlockState(), false);
+                    }
+                    for (int y = L; y > bedY; y--) {
                         bp.set(x, y, z);
                         var state = mud ? net.minecraft.world.level.block.Blocks.MUD.defaultBlockState()
                             : (d < 1.0 ? net.minecraft.world.level.block.Blocks.BUBBLE_COLUMN.defaultBlockState()
@@ -2188,19 +2214,38 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                                 : hotWater());
                         chunk.setBlockState(bp, state, false);
                     }
-                    bp.set(x, L - depth, z);
-                    chunk.setBlockState(bp, (mud ? net.minecraft.world.level.block.Blocks.MUD
-                        : d < 1.0 ? net.minecraft.world.level.block.Blocks.MAGMA_BLOCK : net.minecraft.world.level.block.Blocks.CALCITE).defaultBlockState(), false);
-                    floorH[lz][lx] = L - depth;
+                    double rimN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x407593L, x, z, 6.0, 2, 0.5);
+                    bp.set(x, bedY, z);
+                    var bedBlk = mud ? net.minecraft.world.level.block.Blocks.MUD
+                        : d < 1.0 ? net.minecraft.world.level.block.Blocks.MAGMA_BLOCK
+                        : (r >= 4.5 && d >= 0.65 * r) ? (rimN < 0.35 ? net.minecraft.world.level.block.Blocks.YELLOW_TERRACOTTA
+                            : rimN < 0.65 ? net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA : net.minecraft.world.level.block.Blocks.CALCITE)
+                        : net.minecraft.world.level.block.Blocks.CALCITE;
+                    chunk.setBlockState(bp, bedBlk.defaultBlockState(), false);
+                    floorH[lz][lx] = bedY;
                     if (!mud) waterTop[lz][lx] = L;
                 } else {
                     double e = d - r;
                     double rimFbm = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x407591L, x, z, 8.5, 2, 0.5);
                     double rimKind = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x407592L, x, z, 10.0, 2, 0.5);
-                    var nb = e <= 1 ? (mud ? net.minecraft.world.level.block.Blocks.BROWN_TERRACOTTA : net.minecraft.world.level.block.Blocks.YELLOW_TERRACOTTA)
-                        : e <= 2 ? (mud ? net.minecraft.world.level.block.Blocks.PACKED_MUD : net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA)
+                    if (sloping && e <= 1.8 && top < L) {
+                        for (int y = top + 1; y < L; y++) {
+                            bp.set(x, y, z);
+                            chunk.setBlockState(bp, (rimKind < 0.50 ? net.minecraft.world.level.block.Blocks.TUFF
+                                : net.minecraft.world.level.block.Blocks.CALCITE).defaultBlockState(), false);
+                        }
+                        top = L;
+                        floorH[lz][lx] = L;
+                    }
+                    var nb = e <= 1 ? (mud ? net.minecraft.world.level.block.Blocks.BROWN_TERRACOTTA
+                            : sloping ? (rimKind < 0.45 ? net.minecraft.world.level.block.Blocks.TUFF : net.minecraft.world.level.block.Blocks.CALCITE)
+                            : net.minecraft.world.level.block.Blocks.YELLOW_TERRACOTTA)
+                        : e <= 2 ? (mud ? net.minecraft.world.level.block.Blocks.PACKED_MUD
+                            : sloping ? (rimKind < 0.55 ? net.minecraft.world.level.block.Blocks.ANDESITE : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA)
+                            : net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA)
                         : (rimFbm < (1.0 - 0.6 * (e - 2.0) / best[5]) ? (mud ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                            : rimKind < 0.5 ? net.minecraft.world.level.block.Blocks.CALCITE : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA) : null);
+                            : rimKind < 0.45 ? net.minecraft.world.level.block.Blocks.CALCITE
+                            : rimKind < 0.78 ? net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA : net.minecraft.world.level.block.Blocks.TUFF) : null);
                     if (nb == null) continue;
                     bp.set(x, top, z);
                     chunk.setBlockState(bp, nb.defaultBlockState(), false);
@@ -2210,80 +2255,225 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     }
 
     /**
-     * 0098 钙华阶地（猛犸温泉型）：破火山口外坡（re ~1.15–1.9）上 λ160 噪声最高 ~12% 的片区，缓—中坡（每格 0.12–0.8 格）；片区边界加噪声抖动。
-     * 台阶层 L = 顶面层号 top = ceil(最终面) − 1 按 TR_STEP 格取整（全局纯函数，跨区块一致）：4 邻有更低层者 → 池缘（顶面方解石，在 L），
-     * 否则 → 池（L 处换水、池底方解石）；高出 L 的那一格削掉。池四邻都不低于池面（同层是池/池缘，高层在 L 处实心），不外溢；
-     * 更高的池不会挨着更低的列（那样它自己就是池缘）。台阶 1 格时池与池缘一两列就交替一次（细条纹）→ 2 格：坡度 0.3 时每级池宽 ~6 格、前缘 2 格高的钙华坎。
+     * 0098/0.6.0 双化学地热钙华（方解石叠瓦新月池瓣 + 嗜热菌流纹 + 滴水石垂壁 + 干矿物裙）与硅华低缓台地：
+     * 使用全局纯函数判定 4 邻密封池缘（严格无跨区块漏水、无孤立草土柱、无 raiseBanks 糊土堤）。
      */
-    static final int TR_STEP = 2;
-
-    private static int trLevel(double h) {
-        return Math.floorDiv((int) Math.ceil(h) - 1, TR_STEP) * TR_STEP;
-    }
-
     private static void travertine(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
                                    net.minecraft.core.BlockPos.MutableBlockPos bp,
                                    int[][] floorH, int[][] waterTop, boolean[][] lava) {
-        boolean nearYellowstone = false;
-        for (double[] vo : com.wegener.terrain.macro.MacroTerrain.volcanoCandidates(x0 + 8.0, z0 + 8.0)) {
-            if (vo.length <= 7 || vo[7] != 2) continue;
-            if (com.wegener.terrain.macro.MacroTerrain.calderaType(vo) != com.wegener.terrain.macro.MacroTerrain.CAL_YELLOWSTONE) continue;
-            double re = com.wegener.terrain.macro.MacroTerrain.calderaRe(
-                vo[0], vo[1], vo[2], com.wegener.terrain.macro.MacroTerrain.volcanoKey(vo), x0 + 8.0, z0 + 8.0);
-            if (re >= 0.80 && re <= 2.30) {
-                nearYellowstone = true;
+        long seed = com.wegener.climate.MacroClimate.seed();
+        double[] tOut = new double[12];
+        double[][] probePts = {
+            {x0 + 8.0, z0 + 8.0},
+            {x0, z0}, {x0 + 15.0, z0}, {x0, z0 + 15.0}, {x0 + 15.0, z0 + 15.0},
+            {x0 + 8.0, z0}, {x0 + 8.0, z0 + 15.0}, {x0, z0 + 8.0}, {x0 + 15.0, z0 + 8.0}
+        };
+        boolean hasNear = false;
+        for (double[] pp : probePts) {
+            double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(pp[0], pp[1]);
+            if (com.wegener.terrain.Geothermal.evalTerraceColumn(seed, (int) pp[0], (int) pp[1], ca, tOut)) {
+                hasNear = true;
+                break;
+            }
+            if (com.wegener.terrain.Geothermal.travertineZone(seed, pp[0], pp[1], ca) >= 0.08) {
+                hasNear = true;
                 break;
             }
         }
-        if (!nearYellowstone) return;
-        long seed = com.wegener.climate.MacroClimate.seed();
-        double[] cc = com.wegener.terrain.macro.MacroTerrain.calderaAt(x0 + 8, z0 + 8);
-        double zmax = com.wegener.terrain.Geothermal.travertineZone(seed, x0 + 8, z0 + 8, cc);
-        for (int k = 0; k < 4 && zmax < 0.35; k++) {   // 区块中心 + 四角任一接近扇区才逐列判（扇区边缘可能只擦过区块一角）
-            double qx = x0 + (k & 1) * 15, qz = z0 + (k >> 1) * 15;
-            zmax = Math.max(zmax, com.wegener.terrain.Geothermal.travertineZone(seed, qx, qz, com.wegener.terrain.macro.MacroTerrain.calderaAt(qx, qz)));
-        }
-        if (zmax < 0.35) return;
+        if (!hasNear) return;
+
+        double[] nbOut = new double[12];
+        final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx, z = z0 + lz;
+                double h0 = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+                if (waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]
+                        || WaterFill.isSubmergedColumn(x, z, h0)
+                        || com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)
+                        || VolcanicLavaFlows.sample(seed, x, z) != null) continue;
                 double[] ca = com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z);
-                if (com.wegener.terrain.Geothermal.travertineZone(seed, x, z, ca) < 0.5) continue;
-                if (waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx] || com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)) continue;
-                double h = com.wegener.erosion.MacroErosion.finalHeight(x, z);
-                double hx = com.wegener.erosion.MacroErosion.finalHeight(x + 1, z), hxm = com.wegener.erosion.MacroErosion.finalHeight(x - 1, z);
-                double hz = com.wegener.erosion.MacroErosion.finalHeight(x, z + 1), hzm = com.wegener.erosion.MacroErosion.finalHeight(x, z - 1);
-                double g = Math.max(Math.abs(hx - hxm), Math.abs(hz - hzm)) * 0.5;
-                if (g < 0.12 || g > 0.8) continue;
-                int t = (int) Math.ceil(h) - 1, L = trLevel(h);
-                boolean rim = trLevel(hx) < L || trLevel(hxm) < L || trLevel(hz) < L || trLevel(hzm) < L
-                    || (lx + 1 < 16 && chunk.getBlockState(bp.set(x + 1, L, z)).isAir())
-                    || (lx - 1 >= 0 && chunk.getBlockState(bp.set(x - 1, L, z)).isAir())
-                    || (lz + 1 < 16 && chunk.getBlockState(bp.set(x, L, z + 1)).isAir())
-                    || (lz - 1 >= 0 && chunk.getBlockState(bp.set(x, L, z - 1)).isAir());
-                bp.set(x, t, z);
-                var cur = chunk.getBlockState(bp);
-                if (cur.isAir() || !cur.getFluidState().isEmpty()) continue;   // 顶面不在预期处（被别的后处理改过）→ 不动
-                bp.set(x, t + 1, z);
-                if (!chunk.getBlockState(bp).isAir() && !chunk.getBlockState(bp).canBeReplaced()) continue;
-                for (int y = t + 1; y > L; y--) {   // 削到台阶面（含顶上的草/花）
+                if (!com.wegener.terrain.Geothermal.evalTerraceColumn(seed, x, z, ca, tOut)) continue;
+                int t = Integer.MIN_VALUE;
+                net.minecraft.world.level.block.state.BlockState stTop = null;
+                for (int y = (int) Math.ceil(h0) + 4, yEnd = (int) Math.floor(h0) - 5; y >= yEnd; y--) {
+                    bp.set(x, y, z);
+                    var st = chunk.getBlockState(bp);
+                    if (!st.isAir() && !st.is(net.minecraft.world.level.block.Blocks.SNOW) && !st.canBeReplaced()) {
+                        t = y;
+                        stTop = st;
+                        break;
+                    }
+                }
+                if (t == Integer.MIN_VALUE || !stTop.getFluidState().isEmpty() || stTop.is(net.minecraft.world.level.block.Blocks.BEDROCK)) continue;
+
+                int zoneKind = (int) tOut[0];
+                int L = (int) Math.round(tOut[1]);
+                boolean isCarb = tOut[2] > 0.5;
+                double sFrac = tOut[3], dLobe = tOut[4], distVent = tOut[5], flowAxisW = tOut[10];
+                double nVal = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7A4E71L, x, z, 10.0, 2, 0.5);
+                double nFine = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7A4E72L, x, z, 4.5, 2, 0.5);
+
+                if (zoneKind == 0) {
+                    for (int y = t + 3; y > t; y--) {
+                        bp.set(x, y, z);
+                        var up = chunk.getBlockState(bp);
+                        if (up.is(net.minecraft.world.level.block.Blocks.SNOW) || !up.blocksMotion() || up.canBeReplaced()) {
+                            chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false);
+                        }
+                    }
+                    var apronTop = isCarb
+                        ? (nVal < 0.44 ? net.minecraft.world.level.block.Blocks.CALCITE
+                            : nVal < 0.72 ? net.minecraft.world.level.block.Blocks.DRIPSTONE_BLOCK
+                            : nVal < 0.88 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
+                            : net.minecraft.world.level.block.Blocks.TUFF)
+                        : (nVal < 0.45 ? net.minecraft.world.level.block.Blocks.TUFF
+                            : nVal < 0.76 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
+                            : nVal < 0.90 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                            : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA);
+                    var apronSub = isCarb ? net.minecraft.world.level.block.Blocks.CALCITE : net.minecraft.world.level.block.Blocks.TUFF;
+                    chunk.setBlockState(bp.set(x, t, z), apronTop.defaultBlockState(), false);
+                    if (t - 1 >= chunk.getMinBuildHeight() + 2 && !chunk.getBlockState(bp.set(x, t - 1, z)).is(net.minecraft.world.level.block.Blocks.BEDROCK)) {
+                        chunk.setBlockState(bp, apronSub.defaultBlockState(), false);
+                    }
+                    floorH[lz][lx] = t;
+                    continue;
+                }
+
+                if (zoneKind == 2) {
+                    int capMound = Math.min(446, (int) Math.round(L - 0.5 * dLobe));
+                    if (distVent <= 1.25 && L < 448) {
+                        for (int y = Math.min(t, L - 2) + 1; y <= L - 2; y++) {
+                            bp.set(x, y, z);
+                            chunk.setBlockState(bp, (isCarb ? net.minecraft.world.level.block.Blocks.CALCITE
+                                : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState(), false);
+                        }
+                        bp.set(x, L - 1, z);
+                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.SOUL_SAND.defaultBlockState(), false);
+                        bp.set(x, L, z);
+                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.BUBBLE_COLUMN.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.BubbleColumnBlock.DRAG_DOWN, false), false);
+                        for (int y = Math.max(t + 2, L + 5); y > L; y--) {
+                            bp.set(x, y, z);
+                            chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false);
+                        }
+                        floorH[lz][lx] = L - 1;
+                        waterTop[lz][lx] = L;
+                    } else {
+                        int mTop = Math.max(t, capMound);
+                        for (int y = Math.max(t + 2, mTop + 4); y > mTop; y--) {
+                            bp.set(x, y, z);
+                            chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false);
+                        }
+                        var mBlk = nFine < 0.45 ? net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA
+                            : (dLobe < 0.55 ? net.minecraft.world.level.block.Blocks.YELLOW_TERRACOTTA
+                            : (isCarb ? net.minecraft.world.level.block.Blocks.CALCITE : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA));
+                        var mFill = isCarb ? net.minecraft.world.level.block.Blocks.CALCITE : net.minecraft.world.level.block.Blocks.TUFF;
+                        for (int y = Math.min(t - 1, mTop - 3); y < mTop; y++) {
+                            bp.set(x, y, z);
+                            if (!chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.BEDROCK)) {
+                                chunk.setBlockState(bp, mFill.defaultBlockState(), false);
+                            }
+                        }
+                        chunk.setBlockState(bp.set(x, mTop, z), mBlk.defaultBlockState(), false);
+                        floorH[lz][lx] = mTop;
+                    }
+                    continue;
+                }
+
+                // zoneKind == 1：严格 4 邻全局判断防水池缘（零区块边缘切缝）
+                boolean isRim = false;
+                boolean isDownslopeLip = false;
+                for (int[] d : dirs4) {
+                    int nx = x + d[0], nz = z + d[1];
+                    if (WaterFill.isSubmergedColumn(nx, nz, com.wegener.erosion.MacroErosion.finalHeight(nx, nz))
+                            || WaterFill.lavaTop(nx, nz) != WaterFill.NONE
+                            || com.wegener.hydro.MacroHydro.isRiverWetColumn(nx, nz)) {
+                        isRim = true;
+                        break;
+                    }
+                    double[] caNb = com.wegener.terrain.macro.MacroTerrain.calderaAt(nx, nz);
+                    if (!com.wegener.terrain.Geothermal.evalTerraceColumn(seed, nx, nz, caNb, nbOut) || nbOut[0] < 0.5) {
+                        isRim = true;
+                        if (com.wegener.erosion.MacroErosion.finalHeight(nx, nz) < L - 0.2) isDownslopeLip = true;
+                    } else if ((int) nbOut[0] == 1 && (int) Math.round(nbOut[1]) < L) {
+                        isRim = true;
+                        isDownslopeLip = true;
+                    } else if ((int) nbOut[0] == 2 && (int) Math.round(nbOut[1]) < L) {
+                        isRim = true;
+                        isDownslopeLip = true;
+                    }
+                }
+
+                for (int y = Math.max(t + 2, L + 4); y > L; y--) {
                     bp.set(x, y, z);
                     chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), false);
                 }
-                double trFbm = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7A4E71L, x, z, 10.0, 2, 0.5);
-                bp.set(x, L, z);
-                if (rim) {
-                    chunk.setBlockState(bp, (trFbm < 0.34 ? net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA
-                        : net.minecraft.world.level.block.Blocks.CALCITE).defaultBlockState(), false);
-                    bp.set(x, L - 1, z);
-                    chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.CALCITE.defaultBlockState(), false);
+
+                if (isRim) {
+                    var rimTopBlk = isCarb
+                        ? ((isDownslopeLip && sFrac < 0.72 && flowAxisW > 0.35 && nFine < 0.32)
+                            ? (nVal < 0.5 ? net.minecraft.world.level.block.Blocks.YELLOW_TERRACOTTA
+                                : net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA)
+                            : (nVal < 0.72 ? net.minecraft.world.level.block.Blocks.CALCITE
+                                : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA))
+                        : (nVal < 0.46 ? net.minecraft.world.level.block.Blocks.TUFF
+                            : nVal < 0.80 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
+                            : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA);
+                    bp.set(x, L, z);
+                    chunk.setBlockState(bp, rimTopBlk.defaultBlockState(), false);
+                    int wallBot = Math.max(chunk.getMinBuildHeight() + 2, Math.min(t - 1, L - 5));
+                    for (int y = L - 1; y >= wallBot; y--) {
+                        bp.set(x, y, z);
+                        if (chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.BEDROCK)) break;
+                        net.minecraft.world.level.block.Block wBlk;
+                        if (isCarb) {
+                            if (isDownslopeLip && flowAxisW > 0.35 && nFine < 0.28) {
+                                wBlk = ((x + y) & 1) == 0 ? net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA
+                                    : net.minecraft.world.level.block.Blocks.YELLOW_TERRACOTTA;
+                            } else {
+                                double fN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xCA17EL, x + y * 0.25, z - y * 0.25, 6.0, 2, 0.5);
+                                wBlk = fN < 0.50 ? net.minecraft.world.level.block.Blocks.CALCITE
+                                    : fN < 0.85 ? net.minecraft.world.level.block.Blocks.DRIPSTONE_BLOCK
+                                    : net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE;
+                            }
+                        } else {
+                            wBlk = nVal < 0.50 ? net.minecraft.world.level.block.Blocks.TUFF
+                                : nVal < 0.85 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
+                                : net.minecraft.world.level.block.Blocks.CALCITE;
+                        }
+                        chunk.setBlockState(bp, wBlk.defaultBlockState(), false);
+                    }
                     floorH[lz][lx] = L;
                 } else {
-                    chunk.setBlockState(bp, hotWater(), false);
-                    bp.set(x, L - 1, z);
-                    chunk.setBlockState(bp, (trFbm < 0.24 ? net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA
-                        : net.minecraft.world.level.block.Blocks.CALCITE).defaultBlockState(), false);
-                    floorH[lz][lx] = L - 1;
+                    int depth = (isCarb && dLobe < 0.48 && L >= 66) ? 2 : 1;
+                    int bedY = L - depth;
+                    for (int y = L; y > bedY; y--) {
+                        bp.set(x, y, z);
+                        chunk.setBlockState(bp, hotWater(), false);
+                    }
+                    net.minecraft.world.level.block.Block bedTop = isCarb
+                        ? ((sFrac < 0.68 && flowAxisW > 0.42 && nFine < 0.36)
+                            ? (nVal < 0.55 ? net.minecraft.world.level.block.Blocks.YELLOW_TERRACOTTA
+                                : net.minecraft.world.level.block.Blocks.ORANGE_TERRACOTTA)
+                            : (nVal < 0.75 ? net.minecraft.world.level.block.Blocks.CALCITE
+                                : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA))
+                        : (nVal < 0.55 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
+                            : nVal < 0.85 ? net.minecraft.world.level.block.Blocks.TUFF
+                            : net.minecraft.world.level.block.Blocks.WHITE_TERRACOTTA);
+                    var subBlk = isCarb ? net.minecraft.world.level.block.Blocks.CALCITE : net.minecraft.world.level.block.Blocks.TUFF;
+                    bp.set(x, bedY, z);
+                    chunk.setBlockState(bp, bedTop.defaultBlockState(), false);
+                    int sealBot = Math.max(chunk.getMinBuildHeight() + 2, Math.min(t - 1, bedY - 2));
+                    for (int y = bedY - 1; y >= sealBot; y--) {
+                        bp.set(x, y, z);
+                        if (chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.BEDROCK)) break;
+                        if (chunk.getBlockState(bp).isAir() || y >= bedY - 1) {
+                            chunk.setBlockState(bp, subBlk.defaultBlockState(), false);
+                        }
+                    }
+                    floorH[lz][lx] = bedY;
                     waterTop[lz][lx] = L;
                 }
             }

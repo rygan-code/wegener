@@ -259,7 +259,7 @@ public final class GlacialCirques {
                 downLipH = rh;
             }
         }
-        if (rimMax - rimMin > (atUValley ? 30.0 : 22.0)) return null;
+        if (rimMax - rimMin > (atUValley ? 38.0 : 32.0)) return null;
         if (Double.isInfinite(downLipH)) downLipH = rimMin;
 
         double bowlDepth = (10.0 + 5.5 * hash01(s, gx, gz, 9)) * (0.80 + 0.28 * aspectW);

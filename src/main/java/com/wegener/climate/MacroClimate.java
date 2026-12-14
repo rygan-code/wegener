@@ -35,7 +35,7 @@ public final class MacroClimate {
     static final double MOIST_RECHARGE = 0.15;       // 海上每格补水
     static final double LAND_RAINOUT = 0.030;        // 阶段 2 大陆性增强（0.022→0.030）：使 ~8000 格宽大陆内陆可显著耗水，且不过度挤压温带平原
     static final double ORO_DEPLETE_PER_BLOCK = 0.0032;    // 阶段 2 强化迎风地形雨影消耗（0.0022→0.0032）
-    static final double ORO_LOCAL_LIFT_PER_BLOCK = 0.0055; // 本格迎风坡增量（与可用气团水汽耦合）
+    static final double ORO_LOCAL_LIFT_PER_BLOCK = 0.0100; // 本格迎风坡增量（与可用气团水汽耦合；阶段1B造山集成后校准迎风坡凝结增益）
     static final double PRECIP_FLOOR = 0.08;               // 阶段 2 下调平地最低残留（0.25→0.08）：打破高纬内陆被强行兜底成湿润的问题
     static final int REALM_CELL = 512;                     // 生物地理区系粗格间距（与水文同尺度，缓存 plateKey）
 
@@ -1185,6 +1185,7 @@ public final class MacroClimate {
                 if (td >= 3) return ClimateZone.SWAMP;
             }
         }
+        boolean skipShore = false;
         // 0080t/陡崖海脚修复：真海水（hL <= 62）不再受 sm[0] < 72 限制，干涸/露出内陆盆地归陆地分类
         if (hL <= 62.0) {
             if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) {
@@ -1193,30 +1194,46 @@ public final class MacroClimate {
                 }
             } else {
                 double td = temperatureAtHeight(x, z, hL);
-                if (com.wegener.terrain.macro.MacroTerrain.height(x, z) >= 62.6
+                double mhLand = com.wegener.terrain.macro.MacroTerrain.height(x, z);
+                if (mhLand >= 62.6
                         && ((!coarse && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5)
                             || com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z))) {
                     return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
                 }
-                ClimateZone oz = classifyOceanAt(x, z, td, Math.min(sm[0], hL));
-                if (oz == ClimateZone.WARM_OCEAN
-                        && (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15
-                            || com.wegener.erosion.CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25)) {
-                    return ClimateZone.LUKEWARM_OCEAN;
+                boolean inlandFreshBypass = false;
+                if (!coarse && mhLand >= 62.6) {
+                    double fw = com.wegener.erosion.Drainage.surfaceWaterForBed(x, z, hL);
+                    if (Double.isFinite(fw) && fw >= 62.5 && isVoxelSubmerged(hL, fw)) {
+                        hL = fw;
+                        inlandFreshBypass = true;
+                        skipShore = true;
+                    } else if (com.wegener.erosion.MacroErosion.karstSinkholeInfo(x, z) != null) {
+                        hL = Math.max(hL, mhLand);
+                        inlandFreshBypass = true;
+                        skipShore = true;
+                    }
                 }
-                if (oz == ClimateZone.KELP_FOREST_OCEAN
-                        && (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15
-                            || com.wegener.erosion.CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25)) {
-                    return ClimateZone.ocean(td, Math.min(sm[0], hL));
+                if (!inlandFreshBypass) {
+                    ClimateZone oz = classifyOceanAt(x, z, td, Math.min(sm[0], hL));
+                    if (oz == ClimateZone.WARM_OCEAN
+                            && (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15
+                                || com.wegener.erosion.CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25)) {
+                        return ClimateZone.LUKEWARM_OCEAN;
+                    }
+                    if (oz == ClimateZone.KELP_FOREST_OCEAN
+                            && (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15
+                                || com.wegener.erosion.CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25)) {
+                        return ClimateZone.ocean(td, Math.min(sm[0], hL));
+                    }
+                    return oz;
                 }
-                return oz;
             }
         }
-        if (sm[0] < 72.0 && hL >= 64.2 && isIsolatedOceanIsland(x, z)) return ClimateZone.MUSHROOM_FIELDS;
+        if (!skipShore && sm[0] < 72.0 && hL >= 64.2 && isIsolatedOceanIsland(x, z)) return ClimateZone.MUSHROOM_FIELDS;
         double[] cd = null;
         double shoreTop = sm[0] < 72.0 ? 64.2 : SHORE_TOP;
         boolean nearMacroSea = sm[0] < 72.0;
-        if (hL < 210.0 && hL > 62.0) {
+        if (!skipShore && hL < 210.0 && hL > 62.0) {
             cd = coarse ? com.wegener.erosion.CoastalDynamics.infoCoarse(x, z) : com.wegener.erosion.CoastalDynamics.info(x, z);
             if (cd[0] > 0.35) {
                 shoreTop = Math.max(shoreTop, 210.0);
@@ -1229,7 +1246,7 @@ public final class MacroClimate {
                 nearMacroSea = true;
             }
         }
-        if (hL < shoreTop) {
+        if (!skipShore && hL < shoreTop) {
             double preDSea = Double.NaN;
             if (!nearMacroSea) {
                 preDSea = approxSeaDistance(x, z);

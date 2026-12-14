@@ -568,11 +568,18 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 return rock;
             }
             double[] ca = MacroTerrain.calderaAt(x, z);
-            if (ca != null && com.wegener.terrain.Geothermal.travertineZone(seed, x, z, ca) >= 0.5) {
-                return Blocks.CALCITE.defaultBlockState();
+            double[] tOut = new double[12];
+            if (com.wegener.terrain.Geothermal.evalTerraceColumn(seed, x, z, ca, tOut)) {
+                return tOut[2] > 0.5
+                    ? Blocks.CALCITE.defaultBlockState()
+                    : (tOut[0] >= 1.0 ? Blocks.LIGHT_GRAY_TERRACOTTA : Blocks.TUFF).defaultBlockState();
             }
             double gn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x6E07L, x, z, 24.0, 2, 0.5);
             return (gn < 0.24 ? Blocks.CALCITE : (gn < 0.58 ? Blocks.PODZOL : Blocks.GRASS_BLOCK)).defaultBlockState();
+        }
+        double[] riftTrOut = new double[12];
+        if (!underFluid && com.wegener.terrain.Geothermal.evalTerraceColumn(seed, x, z, null, riftTrOut)) {
+            return Blocks.CALCITE.defaultBlockState();
         }
         double[] lctx = MacroHydro.lakeShoreContext(x, z, y0 + 0.5);
         if (!underFluid && lctx != null && lctx[3] > 0.5

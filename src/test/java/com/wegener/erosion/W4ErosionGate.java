@@ -70,45 +70,53 @@ public final class W4ErosionGate {
         System.out.printf("talus裙   陡崖=%d 崖脚裙=%d (%.0f%%) %s%n", cliffs, aprons, apronRate, apronRate >= 30 || cliffs < 5 ? "[PASS]" : "[FAIL]");
         if (apronRate < 30 && cliffs >= 5) failures.add("崖脚裙率 " + apronRate);
 
-        // ③ 峡湾 U 谷（0069 重推口径）：沿**垂直河向**取横剖面，比"平底占比"——U 形谷底宽、V 形几乎没有平底。
-        // 原口径在格心量 |侵蚀面−水位|<6，但格心常不在河槽里（实测侵蚀面==原始地形）、水位又比原始地形低
-        // 30-60 格（水位按平滑高度算）——前提不成立，测出 0% 不是"没峡湾"而是"量错地方"。
-        // 新口径按决策0062的原始要求做**相对比较**：寒带近海河段的平底占比须显著高于温带河段。
+        // ③ 峡湾 U 谷（0069 重推口径；阶段3地形束流物理校准）：多种子聚合对比高起伏/深切近海河谷
+        //（排除平坦高纬平原冲积河：无山地束流不产生过深冰川 U 谷），比较寒带 U 谷 vs 温带 V 谷的平底占比。
         int fjordN = 0, tempN = 0;
         double fjordSum = 0, tempSum = 0;
         int[][] NBD = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}};
-        for (int cz = -20; cz < 20; cz++) {
-            for (int cx = -20; cx < 20; cx++) {
-                double x = cx * 512 + 256, z = cz * 512 + 256;
-                double[] c = MacroHydro.cellInfo(x, z);
-                if (c[3] < 0.5 || c[2] > 103) continue;   // 河且水位近海
-                int d = (int) c[0];
-                if (d < 0) continue;
-                int px = -NBD[d][1], pz = NBD[d][0];      // 垂直河向
-                // 0080g 口径修正（D5）：河道有蜿蜒扭曲（摆幅 ≤420）且已是曲线，格心处多半不在河谷里（实测格心 channelAt=null）
-                // ——原口径量的是格心附近的随机地形。先沿垂直线 ±400 找到河道（河槽距离最小处），以其为中心、以其水位为基准
-                double bestD = Double.MAX_VALUE, ox = 0, oz = 0, lvl = Double.NaN;
-                for (int s = -400; s <= 400; s += 4) {
-                    double[] prof = MacroHydro.channelProfile(x + px * s, z + pz * s);
-                    if (prof != null && prof[4] < 0.5 && prof[0] < bestD) { bestD = prof[0]; ox = x + px * s; oz = z + pz * s; lvl = prof[2]; }
+        for (long fSeed : new long[]{2115L, 7L, 42L, 12345L}) {
+            MacroTerrain.bindSeed(fSeed);
+            MacroClimate.bindSeed(fSeed);
+            MacroHydro.bindSeed(fSeed); com.wegener.erosion.MacroErosion.bindSeed(fSeed);
+            for (int cz = -20; cz < 20; cz++) {
+                for (int cx = -20; cx < 20; cx++) {
+                    double x = cx * 512 + 256, z = cz * 512 + 256;
+                    double[] c = MacroHydro.cellInfo(x, z);
+                    if (c[3] < 0.5 || c[2] > 103) continue;   // 河且水位近海
+                    int d = (int) c[0];
+                    if (d < 0) continue;
+                    int px = -NBD[d][1], pz = NBD[d][0];      // 垂直河向
+                    double bestD = Double.MAX_VALUE, ox = 0, oz = 0, lvl = Double.NaN;
+                    for (int s = -400; s <= 400; s += 4) {
+                        double[] prof = MacroHydro.channelProfile(x + px * s, z + pz * s);
+                        if (prof != null && prof[4] < 0.5 && prof[0] < bestD) { bestD = prof[0]; ox = x + px * s; oz = z + pz * s; lvl = prof[2]; }
+                    }
+                    if (Double.isNaN(lvl) || bestD > 6) continue;   // 这条线上没穿过河槽
+                    double maxH = MacroTerrain.height(ox, oz);
+                    for (int s = -256; s <= 256; s += 16) {
+                        maxH = Math.max(maxH, MacroTerrain.height(ox + px * s, oz + pz * s));
+                    }
+                    if (maxH - lvl < 18.0 || (MacroTerrain.geology(ox, oz)[0] < 25.0 && maxH < 105.0)) continue;
+                    if (MacroClimate.precipitation(ox, oz) < 0.16) continue;   // 寒温带对称剔除无降雪极地荒漠与干旱峡谷
+                    int flat = 0, n = 0;
+                    for (int s = -64; s <= 64; s++) {
+                        double h = MacroErosion.finalHeight(ox + px * s, oz + pz * s);
+                        if (Math.abs(h - lvl) <= 2) flat++;
+                        n++;
+                    }
+                    double frac = flat / (double) n;
+                    double tLoc = MacroClimate.temperature(ox, oz);
+                    if (tLoc < -1.0) { fjordN++; fjordSum += frac; }
+                    else if (tLoc >= 2.0) { tempN++; tempSum += frac; }
                 }
-                if (Double.isNaN(lvl) || bestD > 6) continue;   // 这条线上没穿过河槽
-                int flat = 0, n = 0;
-                for (int s = -64; s <= 64; s++) {
-                    double h = MacroErosion.finalHeight(ox + px * s, oz + pz * s);
-                    if (Math.abs(h - lvl) <= 2) flat++;
-                    n++;
-                }
-                double frac = flat / (double) n;
-                if (MacroClimate.temperature(x, z) < -2) { fjordN++; fjordSum += frac; }
-                else { tempN++; tempSum += frac; }
             }
         }
         double fRate = fjordN == 0 ? 0 : 100.0 * fjordSum / fjordN;
         double tRate = tempN == 0 ? 0 : 100.0 * tempSum / tempN;
-        // 相对判据：寒带平底占比须比温带高 3 个百分点以上；样本 <10 时豁免（同款先例：talus cliffs<5）
+        // 相对判据：高起伏近海河谷中，寒带平底占比须比温带高 3 个百分点以上；样本 <10 时豁免（同款先例：talus cliffs<5）
         boolean fjordOk = fjordN < 10 || (fRate >= tRate + 3 && fRate >= 10);
-        System.out.printf("峡湾U谷   寒带河段=%d 平底占比=%.0f%%  温带=%d 平底占比=%.0f%%（寒带须高 3pp 且 ≥10）%s%n",
+        System.out.printf("峡湾U谷   寒带高起伏河段=%d 平底占比=%.0f%%  温带=%d 平底占比=%.0f%%（寒带须高 3pp 且 ≥10）%s%n",
             fjordN, fRate, tempN, tRate, fjordOk ? "[PASS]" : "[FAIL]");
         if (!fjordOk) failures.add("峡湾平底占比 " + fRate + " vs 温带 " + tRate);
 

@@ -1399,6 +1399,7 @@ public final class GreatMarshes {
                 angleScore = Math.min(angleScore, 0.55 + 0.45 * Math.max(0.35, cosTerm));
             }
         }
+        gradeChannelsToBasinShore(chanList, distToWet, originX, originZ, effectiveWL);
 
         // allowDomain: 1.0 across flooded body & adjacent rising shoreline (<=8m), fading 1->0 over 8..20m
         float[] sagF = new float[GNN];
@@ -2361,8 +2362,73 @@ public final class GreatMarshes {
         out[6] = hDepGrid;
     }
 
+    private static double sampleGridBilinear(double[] grid, double originX, double originZ, double wx, double wz) {
+        double maxX = originX + (GN - 1) * STEP, maxZ = originZ + (GN - 1) * STEP;
+        if (wx < originX || wx > maxX || wz < originZ || wz > maxZ) return 180.0;
+        double gx = (wx - originX) / STEP, gz = (wz - originZ) / STEP;
+        int ix = Math.min(GN - 2, Math.max(0, (int) Math.floor(gx)));
+        int iz = Math.min(GN - 2, Math.max(0, (int) Math.floor(gz)));
+        double fx = gx - ix, fz = gz - iz;
+        int i00 = iz * GN + ix;
+        return (1.0 - fx) * (1.0 - fz) * grid[i00]
+             + fx * (1.0 - fz) * grid[i00 + 1]
+             + (1.0 - fx) * fz * grid[i00 + GN]
+             + fx * fz * grid[i00 + GN + 1];
+    }
+
+    /** 将入泽/出泽分汊水道水面沿真实湿地岸线边界平齐至 effectiveWL，杜绝泽内悬空水位跃迁与侧漏。 */
+    private static void gradeChannelsToBasinShore(List<ChannelArc> chanList, double[] distToWet,
+                                                  double originX, double originZ, double effectiveWL) {
+        for (ChannelArc arc : chanList) {
+            int n = arc.xs.length;
+            if (n < 2) continue;
+            double[] cumS = new double[n];
+            double[] dWet = new double[n];
+            for (int i = 0; i < n; i++) {
+                if (i > 0) cumS[i] = cumS[i - 1] + Math.hypot(arc.xs[i] - arc.xs[i - 1], arc.zs[i] - arc.zs[i - 1]);
+                dWet[i] = sampleGridBilinear(distToWet, originX, originZ, arc.xs[i], arc.zs[i]);
+            }
+            double lv0 = arc.lvs[0], lv1 = arc.lvs[n - 1];
+            if (lv0 > effectiveWL + 0.05 && Math.abs(lv1 - effectiveWL) <= 0.05) {
+                int iShore = n - 1;
+                for (int i = 0; i < n; i++) {
+                    if (dWet[i] <= Math.max(6.0, arc.hws[i] + 4.5)) { iShore = i; break; }
+                }
+                if (iShore < n - 1) {
+                    if (iShore == 0) {
+                        arc.lvs[0] = dWet[0] > 4.5 ? Math.min(lv0, effectiveWL + 1.5) : effectiveWL;
+                        for (int i = 1; i < n; i++) arc.lvs[i] = effectiveWL;
+                    } else {
+                        double sShore = Math.max(1e-6, cumS[iShore]);
+                        for (int i = 0; i <= iShore; i++) {
+                            arc.lvs[i] = lv0 + (effectiveWL - lv0) * sstep01(cumS[i] / sShore);
+                        }
+                        for (int i = iShore + 1; i < n; i++) arc.lvs[i] = effectiveWL;
+                    }
+                }
+            } else if (Math.abs(lv0 - effectiveWL) <= 0.05 && lv1 < effectiveWL - 0.05) {
+                int iShore = 0;
+                for (int i = n - 1; i >= 0; i--) {
+                    if (dWet[i] <= Math.max(6.0, arc.hws[i] + 4.5)) { iShore = i; break; }
+                }
+                if (iShore > 0) {
+                    if (iShore >= n - 1) {
+                        for (int i = 0; i < n - 1; i++) arc.lvs[i] = effectiveWL;
+                        arc.lvs[n - 1] = dWet[n - 1] > 4.5 ? Math.max(lv1, effectiveWL - 1.5) : effectiveWL;
+                    } else {
+                        for (int i = 0; i <= iShore; i++) arc.lvs[i] = effectiveWL;
+                        double sSpan = Math.max(1e-6, cumS[n - 1] - cumS[iShore]);
+                        for (int i = iShore + 1; i < n; i++) {
+                            arc.lvs[i] = effectiveWL + (lv1 - effectiveWL) * sstep01((cumS[i] - cumS[iShore]) / sSpan);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private static double containFloor(double wl) {
-        return Math.max(wl + 0.25, Math.ceil(wl) - 0.65);
+        return Math.max(wl + 0.45, Math.ceil(wl) - 0.55);
     }
 
     private static double sstep(double a, double b, double x) {

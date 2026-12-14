@@ -241,17 +241,21 @@ public final class Geology {
         double marineSed = g.length > 17 ? g[17] : sed;
         double suture = g.length > 18 ? g[18] : 0;
         double foldEnv = g.length > 19 ? g[19] : Math.abs(fold);
+        double accrW = g.length > 20 ? g[20] : 0.0;
+        double lipW = g.length > 23 ? g[23] : 0.0;
+        double landLipW = g.length > 28 ? g[28] : 0.0;
         double up = Math.max(0, mtn) + Math.max(0, plateau) + Math.max(0, dome) + 28 * crat;
-        // 岩性：火山（热点 + 岛弧喷发覆盖）→ 沉积盆地（海平面温度重构 + 构造抬升保留灰岩，平坦极寒低地维持碎屑沉积）→ 褶皱带（取带包络防向斜反转成基底）→ 结晶基底
-        double wVolc = clamp01(Math.max(hot, arcVolc));
+        // 岩性：火山（热点 + 岛弧喷发 + 大洋/大陆洪泛玄武岩 LIP 覆盖）→ 沉积盆地（海平面温度重构 + 构造抬升保留灰岩，平坦极寒低地维持碎屑沉积）→ 褶皱带（含俯冲增生楔变形海沟沉积）→ 结晶基底
+        double wVolc = clamp01(Math.max(Math.max(hot, arcVolc), Math.max(0.85 * lipW, 0.85 * landLipW)));
         double rem = 1 - wVolc;
         double tSea = t + 0.055 * up;
         double upliftPreserve = Relief.sstep(20.0, 75.0, up);
         double carbFactor = Math.max(0.25 + 0.75 * Relief.sstep(-2.0, 16.0, tSea), 0.78 * upliftPreserve);
         double warmCarb = clamp01(marineSed) * carbFactor;
-        double sedCover = clamp01(Math.max(sed, warmCarb));
+        double sedCover = clamp01(Math.max(Math.max(sed, warmCarb), 0.55 * accrW));
         double wSed = rem * sedCover;
-        double foldSignal = Math.max(Math.abs(fold), foldEnv);
+        double foldW = Relief.sstep(1.5, 8.0, Math.max(Math.abs(fold), foldEnv));
+        double foldSignal = Math.max(foldW, 0.75 * accrW);
         double wFold = rem * (1 - sedCover) * Relief.sstep(0.05, 0.85, foldSignal);
         double wBase = Math.max(0, 1 - wVolc - wSed - wFold);
         double wCarb = rem * warmCarb;
@@ -348,7 +352,8 @@ public final class Geology {
                 Math.max(g[VOLC], Math.max(Relief.sstep(2.0, 12.0, rg[7]), g[SUTURE] * 0.85)),
                 provinceScore("ridge_vms", x, z));
             case "hydrothermal_deep" -> Math.max(g[VOLC],
-                Math.max(Relief.sstep(2.0, 12.0, rg[7]), Math.max(g[SUTURE] * 0.8, 1.0 - Relief.sstep(0.52, 0.72, rg[8]))));
+                Math.max(Relief.sstep(2.0, 12.0, rg[7]),
+                    Math.max(g[SUTURE] * 0.8, provinceScore("ridge_vms", x, z))));
             case "continental_bg" -> rg[8] >= 0.56 ? 1.0 : 0.0;
             default -> 0.0;
         };

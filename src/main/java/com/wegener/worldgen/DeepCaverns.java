@@ -171,10 +171,13 @@ public final class DeepCaverns {
                 }
             }
         }
+        var conduitsNear = com.wegener.hydro.MacroHydro.karstConduitsNear(x0 - 40, z0 - 40, x0 + 55, z0 + 55);
         carveKarstPlan(level, seed, chunk, surfFloor,
-            DeepCavernsPlanner.evaluateKarstResurgences(seed, x0, z0, surfFloor, minBuildY), true);
+            DeepCavernsPlanner.evaluateKarstResurgences(seed, x0, z0, surfFloor, minBuildY), true, null);
         carveKarstPlan(level, seed, chunk, surfFloor,
-            DeepCavernsPlanner.evaluateDryKarstCaves(seed, x0, z0, surfFloor, minBuildY), false);
+            DeepCavernsPlanner.evaluateKarstConduits(seed, x0, z0, surfFloor, minBuildY), true, conduitsNear);
+        carveKarstPlan(level, seed, chunk, surfFloor,
+            DeepCavernsPlanner.evaluateDryKarstCaves(seed, x0, z0, surfFloor, minBuildY), false, null);
     }
 
     /** 清理洞口地表削平后残留悬空在 {@code sTop+1..sTop+4} 的雪层、地衣、苔藓垫与松散砂砾。 */
@@ -210,9 +213,10 @@ public final class DeepCaverns {
         }
     }
 
-    /** 写入喀斯特有水涌泉或干燥喀斯特山坡大洞体素，并在拱顶与底板生长钟乳石、石笋及发光地衣。 */
+    /** 写入喀斯特有水涌泉、端到端暗河溶洞群或干燥喀斯特山坡大洞体素，并按光带/岩性分层生长钟乳石、石笋及洞口弱光生态。 */
     private static void carveKarstPlan(WorldGenLevel level, long seed, ChunkAccess chunk, int[] surfFloor,
-                                       DeepCavernsPlanner.ChunkPlan resPlan, boolean allowPoolMouth) {
+                                       DeepCavernsPlanner.ChunkPlan resPlan, boolean allowPoolMouth,
+                                       List<com.wegener.hydro.MacroHydro.KarstConduit> conduitsForLight) {
         if (resPlan == null || resPlan.ySpan == 0) return;
 
         int x0 = chunk.getPos().getMinBlockX();
@@ -225,6 +229,30 @@ public final class DeepCaverns {
         BlockState deepslate = Blocks.DEEPSLATE.defaultBlockState();
         BlockState calcite = Blocks.CALCITE.defaultBlockState();
         BlockState dripstoneBlock = Blocks.DRIPSTONE_BLOCK.defaultBlockState();
+        BlockState whiteTerracotta = Blocks.WHITE_TERRACOTTA.defaultBlockState();
+        BlockState tuff = Blocks.TUFF.defaultBlockState();
+        BlockState gravel = Blocks.GRAVEL.defaultBlockState();
+        BlockState clay = Blocks.CLAY.defaultBlockState();
+        BlockState cobblestone = Blocks.COBBLESTONE.defaultBlockState();
+        BlockState mossyCobblestone = Blocks.MOSSY_COBBLESTONE.defaultBlockState();
+        BlockState mossBlock = Blocks.MOSS_BLOCK.defaultBlockState();
+
+        double[] lightWMap = new double[256];
+        java.util.List<double[]> lightSources = null;
+        if (conduitsForLight != null && !conduitsForLight.isEmpty()) {
+            lightSources = new java.util.ArrayList<>(conduitsForLight.size() * 3);
+            for (var kc : conduitsForLight) {
+                double[] xs = kc.xs(), zs = kc.zs();
+                if (xs.length >= 2) {
+                    lightSources.add(new double[]{xs[0], zs[0], 6.0, 40.0});
+                    lightSources.add(new double[]{xs[xs.length - 1], zs[zs.length - 1], 6.0, 40.0});
+                }
+                for (double[] sky : DeepCavernsPlanner.conduitSkylightsInfo(seed, kc)) {
+                    double rBase = Math.max(sky[2], sky[4]);
+                    lightSources.add(new double[]{sky[0], sky[1], rBase, rBase + 12.0});
+                }
+            }
+        }
 
         for (int lz = 0; lz < 16; lz++) {
             int wz = z0 + lz;
@@ -233,6 +261,19 @@ public final class DeepCaverns {
                 int colIdx = (lz << 4) | lx;
                 int sTop = surfFloor[colIdx];
                 int baseOff = colIdx * resPlan.ySpan;
+                int kWaterY = resPlan.karstWaterY[colIdx];
+                double lw = 0.0;
+                if (lightSources != null) {
+                    for (double[] src : lightSources) {
+                        double d = Math.hypot(wx - src[0], wz - src[1]);
+                        if (d < src[3]) {
+                            double w = d <= src[2] ? 1.0 : Math.max(0.0, 1.0 - (d - src[2]) / Math.max(1.0, src[3] - src[2]));
+                            if (w > lw) lw = w;
+                        }
+                    }
+                }
+                lightWMap[colIdx] = lw;
+
                 for (int iy = 0; iy < resPlan.ySpan; iy++) {
                     byte act = resPlan.actions[baseOff + iy];
                     if (act == DeepCavernsPlanner.ACT_KEEP) continue;
@@ -254,6 +295,15 @@ public final class DeepCaverns {
                             chunk.setBlockState(bp, seal, false);
                         }
                     } else if (act == DeepCavernsPlanner.ACT_KARST_WALL) {
+                        // 0.6.0 双轨真耦合：水位+2以上干壁不回填常规 DeepCaverns 已有 CAVE_AIR，让暗河与所有天然溶洞真实打通；近地表与涉水处维持封堵
+                        if (conduitsForLight != null && cur.isAir()
+                                && (kWaterY == Integer.MIN_VALUE || y >= kWaterY + 2)
+                                && y <= sTop - DeepCavernsPlanner.SURFACE_SHIELD
+                                && WaterFill.top(wx, wz) == WaterFill.NONE
+                                && WaterFill.lavaTop(wx, wz) == WaterFill.NONE
+                                && !hasChunkNeighborFluid(level, chunk, lx, y, lz, wx, wz, np, false)) {
+                            continue;
+                        }
                         if (y > sTop - DeepCavernsPlanner.SURFACE_SHIELD) {
                             if ((y >= sTop && cur.isAir()) || !cur.getFluidState().isEmpty()
                                     || WaterFill.lavaTop(wx, wz) != WaterFill.NONE
@@ -261,9 +311,33 @@ public final class DeepCaverns {
                                 continue;
                             }
                         }
-                        if (cur.isAir() || !cur.getFluidState().isEmpty() || cur.is(Blocks.STONE) || cur.is(Blocks.DEEPSLATE)) {
-                            BlockState wall = n > 0.18 ? calcite : (n < -0.18 ? dripstoneBlock : stone);
+                        if (cur.isAir() || !cur.getFluidState().isEmpty() || WegenerChunkGenerator.isHostRock(cur.getBlock())) {
+                            BlockState wall;
+                            if (kWaterY != Integer.MIN_VALUE && y <= kWaterY + 1) {
+                                wall = n > 0.25 ? tuff : (n > -0.15 ? dripstoneBlock : (n < -0.45 ? stone : calcite));
+                            } else if (kWaterY != Integer.MIN_VALUE && y <= kWaterY + 6) {
+                                double bedN = com.wegener.terrain.Relief.fbmPublic(seed ^ 0xCA472L, wx * 0.45, wz * 0.45 + y * 2.1, 8.0, 2, 0.5);
+                                wall = bedN > 0.16 ? calcite : (bedN < -0.16 ? dripstoneBlock : stone);
+                            } else {
+                                wall = n > 0.12 ? calcite : (n < -0.16 ? dripstoneBlock : stone);
+                            }
                             chunk.setBlockState(bp, wall, false);
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_KARST_RIMSTONE) {
+                        if (cur.isAir() || !cur.getFluidState().isEmpty() || WegenerChunkGenerator.isHostRock(cur.getBlock())) {
+                            BlockState rimSt = n > -0.35 ? calcite : (n > -0.60 ? whiteTerracotta : dripstoneBlock);
+                            chunk.setBlockState(bp, rimSt, false);
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_KARST_SHOAL) {
+                        if (cur.isAir() || !cur.getFluidState().isEmpty() || WegenerChunkGenerator.isHostRock(cur.getBlock())) {
+                            BlockState shSt = (lw > 0.25 && n < -0.15) ? mossyCobblestone
+                                : n > 0.30 ? gravel : (n > -0.05 ? tuff : (n > -0.38 ? clay : cobblestone));
+                            chunk.setBlockState(bp, shSt, false);
+                        }
+                    } else if (act == DeepCavernsPlanner.ACT_KARST_MOSS_FLOOR) {
+                        if (cur.isAir() || !cur.getFluidState().isEmpty() || WegenerChunkGenerator.isHostRock(cur.getBlock()) || cur.is(Blocks.GRASS_BLOCK) || cur.is(Blocks.DIRT)) {
+                            BlockState mfSt = (lw > 0.15 && n > -0.15) ? mossBlock : mossyCobblestone;
+                            chunk.setBlockState(bp, mfSt, false);
                         }
                     } else if (act == DeepCavernsPlanner.ACT_WATER) {
                         if (!cur.equals(water)) {
@@ -291,7 +365,7 @@ public final class DeepCaverns {
             }
         }
 
-        // 在高度充足的伏流大厅与伴生溶道拱顶垂挂 3–7 格长钟乳石簇，干燥底板生长 2–5 格石笋，洞壁附着发光地衣
+        // 在高度充足的伏流大厅与伴生溶道拱顶垂挂 2–7 格长钟乳石簇，干燥底板生长 2–5 格石笋；光合植被严格限定于洞口/天窗弱光带内
         for (int lz = 0; lz < 16; lz++) {
             int wz = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -299,6 +373,7 @@ public final class DeepCaverns {
                 int colIdx = (lz << 4) | lx;
                 int baseOff = colIdx * resPlan.ySpan;
                 double clus = com.wegener.terrain.Relief.fbmPublic(seed ^ 0xD419L, wx, wz, 7.0, 2, 0.5);
+                double lw = lightWMap[colIdx];
                 for (int iy = resPlan.ySpan - 2; iy >= 4; iy--) {
                     if (resPlan.actions[baseOff + iy] != DeepCavernsPlanner.ACT_AIR) continue;
                     int ceilY = resPlan.minY + iy;
@@ -307,12 +382,13 @@ public final class DeepCaverns {
                     BlockState roofSt = chunk.getBlockState(bp);
                     if (!roofSt.blocksMotion() || roofSt.isAir()) continue;
                     int airRun = 0;
-                    for (int dy = 0; dy <= 14 && iy - dy >= 0; dy++) {
+                    for (int dy = 0; dy <= 16 && iy - dy >= 0; dy++) {
                         bp.set(wx, ceilY - dy, wz);
                         if (!chunk.getBlockState(bp).isAir()) break;
                         airRun++;
                     }
-                    if (airRun >= 4 && clus > 0.14 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD419) < 0.42) {
+                    double stalChance = airRun >= 11 ? 0.50 : 0.42;
+                    if (airRun >= 4 && clus > 0.10 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD419) < stalChance) {
                         int maxLen = airRun >= 11 ? 7 : airRun >= 8 ? 5 : airRun >= 6 ? 3 : 2;
                         int len = 1 + (int) Math.floor(maxLen * DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xD41A));
                         for (int k = 0; k < len; k++) {
@@ -326,7 +402,26 @@ public final class DeepCaverns {
                                 .setValue(net.minecraft.world.level.block.PointedDripstoneBlock.THICKNESS, thick)
                                 .setValue(net.minecraft.world.level.block.PointedDripstoneBlock.WATERLOGGED, false), false);
                         }
-                    } else if (airRun >= 2 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0x610A) < 0.08) {
+                    } else if (lw > 0.15 && airRun >= 5 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xCA7E) < 0.22 * lw) {
+                        // 仅洞口 0-40m 弱光带与天窗光柱内悬挂洞穴藤蔓/少量发光浆果与零星孢子花；深洞零藤蔓
+                        if (!roofSt.is(Blocks.BEDROCK)) {
+                            chunk.setBlockState(bp.set(wx, ceilY + 1, wz), mossBlock, false);
+                        }
+                        double temp = com.wegener.climate.MacroClimate.temperature(wx, wz);
+                        double precip = com.wegener.climate.MacroClimate.precipitation(wx, wz);
+                        if (temp >= 10.0 && precip >= 0.35 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0x590E) < 0.04) {
+                            chunk.setBlockState(bp.set(wx, ceilY, wz), Blocks.SPORE_BLOSSOM.defaultBlockState(), false);
+                        } else {
+                            int vLen = 2 + (int) Math.floor(Math.min(4, airRun - 3) * DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0xCA7F));
+                            for (int k = 0; k < vLen; k++) {
+                                boolean tip = (k == vLen - 1);
+                                boolean berries = DeepCavernsPlanner.hash01(seed, wx, ceilY - k, wz, 0xBE44) < 0.25;
+                                bp.set(wx, ceilY - k, wz);
+                                chunk.setBlockState(bp, (tip ? Blocks.CAVE_VINES : Blocks.CAVE_VINES_PLANT).defaultBlockState()
+                                    .setValue(net.minecraft.world.level.block.CaveVines.BERRIES, berries), false);
+                            }
+                        }
+                    } else if (airRun >= 3 && DeepCavernsPlanner.hash01(seed, wx, ceilY, wz, 0x610A) < 0.06) {
                         bp.set(wx, ceilY, wz);
                         if (chunk.getBlockState(bp).isAir()) {
                             chunk.setBlockState(bp, Blocks.GLOW_LICHEN.defaultBlockState()
@@ -337,18 +432,25 @@ public final class DeepCaverns {
                 for (int iy = 1; iy < resPlan.ySpan - 6; iy++) {
                     if (resPlan.actions[baseOff + iy] != DeepCavernsPlanner.ACT_AIR) continue;
                     byte belowAct = resPlan.actions[baseOff + iy - 1];
-                    if (belowAct != DeepCavernsPlanner.ACT_KARST_SEAL && belowAct != DeepCavernsPlanner.ACT_KARST_WALL) continue;
+                    if (belowAct != DeepCavernsPlanner.ACT_KARST_SEAL && belowAct != DeepCavernsPlanner.ACT_KARST_WALL
+                            && belowAct != DeepCavernsPlanner.ACT_KARST_RIMSTONE && belowAct != DeepCavernsPlanner.ACT_KARST_MOSS_FLOOR) continue;
                     int floorBaseY = resPlan.minY + iy;
                     bp.set(wx, floorBaseY - 1, wz);
                     BlockState floorSt = chunk.getBlockState(bp);
                     if (!floorSt.blocksMotion() || !floorSt.getFluidState().isEmpty()) continue;
+                    if (lw > 0.15 && belowAct == DeepCavernsPlanner.ACT_KARST_MOSS_FLOOR && floorSt.is(Blocks.MOSS_BLOCK)) {
+                        if (DeepCavernsPlanner.hash01(seed, wx, floorBaseY, wz, 0x405C) < 0.35 * lw) {
+                            chunk.setBlockState(bp.set(wx, floorBaseY, wz), Blocks.MOSS_CARPET.defaultBlockState(), false);
+                            continue;
+                        }
+                    }
                     int airUp = 0;
                     for (int dy = 0; dy <= 10 && iy + dy < resPlan.ySpan; dy++) {
                         bp.set(wx, floorBaseY + dy, wz);
                         if (!chunk.getBlockState(bp).isAir()) break;
                         airUp++;
                     }
-                    if (airUp >= 7 && clus > 0.24 && DeepCavernsPlanner.hash01(seed, wx, floorBaseY, wz, 0xD429) < 0.16) {
+                    if (airUp >= 6 && clus > 0.20 && DeepCavernsPlanner.hash01(seed, wx, floorBaseY, wz, 0xD429) < 0.18) {
                         int maxUp = Math.min(airUp >= 10 ? 5 : 3, airUp - 4);
                         int len = 1 + (int) Math.floor(maxUp * DeepCavernsPlanner.hash01(seed, wx, floorBaseY, wz, 0xD42A));
                         for (int k = 0; k < len; k++) {

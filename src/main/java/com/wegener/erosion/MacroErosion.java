@@ -83,6 +83,7 @@ public final class MacroErosion {
         final double[] bfV = new double[1024];
         final boolean[] bfOk = new boolean[1024];
         final double[] rp4 = new double[4];
+        final double[] fsReg = new double[1];
     }
     private static final ThreadLocal<WorkMemo> WMEMO = ThreadLocal.withInitial(WorkMemo::new);
 
@@ -111,19 +112,20 @@ public final class MacroErosion {
     public static void bindSeed(long seed) {
         long epoch = com.wegener.util.SeedEpoch.nextErosion();
         STATE = new State(epoch);
-        Ponds.bindSeed(seed);    // 0080p 小湖层（先于 Creeks 绑定以便共享 Ponds.State）
-        Creeks.bindSeed(seed);   // 0080j 小溪层
+        Ponds.bindSeed(seed);    // 0080p 小湖层（先于 Creeks / GlacialPiedmontLakes 绑定）
+        GlacialPiedmontLakes.bindSeed(seed);
+        Creeks.bindSeed(seed);   // 0080j 小溪层（复用 Ponds / GlacialPiedmontLakes 无环出口）
         Oxbows.bindSeed(seed);   // 0106 牛轭湖
         CoralAtolls.bindSeed(seed);
         OceanLandforms.bindSeed(seed);
         CoastalDynamics.bindSeed(seed);
         SaltPlayas.bindSeed(seed);
         GlacialCirques.bindSeed(seed);
-        GlacialPiedmontLakes.bindSeed(seed);
         GreatMarshes.bindSeed(seed);
         KarstTarns.bindSeed(seed);   // 喀斯特封闭溶潭
         PiedmontSprings.bindSeed(seed);
         A3Dissection.bindSeed(seed);   // 0074：解剖层缓存随种子失效（P6）
+        MountainFastScape.bindSeed(seed);
     }
 
     /** 释放侵蚀及子层静态缓存并在纪元计数上推进，供关服或测试切换调用。 */
@@ -142,6 +144,7 @@ public final class MacroErosion {
         KarstTarns.clearState();
         PiedmontSprings.clearState();
         A3Dissection.clearState();
+        MountainFastScape.clearState();
     }
 
     static final double TOP_SOFT = ElevationCap.TOP_SOFT, TOP_MAX = ElevationCap.TOP_MAX;   // 广域 C2 代数收尖：常规高脊维持尖耸不平顶，极端叠加仍保实体 <= 445、雪(+1)/间歇泉(+2)严格 < 450
@@ -268,7 +271,6 @@ public final class MacroErosion {
             result = postCoastHeight(sx, sz);
             result = SaltPlayas.carve(sx, sz, result);
             result = GlacialCirques.carve(sx, sz, result);
-            result = GlacialPiedmontLakes.carve(sx, sz, result);
             result = KarstTarns.carve(sx, sz, result);
             result = PiedmontSprings.carve(sx, sz, result);
             // 0087 最终地形软上限 450（用户指示）：广域 C2 代数收尖代替窄 tanh，防止极高峰顶变成平顶台地
@@ -338,19 +340,26 @@ public final class MacroErosion {
                 + inlandFlatBasinMicroRelief(seed, x, z, h, riverFade, creekDist, false);
             return hBase + salinePaleoTerrace(x, z, hBase, riverFade);
         }
-        double[] rp = workMemo(STATE).rp4;
+        WorkMemo wm = workMemo(STATE);
+        double[] rp = wm.rp4;
         com.wegener.terrain.Relief.partsInto4(x, z, h, rp);
+        double[] fsReg = wm.fsReg;
+        double fsDetail = MountainFastScape.samplePlayerDetail(x, z, h, riverFade, creekDist, fsReg);
         double rp0 = rp[0], rp1 = rp[1], rp2 = rp[2], rp3 = rp[3];
-        if (rp0 == 0 && rp1 == 0 && rp2 == 0 && rp3 == 0) {
+        if (rp0 == 0 && rp1 == 0 && rp2 == 0 && rp3 == 0 && fsDetail == 0.0) {
             double hBase = h + dk + sf + shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false)
                 + inlandFlatBasinMicroRelief(seed, x, z, h, riverFade, creekDist, false);
             return hBase + salinePaleoTerrace(x, z, hBase, riverFade);
         }
+        double fsDamp = 1.0 - 0.65 * fsReg[0];
+        rp0 *= fsDamp;
+        rp2 *= fsDamp;
+        rp3 *= fsDamp;
         // 0083 谷—岭：离最近水道（河谷边缘 / 溪槽边）越远越高，1 − e^(−d/70) 饱和到谷—岭幅度——水道是谷底、分水岭是山脊；随机起伏降到六成作细节
         // 距离只用溪/干沟（按外扩包围盒算，封顶 DRAIN_MAX，距离场连续）。0084：原也用"到河谷边缘的距离"——河段只在谷内（归一距离 <1）查得到，
         // 谷外即"无河段"，距离从 0 跳到封顶，谷—岭高度在谷边缘跳变（出生点南 (1670,1821) 一格 20 格的墙，叠了断层崖）。河谷本有刻出的谷坡
         double dmin = rp2 == 0 ? 0 : Creeks.edgeDistance(x, z, DRAIN_MAX);
-        double r = 0.6 * rp0 + rp1 + rp3 + rp2 * (1 - Math.exp(-dmin / DRAIN_L));
+        double r = 0.6 * rp0 + rp1 + rp3 + rp2 * (1 - Math.exp(-dmin / DRAIN_L)) + fsDetail;
         // 高山峰顶正起伏按顶部净空以 C2 代数锥渐隐收敛（仅极高 405+ 起柔收，保留常规雪山角峰锐度）
         if (r > 0 && h > 405) {
             double wTop = sstep(405, 435, h);
@@ -466,7 +475,8 @@ public final class MacroErosion {
     /** 火山口约束之前的最终面（溪/小湖/起伏，经各层源头连续参数控制保证非崖壁斜率 < 1.5 格/格）。 */
     static double finalNoCrater(double x, double z) {
         double result = Drainage.carve(x, z, baseFinal(x, z));   // 0130：统一水道刻槽阶段
-        result = Ponds.carve(x, z, result);                      // 0080p：小湖层在小溪之后（选址用刻溪后的面）
+        result = Ponds.carve(x, z, result);                      // 0080p：小湖层在小溪之后（选址用 baseFinal）
+        result = GlacialPiedmontLakes.carve(x, z, result);       // 0.6.0：冰川山麓湖移至起伏之前、小溪之后
         return withRelief(x, z, result);                         // 0081a：起伏层最后叠（水体全按无起伏面算）
     }
 
@@ -727,6 +737,10 @@ public final class MacroErosion {
             if (riverFade > 0.0) {
                 double[] rp = workMemo(st).rp4;
                 com.wegener.terrain.Relief.partsInto4Coarse(x, z, result, rp);
+                double fsDamp = result >= 63.5 ? (1.0 - 0.65 * MountainFastScape.regimeWeight(x, z)) : 1.0;
+                rp[0] *= fsDamp;
+                rp[2] *= fsDamp;
+                rp[3] *= fsDamp;
                 double r = 0.6 * rp[0] + rp[1] + rp[3] + 0.55 * rp[2];
                 if (r != 0.0) {
                     if (r > 0 && result > 405) {
@@ -744,7 +758,7 @@ public final class MacroErosion {
                         r = r + (rCoast - r) * wCoast;
                     }
                     if (result >= 62.95) r = Math.max(r, Math.min(64.0, result) - result);
-                    r *= riverFade * WaterMask.calderaFloor(x, z, 0.3) * WaterMask.youngVolcanoConeFade(x, z);
+                    r *= riverFade * WaterMask.calderaFloor(x, z, 0.3) * WaterMask.youngVolcanoReliefFade(x, z);
                     if (r != 0.0) r = GreatMarshes.applyReliefMask(x, z, result, r);
                     if (r < 0) {
                         r *= MacroHydro.lakeProtectFade(x, z, result, 12.0) * MacroHydro.lakeShoreFade(x, z, result, 12.0);
@@ -1090,6 +1104,14 @@ public final class MacroErosion {
         if ((int) Math.round(tg[8]) == 2 && tg[7] <= 180.0 && hFinal < 38.0) features.add("洋中脊热液黑烟囱带");
         else if (zone == ClimateZone.KELP_FOREST_OCEAN) features.add("巨藻岩礁带");
         else if (zone == ClimateZone.ABYSSAL_TRENCH_OCEAN) features.add("俯冲深渊海沟");
+        if (tg.length > 31) {
+            if (tg[28] > 0.35) features.add("大陆洪泛玄武岩(LIP)");
+            if (tg[31] > 0.35) features.add("洋脊火山台地(冰岛型)");
+            else if (tg[23] > 0.35) features.add("大洋火成岩省(海台)");
+            if (tg[20] > 0.35) features.add("俯冲增生楔");
+            if (tg[21] > 0.35) features.add("弧后海盆");
+            if (tg[24] > 0.35) features.add("微陆块/陆架台地");
+        }
         if (cave[2] >= -1) features.add("地下:深暗之域");
         else if (cave[0] == 1) features.add("地下:繁茂洞穴");
         else if (cave[0] == 2) features.add("地下:溶洞");
@@ -1098,7 +1120,7 @@ public final class MacroErosion {
             java.util.Locale.ROOT,
             "[Wegener 地质勘探 @ (%d, %d)] 高程=%.1f 深板岩顶=%.1f 群系=%s | 构造=%s(板界距=%.0f, 地壳=%.2f) | 气候=%.1f°C 降水=%.2f 主导=%s%n"
                 + "岩性[基底=%.2f 沉积=%.2f 碳酸盐=%.2f 褶皱=%.2f 火山=%.2f 缝合=%.2f] | 成矿潜力=[%s] | 地貌=[%s]",
-            x, z, hFinal, com.wegener.terrain.Geology.deepslateTopY(x, z), zone.biomeKey, boundary, tg[7], tg[6], temp, precip, windDir,
+            x, z, hFinal, com.wegener.terrain.Geology.deepslateTopY(x, z), zone.biomeKey, boundary, Math.min(99999.0, tg[7]), tg[6], temp, precip, windDir,
             g[com.wegener.terrain.Geology.BASEMENT], g[com.wegener.terrain.Geology.SED],
             g[com.wegener.terrain.Geology.CARBONATE], g[com.wegener.terrain.Geology.FOLDBELT],
             g[com.wegener.terrain.Geology.VOLC], g[com.wegener.terrain.Geology.SUTURE],
@@ -1314,7 +1336,7 @@ public final class MacroErosion {
                 }
             }
         }
-        return A3Dissection.apply(x, z, dep + tec);
+        return MountainFastScape.applyBase(x, z, hydroH, dep, tec);
     }
 
     static double compute(State st, double x, double z) {

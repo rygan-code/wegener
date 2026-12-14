@@ -257,6 +257,10 @@ public final class WegenerStructureRules {
                 || "minecraft:ancient_city".equals(id)
                 || "minecraft:trial_chambers".equals(id)
                 || structure.step() == GenerationStep.Decoration.UNDERGROUND_STRUCTURES) {
+            if ((structure instanceof StrongholdStructure || "minecraft:trial_chambers".equals(id))
+                    && MacroErosion.finalHeight(sx, sz) < 16.0) {
+                return Optional.empty();
+            }
             if (MacroTerrain.inActiveVolcanoCore(sx, sz, 36.0)
                     || MacroTerrain.inActiveCalderaMagma(sx, sz)) {
                 return Optional.empty();

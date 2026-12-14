@@ -11,48 +11,38 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 0080p 小湖层：粗格（512 ≈ 425 km）湖之下的中小湖泊。
+ * 0.6.0 小湖层（地质第一性原理重构）：粗格（512 ≈ 425 km）湖之下的中小湖泊，严格由 6 类真实地球动力学/水文成因省驱动：
+ * <ol>
+ *   <li>{@code GEN_GLACIAL_SHIELD(3)}：更新世冰盖刨蚀结晶盾地湖（克拉通/基底 × 降雪支撑冰盖 × 间冰期夏季融化，顺冰流成群拉长）；</li>
+ *   <li>{@code GEN_GLACIAL_MORAINE(4)}：LGM 冰缘冰碛/锅穴湖（冰盖前缘过渡带 × 沉积低地）；</li>
+ *   <li>{@code GEN_THERMOKARST(5)}：未冰川化多年冻土热喀斯特浅湖（平坦沉积低地 × 年均温 &lt; -0.5°C × 夏季融冻层 {@code summerTemp > 1.5°C}）；</li>
+ *   <li>{@code GEN_ALLUVIAL(0)}：冲积泛滥平原/背沼湖（低海拔沉积平原 × 临近河谷泛滥带）；</li>
+ *   <li>{@code GEN_RIFT(1)}：真活跃裂谷/盆岭断陷深湖（严格门控活跃裂谷 {@code tg[14]} 与强 {@code basinRange} 地堑，沿走向拉长）；</li>
+ *   <li>{@code GEN_KARST(2)}：温暖湿润碳酸盐岩溶蚀湖/坡立谷（统一承接含水喀斯特溶潭，以地下落水洞排泄为主）。</li>
+ * </ol>
  *
- * <p>用户"几乎没有小湖，全是一大堆的超级大湖，这应该和地球不匹配"：粗格湖最小也是一整格级（~18 万 km²），
- * 实测 89 个湖里 8 个超过 100 万 km²、占湖面 85%。地球湖泊个数随面积成幂律 N(≥A) ≈ 3×10⁵/A（A 以 km² 计，全球陆地），
- * 各数量级面积贡献相近——小湖极多。</p>
- *
- * <p>0080q 两类湖（用户"湖泊是不是都要有河流连接才真实？还是说可以是地下水？但得有个比例"）：
- * <ul>
- * <li><b>排水湖</b>：小溪层从湖的溢出口（宏观面湖岸最低处外侧 ρ=1.15）往下追一条出流溪（最多 240 格，接上溪/河/湖/海才保留），
- *     溪头接在湖内 ρ=0.9；
- *     湖面 = min(湖岸最低处 − 0.5, 溪出湖处水位)，湖水直接接上出流溪，出口不成坝。出流概率 pOut(r)：r=4 为 0 → r ≥ 10 为 1。</li>
- * <li><b>渗流湖</b>：无地表出流（没抽到出流、或出流溪追不出去困在洼地），按地下水 / 亚格尺度的溪处理。
- *     1 格 ≈ 0.83 km，连着小湖的多是几百米宽以下的溪，这个尺度画不出来。</li>
- * </ul>
- * 0080p 实测（全为随机撒点）湖与小溪相连只有 1–2%：小溪层每条都相当于几百米以上的河、几十到几百格一条，按地球密度撒的湖碰不上。
- * 试过把湖心放在已有小溪线上：小溪多在坡上、汇向河谷，通过率太低（876 候选过 113），大湖几乎没了。
- * 寒带的湖朝向随区域一致（冰川湖区成群顺冰流方向排列）。</p>
- *
- * <p>选址：湖岸一圈的地面起伏小（溪槽里的岸点不计）、湖心不高出湖岸、不在河谷/粗格湖里、不贴海；两湖重叠时大的留下。
- * 湖床 = 湖面 − 深·(1 − ρ²)，只刻低不垫高——湖面不高于湖岸（岸取样之间的漏点由装饰阶段垫岸兜住）；湖盆里高出湖面较多的小丘留成岛。
- * 形状：k = 2..7 次谐波（幅度 ∝ k^−0.8）+ 椭圆（面积不变）。</p>
- *
- * <p>选址判定按刻溪前的 {@code baseFinal}（不依赖小溪层以避免和 {@code Creeks} 湖串追踪成环）；成湖 {@code withOutlet} 时结合出流溪与高程，纯函数（种子, 单元）→ 湖表；候选按需评估（查询点落进外廓才选址）、按单元缓存，换种子清空。</p>
+ * <p>极地常年封冻冰盖核心区与极地荒漠平滑退化；取消无成因背景底噪；先定成因与形态并经宏观面顺坡沉底、差异化凹度校验，
+ * 再由刻溪前的 {@code baseFinal} 与 {@link com.wegener.erosion.Creeks} 经 Budyko 水分盈余无环接通出流溪。</p>
  */
 final class Ponds {
     private Ponds() {}
 
     static final double SEA = 63.0;
     static final int CELL = 256;
-    static final double R_MIN = 3, R_MAX = 96;    // 0134 上限由 140 收紧至 96，既留住 1000+ km² 大湖尾部又抑制异常巨湖
-    static final double REACH_MAX = 248;          // 外廓上限 < 单元 256（查询看 3×3 单元，外廓再大会被截成直边）
-    static final double TRIES = 34;               // 每单元陆上候选数（全纬带地球幂律 N(≥A) ≈ 3×10⁵/A 校准 + Budyko/冰蚀分带调制）
+    static final double R_MIN = 3, R_MAX = 92;
+    static final double REACH_MAX = 248;          // 外廓上限 < 单元 256（查询看 3×3/5×5 单元，防越界裁剪）
+    static final double TRIES = 34;               // 每单元最大基准候选数（随各成因省权重与点级拒绝采样连续缩放）
     static final double CHAIN_R_MIN = 18;         // 0080r 湖串：作为汇入目标的最小半径（杜绝小水洼吞溪成内流短河）
     static final int RIM_N = 24;                  // 湖岸取样角数
     static final int HARM = 6;                    // 谐波 k = 2..7
-    static final double LOBE = 1.45;              // 谐波形状因子上限（Σ 幅度 ≤ 0.42）
-    static final double MTN_DRAIN_MAX = 24.0, MTN_LIFT_MAX = 28.0;   // 阶段 3：预估 withRelief 强正拔高上限（剔除谷—岭陡坎穿坑）
-    static final double DEPTH_BASE = 1.5, DEPTH_K = 0.12, DEPTH_CAP = 14.0, DEPTH_MTN_CAP = 5.5;   // 阶段 3：山地最大刻深收窄
-    // 0.5.0 成因分类（断陷深盆 / 陨石破火口深坑 / 冰蚀洼槽 / 冲积泛滥浅池 / 标准坡面凹地）
-    static final byte GEN_ALLUVIAL = 0, GEN_RIFT = 1, GEN_CRATER = 2, GEN_GLACIAL = 3, GEN_STANDARD = 4;
+    static final double LOBE = 1.45;              // 谐波形状因子上限（Σ 幅度 ≤ 0.43）
+    static final double MTN_DRAIN_MAX = 24.0, MTN_LIFT_MAX = 28.0;   // 预估 withRelief 强正拔高上限（剔除谷—岭陡坎穿坑）
+    // 0.6.0 六类地质水文成因（与 WegenerSurfaceFeatures 岸线装饰编码保持一致）
+    static final byte GEN_ALLUVIAL = 0, GEN_RIFT = 1, GEN_KARST = 2, GEN_GLACIAL_SHIELD = 3, GEN_GLACIAL_MORAINE = 4, GEN_THERMOKARST = 5;
+    static final int GEN_COUNT = 6;
     // 原始候选布局
-    static final int I_X = 0, I_Z = 1, I_R = 2, I_EX = 3, I_ANG = 4, I_AMP = 5, I_PH = I_AMP + HARM, I_OUT = I_PH + HARM, I_ANG_JIT = I_OUT + 1, RAW_N = I_ANG_JIT + 1;
+    static final int I_X = 0, I_Z = 1, I_R = 2, I_EX = 3, I_ANG = 4, I_AMP = 5, I_PH = I_AMP + HARM,
+        I_OUT = I_PH + HARM, I_ANG_JIT = I_OUT + 1, I_GEN = I_ANG_JIT + 1, RAW_N = I_GEN + 1;
 
     /** 一个湖：中心、名义半径、形状、湖面、深、成因。 */
     static final class Pond {
@@ -67,10 +57,10 @@ final class Ponds {
         private volatile byte drainState;   // 0=未算, 1=无出流溪, 2=有出流溪
         private volatile byte inflowState;  // 0=未算, 1=无湖串入流, 2=有湖串入流
         Pond(State state, double[] q, double level, double depth) {
-            this(state, null, q, level, depth, GEN_STANDARD, 0, 0, -1);
+            this(state, null, q, level, depth, q != null && q.length > I_GEN ? (byte) Math.round(q[I_GEN]) : GEN_ALLUVIAL, 0, 0, -1);
         }
         Pond(State state, RawCell cell, double[] q, double level, double depth, int gx, int gz, int idx) {
-            this(state, cell, q, level, depth, GEN_STANDARD, gx, gz, idx);
+            this(state, cell, q, level, depth, q != null && q.length > I_GEN ? (byte) Math.round(q[I_GEN]) : GEN_ALLUVIAL, gx, gz, idx);
         }
         Pond(State state, RawCell cell, double[] q, double level, double depth, byte genesis, int gx, int gz, int idx) {
             this.state = state;
@@ -136,7 +126,16 @@ final class Ponds {
     private static double ensureAng(double[] q) {
         double a = (double) DBL_ARR.getAcquire(q, I_ANG);
         if (Double.isNaN(a)) {
-            a = iceFlow(q[I_X], q[I_Z]) + q[I_ANG_JIT];
+            byte gen = (byte) Math.round(q[I_GEN]);
+            double cx = q[I_X], cz = q[I_Z];
+            if (gen == GEN_RIFT) {
+                a = riftStrike(cx, cz) + q[I_ANG_JIT];
+            } else if (gen == GEN_THERMOKARST) {
+                double[] wu = MacroClimate.windUpwindPublic(cz);
+                a = Math.atan2(wu[1], wu[0]) + Math.PI * 0.5 + q[I_ANG_JIT];
+            } else {
+                a = iceFlow(cx, cz) + q[I_ANG_JIT];
+            }
             DBL_ARR.setRelease(q, I_ANG, a);
         }
         return a;
@@ -228,10 +227,14 @@ final class Ponds {
     private static final ThreadLocal<BigRawMemo> BIG_RAW_MEMO = ThreadLocal.withInitial(BigRawMemo::new);
     private static final java.util.concurrent.atomic.AtomicLong EPOCH = new java.util.concurrent.atomic.AtomicLong();
 
+    private static final double[] ZERO_DENS = new double[GEN_COUNT];
+    private static final int CORNER_CACHE_MAX = 64_000;
+
     static final class State {
         final long seed, epoch;
         final ConcurrentHashMap<Long, RawCell> raw = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, BigRawCell> bigRaw = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, double[]> corners = new ConcurrentHashMap<>();
         State(long seed, long epoch) { this.seed = seed; this.epoch = epoch; }
     }
 
@@ -247,7 +250,11 @@ final class Ponds {
     static void clearState() {
         State old = STATE;
         STATE = new State(0L, EPOCH.incrementAndGet());
-        if (old != null) old.raw.clear();
+        if (old != null) {
+            old.raw.clear();
+            old.bigRaw.clear();
+            old.corners.clear();
+        }
     }
 
     static State stateFor(long seed) {
@@ -270,9 +277,20 @@ final class Ponds {
         // 0080q：湖区内湖底至少在湖面下 1 格——湖缘 ρ 0.85→1 与岛屿岸线 e→c0 双双平滑收零，消除 1 格阶跃台阶
         double islandFrac = Math.max(0.0, 1.0 - Math.max(0.0, e) / c0);
         double minBed = edgeFade * islandFrac;
-        double rhoPow = (p.genesis == GEN_RIFT || p.genesis == GEN_CRATER)
-            ? Math.pow(rho, 2.4)
-            : (p.genesis == GEN_ALLUVIAL ? Math.pow(rho, 1.5) : rho * rho);
+        double rhoPow;
+        if (p.genesis == GEN_RIFT) {
+            rhoPow = Math.pow(rho, 2.4);
+        } else if (p.genesis == GEN_KARST) {
+            rhoPow = Math.pow(rho, 2.3);
+        } else if (p.genesis == GEN_GLACIAL_SHIELD) {
+            rhoPow = rho * rho;
+        } else if (p.genesis == GEN_GLACIAL_MORAINE) {
+            rhoPow = Math.pow(rho, 1.8);
+        } else if (p.genesis == GEN_ALLUVIAL) {
+            rhoPow = Math.pow(rho, 1.5);
+        } else {
+            rhoPow = Math.pow(rho, 1.4);
+        }
         return Math.min(h, p.level - Math.max(minBed, p.depth * (1.0 - rhoPow) * islandFrac));
     }
 
@@ -343,7 +361,7 @@ final class Ponds {
         State st = STATE;
         int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
         double best = 1.28, lv = Double.NaN, rad = 0.0, dep = 0.0;
-        byte gen = GEN_STANDARD;
+        byte gen = GEN_ALLUVIAL;
         for (int dz = -2; dz <= 2; dz++) {
             for (int dx = -2; dx <= 2; dx++) {
                 boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
@@ -468,6 +486,56 @@ final class Ponds {
                     double dxp = x - q[I_X], dzp = z - q[I_Z], lim = rr + reach;
                     if (dxp * dxp + dzp * dzp > lim * lim) continue;
                     if (eval(st, rc, ox, oz, i) != null) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 圆 (x,z,R) 内有无已成型的喀斯特溶蚀湖（GEN_KARST）——供 {@link KarstTarns#anyWithin} 兼容成就与出生避让。 */
+    static boolean anyKarstWithin(double x, double z, double rr) {
+        State st = STATE;
+        int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
+        int span = 1 + (int) Math.ceil(rr / CELL);
+        for (int dz = -span; dz <= span; dz++) {
+            for (int dx = -span; dx <= span; dx++) {
+                int ox = gx + dx, oz = gz + dz;
+                RawCell rc = rawCell(st, ox, oz);
+                double[][] raw = rc.q;
+                for (int i = 0; i < raw.length; i++) {
+                    double[] q = raw[i];
+                    if ((byte) Math.round(q[I_GEN]) != GEN_KARST) continue;
+                    double reach = reach(q);
+                    double dxp = x - q[I_X], dzp = z - q[I_Z], lim = rr + reach;
+                    if (dxp * dxp + dzp * dzp > lim * lim) continue;
+                    if (eval(st, rc, ox, oz, i) != null) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 仅基于 {@code baseFinal} 判 (x,z) 及其 {@code margin} 邻域内是否有已通过地形选址的小湖（零小溪依赖，供山麓冰川湖无环避让）。 */
+    static boolean acceptedNear(double x, double z, double margin) {
+        State st = STATE;
+        int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
+        int span = 2 + (margin > 128.0 ? (int) Math.ceil(margin / CELL) : 0);
+        for (int dz = -span; dz <= span; dz++) {
+            for (int dx = -span; dx <= span; dx++) {
+                int ox = gx + dx, oz = gz + dz;
+                RawCell rc = rawCell(st, ox, oz);
+                double[][] raw = rc.q;
+                if (raw.length == 0) continue;
+                if (x + margin < rc.minBaseX || x - margin > rc.maxBaseX
+                        || z + margin < rc.minBaseZ || z - margin > rc.maxBaseZ) continue;
+                double[] baseR = rc.baseReach;
+                for (int i = 0; i < raw.length; i++) {
+                    double[] q = raw[i];
+                    double rLim = baseR[i] + margin;
+                    if (Math.abs(x - q[I_X]) > rLim || Math.abs(z - q[I_Z]) > rLim) continue;
+                    double rho = rawRho(q, x, z);
+                    if (rho > 1.0 + margin / Math.max(3.0, q[I_R])) continue;
+                    if (!Double.isNaN(accepted(st, rc, ox, oz, i))) return true;
                 }
             }
         }
@@ -788,7 +856,7 @@ final class Ponds {
     }
 
     /**
-     * 原始候选（只看种子、解析宏观面与小溪线，不看最终地形——判重叠用，避免互相依赖）。
+     * 原始候选（只看种子、解析宏观面与地质/气候省，不看最终地形或小溪，避免互相依赖）。
      */
     static RawCell rawCell(State st, int gx, int gz) {
         RawMemo rm = RAW_MEMO.get();
@@ -806,33 +874,23 @@ final class Ponds {
             rm.k[slot] = kk; rm.v[slot] = rc;
             return rc;
         }
-        double cold = coldness(gx, gz);
-        double dens = climate(gx, gz, cold);
         List<double[]> out = new ArrayList<>();
-        int n = (int) Math.floor(TRIES * dens + hash01(st.seed, gx, gz, 999));
+        generateCandidates(st, gx, gz, 0.0, true, out);
         double maxReach = 0.0, maxBaseReach = 0.0;
         double minBaseX = 1e300, maxBaseX = -1e300, minBaseZ = 1e300, maxBaseZ = -1e300;
         double minR16X = 1e300, maxR16X = -1e300, minR16Z = 1e300, maxR16Z = -1e300;
         double minInfX = 1e300, maxInfX = -1e300, minInfZ = 1e300, maxInfZ = -1e300;
-        for (int i = 0; i < n; i++) {
-            double r = radius(hash01(st.seed, gx, gz, 10 * i + 1));
-            if (r < 0) continue;
-            double cx = (gx + hash01(st.seed, gx, gz, 10 * i + 2)) * CELL, cz = (gz + hash01(st.seed, gx, gz, 10 * i + 3)) * CELL;
-            if (MacroTerrain.height(cx, cz) < SEA + 2) continue;   // 海上的候选不占位（解析面，廉价）
-            double ratio = 1 + 1.5 * hash01(st.seed, gx, gz, 10 * i + 4);
-            double ang, angJit;
-            if (cold > 0.5) {
-                ang = Double.NaN;
-                angJit = 0.35 * (hash01(st.seed, gx, gz, 10 * i + 7) - 0.5);
-            } else {
-                ang = Math.PI * hash01(st.seed, gx, gz, 10 * i + 5);
-                angJit = 0.0;
-            }
-            double[] q = shapeOf(st.seed, gx, gz, 1_000_000L + i, cx, cz, r, ratio, ang, angJit);
-            out.add(q);
+        int sz = out.size();
+        double[] baseReachArr = sz == 0 ? NO_R : new double[sz];
+        double[] infReachArr = sz == 0 ? NO_R : new double[sz];
+        for (int i = 0; i < sz; i++) {
+            double[] q = out.get(i);
+            double cx = q[I_X], cz = q[I_Z], r = q[I_R];
             double baseR = reach(q);
+            baseReachArr[i] = baseR;
             if (baseR > maxBaseReach) maxBaseReach = baseR;
             double infR = baseR * (1.0 + 40.0 / r);
+            infReachArr[i] = infR;
             if (infR > maxReach) maxReach = infR;
             double r16 = 1.6 * baseR;
             minBaseX = Math.min(minBaseX, cx - baseR); maxBaseX = Math.max(maxBaseX, cx + baseR);
@@ -841,15 +899,6 @@ final class Ponds {
             minR16Z = Math.min(minR16Z, cz - r16); maxR16Z = Math.max(maxR16Z, cz + r16);
             minInfX = Math.min(minInfX, cx - infR); maxInfX = Math.max(maxInfX, cx + infR);
             minInfZ = Math.min(minInfZ, cz - infR); maxInfZ = Math.max(maxInfZ, cz + infR);
-        }
-        int sz = out.size();
-        double[] baseReachArr = sz == 0 ? NO_R : new double[sz];
-        double[] infReachArr = sz == 0 ? NO_R : new double[sz];
-        for (int i = 0; i < sz; i++) {
-            double[] q = out.get(i);
-            double b = reach(q);
-            baseReachArr[i] = b;
-            infReachArr[i] = b * (1.0 + 40.0 / q[I_R]);
         }
         rc = new RawCell(out.toArray(new double[0][]), baseReachArr, infReachArr, maxReach, maxBaseReach,
                          minBaseX, maxBaseX, minBaseZ, maxBaseZ,
@@ -862,7 +911,7 @@ final class Ponds {
         return outRc;
     }
 
-    /** 专供 pondJoin 快速过滤的 ≥6 格大湖索引：不预扫 r<6 候选，也不对几何未命中的海/陆候选求 MacroTerrain.height。 */
+    /** 专供 pondJoin 快速过滤的 ≥18 格大湖索引：复用同源成因生成器，不预扫 r<18 候选，也不对几何未命中候选求 MacroTerrain.height。 */
     private static BigRawCell bigRawCell(State st, int gx, int gz) {
         BigRawMemo bm = BIG_RAW_MEMO.get();
         if (bm.gen != st.epoch) {
@@ -889,26 +938,7 @@ final class Ponds {
                 if (q[I_R] >= CHAIN_R_MIN && q[I_OUT] > 0.5) out.add(q);
             }
         } else {
-            double cold = coldness(gx, gz);
-            double dens = climate(gx, gz, cold);
-            int n = (int) Math.floor(TRIES * dens + hash01(st.seed, gx, gz, 999));
-            for (int i = 0; i < n; i++) {
-                double r = radius(hash01(st.seed, gx, gz, 10 * i + 1));
-                if (r < CHAIN_R_MIN) continue;
-                double cx = (gx + hash01(st.seed, gx, gz, 10 * i + 2)) * CELL;
-                double cz = (gz + hash01(st.seed, gx, gz, 10 * i + 3)) * CELL;
-                double ratio = 1 + 1.5 * hash01(st.seed, gx, gz, 10 * i + 4);
-                double ang, angJit;
-                if (cold > 0.5) {
-                    ang = Double.NaN;
-                    angJit = 0.35 * (hash01(st.seed, gx, gz, 10 * i + 7) - 0.5);
-                } else {
-                    ang = Math.PI * hash01(st.seed, gx, gz, 10 * i + 5);
-                    angJit = 0.0;
-                }
-                double[] cand = shapeOf(st.seed, gx, gz, 1_000_000L + i, cx, cz, r, ratio, ang, angJit);
-                if (cand[I_OUT] > 0.5) out.add(cand);
-            }
+            generateCandidates(st, gx, gz, CHAIN_R_MIN, false, out);
         }
 
         int sz = out.size();
@@ -934,18 +964,130 @@ final class Ponds {
         return outBrc;
     }
 
-    /** 幂律半径 N(>r) ∝ r⁻²；超上限返回 −1。 */
-    private static double radius(double u) {
-        double r = R_MIN / Math.sqrt(Math.max(1e-9, u));
-        return r > R_MAX ? -1 : r;
+    /** 统一确定性候选生成器（rawCell 与 bigRawCell 严格共用，4 角点双线性采样杜绝坐标与成因偏差）。 */
+    private static void generateCandidates(State st, int gx, int gz, double minRFilter, boolean checkLand, List<double[]> out) {
+        double[] c00 = cornerDensities(st, gx, gz);
+        double[] c10 = cornerDensities(st, gx + 1, gz);
+        double[] c01 = cornerDensities(st, gx, gz + 1);
+        double[] c11 = cornerDensities(st, gx + 1, gz + 1);
+        double[] cellMax = new double[GEN_COUNT];
+        double totalDens = 0.0;
+        for (int g = 0; g < GEN_COUNT; g++) {
+            double mx = Math.max(Math.max(c00[g], c10[g]), Math.max(c01[g], c11[g]));
+            cellMax[g] = mx;
+            totalDens += mx;
+        }
+        if (totalDens <= 1e-6) return;
+        int n = (int) Math.floor(TRIES * totalDens + hash01(st.seed, gx, gz, 999));
+        if (n <= 0) return;
+        for (int i = 0; i < n; i++) {
+            double uGen = hash01(st.seed, gx, gz, 10 * i + 8) * totalDens;
+            byte gen = GEN_GLACIAL_SHIELD;
+            double acc = 0.0;
+            for (byte g = 0; g < GEN_COUNT; g++) {
+                acc += cellMax[g];
+                if (uGen <= acc || g == GEN_COUNT - 1) { gen = g; break; }
+            }
+            double r = radius(gen, hash01(st.seed, gx, gz, 10 * i + 1));
+            if (r < minRFilter) continue;
+            double u = hash01(st.seed, gx, gz, 10 * i + 2);
+            double v = hash01(st.seed, gx, gz, 10 * i + 3);
+            double dPt = (1.0 - u) * (1.0 - v) * c00[gen]
+                + u * (1.0 - v) * c10[gen]
+                + (1.0 - u) * v * c01[gen]
+                + u * v * c11[gen];
+            double acceptProb = dPt / Math.max(1e-6, cellMax[gen]);
+            if (acceptProb <= 0.0 || hash01(st.seed, gx, gz, 10 * i + 9) >= acceptProb) continue;
+            double cx = (gx + u) * CELL;
+            double cz = (gz + v) * CELL;
+            if (checkLand && MacroTerrain.height(cx, cz) < SEA + 2) continue;
+            if (MacroClimate.geoLatitudeDeg(cz) > 71.0) {
+                double tSumPt = MacroClimate.summerTemp(cx, cz, Math.max(SEA, MacroTerrain.heightMacro(cx, cz)));
+                if (tSumPt <= 2.2) continue;
+            }
+            if (gen == GEN_RIFT || r >= 10.0) {
+                double[] settled = downhillSettle(gx, gz, cx, cz, r, gen);
+                cx = settled[0];
+                cz = settled[1];
+            }
+
+            double uEx = hash01(st.seed, gx, gz, 10 * i + 4);
+            double uAng = hash01(st.seed, gx, gz, 10 * i + 5);
+            double uJit = hash01(st.seed, gx, gz, 10 * i + 7);
+            double ratio, ang, angJit, ampScale;
+            if (gen == GEN_GLACIAL_SHIELD) {
+                ratio = 1.4 + 1.8 * uEx;
+                ang = Double.NaN;
+                angJit = 0.56 * (uJit - 0.5);
+                ampScale = 0.15;
+            } else if (gen == GEN_GLACIAL_MORAINE) {
+                ratio = 1.0 + 0.7 * uEx;
+                ang = Math.PI * uAng;
+                angJit = 0.0;
+                ampScale = 0.12;
+            } else if (gen == GEN_THERMOKARST) {
+                ratio = 1.0 + 0.55 * uEx;
+                ang = Double.NaN;
+                angJit = 0.36 * (uJit - 0.5);
+                ampScale = 0.07;
+            } else if (gen == GEN_ALLUVIAL) {
+                ratio = 1.1 + 1.1 * uEx;
+                ang = Math.PI * uAng;
+                angJit = 0.0;
+                ampScale = 0.10;
+            } else if (gen == GEN_RIFT) {
+                ratio = 2.0 + 2.2 * uEx;
+                ang = Double.NaN;
+                angJit = 0.28 * (uJit - 0.5);
+                ampScale = 0.09;
+            } else {
+                ratio = 1.0 + 0.85 * uEx;
+                ang = Math.PI * uAng;
+                angJit = 0.0;
+                ampScale = 0.11;
+            }
+            double[] q = shapeOf(st.seed, gx, gz, 1_000_000L + i, cx, cz, r, ratio, ang, angJit, ampScale, gen);
+            if (!checkLand && q[I_OUT] <= 0.5) continue;
+            out.add(q);
+        }
+    }
+
+    /** 幂律半径 N(>r) ∝ r⁻²（按成因物理上限裁剪）；超上限返回 −1。 */
+    private static double radius(byte gen, double u) {
+        double rMin = gen == GEN_RIFT ? 5.0 : (gen == GEN_KARST ? 4.0 : (gen == GEN_ALLUVIAL ? 3.5 : R_MIN));
+        double rMax = gen == GEN_GLACIAL_SHIELD ? 92.0
+            : gen == GEN_RIFT ? 88.0
+            : gen == GEN_ALLUVIAL ? 48.0
+            : gen == GEN_GLACIAL_MORAINE ? 38.0
+            : gen == GEN_KARST ? 36.0
+            : 24.0;
+        double r = rMin / Math.sqrt(Math.max(1e-9, u));
+        return r > rMax ? -1 : r;
+    }
+
+    /** 对活跃裂谷及中大型湖泊候选在宏观解析面上沿最陡下坡沉底 1 步（严格钳在单元内部，防跨格裁剪）。 */
+    private static double[] downhillSettle(int gx, int gz, double cx, double cz, double r, byte gen) {
+        double ds = Math.max(20.0, Math.min(64.0, 1.4 * r));
+        double h0 = MacroTerrain.heightMacro(cx, cz);
+        double gxS = MacroTerrain.heightMacro(cx + ds, cz) - MacroTerrain.heightMacro(cx - ds, cz);
+        double gzS = MacroTerrain.heightMacro(cx, cz + ds) - MacroTerrain.heightMacro(cx, cz - ds);
+        double gLen = Math.hypot(gxS, gzS);
+        if (gLen <= 1e-4) return new double[]{cx, cz};
+        double step = Math.min(36.0, gen == GEN_RIFT ? Math.max(20.0, 0.95 * r) : 0.85 * r);
+        double xMin = gx * (double) CELL + 4.0, xMax = (gx + 1) * (double) CELL - 4.0;
+        double zMin = gz * (double) CELL + 4.0, zMax = (gz + 1) * (double) CELL - 4.0;
+        double nx = Math.max(xMin, Math.min(xMax, cx - (gxS / gLen) * step));
+        double nz = Math.max(zMin, Math.min(zMax, cz - (gzS / gLen) * step));
+        double h1 = MacroTerrain.heightMacro(nx, nz);
+        if (h1 < h0 - 0.15 && h1 >= SEA + 0.5) {
+            return new double[]{nx, nz};
+        }
+        return new double[]{cx, cz};
     }
 
     /**
-     * 有出流溪的概率：r=4（~35 km²）为 0 → r ≥ 10（~220 km²）为 1。湿润气候里几十 km² 以上的湖水量有盈余，几乎都有出流；
-     * 但 1 格 ≈ 0.83 km，连着小湖的多是几百米宽以下的溪，在这个尺度上画不出来（小溪层每条都相当于几百米以上的河）——
-     * 最小一档按地下水 / 亚格尺度的溪处理，不画出流。
+     * Budyko 区域水分盈余比（降水实径流补给 / 潜在蒸发）。
      */
-    /** Budyko 区域水分盈余比（降水实径流补给 / 潜在蒸发）。 */
     static double budykoSurplusRatio(double cx, double cz, double r) {
         double p = MacroClimate.precipitation(cx, cz);
         double t = MacroClimate.temperature(cx, cz);
@@ -955,11 +1097,28 @@ final class Ponds {
         return (p * (0.60 + 0.60 * runoff) * catchF) / pet;
     }
 
-    /** 有出流溪的概率：几何尺度 sstep((r-8)/7) × Budyko P/PET 水分盈余门槛（半干旱 P/PET < 0.85 截断至 0）。 */
+    /** 有出流溪的概率：按成因区分地表开放出流与地下伏流/渗流门槛，并由 Budyko 盈余与最低降水双门控。 */
     static double pOut(double r, double cx, double cz) {
-        double sizeProb = sstep((r - 8) / 7);
-        if (sizeProb <= 0.0) return 0.0;
-        return sizeProb * sstep((budykoSurplusRatio(cx, cz, r) - 0.85) / 0.75);
+        return pOut(r, cx, cz, GEN_GLACIAL_SHIELD);
+    }
+
+    static double pOut(double r, double cx, double cz, byte gen) {
+        double pClim = MacroClimate.precipitation(cx, cz);
+        if (pClim < 0.14) return 0.0;
+        double surplus = budykoSurplusRatio(cx, cz, r);
+        if (surplus <= 0.85) return 0.0;
+        double surplusW = sstep((surplus - 0.85) / 0.65);
+        double precipW = sstep((pClim - 0.14) / 0.12);
+        if (gen == GEN_KARST) {
+            // 喀斯特以地下落水洞/伏流排泄为主，仅极端湿润的大岩溶坡立谷偶发溢流
+            return 0.25 * sstep((r - 20.0) / 14.0) * sstep((surplus - 1.35) / 0.70) * precipW;
+        }
+        if (gen == GEN_GLACIAL_MORAINE || gen == GEN_THERMOKARST) {
+            // 冰碛锅穴与热喀斯特浅湖以浅层渗流/封闭为主，较大盆地在湿润带才起地表出流溪
+            return 0.70 * sstep((r - 8.0) / 6.0) * surplusW * precipW;
+        }
+        // 冰蚀盾地、活跃裂谷与冲积背沼湖：开放型 r=5..11 过渡到高比例地表出流
+        return sstep((r - 5.0) / 6.0) * surplusW * precipW;
     }
 
     /** 出流溪沿程湖泊蒸发损耗分数 ∈ [0, 0.85]。 */
@@ -968,14 +1127,21 @@ final class Ponds {
         return Math.max(0.0, Math.min(0.85, 1.0 / Math.max(1.0, ratio)));
     }
 
-    /** 出口：宏观面上湖岸（ρ=1.15，24 点）最低的方向，{湖内 ρ=0.9 点, 湖岸外 ρ=1.15 溢出点}。只用原始候选（Creeks 撒溪源用，不能依赖选址）。 */
+    /** 出口：宏观面上湖岸（ρ=1.15，8 粗测 + 2 邻角精修至 15°）最低的方向，{湖内 ρ=0.9 点, 湖岸外 ρ=1.15 溢出点}。只用原始候选（Creeks 撒溪源用，不能依赖选址）。 */
     static double[][] outletStart(double[] q) {
         Pond sh = new Pond(null, q, 0, 0);
-        double best = Double.MAX_VALUE, bt = 0;
-        for (int k = 0; k < RIM_N; k++) {
-            double th = 2 * Math.PI * k / RIM_N;
+        double best = Double.MAX_VALUE, bt0 = 0;
+        for (int k = 0; k < 8; k++) {
+            double th = 2 * Math.PI * k / 8.0;
             double[] p = sh.point(1.15, th);
-            double h = MacroTerrain.height(p[0], p[1]);
+            double h = surf(p[0], p[1]);
+            if (h < best) { best = h; bt0 = th; }
+        }
+        double bt = bt0, fineStep = 2 * Math.PI / RIM_N;
+        for (int s = -1; s <= 1; s += 2) {
+            double th = bt0 + s * fineStep;
+            double[] p = sh.point(1.15, th);
+            double h = surf(p[0], p[1]);
             if (h < best) { best = h; bt = th; }
         }
         return new double[][]{sh.point(0.9, bt), sh.point(1.15, bt)};
@@ -995,8 +1161,11 @@ final class Ponds {
 
     /** 宏观面预筛（与 site 同口径）：明显不会成湖的候选不撒出口溪（省追踪）。 */
     static boolean macroOk(double[] q) {
-        double r = q[I_R], tol = 1.2 * rimTol(r) + 2;
-        double hc0 = MacroTerrain.height(q[I_X], q[I_Z]), cTolM = 1.2 * centerTol(r) + 2;
+        double r = q[I_R];
+        byte gen = (byte) Math.round(q[I_GEN]);
+        double tol = 1.2 * rimTol(r, gen) + 2;
+        double hc0 = MacroTerrain.height(q[I_X], q[I_Z]), cTolM = 1.2 * centerTol(r, gen) + 2;
+        if (Relief.pondMountainDrainOrReject(q[I_X], q[I_Z], hc0, MTN_DRAIN_MAX, MTN_LIFT_MAX) < 0.0) return false;
         double mlo = Double.MAX_VALUE, mhi = -Double.MAX_VALUE;
         double[] p = new double[2];
         for (int pass = 0; pass < 2; pass++) {
@@ -1014,45 +1183,157 @@ final class Ponds {
         return true;
     }
 
-    private static double[] shapeOf(long seedVal, int gx, int gz, long tag, double cx, double cz, double r, double ratio, double ang, double angJit) {
+    private static double[] shapeOf(long seedVal, int gx, int gz, long tag, double cx, double cz,
+                                    double r, double ratio, double ang, double angJit, double ampScale, byte gen) {
         double[] q = new double[RAW_N];
         q[I_X] = cx; q[I_Z] = cz; q[I_R] = r;
         double cap = Math.pow(REACH_MAX / (LOBE * r), 2);                 // 外廓 ≤ REACH_MAX
         q[I_EX] = Math.sqrt(Math.max(1, Math.min(ratio, cap)));
         q[I_ANG] = ang;
         q[I_ANG_JIT] = angJit;
+        q[I_GEN] = gen;
         for (int k = 0; k < HARM; k++) {
-            q[I_AMP + k] = 0.15 / Math.pow(k + 1, 0.8) * hash01(seedVal, gx, gz, tag * 31 + 101 + k);
+            q[I_AMP + k] = ampScale / Math.pow(k + 1, 0.8) * hash01(seedVal, gx, gz, tag * 31 + 101 + k);
             q[I_PH + k] = 2 * Math.PI * hash01(seedVal, gx, gz, tag * 31 + 201 + k);
         }
-        q[I_OUT] = hash01(seedVal, gx, gz, tag * 31 + 301) < pOut(r, cx, cz) ? 1 : 0;
+        q[I_OUT] = hash01(seedVal, gx, gz, tag * 31 + 301) < pOut(r, cx, cz, gen) ? 1 : 0;
         return q;
     }
 
-    /** 密度系数：按水分盈余（P / PET）判湿——暖区保持 P=0.20..0.44 干旱截断（与 MacroHydro.WASH_ARID 对齐），寒带低蒸发冰川盾地平滑降至 P=0.12..0.36，再 ×(1 + 3.6·冷度)。 */
+    /** 单元总成因密度权重上界（共享格网四角点极大值，供 TRIES 候选预算与双线性采样共用）。 */
     static double climate(int gx, int gz) {
-        return climate(gx, gz, coldness(gx, gz));
+        return cellProvinceDensities(STATE, gx, gz, new double[GEN_COUNT]);
     }
 
-    private static double climate(int gx, int gz, double cold) {
-        double x = (gx + 0.5) * CELL, z = (gz + 0.5) * CELL;
-        double p = MacroClimate.precipitation(x, z);
-        double t = MacroClimate.temperature(x, z);
-        double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, p));
-        double wet = sstep((p / pet - 0.35) / 0.85);
-        if (wet <= 0.0) return 0.0;
-        double lat = MacroClimate.geoLatitudeDeg(z);
-        double lgmIce = Math.max(cold, sstep((lat - 44.0) / 14.0) * sstep((11.0 - t) / 9.0));
-        double[] tg = MacroTerrain.geology(x, z);
+    private static double[] cornerDensities(State st, int vx, int vz) {
+        long key = com.wegener.util.HashKeys.of(vx, vz);
+        double[] d = st.corners.get(key);
+        if (d != null) return d;
+        double[] calc = new double[GEN_COUNT];
+        pointProvinceDensities(st.seed, vx * (double) CELL, vz * (double) CELL, calc);
+        boolean nonZero = false;
+        for (int g = 0; g < GEN_COUNT; g++) {
+            if (calc[g] > 0.0) { nonZero = true; break; }
+        }
+        double[] res = nonZero ? calc : ZERO_DENS;
+        if (st.corners.size() > CORNER_CACHE_MAX) st.corners.clear();
+        double[] prev = st.corners.putIfAbsent(key, res);
+        return prev != null ? prev : res;
+    }
+
+    private static double cellProvinceDensities(State st, int gx, int gz, double[] out6) {
+        double[] c00 = cornerDensities(st, gx, gz);
+        double[] c10 = cornerDensities(st, gx + 1, gz);
+        double[] c01 = cornerDensities(st, gx, gz + 1);
+        double[] c11 = cornerDensities(st, gx + 1, gz + 1);
+        double sum = 0.0;
+        for (int g = 0; g < GEN_COUNT; g++) {
+            double mx = Math.max(Math.max(c00[g], c10[g]), Math.max(c01[g], c11[g]));
+            out6[g] = mx;
+            sum += mx;
+        }
+        return sum;
+    }
+
+    /** 单点 6 大地质-气候-水文成因省物理密度权重。 */
+    static void pointProvinceDensities(long seed, double x, double z, double[] out6) {
+        java.util.Arrays.fill(out6, 0.0);
         double hM = MacroTerrain.heightMacro(x, z);
-        double alluvialB = 0.35 * sstep((tg[2] - 0.30) / 0.35)
-            * (1.0 - sstep((tg[0] - 0.15) / 0.25)) * (1.0 - sstep((hM - 78.0) / 24.0));
-        double riftSig = Math.max(tg[14], Math.max(Math.round(tg[8]) == 5 ? 0.85 : 0.0,
-            Math.max(0.75 * tg[5], 0.80 * tg[18])));
-        double riftB = 0.45 * sstep((riftSig - 0.25) / 0.40);
-        double karstB = 0.28 * sstep((tg[17] - 0.35) / 0.35);
-        double geomBase = 0.22 + Math.max(alluvialB, Math.max(riftB, karstB));
-        return wet * (geomBase + 3.6 * lgmIce);
+        if (hM < SEA - 12.0) return;
+        double p = MacroClimate.precipitation(x, z);
+        if (p < 0.08) return;
+        double hClim = Math.max(SEA, hM);
+        double t = MacroClimate.temperatureAtHeight(x, z, hClim);
+        double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, p));
+        double wet = sstep((p / pet - 0.35) / 0.85) * sstep((p - 0.08) / 0.12);
+        if (wet <= 1e-4) return;
+
+        double tSum = MacroClimate.summerTemp(x, z, hClim);
+        double iceFreeSummer = sstep((tSum - 2.2) / 4.5);   // 常年封冻极地冰盖核心区平滑退化至 0
+
+        double lat = MacroClimate.geoLatitudeDeg(z);
+        double lgmSheet = sstep((lat - 44.0) / 10.0) * sstep((9.5 - t) / 8.5) * sstep((p - 0.18) / 0.22);
+
+        double[] tg = MacroTerrain.geology(x, z);
+        double[] geo = com.wegener.terrain.Geology.fromGeology(tg, p, t);
+        double mtn = tg[0], crat = tg[1], br = tg[5], rift = tg[14];
+        double wSed = geo[com.wegener.terrain.Geology.SED];
+        double wBase = geo[com.wegener.terrain.Geology.BASEMENT];
+        double wVolc = geo[com.wegener.terrain.Geology.VOLC];
+        double wCarb = geo[com.wegener.terrain.Geology.CARBONATE];
+        double uUp = geo[com.wegener.terrain.Geology.U];
+
+        double marginBand = sstep((lgmSheet - 0.08) / 0.25) * (1.0 - 0.55 * sstep((lgmSheet - 0.72) / 0.28));
+        double permafrostWindow = sstep((-0.5 - t) / 4.0) * (1.0 - sstep((-15.0 - t) / 6.0)) * sstep((tSum - 2.2) / 4.5);
+
+        // 区域性湖群包络（破除全陆均匀撒点：盾地湖群、冰碛带、热喀斯特湖群呈真实空间集聚；仅当气候/冰盖门控非零时求 fbm）
+        double shieldCluster = 0.25;
+        if (lgmSheet > 1e-4 && iceFreeSummer > 1e-4) {
+            double shieldN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x51E1DL, x, z, 1800.0, 2, 0.5);
+            shieldCluster += 1.15 * sstep((shieldN - 0.34) / 0.38);
+        }
+        double moraineCluster = 0.20;
+        if (marginBand > 1e-4 && iceFreeSummer > 1e-4) {
+            double moraineN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x40A1E1L, x, z, 1500.0, 2, 0.5);
+            moraineCluster += 1.15 * sstep((moraineN - 0.35) / 0.38);
+        }
+        double thermoCluster = 0.20;
+        if (permafrostWindow > 1e-4) {
+            double thermoN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x74E201L, x, z, 1400.0, 2, 0.5);
+            thermoCluster += 1.25 * sstep((thermoN - 0.36) / 0.38);
+        }
+
+        // 1) 冰蚀结晶盾地湖（加拿大盾地/芬兰模式：限中低起伏基底盾地 mtn<56，高山交由 Cirques/PiedmontLakes）
+        out6[GEN_GLACIAL_SHIELD] = wet * iceFreeSummer * lgmSheet
+            * sstep((Math.max(wBase, 0.85 * crat) - 0.28) / 0.40)
+            * (1.0 - sstep((mtn - 32.0) / 24.0))
+            * shieldCluster * 1.85;
+
+        // 2) LGM 冰缘冰碛/锅穴湖
+        out6[GEN_GLACIAL_MORAINE] = wet * iceFreeSummer * marginBand
+            * sstep((wSed - 0.20) / 0.40)
+            * (1.0 - sstep((mtn - 25.0) / 30.0))
+            * moraineCluster * 1.35;
+
+        // 3) 未冰川化多年冻土热喀斯特浅湖（平坦冷沉积低地 + 夏季融冻层，极地干冷冰盖区归零）
+        out6[GEN_THERMOKARST] = wet * permafrostWindow
+            * (1.0 - 0.75 * sstep((lgmSheet - 0.35) / 0.45))
+            * sstep((wSed - 0.20) / 0.35)
+            * (1.0 - sstep((mtn - 12.0) / 18.0))
+            * (1.0 - sstep((hM - 98.0) / 22.0))
+            * thermoCluster * 0.90;
+
+        // 4) 冲积泛滥平原/三角洲背沼湖
+        out6[GEN_ALLUVIAL] = wet * iceFreeSummer
+            * sstep((wSed - 0.20) / 0.35)
+            * (1.0 - sstep((mtn - 14.0) / 18.0))
+            * (1.0 - sstep((hM - 100.0) / 22.0))
+            * 0.90;
+
+        // 5) 真活跃裂谷 / 盆岭地堑深湖（严禁使用无距离约束的 tg[8]==5 与古缝合线 tg[18]；限伸展谷地 mtn<57，排除高造山挤压带）
+        double brGrabenSig = (Math.round(tg[8]) == 5 && tg[7] < 2600.0 && br < 14.0) ? extensionalTroughSignal(x, z, hM) : 0.0;
+        double riftSig = Math.max(sstep((rift - 3.0) / 14.0), brGrabenSig);
+        out6[GEN_RIFT] = wet * iceFreeSummer * riftSig * (1.0 - sstep((mtn - 35.0) / 22.0)) * 1.15;
+
+        // 6) 温暖湿润碳酸盐岩喀斯特溶蚀湖/坡立谷（统一承接含水喀斯特溶潭）
+        out6[GEN_KARST] = wet * iceFreeSummer
+            * sstep((wCarb - 0.28) / 0.24)
+            * (1.0 - sstep((wVolc - 0.20) / 0.18))
+            * (1.0 - sstep((uUp - 85.0) / 30.0))
+            * sstep((t - 3.5) / 6.5)
+            * sstep((p - 0.30) / 0.20)
+            * 1.20;
+    }
+
+    /** 判别伸展带（e1<2600）地堑槽谷特征（须呈两侧高、中间低的 U/地堑横截面，排斥地垒山脊）。 */
+    private static double extensionalTroughSignal(double x, double z, double h0) {
+        final double d = 280.0;
+        double hE = MacroTerrain.heightMacro(x + d, z), hW = MacroTerrain.heightMacro(x - d, z);
+        double hS = MacroTerrain.heightMacro(x, z + d), hN = MacroTerrain.heightMacro(x, z - d);
+        double dipX = 0.5 * (hE + hW) - h0;
+        double dipZ = 0.5 * (hS + hN) - h0;
+        double maxDip = Math.max(dipX, dipZ);
+        return 0.70 * sstep((maxDip - 6.0) / 14.0);
     }
 
     static double coldness(int gx, int gz) {
@@ -1067,6 +1348,28 @@ final class Ponds {
         dz += latGrad;
         if (Math.abs(dx) < 1e-6 && Math.abs(dz) < 1e-6) return 0.0;
         return Math.atan2(dz, dx);
+    }
+
+    /** 裂谷/地堑长轴走向角（沿宏观谷底最小曲率特征方向对齐，零水平谷壁斜穿）。 */
+    static double riftStrike(double x, double z) {
+        final double d = 192.0;
+        double h0 = MacroTerrain.heightMacro(x, z);
+        double hE = MacroTerrain.heightMacro(x + d, z), hW = MacroTerrain.heightMacro(x - d, z);
+        double hS = MacroTerrain.heightMacro(x, z + d), hN = MacroTerrain.heightMacro(x, z - d);
+        double hNE = MacroTerrain.heightMacro(x + d, z + d), hNW = MacroTerrain.heightMacro(x - d, z + d);
+        double hSE = MacroTerrain.heightMacro(x + d, z - d), hSW = MacroTerrain.heightMacro(x - d, z - d);
+        double dxx = hE + hW - 2.0 * h0;
+        double dzz = hS + hN - 2.0 * h0;
+        double dxz = 0.25 * (hNE - hNW - hSE + hSW);
+        double diff = 0.5 * (dxx - dzz);
+        if (diff * diff + dxz * dxz > 1e-4) {
+            return 0.5 * Math.atan2(-dxz, -diff);
+        }
+        double gx = hE - hW, gz = hS - hN;
+        if (gx * gx + gz * gz > 1e-6) {
+            return Math.atan2(-gx, gz);
+        }
+        return 0.0;
     }
 
     private static double dirBound(double[] q, double dx, double dz, double d) {
@@ -1126,15 +1429,42 @@ final class Ponds {
         return false;
     }
 
-    /** 选址（只看地形，不看小溪）：通过则返回基础湖面，否则 NaN。 */
+    /** 选址（只看地形与成因宿主契约，不看小溪）：通过则返回基础湖面，否则 NaN。 */
     private static double siteLevel(double[] q) {
         double cx = q[I_X], cz = q[I_Z], r = q[I_R];
-        // 廉价预筛（只用解析宏观面，不碰水文）：最终面在宏观面上再刻沟谷、起伏只增不减，宏观面就已超限的不必再算。
-        // 大湖岸点离区块远（~100–250 格），每个点求最终面都要连带求解新的水文粗格——W5 实测一个 r=101 的候选让冷启动 +45 ms/chunk
+        byte gen = (byte) Math.round(q[I_GEN]);
+        if (MacroTerrain.inActiveVolcanoCore(cx, cz, 50.0)) return Double.NaN;
         if (MacroHydro.hasChannel(cx, cz)
                 || MacroHydro.nearestRiverEdgeWithin(cx, cz, 10.0, true) < 8.0) return Double.NaN;
         if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return Double.NaN;
         if (!Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))) return Double.NaN;
+
+        // 点级成因宿主再校验（严防成因湖逸出地质母体或悬停于干丘陵）
+        double hM = MacroTerrain.heightMacro(cx, cz);
+        if (gen == GEN_ALLUVIAL) {
+            if (MacroHydro.nearestRiverEdgeWithin(cx, cz, 240.0, true) > 220.0 && hM > 72.0) return Double.NaN;
+        } else if (gen == GEN_RIFT) {
+            double[] tg = MacroTerrain.geology(cx, cz);
+            if (tg[0] >= 48.0) return Double.NaN;
+            if (tg[14] < 2.5 && !(Math.round(tg[8]) == 5 && tg[7] < 2600.0 && tg[5] < 14.0 && extensionalTroughSignal(cx, cz, hM) > 0.12)) {
+                return Double.NaN;
+            }
+        } else if (gen == GEN_GLACIAL_SHIELD) {
+            if (MacroTerrain.geology(cx, cz)[0] >= 48.0) return Double.NaN;
+        } else if (gen == GEN_KARST) {
+            double p = MacroClimate.precipitation(cx, cz);
+            double t = MacroClimate.temperatureAtHeight(cx, cz, Math.max(SEA, hM));
+            if (t < 3.5 || p < 0.30) return Double.NaN;
+            double[] tg = MacroTerrain.geology(cx, cz);
+            double[] geo = com.wegener.terrain.Geology.fromGeology(tg, p, t);
+            if (geo[com.wegener.terrain.Geology.CARBONATE] < 0.28 || geo[com.wegener.terrain.Geology.VOLC] >= 0.35
+                    || geo[com.wegener.terrain.Geology.U] >= 100.0) return Double.NaN;
+        } else if (gen == GEN_THERMOKARST) {
+            double t = MacroClimate.temperatureAtHeight(cx, cz, Math.max(SEA, hM));
+            double tSum = MacroClimate.summerTemp(cx, cz, Math.max(SEA, hM));
+            if (t >= -0.5 || tSum <= 1.2 || MacroTerrain.geology(cx, cz)[0] >= 20.0) return Double.NaN;
+        }
+
         double[] p = new double[2];
         double[] rx = new double[RIM_N], rz = new double[RIM_N];
         for (int k = 0; k < RIM_N; k += 4) {
@@ -1147,11 +1477,13 @@ final class Ponds {
         }
         double hc = surf(cx, cz);
         if (hc < SEA + 3) return Double.NaN;
+        if (gen == GEN_ALLUVIAL && hc >= 122.0) return Double.NaN;
+        if (gen == GEN_THERMOKARST && hc >= 122.0) return Double.NaN;
         double drainC = Relief.pondMountainDrainOrReject(cx, cz, hc, MTN_DRAIN_MAX, MTN_LIFT_MAX);
         if (drainC < 0.0) return Double.NaN;
         double mtnDamp = sstep((drainC - 14.0) / 12.0);
-        double rTol = rimTol(r) * (1.0 - 0.20 * mtnDamp), cTol = centerTol(r);
-        double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE;
+        double rTol = rimTol(r, gen) * (1.0 - 0.20 * mtnDamp), cTol = centerTol(r, gen);
+        double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE, rimSum = 0.0;
         for (int pass = 0; pass < 2; pass++) {
             for (int k = 0; k < RIM_N; k++) {
                 if ((pass == 0) != ((k & 3) == 0)) continue;
@@ -1166,29 +1498,21 @@ final class Ponds {
                 double h = surf(rx[k], rz[k]);
                 if (h - 0.5 < SEA + 2) return Double.NaN;
                 lo = Math.min(lo, h); hi = Math.max(hi, h);
+                rimSum += h;
                 if (hi - lo > rTol) return Double.NaN;                    // 湖岸起伏大 = 坡上，不是洼地
-                if (hc > lo + cTol) return Double.NaN;                    // 湖心高出湖岸 = 小丘
+                if (hc > lo + cTol) return Double.NaN;                    // 湖心高出湖岸 = 凸丘，禁强挖
                 if (pass == 0) {
                     if (Relief.pondMountainDrainOrReject(rx[k], rz[k], h, MTN_DRAIN_MAX, MTN_LIFT_MAX) < 0.0) return Double.NaN;
                 }
             }
         }
+        double rimAvg = rimSum / RIM_N;
+        if (gen == GEN_RIFT && hc > rimAvg + 0.35) return Double.NaN;     // 裂谷湖严禁挂在地垒峰巅/高肩之上
         return lo - 0.5;
     }
 
-    /** 湖岸（ρ=1.1，24 点）最低地面。 */
-    private static double rimMin(double[] q) {
-        Pond shape = new Pond(null, q, 0, 0);
-        double lo = Double.MAX_VALUE;
-        for (int k = 0; k < RIM_N; k++) {
-            double[] p = shape.point(1.1, 2 * Math.PI * k / RIM_N);
-            lo = Math.min(lo, surf(p[0], p[1]));
-        }
-        return lo;
-    }
-
     /**
-     * 接出流：本湖出口为源的出流溪（Creeks 追出的、接上溪/河/湖/海才有）→ 标记有出流。
+     * 接出流并依预设地质成因省赋予物理湖盆深度参数。
      */
     private static Pond buildPond(State st, RawCell rc, int gx, int gz, int idx, double[] q, double level) {
         if (level < SEA + 2) return null;
@@ -1223,38 +1547,32 @@ final class Ponds {
         }
         double drainU = Relief.staticDrain(cx, cz, level);
         double mtnDamp = sstep((drainU - 8.0) / 14.0);
-        double[] tg = MacroTerrain.geology(cx, cz);
-        double[] ca = MacroTerrain.calderaAt(cx, cz);
-        double cold = coldness(gx, gz);
-        double temp = MacroClimate.temperature(cx, cz);
-        double lat = MacroClimate.geoLatitudeDeg(cz);
-        byte genesis;
+        byte genesis = (byte) Math.round(q[I_GEN]);
         double cap, baseD, kD;
-        if (tg[14] >= 0.28 || Math.round(tg[8]) == 5 || tg[5] >= 0.45 || tg[18] >= 0.45) {
-            genesis = GEN_RIFT;
+        if (genesis == GEN_RIFT) {
             cap = 22.0 - 6.0 * mtnDamp;
-            baseD = 4.0;
+            baseD = 4.5;
             kD = 0.36;
-        } else if ((ca != null && ca[1] < 2.2) || tg[9] > 0.5 || tg[16] > 0.5) {
-            genesis = GEN_CRATER;
-            cap = 16.0 - 4.0 * mtnDamp;
-            baseD = 3.5;
-            kD = 0.28;
-        } else if (cold >= 0.38 || (temp < 2.5 && (lat >= 46.0 || tg[0] >= 0.32))) {
-            genesis = GEN_GLACIAL;
+        } else if (genesis == GEN_KARST) {
+            cap = 13.0 - 3.5 * mtnDamp;
+            baseD = 3.0;
+            kD = 0.22;
+        } else if (genesis == GEN_GLACIAL_SHIELD) {
             cap = 15.0 - 4.0 * mtnDamp;
             baseD = 2.8;
             kD = 0.24;
-        } else if (tg[2] >= 0.32 && tg[0] < 0.28 && level < 92.0) {
-            genesis = GEN_ALLUVIAL;
-            cap = 4.2;
+        } else if (genesis == GEN_GLACIAL_MORAINE) {
+            cap = 8.0 - 2.0 * mtnDamp;
+            baseD = 2.0;
+            kD = 0.16;
+        } else if (genesis == GEN_THERMOKARST) {
+            cap = 2.8;
+            baseD = 1.2;
+            kD = 0.06;
+        } else {
+            cap = 4.0;
             baseD = 1.4;
             kD = 0.08;
-        } else {
-            genesis = GEN_STANDARD;
-            cap = DEPTH_CAP - (DEPTH_CAP - DEPTH_MTN_CAP) * mtnDamp;
-            baseD = DEPTH_BASE;
-            kD = DEPTH_K;
         }
         double depth = Math.min(cap, baseD + Math.max(0.02, kD - 0.05 * mtnDamp) * q[I_R]);
         return new Pond(st, rc, q, level, depth, genesis, gx, gz, idx);
@@ -1275,10 +1593,20 @@ final class Ponds {
         return false;
     }
 
-    // 0134：严控中小湖岸差与凹度，剔除陡坡台阶伪湖，同时为 ≥1000 km² 缓平盆地保留合理出口容差
-    private static double rimTol(double r) { return Math.min(10.0, 1.0 + 0.12 * r); }
+    // 0.6.0：按成因省差异化收紧岸差与中心凸度容差，严禁在普通坡/凸丘强挖浴缸
+    private static double rimTol(double r, byte gen) {
+        if (gen == GEN_ALLUVIAL || gen == GEN_THERMOKARST) return Math.min(4.5, 0.8 + 0.07 * r);
+        if (gen == GEN_RIFT) return Math.min(7.5, 1.0 + 0.09 * r);
+        if (gen == GEN_KARST) return Math.min(6.5, 1.0 + 0.09 * r);
+        return Math.min(7.0, 1.0 + 0.09 * r);
+    }
 
-    private static double centerTol(double r) { return Math.min(3.8, 0.45 + 0.05 * r); }
+    private static double centerTol(double r, byte gen) {
+        if (gen == GEN_ALLUVIAL || gen == GEN_THERMOKARST) return Math.min(0.75, 0.25 + 0.015 * r);
+        if (gen == GEN_RIFT) return Math.min(0.95, 0.30 + 0.015 * r);
+        if (gen == GEN_KARST) return Math.min(1.00, 0.35 + 0.020 * r);
+        return Math.min(1.50, 0.40 + 0.025 * r);
+    }
 
     /** 选址用的面：刻溪前的最终面（0080r：不依赖小溪层，见 accepted）。 */
     private static double surf(double x, double z) {

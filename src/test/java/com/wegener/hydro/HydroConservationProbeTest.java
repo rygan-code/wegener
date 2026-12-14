@@ -250,8 +250,12 @@ public final class HydroConservationProbeTest {
                                 String.format("Secondary delta sub-branch q mismatch at (%d,%d)", cx, cz));
                         }
                         boolean fromMain = false;
-                        for (int pi = 0; pi < deltaMain.pl.xs.length; pi++) {
-                            if (Math.hypot(pc.p0x - deltaMain.pl.xs[pi], pc.p0z - deltaMain.pl.zs[pi]) < 4.5) {
+                        double[] mxs = deltaMain.pl.xs, mzs = deltaMain.pl.zs;
+                        for (int pi = 0; pi < mxs.length - 1; pi++) {
+                            double ex = mxs[pi + 1] - mxs[pi], ez = mzs[pi + 1] - mzs[pi];
+                            double l2 = ex * ex + ez * ez;
+                            double u = l2 > 1e-9 ? Math.max(0.0, Math.min(1.0, ((pc.p0x - mxs[pi]) * ex + (pc.p0z - mzs[pi]) * ez) / l2)) : 0.0;
+                            if (Math.hypot(pc.p0x - (mxs[pi] + ex * u), pc.p0z - (mzs[pi] + ez * u)) < 1.0) {
                                 fromMain = true;
                                 break;
                             }

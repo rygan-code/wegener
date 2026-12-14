@@ -1022,7 +1022,7 @@ public final class WegenerSurfaceFeatures {
         for (int lz = minLz; lz <= maxLz; lz++) {
             for (int lx = minLx; lx <= maxLx; lx++) {
                 int vx = x0 + lx, vz = z0 + lz;
-                int ySurf = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                int ySurf = resolveOceanFloorY(chunk, lx, lz, vx, vz, bp);
                 for (int y = Math.min(55, ySurf + 12); y >= Math.max(chunk.getMinBuildHeight(), ySurf - 2); y--) {
                     bp.set(vx, y, vz);
                     if (chunk.getBlockState(bp).is(Blocks.MAGMA_BLOCK)) {
@@ -1035,6 +1035,23 @@ public final class WegenerSurfaceFeatures {
                 }
             }
         }
+    }
+
+    /** 解析穿透极地海冰/积雪覆层的真实海底固体顶 y（海冰抬高 {@code OCEAN_FLOOR_WG} 时回退宏观终面）。 */
+    private static int resolveOceanFloorY(ChunkAccess chunk, int lx, int lz, int x, int z, BlockPos.MutableBlockPos bp) {
+        int y = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+        if (y >= 62) {
+            BlockState st = chunk.getBlockState(bp.set(x, y, z));
+            if ((st.is(Blocks.ICE) || st.is(Blocks.PACKED_ICE) || st.is(Blocks.BLUE_ICE)
+                    || st.is(Blocks.SNOW_BLOCK) || st.is(Blocks.SNOW))
+                    && MacroTerrain.height(x, z) < 62.5) {
+                double fh = MacroErosion.finalHeight(x, z);
+                if (fh < 62.0) {
+                    return Math.min(60, (int) Math.ceil(fh) - 1);
+                }
+            }
+        }
+        return y;
     }
 
     private static boolean isNaturalSoilOrSand(BlockState st) {
@@ -1222,18 +1239,26 @@ public final class WegenerSurfaceFeatures {
                     continue;
                 }
 
-                boolean isGlacial = isMacro ? (gen == MacroHydro.LAKE_GENESIS_GLACIAL) : (gen == 3);
+                boolean isGlacial = isMacro ? (gen == MacroHydro.LAKE_GENESIS_GLACIAL) : (gen == 3 || gen == 4);
+                boolean isRift = isMacro ? (gen == MacroHydro.LAKE_GENESIS_TECTONIC_RIFT) : (gen == 1);
                 boolean isRiftOrCrater = isMacro
                     ? (gen == MacroHydro.LAKE_GENESIS_TECTONIC_RIFT)
-                    : (gen == 1 || gen == 2);
+                    : (gen == 1);
+                boolean isKarst = !isMacro && gen == 2;
+                boolean isThermokarst = !isMacro && gen == 5;
                 boolean isAlluvialOrStd = isMacro
                     ? (gen == MacroHydro.LAKE_GENESIS_ALLUVIAL || gen == MacroHydro.LAKE_GENESIS_STANDARD)
-                    : (gen == 0 || gen == 4);
+                    : (gen == 0);
 
-                // 2) 基岩陡岸 / 裂谷火口断崖
-                if (slope >= 3 || (isRiftOrCrater && slope >= 2)) {
+                // 2) 基岩陡岸 / 裂谷断崖 / 喀斯特灰岩峭岸
+                if (slope >= 3 || ((isRiftOrCrater || isKarst) && slope >= 2)) {
                     Block rock;
-                    if (gen == 1 && (slope >= 4 || noise < 0.42)) {
+                    if (isKarst) {
+                        rock = noise < 0.36 ? Blocks.CALCITE
+                            : noise < 0.72 ? Blocks.STONE
+                            : noise < 0.88 ? Blocks.MOSSY_COBBLESTONE
+                            : Blocks.DRIPSTONE_BLOCK;
+                    } else if (isRift && (slope >= 4 || noise < 0.42)) {
                         rock = noise < 0.25 ? Blocks.BASALT
                             : noise < 0.65 ? Blocks.DEEPSLATE
                             : Blocks.COBBLED_DEEPSLATE;
@@ -1241,6 +1266,32 @@ public final class WegenerSurfaceFeatures {
                         rock = noise < 0.42 ? Blocks.STONE : noise < 0.74 ? Blocks.ANDESITE : Blocks.TUFF;
                     }
                     chunk.setBlockState(bp, rock.defaultBlockState(), false);
+                    continue;
+                }
+
+                // 2b) 喀斯特缓岸碳酸盐岩滩
+                if (isKarst && slope <= 2 && above <= 2.4) {
+                    if (noise < 0.42) {
+                        chunk.setBlockState(bp, Blocks.CALCITE.defaultBlockState(), false);
+                    } else if (noise < 0.72) {
+                        chunk.setBlockState(bp, Blocks.STONE.defaultBlockState(), false);
+                    } else if (noise < 0.88) {
+                        chunk.setBlockState(bp, Blocks.GRAVEL.defaultBlockState(), false);
+                    }
+                    continue;
+                }
+
+                // 2c) 多年冻土热喀斯特低温泥炭/冻融碎屑浅岸
+                if (isThermokarst && slope <= 2 && above <= 2.2) {
+                    if (noise < 0.36) {
+                        chunk.setBlockState(bp, Blocks.MUD.defaultBlockState(), false);
+                    } else if (noise < 0.68) {
+                        chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
+                    } else if (noise < 0.88) {
+                        chunk.setBlockState(bp, Blocks.PODZOL.defaultBlockState(), false);
+                    } else {
+                        chunk.setBlockState(bp, Blocks.GRAVEL.defaultBlockState(), false);
+                    }
                     continue;
                 }
 
@@ -2633,7 +2684,7 @@ public final class WegenerSurfaceFeatures {
             int qz = lz >> 2;
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx;
-                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                int y0 = resolveOceanFloorY(chunk, lx, lz, x, z, bp);
                 if (y0 >= 61 || y0 < minBuildY + 4) continue;
                 bp.set(x, y0, z);
                 BlockState baseSt = chunk.getBlockState(bp);

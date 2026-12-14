@@ -59,13 +59,18 @@ public final class Drainage {
         if (Double.isNaN(wl)) {
             double pw = MacroErosion.pondWater(x, z);
             double cw = Creeks.water(x, z);
-            wl = (!Double.isNaN(pw) && !Double.isNaN(cw)) ? Math.max(pw, cw) : (!Double.isNaN(pw) ? pw : cw);
+            if (!Double.isNaN(pw) && !Double.isNaN(cw)) wl = Math.max(pw, cw);
+            else if (!Double.isNaN(pw)) wl = pw;
+            else {
+                double glw = MacroErosion.piedmontLakeWater(x, z);
+                if (!Double.isNaN(glw) && !Double.isNaN(cw)) wl = Math.max(glw, cw);
+                else if (!Double.isNaN(glw)) wl = glw;
+                else wl = cw;
+            }
         }
         if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z);
-        if (Double.isNaN(wl)) wl = MacroErosion.karstTarnWater(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.saltPlayaWater(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.glacialTarnWater(x, z);
-        if (Double.isNaN(wl)) wl = MacroErosion.piedmontLakeWater(x, z);
         if (Double.isNaN(wl)) wl = MacroErosion.piedmontSpringWater(x, z);
         return wl;
     }
@@ -77,13 +82,18 @@ public final class Drainage {
         if (Double.isNaN(wl)) {
             double pw = MacroErosion.pondWater(x, z, finalBed);
             double cw = Creeks.waterForBed(x, z, finalBed);
-            wl = (!Double.isNaN(pw) && !Double.isNaN(cw)) ? Math.max(pw, cw) : (!Double.isNaN(pw) ? pw : cw);
+            if (!Double.isNaN(pw) && !Double.isNaN(cw)) wl = Math.max(pw, cw);
+            else if (!Double.isNaN(pw)) wl = pw;
+            else {
+                double glw = MacroErosion.piedmontLakeWater(x, z, finalBed);
+                if (!Double.isNaN(glw) && !Double.isNaN(cw)) wl = Math.max(glw, cw);
+                else if (!Double.isNaN(glw)) wl = glw;
+                else wl = cw;
+            }
         }
         if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z, finalBed);
-        if (Double.isNaN(wl)) wl = MacroErosion.karstTarnWater(x, z, finalBed);
         if (Double.isNaN(wl)) wl = MacroErosion.saltPlayaWater(x, z, finalBed);
         if (Double.isNaN(wl)) wl = MacroErosion.glacialTarnWater(x, z, finalBed);
-        if (Double.isNaN(wl)) wl = MacroErosion.piedmontLakeWater(x, z, finalBed);
         if (Double.isNaN(wl)) wl = MacroErosion.piedmontSpringWater(x, z, finalBed);
         return wl;
     }

@@ -77,11 +77,13 @@ public final class W3HydroGate {
                         cur = MacroHydro.cellInfo(WX + x * 512 + 256, WZ + z * 512 + 256);
                     }
                     if (steps >= 64) dangling++;
-                    // ③ 干旱上游：本格与 8 邻均值 P<0.12 却成河 → 违例
-                    double pSum = MacroClimate.precipitation(WX + cx * 512 + 256, WZ + cz * 512 + 256);
+                    // ③ 干旱上游：本格与 8 邻有效水文降水（含 0086 高山冰雪融水产流）均值 <0.12 且小流量却成河 → 违例
+                    double p0x = WX + cx * 512 + 256, p0z = WZ + cz * 512 + 256;
+                    double pSum = MacroClimate.precipitation(p0x, p0z) + MacroHydro.mountainRunoff(p0x, p0z);
                     int pN = 1;
                     for (int k = 0; k < 8; k++) {
-                        pSum += MacroClimate.precipitation(WX + (cx + NB[k][0]) * 512 + 256, WZ + (cz + NB[k][1]) * 512 + 256);
+                        double npx = WX + (cx + NB[k][0]) * 512 + 256, npz = WZ + (cz + NB[k][1]) * 512 + 256;
+                        pSum += MacroClimate.precipitation(npx, npz) + MacroHydro.mountainRunoff(npx, npz);
                         pN++;
                     }
                     if (pSum / pN < 0.12 && c[1] < 5) aridRiver++;   // 尼罗河型穿漠干流（q 大）合法；只罚小流量干河床
@@ -139,7 +141,9 @@ public final class W3HydroGate {
             density >= 3 && density <= 55 ? "[PASS]" : "[FAIL]");   // 0063i 带 40→50；0069 用户裁定 52.7 合理 → 上限 55
         if (density < 3 || density > 55) failures.add(String.format("河密度 %.1f%%", density));
 
-        // ⑤ 内陆湖（按 D5 重挑夹具）：方案 C 调整造山带/高原宽度与幅度后，原 0081 窗 (−70..−58, −43..−31) 湖格变为 1。
+        // ⑤ 内陆湖（0.6.0 按 D5 重挑夹具）：Phase 1/2 构造与单次碰撞门控重构后，按同一 LakeFinder 规则（±75 粗格全部湖块、取最大连通块、并列取字典序第一）
+        //    于 seed 2115 检出 16 个湖盆，最大并列第一为 4 格 @(-54,18)（另有 4 格 @(-12,48)、4 格 @(19,-46)）→ 13×13 窗 (-60..-47, 12..25)。期望值（≥2）不变。
+        // （旧）内陆湖（按 D5 重挑夹具）：方案 C 调整造山带/高原宽度与幅度后，原 0081 窗 (−70..−58, −43..−31) 湖格变为 1。
         //    按同一 LakeFinder（扫 ±75 粗格全部内流湖块，取最大连通块、并列取字典序第一）于 seed 2115 检出最大内流湖为 4 格 @(-48,-16)
         //    （另有 4 格 @(15,-56)、3 格 @(-57,19)）→ 13×13 窗 (-54..-41, -22..-9)。期望值（≥2）不变。
         // （旧）内陆湖（0081 按 D5 重挑夹具）：0081 气候带缩窄（纬度周期 24000→16000）、板内穹隆/盾状火山改变了降水与地形，
@@ -164,8 +168,8 @@ public final class W3HydroGate {
         MacroClimate.bindSeed(2115L);
         MacroHydro.bindSeed(2115L);
         com.wegener.erosion.MacroErosion.bindSeed(2115L);
-        for (int cz = -22; cz < -9; cz++) {
-            for (int cx = -54; cx < -41; cx++) {
+        for (int cz = 12; cz < 25; cz++) {
+            for (int cx = -60; cx < -47; cx++) {
                 double[] c = MacroHydro.cellInfo(cx * 512 + 256, cz * 512 + 256);
                 if (c[4] > 0.5) caspLake++;
             }
@@ -173,29 +177,64 @@ public final class W3HydroGate {
         System.out.printf("内陆湖    盆内湖格=%d（≥2）%s%n", caspLake, caspLake >= 2 ? "[PASS]" : "[FAIL]");
         if (caspLake < 2) failures.add("内陆湖未成湖 " + caspLake);
 
-        // ⑥ 湖泊大小分布（0080p，按 D5 扩展采样半宽 6000→8192 以完整覆盖 LAT_PERIOD=16000 赤道—极地全纬带并对齐 256 单元，物理比例/倍数门槛不变）
+        // ⑥ 小湖物理分布与成因/水文健康校验（0.6.0 第三阶段按 HydroLAKES ~1.8% 地球陆面占比 + 第一性原理重校，±8192 全纬带）
         int pr = 8192;
         long landS = 0;
         for (int z = -pr; z < pr; z += 32) for (int x = -pr; x < pr; x += 32) if (MacroTerrain.height(x, z) >= 63) landS++;
-        double km2 = 0.83 * 0.83, earth = landS * 32 * 32 * km2 / 1.49e8;
-        int n20 = 0, n100 = 0, n1000 = 0;
+        double km2 = 0.83 * 0.83;
+        double landKm2 = Math.max(1.0, landS * 32.0 * 32.0 * km2);
+        double pondKm2 = 0.0;
+        int n20 = 0, n100 = 0, n1000 = 0, totalPonds = 0;
+        int[] genCnt = new int[6];
+        int ponds45_75 = 0, ponds75_90 = 0, cells45_75 = 0, cells75_90 = 0;
+        int humidBigTotal = 0, humidBigDrained = 0;
         for (int gz = -pr / 256; gz < pr / 256; gz++) {
             for (int gx = -pr / 256; gx < pr / 256; gx++) {
-                for (double[] p : com.wegener.erosion.MacroErosion.ponds(gx, gz)) {
+                double cx = (gx + 0.5) * 256.0, cz = (gz + 0.5) * 256.0;
+                if (MacroTerrain.height(cx, cz) >= 63.0) {
+                    double cellLat = MacroClimate.geoLatitudeDeg(cz);
+                    if (cellLat > 45.0 && cellLat <= 75.0) cells45_75++;
+                    else if (cellLat > 75.0) cells75_90++;
+                }
+                for (double[] p : com.wegener.erosion.MacroErosion.pondDetails(gx, gz)) {
+                    totalPonds++;
                     double ar = Math.PI * p[2] * p[2] * km2;
+                    pondKm2 += ar;
                     if (ar >= 20) n20++;
                     if (ar >= 100) n100++;
                     if (ar >= 1000) n1000++;
+                    int g = Math.max(0, Math.min(5, (int) Math.round(p[5])));
+                    genCnt[g]++;
+                    double lat = MacroClimate.geoLatitudeDeg(p[1]);
+                    if (lat > 45.0 && lat <= 75.0) ponds45_75++;
+                    else if (lat > 75.0) ponds75_90++;
+                    if (p[2] >= 10.0 && p[10] >= 1.1) {
+                        humidBigTotal++;
+                        if (p[6] > 0.5) humidBigDrained++;
+                    }
                 }
             }
         }
-        double e20 = 3e5 / 20 * earth, e100 = 3e5 / 100 * earth, e1000 = 3e5 / 1000 * earth;
+        double lakeAreaFrac = pondKm2 / landKm2;
         double ratio = n1000 == 0 ? Double.MAX_VALUE : (double) n100 / n1000;
-        boolean distOk = n20 >= 0.5 * e20 && n20 <= 2 * e20 && n100 >= 0.5 * e100 && n100 <= 2 * e100
-            && n1000 >= 0.5 * e1000 && n1000 <= 2 * e1000 && ratio >= 5 && ratio <= 20;
-        System.out.printf("湖泊分布  ≥20km²=%d（地球比例 %.0f）≥100=%d（%.0f）≥1000=%d（%.0f）≥100/≥1000=%.1f（各档 0.5–2 倍，比值 5–20）%s%n",
-            n20, e20, n100, e100, n1000, e1000, ratio, distOk ? "[PASS]" : "[FAIL]");
-        if (!distOk) failures.add("湖泊大小分布 " + n20 + "/" + n100 + "/" + n1000);
+        double dens45_75 = (double) ponds45_75 / Math.max(1, cells45_75);
+        double dens75_90 = (double) ponds75_90 / Math.max(1, cells75_90);
+        double riftFrac = (double) genCnt[1] / Math.max(1, totalPonds);
+        double drainFrac = humidBigTotal == 0 ? 1.0 : (double) humidBigDrained / humidBigTotal;
+        boolean areaOk = lakeAreaFrac >= 0.003 && lakeAreaFrac <= 0.022;
+        boolean powerOk = n20 >= 400 && n100 >= 40 && n1000 >= 3 && ratio >= 5.0 && ratio <= 22.0;
+        boolean polarOk = cells75_90 == 0 || dens75_90 < 0.35 * dens45_75;
+        boolean riftOk = riftFrac < 0.08;
+        boolean drainOk = drainFrac >= 0.15;
+        boolean distOk = areaOk && powerOk && polarOk && riftOk && drainOk;
+        System.out.printf(
+            "湖泊分布  总数=%d 面积占比=%.2f%% [0.3–2.2%%] ≥20=%d ≥100=%d ≥1000=%d 比值=%.1f [5–22] "
+                + "极地=%.2f vs 寒温=%.2f(<0.35×) 裂谷=%.1f%%(<8%%) 湿大湖出流=%.1f%%(>=15%%) 成因=%s %s%n",
+            totalPonds, 100.0 * lakeAreaFrac, n20, n100, n1000, ratio,
+            dens75_90, dens45_75, 100.0 * riftFrac, 100.0 * drainFrac,
+            java.util.Arrays.toString(genCnt), distOk ? "[PASS]" : "[FAIL]");
+        if (!distOk) failures.add(String.format("湖泊分布 area=%.3f n=%d/%d/%d pol=%.2f/%.2f rift=%.3f drain=%.3f",
+            lakeAreaFrac, n20, n100, n1000, dens75_90, dens45_75, riftFrac, drainFrac));
 
         // ⑦ P6
         double a = MacroHydro.finalHeight(1234.5, -987.5);

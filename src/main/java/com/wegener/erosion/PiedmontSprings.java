@@ -146,12 +146,18 @@ public final class PiedmontSprings {
         if (avoid <= 1e-4) return h;
 
         double target = h;
+        double confineLv = Double.NaN;
         double rho = sp.poolRho(x, z);
         if (rho < 1.18) {
-            double w = sstep(1.18, 0.58, rho);
+            double w = rho <= 0.85 ? 1.0 : sstep(1.18, 0.85, rho);
             double bed = sp.poolLevel - sp.poolDepth * Math.max(0.0, 1.0 - rho * rho);
-            if (bed < target) {
-                target = h + (bed - h) * w;
+            double pTarget = h + (bed - h) * w;
+            if (rho >= 0.98 || pTarget >= sp.poolLevel) {
+                pTarget = Math.max(pTarget, Math.min(h, Math.ceil(sp.poolLevel + 0.35) + 0.05));
+            }
+            if (pTarget < target) {
+                target = pTarget;
+                confineLv = sp.poolLevel;
             }
         }
         if (sp.vx.length >= 2) {
@@ -159,14 +165,25 @@ public final class PiedmontSprings {
             sp.runnelSample(x, z, rs);
             double u = rs[0], lv = rs[1];
             if (u < 1.35 && Double.isFinite(lv)) {
-                double w = sstep(1.35, 0.25, u);
+                double w = u <= 0.82 ? 1.0 : sstep(1.35, 0.82, u);
                 double rDepth = sp.kind == KIND_FAN_TOE ? 1.55 : 1.85;
                 double bed = lv - rDepth * Math.max(0.0, 1.0 - Math.min(1.0, u) * Math.min(1.0, u));
                 double rTarget = h + (bed - h) * w;
-                if (rTarget < target) target = rTarget;
+                if (u >= 0.94 || rTarget >= lv) {
+                    rTarget = Math.max(rTarget, Math.min(h, Math.ceil(lv + 0.35) + 0.05));
+                }
+                if (rTarget < target) {
+                    target = rTarget;
+                    confineLv = lv;
+                }
             }
         }
-        return target < h ? h + (target - h) * avoid : h;
+        if (target >= h) return h;
+        double out = h + (target - h) * avoid;
+        if (Double.isFinite(confineLv) && avoid < 0.9999 && Double.isNaN(water(x, z, out))) {
+            out = Math.max(out, Math.min(h, Math.ceil(confineLv + 0.35) + 0.05));
+        }
+        return out;
     }
 
     /** 山前泉池及溢出细流的水面高程；非水柱或床面未低于水面返回 {@code NaN}。 */

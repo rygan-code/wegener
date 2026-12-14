@@ -530,19 +530,62 @@ public final class CoastalCarverPlanner {
     }
 
     private static boolean connectsNotchToOpenSea(long seed, double wx, double wz, double seaNx, double seaNz) {
+        int sx = (int) Math.floor(wx), sz = (int) Math.floor(wz);
+        // 1) 4-邻接严格正交 DDA 快路径（禁止对角跨实心角块）
         double hLen = Math.hypot(seaNx, seaNz);
-        if (hLen < 1e-6) return false;
-        double nx = seaNx / hLen, nz = seaNz / hLen;
-        int prevX = (int) Math.floor(wx), prevZ = (int) Math.floor(wz);
-        for (int t = 1; t <= 28; t++) {
-            int px = (int) Math.round(wx + t * nx);
-            int pz = (int) Math.round(wz + t * nz);
-            if (px == prevX && pz == prevZ) continue;
-            prevX = px;
-            prevZ = pz;
-            double fh = MacroErosion.finalHeight(px, pz);
-            if (fh < 62.0) return true;
-            if (!notchCarvesWaterAtSeaLevel(seed, px, pz, fh)) return false;
+        if (hLen >= 1e-6) {
+            double nx = seaNx / hLen, nz = seaNz / hLen;
+            int stepX = nx > 1e-9 ? 1 : (nx < -1e-9 ? -1 : 0);
+            int stepZ = nz > 1e-9 ? 1 : (nz < -1e-9 ? -1 : 0);
+            double tDeltaX = stepX != 0 ? Math.abs(1.0 / nx) : Double.POSITIVE_INFINITY;
+            double tDeltaZ = stepZ != 0 ? Math.abs(1.0 / nz) : Double.POSITIVE_INFINITY;
+            double tMaxX = 0.5 * tDeltaX;
+            double tMaxZ = 0.5 * tDeltaZ;
+            int cx = sx, cz = sz;
+            for (int step = 0; step < 18; step++) {
+                if (tMaxX <= tMaxZ) {
+                    cx += stepX;
+                    tMaxX += tDeltaX;
+                } else {
+                    cz += stepZ;
+                    tMaxZ += tDeltaZ;
+                }
+                double fh = MacroErosion.finalHeight(cx, cz);
+                if (fh < 62.0) return true;
+                if (!notchCarvesWaterAtSeaLevel(seed, cx, cz, fh)) break;
+            }
+        }
+        // 2) 严格 4-连通有界 BFS 回退（深度 ≤18，保证最短路径上所有中间格均传递连通至外海）
+        final int maxDepth = 18;
+        final int maxNodes = 320;
+        final int span = 2 * maxDepth + 1;
+        boolean[] vis = new boolean[span * span];
+        int[] qx = new int[maxNodes];
+        int[] qz = new int[maxNodes];
+        int[] qd = new int[maxNodes];
+        int head = 0, tail = 0;
+        vis[maxDepth * span + maxDepth] = true;
+        qx[tail] = sx; qz[tail] = sz; qd[tail] = 0; tail++;
+        final int[] dx4 = {1, -1, 0, 0};
+        final int[] dz4 = {0, 0, 1, -1};
+        while (head < tail) {
+            int x = qx[head], z = qz[head], d = qd[head];
+            head++;
+            if (d >= maxDepth) continue;
+            int nd = d + 1;
+            for (int k = 0; k < 4; k++) {
+                int nx = x + dx4[k], nz = z + dz4[k];
+                int ix = nx - sx + maxDepth, iz = nz - sz + maxDepth;
+                if (ix < 0 || ix >= span || iz < 0 || iz >= span) continue;
+                int vi = iz * span + ix;
+                if (vis[vi]) continue;
+                vis[vi] = true;
+                double fh = MacroErosion.finalHeight(nx, nz);
+                if (fh < 62.0) return true;
+                if (notchCarvesWaterAtSeaLevel(seed, nx, nz, fh) && tail < maxNodes) {
+                    qx[tail] = nx; qz[tail] = nz; qd[tail] = nd; tail++;
+                }
+            }
         }
         return false;
     }
@@ -567,8 +610,9 @@ public final class CoastalCarverPlanner {
     }
 
     private static boolean notchCarvesWaterAtSeaLevel(long seed, double wx, double wz, double fh) {
+        if (fh < 62.0) return true;
         int sTop = (int) Math.ceil(fh) - 1;
-        if (sTop < 61) return true;
+        if (sTop < 62) return false;
         double[] cd = CoastalDynamics.info(wx, wz);
         double dEff = cd[5] - cd[10];
         if (cd[0] < 0.40 || dEff < -1.5 || dEff > 13.5) return false;

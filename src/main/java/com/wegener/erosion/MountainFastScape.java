@@ -1,0 +1,1676 @@
+package com.wegener.erosion;
+
+import com.wegener.climate.MacroClimate;
+import com.wegener.hydro.MacroHydro;
+import com.wegener.terrain.Geology;
+import com.wegener.terrain.Relief;
+import com.wegener.terrain.macro.MacroTerrain;
+import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * 0.6.0 MountainFastScape：共享宏观流域瓦片（128 格 coarse, 2048×2048 宏瓦片 29×29）+ 16 格细尺度（49×49）
+ * 隐式河流侵蚀 + 坡面扩散 + 高山细节层。无任何 AWT/GUI/main 依赖，支持多线程只读并发与严格确定性 P6 复现。
+ */
+public final class MountainFastScape {
+    private MountainFastScape() {}
+
+    static final int TILE = 512;
+    static final int HALO = 128;
+    static final int STEP = 16;
+    static final int PAD_NODES = HALO / STEP;             // 8
+    static final int TILE_NODES = TILE / STEP;            // 32
+    static final int N = TILE_NODES + 2 * PAD_NODES + 1;  // 49
+    static final int NN = N * N;                          // 2401
+
+    static final int CROP_PAD = 5;                        // 5*16 = 80m >= BLEND_MARGIN(48) + 2*STEP
+    static final int CROP_OFF = PAD_NODES - CROP_PAD;     // 3
+    static final int NCROP = TILE_NODES + 2 * CROP_PAD + 1; // 43
+    static final int NNCROP = NCROP * NCROP;              // 1849
+
+    static final int MACRO_TILE = 2048;
+    static final int HALO_C = 768;
+    static final int STEP_C = 128;
+    static final int PAD_NODES_C = HALO_C / STEP_C;       // 6
+    static final int TILE_NODES_C = MACRO_TILE / STEP_C;  // 16
+    static final int NC = TILE_NODES_C + 2 * PAD_NODES_C + 1; // 29
+    static final int NNC = NC * NC;                       // 841
+
+    static final int CN_C = 15;                           // 15x15 @ 256m = 3584m Stage-1 span
+    static final int CN_F = 13;                           // 13x13 @ 64m = 768m Stage-2 span
+
+    static final double SEA = 63.0;
+    private static final double EXP_M = 0.50;
+    private static final int N_STEPS_C = 20;
+    private static final double DT_C = 61.6;              // T_C = 20 * 61.6 = 1232.0
+    private static final int N_STEPS_F = 8;
+    private static final double DT_F = 14.875;            // T_F = 8 * 14.875 = 119.0
+    private static final double BLEND_MARGIN = 48.0;
+    private static final double BLEND_MARGIN_C = 64.0;
+    private static final int MAX_MACRO_TILES = 256;
+    private static final int MAX_ACTIVE_TILES = 1024;
+    private static final int MAX_TOTAL_ENTRIES = 16384;
+
+    static final int[] NB8_DX = {1, 1, 0, -1, -1, -1, 0, 1};
+    static final int[] NB8_DZ = {0, 1, 1, 1, 0, -1, -1, -1};
+
+    private static final int[] NB_IDX_29 = buildNbIdx(NC);
+    private static final int[] NB_IDX_49 = buildNbIdx(N);
+
+    private static int[] buildNbIdx(int n) {
+        int[] idx = new int[n * n * 8];
+        for (int j = 0; j < n; j++) {
+            for (int i = 0; i < n; i++) {
+                int base = (j * n + i) * 8;
+                for (int k = 0; k < 8; k++) {
+                    int vi = i + NB8_DX[k], vj = j + NB8_DZ[k];
+                    idx[base + k] = (vi < 0 || vi >= n || vj < 0 || vj >= n) ? -1 : (vj * n + vi);
+                }
+            }
+        }
+        return idx;
+    }
+
+    private static final class MacroTileData {
+        final double originXC, originZC;
+        final double[] zC;
+        final double[] zDeltaC;
+
+        MacroTileData() {
+            this.originXC = 0.0;
+            this.originZC = 0.0;
+            this.zC = null;
+            this.zDeltaC = null;
+        }
+
+        MacroTileData(double originXC, double originZC, double[] zC, double[] zDeltaC) {
+            this.originXC = originXC;
+            this.originZC = originZC;
+            this.zC = zC;
+            this.zDeltaC = zDeltaC;
+        }
+    }
+
+    private static final MacroTileData SKIP_MACRO = new MacroTileData();
+
+    private static final class TileData {
+        final double originX, originZ;
+        final double[] z;
+        final double[] zDelta;
+        final float[] youngW;
+        final float[] foldW;
+        final float[] blockW;
+        final float[] oldHillW;
+        final float[] platW;
+        final float[] fpFade;
+        final float[] ridgeCurv;
+        final float[] slope16;
+        final float[] foldStrata;
+        final float[] softRock;
+        final float[] basement;
+        final float[] sedCover;
+
+        /** Sentinel for ocean/flat-lowland skipped tiles. */
+        TileData() {
+            this.originX = 0.0;
+            this.originZ = 0.0;
+            this.z = null;
+            this.zDelta = null;
+            this.youngW = null;
+            this.foldW = null;
+            this.blockW = null;
+            this.oldHillW = null;
+            this.platW = null;
+            this.fpFade = null;
+            this.ridgeCurv = null;
+            this.slope16 = null;
+            this.foldStrata = null;
+            this.softRock = null;
+            this.basement = null;
+            this.sedCover = null;
+        }
+
+        TileData(double ox, double oz, double[] z, double[] zDelta,
+                 float[] youngW, float[] foldW, float[] blockW, float[] oldHillW, float[] platW, float[] fpFade,
+                 float[] ridgeCurv, float[] slope16, float[] foldStrata,
+                 float[] softRock, float[] basement, float[] sedCover) {
+            this.originX = ox;
+            this.originZ = oz;
+            this.z = z;
+            this.zDelta = zDelta;
+            this.youngW = youngW;
+            this.foldW = foldW;
+            this.blockW = blockW;
+            this.oldHillW = oldHillW;
+            this.platW = platW;
+            this.fpFade = fpFade;
+            this.ridgeCurv = ridgeCurv;
+            this.slope16 = slope16;
+            this.foldStrata = foldStrata;
+            this.softRock = softRock;
+            this.basement = basement;
+            this.sedCover = sedCover;
+        }
+    }
+
+    private static final TileData SKIP_TILE = new TileData();
+
+    private static final class State {
+        final long seed;
+        @SuppressWarnings("unused")
+        final long epoch;
+        final ConcurrentHashMap<Long, MacroTileData> macroTiles = new ConcurrentHashMap<>(64);
+        final ConcurrentLinkedQueue<Long> macroOrder = new ConcurrentLinkedQueue<>();
+        final AtomicInteger macroCount = new AtomicInteger(0);
+        final ConcurrentHashMap<Long, TileData> tiles = new ConcurrentHashMap<>(128);
+        final ConcurrentLinkedQueue<Long> activeOrder = new ConcurrentLinkedQueue<>();
+        final AtomicInteger activeCount = new AtomicInteger(0);
+
+        State(long seed, long epoch) {
+            this.seed = seed;
+            this.epoch = epoch;
+        }
+    }
+
+    private static volatile State STATE;
+
+    static void bindSeed(long seed) {
+        STATE = new State(seed, com.wegener.util.SeedEpoch.nextErosion());
+    }
+
+    static void clearState() {
+        STATE = null;
+    }
+
+    private static State requireState() {
+        State s = STATE;
+        if (s == null) throw new IllegalStateException("MountainFastScape 种子未绑定");
+        return s;
+    }
+
+    private static final class SolverScratch {
+        final double[][] geoNodesC = new double[CN_C * CN_C][];
+        final boolean[] volcCoreC = new boolean[CN_C * CN_C];
+        final double[] hmC = new double[NNC];
+        final double[][] geoNodesF = new double[CN_F * CN_F][];
+        final boolean[] volcCoreF = new boolean[CN_F * CN_F];
+        final double[] geoHNodeF = new double[CN_F * CN_F];
+        final double[] geoFoldF = new double[CN_F * CN_F];
+        final double[] warpXNodeF = new double[CN_F * CN_F];
+        final double[] warpZNodeF = new double[CN_F * CN_F];
+        final double[] beltNodeF = new double[CN_F * CN_F];
+
+        final double[] vx = new double[NN];
+        final double[] vz = new double[NN];
+        final double[] hm16 = new double[NN];
+        final double[] z = new double[NN];
+        final double[] zInitial = new double[NN];
+        final double[] zCeil = new double[NN];
+        final double[] sinkZ = new double[NN];
+        final boolean[] isSink = new boolean[NN];
+        final boolean[] isOcean = new boolean[NN];
+        final double[] precipW = new double[NN];
+        final double[] uActive = new double[NN];
+        final double[] kEff = new double[NN];
+        final double[] dDiff = new double[NN];
+        final double[] sMaxArr = new double[NN];
+        final double[] volcProt = new double[NN];
+        final double[] platW = new double[NN];
+
+        final float[] youngW = new float[NN];
+        final float[] foldW = new float[NN];
+        final float[] blockW = new float[NN];
+        final float[] oldHillW = new float[NN];
+        final float[] platWOut = new float[NN];
+        final float[] fpFadeArr = new float[NN];
+        final float[] foldStrata = new float[NN];
+        final float[] softRock = new float[NN];
+        final float[] basement = new float[NN];
+        final float[] sedCover = new float[NN];
+
+        final double[] nbDist = new double[NN * 8];
+        final int[] rec = new int[NN];
+        final double[] recDist = new double[NN];
+        final double[] area = new double[NN];
+        final int[] stack = new int[NN];
+        final int[] stackPos = new int[NN];
+        final double[] zNext = new double[NN];
+        final double[] zLap = new double[NN];
+        final boolean[] closed = new boolean[NN];
+        final double[] heapV = new double[NN * 2];
+        final int[] heapI = new int[NN * 2];
+        final int[] heapLen = new int[1];
+        final double[] mfdSlopes = new double[8];
+        final double[] mfdDist = new double[8];
+        final int[] mfdNb = new int[8];
+        final double[] sink4 = new double[4];
+    }
+
+    private static final class SampleScratch {
+        final double[] f = new double[13];
+        final double[] fTmp = new double[13];
+        final double[] rug4 = new double[4];
+        final double[] deltaFp = new double[1];
+        final double[] deltaTmp = new double[2];
+    }
+
+    private static final ThreadLocal<SolverScratch> SOLVER_SCRATCH = ThreadLocal.withInitial(SolverScratch::new);
+    private static final ThreadLocal<SampleScratch> SAMPLE_SCRATCH = ThreadLocal.withInitial(SampleScratch::new);
+
+    private static MacroTileData getMacroTile(State st, int mx, int mz) {
+        long key = (((long) mx) << 32) ^ (mz & 0xFFFFFFFFL);
+        MacroTileData mt = st.macroTiles.get(key);
+        if (mt != null) return mt;
+        mt = solveMacroTile(st, mx, mz);
+        if (mt == SKIP_MACRO) {
+            if (st.macroTiles.size() >= MAX_TOTAL_ENTRIES) {
+                st.macroTiles.clear();
+                st.macroOrder.clear();
+                st.macroCount.set(0);
+            }
+            MacroTileData prev = st.macroTiles.putIfAbsent(key, SKIP_MACRO);
+            return prev != null ? prev : SKIP_MACRO;
+        }
+        MacroTileData prev = st.macroTiles.putIfAbsent(key, mt);
+        if (prev != null) return prev;
+        st.macroOrder.add(key);
+        if (st.macroCount.incrementAndGet() > MAX_MACRO_TILES) {
+            Long old = st.macroOrder.poll();
+            if (old != null && st.macroTiles.remove(old) != null) {
+                st.macroCount.decrementAndGet();
+            }
+        }
+        return mt;
+    }
+
+    private static TileData getTile(State st, int tx, int tz) {
+        long key = (((long) tx) << 32) ^ (tz & 0xFFFFFFFFL);
+        TileData td = st.tiles.get(key);
+        if (td != null) return td;
+        td = solveTile(st, tx, tz);
+        if (td == SKIP_TILE) {
+            if (st.tiles.size() >= MAX_TOTAL_ENTRIES) {
+                st.tiles.clear();
+                st.activeOrder.clear();
+                st.activeCount.set(0);
+            }
+            TileData prev = st.tiles.putIfAbsent(key, SKIP_TILE);
+            return prev != null ? prev : SKIP_TILE;
+        }
+        TileData prev = st.tiles.putIfAbsent(key, td);
+        if (prev != null) return prev;
+        st.activeOrder.add(key);
+        if (st.activeCount.incrementAndGet() > MAX_ACTIVE_TILES) {
+            Long old = st.activeOrder.poll();
+            if (old != null && st.tiles.remove(old) != null) {
+                st.activeCount.decrementAndGet();
+            }
+        }
+        return td;
+    }
+
+    private static boolean isActiveNode(double[] v) {
+        return v[0] >= 28.0 || v[40] >= 5.0 || v[4] >= 5.0 || v[3] >= 0.08 || v[39] >= 0.16
+            || (v[28] >= 76.0 && (v[34] >= 22.0 || v[1] >= 0.15));
+    }
+
+    private static double strikeAlignedBelt(long seed, double wx, double wz, double e1Val, double mtn) {
+        double isoBelt = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x57B1C4L, wx, wz, 420.0, 2, 0.5);
+        double strikeGate = sstep(3500.0, 1800.0, e1Val) * sstep(35.0, 110.0, mtn);
+        if (strikeGate <= 1e-6) return isoBelt;
+        double e1Warp = e1Val + 140.0 * Relief.fbmPublic(seed ^ 0x57B1C3L, wx, wz, 520.0, 2, 0.5);
+        double strikeBelt = 0.5 + 0.5 * Math.cos(2.0 * Math.PI * e1Warp / 460.0);
+        return isoBelt + (strikeBelt - isoBelt) * (0.58 * strikeGate);
+    }
+
+    private static MacroTileData solveMacroTile(State st, int mx, int mz) {
+        double originXC = mx * (double) MACRO_TILE - HALO_C;
+        double originZC = mz * (double) MACRO_TILE - HALO_C;
+        int gi0C = mx * 32 - 12;
+        int gj0C = mz * 32 - 12;
+
+        // Fast conservative skip across [mx*2048 - 512 .. mx*2048 + 2560] aligned to CN_C=15 (7x7 cached nodes)
+        double maxMacro = -999.0;
+        boolean anyActive = false;
+        for (int cj = 1; cj < CN_C; cj += 2) {
+            int nj = gj0C + cj * 4;
+            for (int ci = 1; ci < CN_C; ci += 2) {
+                double[] v = Relief.fastScapeNode(gi0C + ci * 4, nj);
+                if (v[28] > maxMacro) maxMacro = v[28];
+                if (isActiveNode(v)) anyActive = true;
+            }
+        }
+        if (maxMacro < SEA - 6.0 || !anyActive) {
+            return SKIP_MACRO;
+        }
+
+        long seed = st.seed;
+        SolverScratch sc = SOLVER_SCRATCH.get();
+
+        double[][] geoNodesC = sc.geoNodesC;
+        boolean[] volcCoreC = sc.volcCoreC;
+        for (int cj = 0; cj < CN_C; cj++) {
+            int nj = gj0C + cj * 4;
+            double wz = nj * 64.0;
+            for (int ci = 0; ci < CN_C; ci++) {
+                int idx = cj * CN_C + ci;
+                int ni = gi0C + ci * 4;
+                double[] v = Relief.fastScapeNode(ni, nj);
+                geoNodesC[idx] = v;
+                if (v[36] > 0.05 || v[38] > 0.05 || v[41] > 0.05) {
+                    double wx = ni * 64.0;
+                    volcCoreC[idx] = (MacroTerrain.calderaAt(wx, wz) != null
+                        || MacroTerrain.inActiveVolcanoCore(wx, wz, 230.4));
+                } else {
+                    volcCoreC[idx] = false;
+                }
+            }
+        }
+
+        double[] vxC = sc.vx;
+        double[] vzC = sc.vz;
+        double[] hmC = sc.hmC;
+        double[] zC = new double[NNC];
+        double[] zDeltaC = new double[NNC];
+        double[] zInitC = sc.zInitial;
+        double[] zCeilC = sc.zCeil;
+        double[] sinkZC = sc.sinkZ;
+        boolean[] isSinkC = sc.isSink;
+        boolean[] isOceanC = sc.isOcean;
+        Arrays.fill(isSinkC, 0, NNC, false);
+        Arrays.fill(isOceanC, 0, NNC, false);
+        double[] precipWC = sc.precipW;
+        double[] uActC = sc.uActive;
+        double[] kEffC = sc.kEff;
+        double[] dDiffC = sc.dDiff;
+        double[] sMaxC = sc.sMaxArr;
+        double[] volcProtC = sc.volcProt;
+        double[] platWC = sc.platW;
+
+        int gx0C = mx * TILE_NODES_C - PAD_NODES_C;
+        int gz0C = mz * TILE_NODES_C - PAD_NODES_C;
+        java.util.List<MacroHydro.KarstConduit> karstConduitsC = MacroHydro.karstConduitsNear(
+            (int) Math.floor(originXC - 360.0), (int) Math.floor(originZC - 360.0),
+            (int) Math.ceil(originXC + (NC - 1) * STEP_C + 360.0), (int) Math.ceil(originZC + (NC - 1) * STEP_C + 360.0));
+
+        for (int j = 0; j < NC; j++) {
+            double baseZ = originZC + j * STEP_C;
+            int gj = gz0C + j;
+            for (int i = 0; i < NC; i++) {
+                int idx = j * NC + i;
+                double baseX = originXC + i * STEP_C;
+                int gi = gx0C + i;
+                boolean border = (i == 0 || i == NC - 1 || j == 0 || j == NC - 1);
+                double wx, wz;
+                if (border) {
+                    wx = baseX; wz = baseZ;
+                } else {
+                    long h = hash2(seed ^ 0xC64F01L, gi, gj);
+                    wx = baseX + ((((h >>> 11) & 0xFFFF) / 65536.0) - 0.5) * 0.56 * STEP_C;
+                    wz = baseZ + ((((h >>> 27) & 0xFFFF) / 65536.0) - 0.5) * 0.56 * STEP_C;
+                }
+                vxC[idx] = wx; vzC[idx] = wz;
+                double karstW = karstConduitsC.isEmpty() ? 0.0 : karstInfilWeight(karstConduitsC, wx, wz);
+
+                double cfx = (wx - originXC) / 256.0;
+                double cfz = (wz - originZC) / 256.0;
+                int ci0 = Math.max(0, Math.min(CN_C - 2, (int) Math.floor(cfx)));
+                int cj0 = Math.max(0, Math.min(CN_C - 2, (int) Math.floor(cfz)));
+                double ctx = Math.max(0.0, Math.min(1.0, cfx - ci0));
+                double ctz = Math.max(0.0, Math.min(1.0, cfz - cj0));
+                int c00 = cj0 * CN_C + ci0, c10 = c00 + 1, c01 = c00 + CN_C, c11 = c01 + 1;
+                double[] v00 = geoNodesC[c00], v10 = geoNodesC[c10], v01 = geoNodesC[c01], v11 = geoNodesC[c11];
+
+                double hm = bilerp(v00[28], v10[28], v01[28], v11[28], ctx, ctz);
+                hmC[idx] = hm;
+
+                double mtn = bilerp(v00[0], v10[0], v01[0], v11[0], ctx, ctz);
+                double crat = bilerp(v00[1], v10[1], v01[1], v11[1], ctx, ctz);
+                double hillProv = bilerp(v00[3], v10[3], v01[3], v11[3], ctx, ctz);
+                double br = bilerp(v00[4], v10[4], v01[4], v11[4], ctx, ctz);
+                double precip = bilerp(v00[6], v10[6], v01[6], v11[6], ctx, ctz);
+                double kRock = bilerp(v00[11], v10[11], v01[11], v11[11], ctx, ctz);
+                double baseR = bilerp(v00[12], v10[12], v01[12], v11[12], ctx, ctz);
+                double softR = bilerp(v00[13], v10[13], v01[13], v11[13], ctx, ctz);
+
+                double volc = bilerp(v00[41], v10[41], v01[41], v11[41], ctx, ctz);
+                double suture = bilerp(v00[39], v10[39], v01[39], v11[39], ctx, ctz);
+                double plateau = bilerp(v00[34], v10[34], v01[34], v11[34], ctx, ctz);
+                double hs = bilerp(v00[36], v10[36], v01[36], v11[36], ctx, ctz);
+                double arcV = bilerp(v00[38], v10[38], v01[38], v11[38], ctx, ctz);
+                double foldEnv = bilerp(v00[40], v10[40], v01[40], v11[40], ctx, ctz);
+                double fold = bilerp(v00[37], v10[37], v01[37], v11[37], ctx, ctz);
+
+                double vc = bilerp(volcCoreC[c00] ? 1.0 : 0.0, volcCoreC[c10] ? 1.0 : 0.0,
+                                   volcCoreC[c01] ? 1.0 : 0.0, volcCoreC[c11] ? 1.0 : 0.0, ctx, ctz);
+                double vp = Math.max(Math.max(sstep(0.25, 0.70, hs), sstep(0.25, 0.70, arcV)), vc);
+                volcProtC[idx] = Math.max(vp, volc * 0.75);
+
+                double macroSink = (hm >= SEA - 6.0) ? MacroHydro.fastScapeMacroSink(wx, wz, hm) : Double.NaN;
+                boolean wetMacro = Double.isFinite(macroSink);
+                boolean ocean = !wetMacro && (hm <= SEA);
+                isOceanC[idx] = ocean;
+                if (border || ocean || wetMacro) {
+                    isSinkC[idx] = true;
+                    sinkZC[idx] = wetMacro ? macroSink : (ocean ? Math.min(hm, SEA) : Math.max(SEA + 0.5, hm));
+                }
+
+                double wy = sstep(32.0, 125.0, mtn) * (1.0 - 0.85 * vp);
+                double wpl = Math.max(sstep(25.0, 68.0, plateau) * (1.0 - 0.96 * sstep(75.0, 155.0, mtn)),
+                                      0.65 * crat * (1.0 - wy)) * (1.0 - 0.80 * vp);
+                double wfo = sstep(6.0, 32.0, foldEnv) * (1.0 - 0.75 * wy) * (1.0 - 0.80 * vp);
+                double wbl = sstep(6.0, 32.0, br) * (1.0 - 0.75 * wy) * (1.0 - 0.80 * vp);
+                double woh = Math.max(hillProv, sstep(0.18, 0.58, suture))
+                    * (1.0 - wy) * (1.0 - 0.75 * wpl) * (1.0 - 0.50 * wfo) * (1.0 - 0.80 * vp);
+                platWC[idx] = wpl;
+
+                double foldStrip = (foldEnv > 4.0) ? wfo * fold : 0.0;
+                double hillSeed = woh > 0.02
+                    ? woh * (22.0 * (0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x41118L, wx, wz, 360.0, 2, 0.5))
+                           + 10.0 * (0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x41119L, wx, wz, 160.0, 2, 0.5)) - 6.0)
+                    : 0.0;
+                double activeReliefMask = Math.min(1.0, wy + wfo + wbl + woh + wpl * sstep(72.0, 96.0, hm));
+                double symBreak = (activeReliefMask > 1e-4 && wpl < 0.999)
+                    ? activeReliefMask * (1.0 - 0.85 * wpl)
+                        * ((3.5 + 4.5 * wy) * Relief.fbmPublic(seed ^ 0xB8A9C1L, wx, wz, 240.0, 2, 0.5)
+                         + (1.8 + 2.2 * wy) * Relief.fbmPublic(seed ^ 0xB8A9C3L, wx, wz, 115.0, 2, 0.5))
+                    : 0.0;
+
+                double baseC = hm - foldStrip + hillSeed + symBreak;
+                if (!ocean) baseC = Math.max(SEA + 1.2, baseC);
+                zC[idx] = isSinkC[idx] ? sinkZC[idx] : Math.min(438.0, baseC);
+                zInitC[idx] = zC[idx];
+
+                double wetFac = 0.45 + 0.90 * sstep(0.06, 0.78, precip);
+                // Active karst subterranean drainage massifs infiltrate rainfall into the epikarst conduit rather than eroding via surface stream power.
+                precipWC[idx] = 64.0 * wetFac * (1.0 - 0.95 * karstW);
+
+                double e1Val = bilerp(v00[9], v10[9], v01[9], v11[9], ctx, ctz);
+                double beltN = (wy + wfo + wbl + woh + wpl > 1e-4)
+                    ? strikeAlignedBelt(seed, wx, wz, e1Val, mtn)
+                    : 0.5;
+                double beltK = 1.16 - 0.32 * beltN;
+                double lithK = 0.80 + 0.40 * kRock;
+                double kRegime = wy * (2.25 - 0.25 * baseR)
+                               + wfo * 0.65
+                               + wbl * 0.62
+                               + woh * 0.095
+                               + wpl * 0.36;
+                double kFloor = 0.04 * activeReliefMask;
+                double kBase = 0.145 * Math.max(kFloor, kRegime);
+                kEffC[idx] = (kBase * lithK * beltK) * (1.0 - 0.78 * volcProtC[idx]) * (1.0 - karstW);
+
+                double ceilYoung = 444.0;
+                double ceilOther = Math.min(438.0, hm + 20.0);
+                zCeilC[idx] = Math.min(444.0, wy * ceilYoung + (1.0 - wy) * ceilOther);
+
+                double uScaleC = kEffC[idx] * Math.sqrt(wetFac);
+                double rSteepC = (1.58 + 0.82 * sstep(50.0, 275.0, mtn)) * (0.84 + 0.32 * beltN);
+                double uYoungC = wy * uScaleC * rSteepC;
+                double uBlockC = wbl * kBase * 0.65;
+                uActC[idx] = isSinkC[idx] ? 0.0 : (uYoungC + uBlockC) * (1.0 - karstW);
+
+                double dBaseC = wy * 0.020 + wfo * 0.030 + wbl * 0.045 + woh * 0.090 + wpl * 0.015;
+                dDiffC[idx] = dBaseC * (1.0 - 0.70 * volcProtC[idx]) * (1.0 - 0.80 * karstW);
+
+                double sYoungC = 0.58 + 0.20 * sstep(160.0, 300.0, hm) + 0.16 * (1.0 - softR) + 0.06 * baseR;
+                double wSum = wy + wfo + wbl + woh + wpl;
+                double sMaxBaseC = (wSum > 1e-4)
+                    ? (wy * sYoungC + wfo * 0.48 + wbl * 1.08 + woh * 0.38 + wpl * 1.06) / wSum
+                    : 0.70;
+                sMaxC[idx] = Math.max(sMaxBaseC, 0.95 * karstW);
+            }
+        }
+
+        solveFastScapeGrid(sc, NC, NB_IDX_29, N_STEPS_C, DT_C, EXP_M, 400.0, DT_C * 0.008, 0.032, 0.095,
+            vxC, vzC, zC, zInitC, zCeilC, sinkZC, precipWC, uActC, kEffC, dDiffC, sMaxC, volcProtC, platWC, isSinkC, isOceanC);
+
+        for (int u = 0; u < NNC; u++) {
+            zDeltaC[u] = isOceanC[u] ? 0.0 : (zC[u] - hmC[u]);
+        }
+
+        return new MacroTileData(originXC, originZC, zC, zDeltaC);
+    }
+
+    private static TileData solveTile(State st, int tx, int tz) {
+        long seed = st.seed;
+        double tileX0 = tx * (double) TILE;
+        double tileZ0 = tz * (double) TILE;
+        int gi0F = tx * 8 - 2;
+        int gj0F = tz * 8 - 2;
+
+        // Fast conservative skip on 4x4 nodes aligned to CN_F=13 @ 64m covering [tile-128 .. tile+640]
+        double maxMacro = -999.0;
+        boolean anyActive = false;
+        for (int cj = 0; cj < CN_F; cj += 4) {
+            int nj = gj0F + cj;
+            for (int ci = 0; ci < CN_F; ci += 4) {
+                double[] v = Relief.fastScapeNode(gi0F + ci, nj);
+                if (v[28] > maxMacro) maxMacro = v[28];
+                if (isActiveNode(v)) anyActive = true;
+            }
+        }
+        if (maxMacro < SEA - 6.0 || !anyActive) {
+            return SKIP_TILE;
+        }
+
+        // Solve/fetch shared 2048x2048 Stage-1 macro-tile BEFORE touching Stage-2 SolverScratch arrays
+        int mx = Math.floorDiv(tx, 4);
+        int mz = Math.floorDiv(tz, 4);
+        MacroTileData mt = getMacroTile(st, mx, mz);
+        if (mt == SKIP_MACRO) {
+            return SKIP_TILE;
+        }
+        double originXC = mt.originXC;
+        double originZC = mt.originZC;
+        double[] zDeltaC = mt.zDeltaC;
+
+        MacroHydro.FastScapeTileHydro tileHydro = MacroHydro.fastScapeTileHydro(tx, tz);
+
+        SolverScratch sc = SOLVER_SCRATCH.get();
+        double[] sink4 = sc.sink4;
+
+        // =========================================================================
+        // STAGE 2: Meso-Scale Refinement FastScape (STEP=16, HALO=128, N=49)
+        // =========================================================================
+        double originX = tileX0 - HALO;
+        double originZ = tileZ0 - HALO;
+        double[][] geoNodesF = sc.geoNodesF;
+        boolean[] volcCoreF = sc.volcCoreF;
+        double[] geoHNodeF = sc.geoHNodeF;
+        double[] geoFoldF = sc.geoFoldF;
+        double[] warpXNodeF = sc.warpXNodeF;
+        double[] warpZNodeF = sc.warpZNodeF;
+        double[] beltNodeF = sc.beltNodeF;
+        for (int cj = 0; cj < CN_F; cj++) {
+            int nj = gj0F + cj;
+            double wz = nj * 64.0;
+            for (int ci = 0; ci < CN_F; ci++) {
+                int idx = cj * CN_F + ci;
+                int ni = gi0F + ci;
+                double wx64 = ni * 64.0;
+                double[] v = Relief.fastScapeNode(ni, nj);
+                geoNodesF[idx] = v;
+                geoHNodeF[idx] = v[28];
+                geoFoldF[idx] = v[37];
+                if (v[36] > 0.05 || v[38] > 0.05 || v[41] > 0.05) {
+                    volcCoreF[idx] = (MacroTerrain.calderaAt(wx64, wz) != null
+                        || MacroTerrain.inActiveVolcanoCore(wx64, wz, 64.0));
+                } else {
+                    volcCoreF[idx] = false;
+                }
+                warpXNodeF[idx] = Relief.fbmPublic(seed ^ 0x7A91E1L, wx64, wz, 260.0, 2, 0.5);
+                warpZNodeF[idx] = Relief.fbmPublic(seed ^ 0x7A91E2L, wx64, wz, 260.0, 2, 0.5);
+                beltNodeF[idx] = strikeAlignedBelt(seed, wx64, wz, v[9], v[0]);
+            }
+        }
+
+        double[] vx = sc.vx;
+        double[] vz = sc.vz;
+        double[] hm16 = sc.hm16;
+        double[] z = sc.z;
+        double[] zInitial = sc.zInitial;
+        double[] zCeil = sc.zCeil;
+        double[] sinkZ = sc.sinkZ;
+        boolean[] isSink = sc.isSink;
+        boolean[] isOcean = sc.isOcean;
+        Arrays.fill(isSink, 0, NN, false);
+        Arrays.fill(isOcean, 0, NN, false);
+        double[] precipW = sc.precipW;
+        double[] uActive = sc.uActive;
+        double[] kEff = sc.kEff;
+        double[] dDiff = sc.dDiff;
+        double[] sMaxArr = sc.sMaxArr;
+        double[] volcProt = sc.volcProt;
+        double[] platW = sc.platW;
+
+        float[] youngW = sc.youngW;
+        float[] foldW = sc.foldW;
+        float[] blockW = sc.blockW;
+        float[] oldHillW = sc.oldHillW;
+        float[] platWOut = sc.platWOut;
+        float[] fpFadeArr = sc.fpFadeArr;
+        float[] foldStrata = sc.foldStrata;
+        float[] softRock = sc.softRock;
+        float[] basement = sc.basement;
+        float[] sedCover = sc.sedCover;
+
+        int gx0 = tx * TILE_NODES - PAD_NODES;
+        int gz0 = tz * TILE_NODES - PAD_NODES;
+        java.util.List<MacroHydro.KarstConduit> karstConduitsF = MacroHydro.karstConduitsNear(
+            (int) Math.floor(originX - 360.0), (int) Math.floor(originZ - 360.0),
+            (int) Math.ceil(originX + (N - 1) * STEP + 360.0), (int) Math.ceil(originZ + (N - 1) * STEP + 360.0));
+
+        for (int j = 0; j < N; j++) {
+            double baseZ = originZ + j * STEP;
+            int gj = gz0 + j;
+            for (int i = 0; i < N; i++) {
+                int idx = j * N + i;
+                double baseX = originX + i * STEP;
+                int gi = gx0 + i;
+                boolean border = (i == 0 || i == N - 1 || j == 0 || j == N - 1);
+                double wx, wz;
+                if (border) {
+                    wx = baseX; wz = baseZ;
+                } else {
+                    long h = hash2(seed ^ 0xF457CA9EL, gi, gj);
+                    wx = baseX + ((((h >>> 11) & 0xFFFF) / 65536.0) - 0.5) * 0.52 * STEP;
+                    wz = baseZ + ((((h >>> 27) & 0xFFFF) / 65536.0) - 0.5) * 0.52 * STEP;
+                }
+                vx[idx] = wx; vz[idx] = wz;
+                double karstW = karstConduitsF.isEmpty() ? 0.0 : karstInfilWeight(karstConduitsF, wx, wz);
+
+                double cfx = (wx - originX) / 64.0;
+                double cfz = (wz - originZ) / 64.0;
+                int ci0 = Math.max(0, Math.min(CN_F - 2, (int) Math.floor(cfx)));
+                int cj0 = Math.max(0, Math.min(CN_F - 2, (int) Math.floor(cfz)));
+                double ctx = Math.max(0.0, Math.min(1.0, cfx - ci0));
+                double ctz = Math.max(0.0, Math.min(1.0, cfz - cj0));
+                int c00 = cj0 * CN_F + ci0, c10 = c00 + 1, c01 = c00 + CN_F, c11 = c01 + 1;
+                double[] v00 = geoNodesF[c00], v10 = geoNodesF[c10], v01 = geoNodesF[c01], v11 = geoNodesF[c11];
+
+                double mtn = bilerp(v00[0], v10[0], v01[0], v11[0], ctx, ctz);
+                double crat = bilerp(v00[1], v10[1], v01[1], v11[1], ctx, ctz);
+                double sed = bilerp(v00[2], v10[2], v01[2], v11[2], ctx, ctz);
+                double hillProv = bilerp(v00[3], v10[3], v01[3], v11[3], ctx, ctz);
+                double br = bilerp(v00[4], v10[4], v01[4], v11[4], ctx, ctz);
+                double tempBilerp = bilerp(v00[5], v10[5], v01[5], v11[5], ctx, ctz);
+                double precip = bilerp(v00[6], v10[6], v01[6], v11[6], ctx, ctz);
+                double kRock = bilerp(v00[11], v10[11], v01[11], v11[11], ctx, ctz);
+                double baseR = bilerp(v00[12], v10[12], v01[12], v11[12], ctx, ctz);
+                double softR = bilerp(v00[13], v10[13], v01[13], v11[13], ctx, ctz);
+                double carb = bilerp(v00[15], v10[15], v01[15], v11[15], ctx, ctz);
+                double hBilerp = bilerp(v00[28], v10[28], v01[28], v11[28], ctx, ctz);
+
+                double volc = bilerp(v00[41], v10[41], v01[41], v11[41], ctx, ctz);
+                double suture = bilerp(v00[39], v10[39], v01[39], v11[39], ctx, ctz);
+                double plateau = bilerp(v00[34], v10[34], v01[34], v11[34], ctx, ctz);
+                double hs = bilerp(v00[36], v10[36], v01[36], v11[36], ctx, ctz);
+                double arcV = bilerp(v00[38], v10[38], v01[38], v11[38], ctx, ctz);
+                double foldEnv = bilerp(v00[40], v10[40], v01[40], v11[40], ctx, ctz);
+                double hm = bicubicZ(geoHNodeF, CN_F, ci0, cj0, ctx, ctz);
+                double fold = (foldEnv > 4.0)
+                    ? bicubicZ(geoFoldF, CN_F, ci0, cj0, ctx, ctz)
+                    : bilerp(v00[37], v10[37], v01[37], v11[37], ctx, ctz);
+                hm16[idx] = hm;
+
+                softRock[idx] = (float) softR;
+                basement[idx] = (float) baseR;
+                sedCover[idx] = (float) Math.max(sed, carb);
+                foldStrata[idx] = (float) fold;
+
+                double vc = bilerp(volcCoreF[c00] ? 1.0 : 0.0, volcCoreF[c10] ? 1.0 : 0.0,
+                                   volcCoreF[c01] ? 1.0 : 0.0, volcCoreF[c11] ? 1.0 : 0.0, ctx, ctz);
+                double vp = Math.max(Math.max(sstep(0.25, 0.70, hs), sstep(0.25, 0.70, arcV)), vc);
+                volcProt[idx] = Math.max(vp, volc * 0.75);
+
+                double wy = sstep(32.0, 125.0, mtn) * (1.0 - 0.85 * vp);
+                double wpl = Math.max(sstep(25.0, 68.0, plateau) * (1.0 - 0.96 * sstep(75.0, 155.0, mtn)),
+                                      0.65 * crat * (1.0 - wy)) * (1.0 - 0.80 * vp);
+                double wfo = sstep(6.0, 32.0, foldEnv) * (1.0 - 0.75 * wy) * (1.0 - 0.80 * vp);
+                double wbl = sstep(6.0, 32.0, br) * (1.0 - 0.75 * wy) * (1.0 - 0.80 * vp);
+                double woh = Math.max(hillProv, sstep(0.18, 0.58, suture))
+                    * (1.0 - wy) * (1.0 - 0.75 * wpl) * (1.0 - 0.50 * wfo) * (1.0 - 0.80 * vp);
+
+                youngW[idx] = (float) wy;
+                platW[idx] = wpl;
+                platWOut[idx] = (float) wpl;
+                foldW[idx] = (float) wfo;
+                blockW[idx] = (float) wbl;
+                oldHillW[idx] = (float) woh;
+
+                double dRiv = 9999.0, wlRiv = Double.NaN, fpFade = 1.0, carvedH = Double.NaN;
+                double lakeWL = Double.NaN;
+                boolean wetLake = false, wetRiver = false, ocean = false;
+                if (hm >= SEA - 6.0) {
+                    tileHydro.evalSink(wx, wz, hm, sink4);
+                    dRiv = sink4[0];
+                    wlRiv = sink4[1];
+                    fpFade = sink4[3];
+                    carvedH = Double.isFinite(wlRiv) ? (wlRiv + (hm - wlRiv) * fpFade) : Double.NaN;
+                    lakeWL = tileHydro.lakeWaterLevel(wx, wz, hm);
+                    wetLake = Double.isFinite(lakeWL);
+                    wetRiver = Double.isFinite(wlRiv) && dRiv <= 12.5;
+                } else {
+                    ocean = true;
+                }
+                fpFadeArr[idx] = (float) fpFade;
+
+                double activeReliefMask = Math.min(1.0, wy + wfo + wbl + woh + wpl * sstep(72.0, 96.0, hm));
+
+                double warpAmp = 42.0 * activeReliefMask * fpFade * (1.0 - 0.85 * wpl) * (1.0 - 0.85 * vp) * (1.0 - 0.85 * karstW);
+                double sxC = wx + (warpAmp > 1e-4 ? warpAmp * bilerp(warpXNodeF[c00], warpXNodeF[c10], warpXNodeF[c01], warpXNodeF[c11], ctx, ctz) : 0.0);
+                double szC = wz + (warpAmp > 1e-4 ? warpAmp * bilerp(warpZNodeF[c00], warpZNodeF[c10], warpZNodeF[c01], warpZNodeF[c11], ctx, ctz) : 0.0);
+                double fxC = (sxC - originXC) / STEP_C;
+                double fzC = (szC - originZC) / STEP_C;
+                int i0C = Math.max(0, Math.min(NC - 2, (int) Math.floor(fxC)));
+                int j0C = Math.max(0, Math.min(NC - 2, (int) Math.floor(fzC)));
+                double zMacroUp = hm + bicubicZ(zDeltaC, NC, i0C, j0C,
+                    Math.max(0.0, Math.min(1.0, fxC - i0C)), Math.max(0.0, Math.min(1.0, fzC - j0C)));
+
+                if (hm >= SEA - 6.0 && !wetRiver && !wetLake && zMacroUp <= SEA + 1.5) {
+                    ocean = MacroHydro.isOpenOceanAt(wx, wz) && hm <= SEA;
+                }
+                isOcean[idx] = ocean;
+
+                if (border || ocean || wetLake || wetRiver) {
+                    isSink[idx] = true;
+                    double sz;
+                    if (wetRiver) {
+                        sz = Math.max(SEA + 0.5, wlRiv);
+                    } else if (wetLake) {
+                        sz = lakeWL;
+                    } else if (ocean) {
+                        sz = Math.min(zMacroUp, SEA);
+                    } else {
+                        sz = Math.max(SEA + 0.5, Double.isFinite(carvedH) ? Math.min(zMacroUp, carvedH) : zMacroUp);
+                    }
+                    sinkZ[idx] = sz;
+                }
+
+                double foldCrestFrac = (foldEnv > 6.0) ? Math.max(0.0, Math.min(1.0, (fold - 5.0) / Math.max(36.0, foldEnv))) : 0.0;
+                double flankW = 4.0 * foldCrestFrac * (1.0 - foldCrestFrac);
+                double flatGully = 0.0;
+                if (wfo > 0.02 && flankW > 0.08 && fpFade > 0.05 && karstW < 0.999) {
+                    double fxW = wx + 18.0 * Relief.fbmPublic(seed ^ 0xF1A711L, wx, wz, 160.0, 2, 0.5);
+                    double fzW = wz + 18.0 * Relief.fbmPublic(seed ^ 0xF1A712L, wx, wz, 160.0, 2, 0.5);
+                    double gRidge = softRidged(seed ^ 0xF1A710L, fxW, fzW, 115.0, 0.18);
+                    flatGully = flankW * sstep(0.55, 0.14, gRidge) * (1.0 - karstW);
+                }
+                double foldAdd = (wfo > 0.02)
+                    ? wfo * fpFade * (fold + 13.0 * Math.pow(foldCrestFrac, 1.35) - 3.0 * (1.0 - foldCrestFrac) - 7.5 * flatGully)
+                    : 0.0;
+
+                double fineSymBreak = (activeReliefMask > 1e-4 && fpFade > 1e-4 && wpl < 0.999)
+                    ? activeReliefMask * fpFade * (1.0 - 0.80 * wpl) * 1.1 * Relief.fbmPublic(seed ^ 0xB8A9C2L, wx, wz, 48.0, 2, 0.5)
+                    : 0.0;
+                double zFineInit = zMacroUp + foldAdd + fineSymBreak;
+                if (Double.isFinite(carvedH)) {
+                    zFineInit = zFineInit + (Math.min(zFineInit, carvedH) - zFineInit) * (1.0 - fpFade);
+                }
+                if (!ocean) zFineInit = Math.max(SEA + 0.8, zFineInit);
+                z[idx] = isSink[idx] ? sinkZ[idx] : Math.min(442.0, zFineInit);
+                zInitial[idx] = z[idx];
+
+                double wetFac = 0.45 + 0.90 * sstep(0.06, 0.78, precip);
+                precipW[idx] = wetFac * (1.0 - 0.95 * karstW);
+
+                double beltN = (wy + wfo + wbl + woh + wpl > 1e-4)
+                    ? bilerp(beltNodeF[c00], beltNodeF[c10], beltNodeF[c01], beltNodeF[c11], ctx, ctz)
+                    : 0.5;
+                double beltK = 1.16 - 0.32 * beltN;
+                double lithK = 0.80 + 0.40 * kRock;
+                double kFoldBand = wfo > 0.05 ? (1.85 - 1.30 * Math.pow(foldCrestFrac, 1.2) + 0.55 * flatGully) : 1.0;
+                double kRegime = wy * (0.94 - 0.22 * baseR)
+                               + wfo * (1.20 * kFoldBand)
+                               + wbl * 0.82
+                               + woh * 0.28
+                               + wpl * 0.72;
+                double kFloor = 0.04 * activeReliefMask;
+                double kBase = 0.145 * Math.max(kFloor, kRegime);
+                kEff[idx] = (kBase * lithK * beltK) * (1.0 - 0.78 * volcProt[idx]) * (1.0 - karstW);
+
+                double ceilYoung = 444.0;
+                double ceilFold = Math.min(360.0, zMacroUp + 48.0 * foldCrestFrac + 18.0);
+                double ceilOther = Math.min(438.0, zMacroUp + 18.0);
+                double wYF = Math.min(1.0, wy + wfo);
+                zCeil[idx] = Math.min(444.0, (wy * ceilYoung + wfo * ceilFold + (1.0 - wYF) * ceilOther)
+                                              / Math.max(1.0, wy + wfo + (1.0 - wYF)));
+
+                double uScale = kEff[idx] * Math.sqrt(wetFac);
+                double rSteep = (0.98 + 0.48 * sstep(50.0, 275.0, mtn)) * (0.84 + 0.32 * beltN);
+                double uYoung = wy * uScale * rSteep;
+                double uFold = wfo * fpFade * kBase * (0.04 + 0.52 * Math.pow(foldCrestFrac, 1.35));
+                double uBlock = wbl * fpFade * kBase * 0.65;
+                uActive[idx] = isSink[idx] ? 0.0 : (uYoung + uFold + uBlock) * (1.0 - karstW);
+
+                double highElev = sstep(160.0, 300.0, zMacroUp);
+                double tempEst = tempBilerp - 0.0065 * (zMacroUp - hBilerp);
+                double glacValW = sstep(2.0, -6.5, tempEst) * sstep(0.14, 0.38, precip) * sstep(160.0, 240.0, zMacroUp) * wy;
+                double dBase = wy * (0.140 - 0.048 * highElev) + 0.11 * glacValW
+                             + wfo * (0.11 - 0.05 * foldCrestFrac) + wbl * 0.10 + woh * 0.50 + wpl * 0.03;
+                dDiff[idx] = dBase * (1.0 - 0.70 * volcProt[idx]) * (1.0 - 0.80 * karstW);
+
+                double sYoung = 0.56 + 0.20 * highElev + 0.16 * (1.0 - softR) + 0.06 * baseR;
+                double sFold = 0.42 + 0.44 * foldCrestFrac;
+                double wSum = wy + wfo + wbl + woh + wpl;
+                double sMaxBase = (wSum > 1e-4)
+                    ? (wy * sYoung + wfo * sFold + wbl * 1.10 + woh * 0.36 + wpl * 1.08) / wSum
+                    : 0.70;
+                sMaxArr[idx] = Math.max(sMaxBase, 0.95 * karstW);
+            }
+        }
+
+        solveFastScapeGrid(sc, N, NB_IDX_49, N_STEPS_F, DT_F, EXP_M, 180.0, DT_F * 0.018, 0.030, 0.090,
+            vx, vz, z, zInitial, zCeil, sinkZ, precipW, uActive, kEff, dDiff, sMaxArr, volcProt, platW, isSink, isOcean);
+
+        // Crop cached TileData to 43x43 covering [tile-80 .. tile+592]
+        double[] zCrop = new double[NNCROP];
+        double[] zDeltaCrop = new double[NNCROP];
+        float[] youngCrop = new float[NNCROP];
+        float[] foldCrop = new float[NNCROP];
+        float[] blockCrop = new float[NNCROP];
+        float[] oldHillCrop = new float[NNCROP];
+        float[] platCrop = new float[NNCROP];
+        float[] fpFadeCrop = new float[NNCROP];
+        float[] ridgeCurvCrop = new float[NNCROP];
+        float[] slope16Crop = new float[NNCROP];
+        float[] foldStrataCrop = new float[NNCROP];
+        float[] softRockCrop = new float[NNCROP];
+        float[] basementCrop = new float[NNCROP];
+        float[] sedCoverCrop = new float[NNCROP];
+
+        for (int cj = 0; cj < NCROP; cj++) {
+            int j = CROP_OFF + cj;
+            int srcRow = j * N;
+            int dstRow = cj * NCROP;
+            for (int ci = 0; ci < NCROP; ci++) {
+                int i = CROP_OFF + ci;
+                int u = srcRow + i;
+                int d = dstRow + ci;
+                double zu = z[u];
+                zCrop[d] = zu;
+                zDeltaCrop[d] = isOcean[u] ? 0.0 : (zu - hm16[u]);
+                youngCrop[d] = youngW[u];
+                foldCrop[d] = foldW[u];
+                blockCrop[d] = blockW[u];
+                oldHillCrop[d] = oldHillW[u];
+                platCrop[d] = platWOut[u];
+                fpFadeCrop[d] = fpFadeArr[u];
+                foldStrataCrop[d] = foldStrata[u];
+                softRockCrop[d] = softRock[u];
+                basementCrop[d] = basement[u];
+                sedCoverCrop[d] = sedCover[u];
+                double xm = z[srcRow + i - 1], xp = z[srcRow + i + 1];
+                double zm = z[(j - 1) * N + i], zp = z[(j + 1) * N + i];
+                double gx = (xp - xm) / (2.0 * STEP);
+                double gz = (zp - zm) / (2.0 * STEP);
+                slope16Crop[d] = (float) Math.sqrt(gx * gx + gz * gz);
+                ridgeCurvCrop[d] = (float) ((4.0 * zu - xm - xp - zm - zp) / (4.0 * STEP));
+            }
+        }
+
+        return new TileData(tileX0 - CROP_PAD * STEP, tileZ0 - CROP_PAD * STEP, zCrop, zDeltaCrop,
+            youngCrop, foldCrop, blockCrop, oldHillCrop, platCrop, fpFadeCrop,
+            ridgeCurvCrop, slope16Crop, foldStrataCrop, softRockCrop, basementCrop, sedCoverCrop);
+    }
+
+    /** Parameterized 29x29 / 49x49 Braun-Willett + Priority-Flood + Holmgren MFD + Diffusion solver. */
+    private static void solveFastScapeGrid(
+            SolverScratch sc, int n, int[] nbIdx, int nSteps, double dt, double expM,
+            double aSatMax, double cDiffScale, double platSlopeLo, double platSlopeHi,
+            double[] vx, double[] vz, double[] z, double[] zInitial, double[] zCeil, double[] sinkZ,
+            double[] precipW, double[] uActive, double[] kEff, double[] dDiff, double[] sMaxArr,
+            double[] volcProt, double[] platW, boolean[] isSink, boolean[] isOcean) {
+        int nn = n * n;
+        double[] nbDist = sc.nbDist;
+        for (int u = 0; u < nn; u++) {
+            int base = u * 8;
+            double ux = vx[u], uz = vz[u];
+            for (int k = 0; k < 4; k++) {
+                int v = nbIdx[base + k];
+                if (v < 0) {
+                    nbDist[base + k] = 0.0;
+                } else {
+                    double dx = vx[v] - ux, dz = vz[v] - uz;
+                    double dist = Math.sqrt(dx * dx + dz * dz);
+                    nbDist[base + k] = dist;
+                    nbDist[v * 8 + k + 4] = dist;
+                }
+            }
+            for (int k = 4; k < 8; k++) {
+                if (nbIdx[base + k] < 0) nbDist[base + k] = 0.0;
+            }
+        }
+
+        int[] rec = sc.rec;
+        double[] recDist = sc.recDist;
+        double[] area = sc.area;
+        int[] stack = sc.stack;
+        int[] stackPos = sc.stackPos;
+        double[] zNext = sc.zNext;
+        double[] zLap = sc.zLap;
+        boolean[] closed = sc.closed;
+        double[] heapV = sc.heapV;
+        int[] heapI = sc.heapI;
+        int[] heapLen = sc.heapLen;
+        double[] mfdSlopes = sc.mfdSlopes;
+        double[] mfdDist = sc.mfdDist;
+        int[] mfdNb = sc.mfdNb;
+        boolean halfExp = (expM == 0.5);
+
+        int stackCnt;
+        for (int step = 0; step < nSteps; step++) {
+            Arrays.fill(closed, 0, nn, false);
+            Arrays.fill(rec, 0, nn, -1);
+            heapLen[0] = 0;
+            stackCnt = 0;
+
+            for (int u = 0; u < nn; u++) {
+                if (isSink[u]) {
+                    z[u] = sinkZ[u];
+                    closed[u] = true;
+                    heapPush(heapV, heapI, heapLen, z[u], u);
+                }
+            }
+            while (heapLen[0] > 0) {
+                int u = heapI[0];
+                double zu = heapV[0];
+                heapPop(heapV, heapI, heapLen);
+                int pos = stackCnt++;
+                stack[pos] = u;
+                stackPos[u] = pos;
+
+                int base = u * 8;
+                for (int k = 0; k < 8; k++) {
+                    int v = nbIdx[base + k];
+                    if (v < 0 || closed[v]) continue;
+                    closed[v] = true;
+                    double minAllow = zu + 1e-4 * nbDist[base + k];
+                    if (z[v] < minAllow) z[v] = minAllow;
+                    rec[v] = u;
+                    recDist[v] = nbDist[v * 8 + ((k + 4) & 7)];
+                    heapPush(heapV, heapI, heapLen, z[v], v);
+                }
+            }
+
+            // Holmgren MFD (p=3) accumulation + steepest downhill receiver override
+            System.arraycopy(precipW, 0, area, 0, nn);
+            for (int sIdx = stackCnt - 1; sIdx >= 0; sIdx--) {
+                int u = stack[sIdx];
+                if (isSink[u]) continue;
+                double zu = z[u];
+                double sPowSum = 0.0;
+                int nDown = 0;
+                double bestS = -1.0;
+                int bestV = rec[u];
+                double bestD = recDist[u];
+                int base = u * 8;
+                for (int k = 0; k < 8; k++) {
+                    int v = nbIdx[base + k];
+                    if (v < 0) continue;
+                    double drop = zu - z[v];
+                    if (drop <= 0.0) continue;
+                    double d = nbDist[base + k];
+                    double sl = drop / d;
+                    if (sl > bestS) { bestS = sl; bestV = v; bestD = d; }
+                    double sp = sl * sl * sl;
+                    mfdSlopes[nDown] = sp;
+                    mfdNb[nDown] = v;
+                    nDown++;
+                    sPowSum += sp;
+                }
+                if (bestV >= 0 && bestS > 0.0) {
+                    rec[u] = bestV;
+                    recDist[u] = bestD;
+                }
+                if (nDown > 0 && sPowSum > 1e-18) {
+                    double au = area[u];
+                    for (int m = 0; m < nDown; m++) {
+                        area[mfdNb[m]] += au * (mfdSlopes[m] / sPowSum);
+                    }
+                } else if (rec[u] >= 0) {
+                    area[rec[u]] += area[u];
+                }
+            }
+
+            // MFD-implicit (p = 4) Braun-Willett step along ascending topological stack
+            System.arraycopy(z, 0, zNext, 0, nn);
+            for (int sIdx = 0; sIdx < stackCnt; sIdx++) {
+                int u = stack[sIdx];
+                if (isSink[u]) { zNext[u] = sinkZ[u]; continue; }
+                double zu = z[u];
+
+                double sPowSum = 0.0;
+                double bestS = -1.0;
+                int bestV = rec[u];
+                double bestD = recDist[u];
+                int nDown = 0;
+                int base = u * 8;
+
+                for (int k = 0; k < 8; k++) {
+                    int v = nbIdx[base + k];
+                    if (v < 0 || stackPos[v] >= sIdx) continue;
+                    double drop = zu - z[v];
+                    if (drop <= 1e-9) continue;
+                    double d = Math.max(4.0, nbDist[base + k]);
+                    double sl = drop / d;
+                    if (sl > bestS) {
+                        bestS = sl;
+                        bestV = v;
+                        bestD = d;
+                    }
+                    double s2 = sl * sl;
+                    double sp = s2 * s2;
+                    mfdSlopes[nDown] = sp;
+                    mfdDist[nDown] = d;
+                    mfdNb[nDown] = v;
+                    nDown++;
+                    sPowSum += sp;
+                }
+
+                if (bestV < 0) continue;
+                bestD = Math.max(4.0, bestD);
+                double slopeCur = Math.max(0.0, (zu - z[bestV]) / bestD);
+
+                double kNode = kEff[u];
+                if (platW[u] > 0.1) {
+                    double marginIncise = sstep(platSlopeLo, platSlopeHi, slopeCur);
+                    kNode *= (1.0 - 0.92 * platW[u]) + 0.92 * platW[u] * marginIncise;
+                }
+                double aEff = Math.max(1.0, area[u]);
+                double aSat = (aSatMax * aEff) / (aSatMax + aEff);
+                double kAdt = kNode * (halfExp ? Math.sqrt(aSat) : Math.pow(aSat, expM)) * dt;
+                double isoTap = sstep(zCeil[u], zCeil[u] - 22.0, zu);
+
+                double zSol;
+                if (nDown > 0 && sPowSum > 1e-24) {
+                    double sumAlpha = 0.0, sumAlphaZ = 0.0;
+                    double invSum = 1.0 / sPowSum;
+                    for (int m = 0; m < nDown; m++) {
+                        double w = mfdSlopes[m] * invSum;
+                        double am = w * kAdt / mfdDist[m];
+                        sumAlpha += am;
+                        sumAlphaZ += am * zNext[mfdNb[m]];
+                    }
+                    zSol = (zu + (uActive[u] * isoTap) * dt + sumAlphaZ) / (1.0 + sumAlpha);
+                } else {
+                    double alpha = kAdt / bestD;
+                    zSol = (zu + (uActive[u] * isoTap) * dt + alpha * zNext[bestV]) / (1.0 + alpha);
+                }
+
+                double maxAllowedZ = zNext[bestV] + sMaxArr[u] * bestD;
+                if (zSol > maxAllowedZ) {
+                    zSol = maxAllowedZ + 0.10 * (zSol - maxAllowedZ);
+                }
+                zNext[u] = Math.max(zNext[bestV] + 1e-4 * bestD, zSol);
+            }
+
+            // Hillslope diffusion & volcano preservation
+            for (int j = 0; j < n; j++) {
+                int jRow = j * n;
+                int jm = Math.max(0, j - 1) * n;
+                int jp = Math.min(n - 1, j + 1) * n;
+                for (int i = 0; i < n; i++) {
+                    int u = jRow + i;
+                    if (isSink[u]) { zLap[u] = sinkZ[u]; continue; }
+                    double xm = zNext[jRow + Math.max(0, i - 1)];
+                    double xp = zNext[jRow + Math.min(n - 1, i + 1)];
+                    double zm = zNext[jm + i];
+                    double zp = zNext[jp + i];
+                    double lap = xm + xp + zm + zp - 4.0 * zNext[u];
+                    double cDiff = Math.min(0.175, dDiff[u] * cDiffScale);
+                    double zDiff = zNext[u] + cDiff * lap;
+
+                    if (volcProt[u] > 0.05) {
+                        zDiff = zDiff + (zInitial[u] - zDiff) * (0.45 * volcProt[u]);
+                    }
+                    double floorZ = !isOcean[u] ? (SEA + 0.8) : (SEA - 36.0);
+                    zLap[u] = Math.max(floorZ, zDiff);
+                }
+            }
+            System.arraycopy(zLap, 0, z, 0, nn);
+        }
+    }
+
+    private static void sampleTileDeltaAndFp(TileData td, double wx, double wz, double[] out2) {
+        if (td == SKIP_TILE) {
+            out2[0] = 0.0;
+            out2[1] = 1.0;
+            return;
+        }
+        double fx = (wx - td.originX) / STEP;
+        double fz = (wz - td.originZ) / STEP;
+        int i0 = Math.max(0, Math.min(NCROP - 2, (int) Math.floor(fx)));
+        int j0 = Math.max(0, Math.min(NCROP - 2, (int) Math.floor(fz)));
+        double u = Math.max(0.0, Math.min(1.0, fx - i0));
+        double v = Math.max(0.0, Math.min(1.0, fz - j0));
+        out2[0] = bicubicZ(td.zDelta, NCROP, i0, j0, u, v);
+        int idx00 = j0 * NCROP + i0, idx10 = idx00 + 1;
+        int idx01 = (j0 + 1) * NCROP + i0, idx11 = idx01 + 1;
+        out2[1] = bilerpFloat(td.fpFade, idx00, idx10, idx01, idx11, u, v);
+    }
+
+    private static double sampleBlendedDelta(State st, double wx, double wz, SampleScratch sc, double[] outFp) {
+        int tx = (int) Math.floor(wx / TILE);
+        int tz = (int) Math.floor(wz / TILE);
+        double lx = wx - tx * (double) TILE;
+        double lz = wz - tz * (double) TILE;
+
+        TileData tdC = getTile(st, tx, tz);
+        boolean nearL = (lx < BLEND_MARGIN);
+        boolean nearR = (lx > TILE - BLEND_MARGIN);
+        boolean nearT = (lz < BLEND_MARGIN);
+        boolean nearB = (lz > TILE - BLEND_MARGIN);
+
+        double[] tmp = sc.deltaTmp;
+        if (!nearL && !nearR && !nearT && !nearB) {
+            sampleTileDeltaAndFp(tdC, wx, wz, tmp);
+            outFp[0] = tmp[1];
+            return tmp[0];
+        }
+
+        int txNb = nearL ? (tx - 1) : (nearR ? (tx + 1) : tx);
+        int tzNb = nearT ? (tz - 1) : (nearB ? (tz + 1) : tz);
+        double wxC = nearL ? sstep(-BLEND_MARGIN, BLEND_MARGIN, lx)
+                   : (nearR ? sstep(-BLEND_MARGIN, BLEND_MARGIN, TILE - lx) : 1.0);
+        double wzC = nearT ? sstep(-BLEND_MARGIN, BLEND_MARGIN, lz)
+                   : (nearB ? sstep(-BLEND_MARGIN, BLEND_MARGIN, TILE - lz) : 1.0);
+
+        int ntx = (txNb != tx) ? 2 : 1;
+        int ntz = (tzNb != tz) ? 2 : 1;
+        double zDelta = 0.0;
+        double fp = 0.0;
+        for (int j = 0; j < ntz; j++) {
+            int ctz = (j == 0) ? tz : tzNb;
+            double wzTile = (j == 0) ? wzC : (1.0 - wzC);
+            if (wzTile <= 1e-12) continue;
+            for (int i = 0; i < ntx; i++) {
+                int ctx = (i == 0) ? tx : txNb;
+                double wxTile = (i == 0) ? wxC : (1.0 - wxC);
+                double w = wxTile * wzTile;
+                if (w <= 1e-12) continue;
+                TileData td = (ctx == tx && ctz == tz) ? tdC : getTile(st, ctx, ctz);
+                if (td == SKIP_TILE) {
+                    fp += w;
+                } else {
+                    sampleTileDeltaAndFp(td, wx, wz, tmp);
+                    zDelta += w * tmp[0];
+                    fp += w * tmp[1];
+                }
+            }
+        }
+        outFp[0] = fp;
+        return zDelta;
+    }
+
+    private static double sampleTileRegimeW(TileData td, double wx, double wz) {
+        if (td == SKIP_TILE) return 0.0;
+        double fx = (wx - td.originX) / STEP;
+        double fz = (wz - td.originZ) / STEP;
+        int i0 = Math.max(0, Math.min(NCROP - 2, (int) Math.floor(fx)));
+        int j0 = Math.max(0, Math.min(NCROP - 2, (int) Math.floor(fz)));
+        double u = Math.max(0.0, Math.min(1.0, fx - i0));
+        double v = Math.max(0.0, Math.min(1.0, fz - j0));
+        int idx00 = j0 * NCROP + i0, idx10 = idx00 + 1;
+        int idx01 = (j0 + 1) * NCROP + i0, idx11 = idx01 + 1;
+        return bilerpFloat(td.youngW, idx00, idx10, idx01, idx11, u, v)
+             + bilerpFloat(td.foldW, idx00, idx10, idx01, idx11, u, v)
+             + bilerpFloat(td.blockW, idx00, idx10, idx01, idx11, u, v)
+             + bilerpFloat(td.oldHillW, idx00, idx10, idx01, idx11, u, v)
+             + 0.65 * bilerpFloat(td.platW, idx00, idx10, idx01, idx11, u, v);
+    }
+
+    private static double sampleBlendedRegimeWeight(State st, double wx, double wz) {
+        int tx = (int) Math.floor(wx / TILE);
+        int tz = (int) Math.floor(wz / TILE);
+        double lx = wx - tx * (double) TILE;
+        double lz = wz - tz * (double) TILE;
+
+        TileData tdC = getTile(st, tx, tz);
+        boolean nearL = (lx < BLEND_MARGIN);
+        boolean nearR = (lx > TILE - BLEND_MARGIN);
+        boolean nearT = (lz < BLEND_MARGIN);
+        boolean nearB = (lz > TILE - BLEND_MARGIN);
+
+        if (!nearL && !nearR && !nearT && !nearB) {
+            return sampleTileRegimeW(tdC, wx, wz);
+        }
+
+        int txNb = nearL ? (tx - 1) : (nearR ? (tx + 1) : tx);
+        int tzNb = nearT ? (tz - 1) : (nearB ? (tz + 1) : tz);
+        double wxC = nearL ? sstep(-BLEND_MARGIN, BLEND_MARGIN, lx)
+                   : (nearR ? sstep(-BLEND_MARGIN, BLEND_MARGIN, TILE - lx) : 1.0);
+        double wzC = nearT ? sstep(-BLEND_MARGIN, BLEND_MARGIN, lz)
+                   : (nearB ? sstep(-BLEND_MARGIN, BLEND_MARGIN, TILE - lz) : 1.0);
+
+        int ntx = (txNb != tx) ? 2 : 1;
+        int ntz = (tzNb != tz) ? 2 : 1;
+        double regW = 0.0;
+        for (int j = 0; j < ntz; j++) {
+            int ctz = (j == 0) ? tz : tzNb;
+            double wzTile = (j == 0) ? wzC : (1.0 - wzC);
+            if (wzTile <= 1e-12) continue;
+            for (int i = 0; i < ntx; i++) {
+                int ctx = (i == 0) ? tx : txNb;
+                double wxTile = (i == 0) ? wxC : (1.0 - wxC);
+                double w = wxTile * wzTile;
+                if (w <= 1e-12) continue;
+                TileData td = (ctx == tx && ctz == tz) ? tdC : getTile(st, ctx, ctz);
+                if (td != SKIP_TILE) {
+                    regW += w * sampleTileRegimeW(td, wx, wz);
+                }
+            }
+        }
+        return regW;
+    }
+
+    private static void sampleTileDetailFields(TileData td, double wx, double wz, double fallbackH, double[] out13) {
+        if (td == SKIP_TILE) {
+            out13[0] = fallbackH;
+            for (int k = 1; k < 12; k++) out13[k] = 0.0;
+            out13[12] = 1.0;
+            return;
+        }
+        double fx = (wx - td.originX) / STEP;
+        double fz = (wz - td.originZ) / STEP;
+        int i0 = Math.max(0, Math.min(NCROP - 2, (int) Math.floor(fx)));
+        int j0 = Math.max(0, Math.min(NCROP - 2, (int) Math.floor(fz)));
+        double u = Math.max(0.0, Math.min(1.0, fx - i0));
+        double v = Math.max(0.0, Math.min(1.0, fz - j0));
+
+        int idx00 = j0 * NCROP + i0, idx10 = idx00 + 1;
+        int idx01 = (j0 + 1) * NCROP + i0, idx11 = idx01 + 1;
+
+        out13[0] = bicubicZ(td.z, NCROP, i0, j0, u, v);
+        out13[1] = bilerpFloat(td.blockW, idx00, idx10, idx01, idx11, u, v);
+        out13[2] = bilerpFloat(td.youngW, idx00, idx10, idx01, idx11, u, v);
+        out13[3] = bilerpFloat(td.foldW, idx00, idx10, idx01, idx11, u, v);
+        out13[4] = bilerpFloat(td.oldHillW, idx00, idx10, idx01, idx11, u, v);
+        out13[5] = bilerpFloat(td.platW, idx00, idx10, idx01, idx11, u, v);
+        out13[6] = bilerpFloat(td.ridgeCurv, idx00, idx10, idx01, idx11, u, v);
+        out13[7] = bilerpFloat(td.slope16, idx00, idx10, idx01, idx11, u, v);
+        out13[8] = bilerpFloat(td.foldStrata, idx00, idx10, idx01, idx11, u, v);
+        out13[9] = bilerpFloat(td.softRock, idx00, idx10, idx01, idx11, u, v);
+        out13[10] = bilerpFloat(td.basement, idx00, idx10, idx01, idx11, u, v);
+        out13[11] = bilerpFloat(td.sedCover, idx00, idx10, idx01, idx11, u, v);
+        out13[12] = bilerpFloat(td.fpFade, idx00, idx10, idx01, idx11, u, v);
+    }
+
+    /** C1-continuous tile blending across active and SKIP_TILE neighbors (weights strictly sum to 1.0). */
+    private static void sampleBlendedDetail(State st, double wx, double wz, double fallbackH,
+                                            SampleScratch sc, double[] out13) {
+        int tx = (int) Math.floor(wx / TILE);
+        int tz = (int) Math.floor(wz / TILE);
+        double lx = wx - tx * (double) TILE;
+        double lz = wz - tz * (double) TILE;
+
+        TileData tdC = getTile(st, tx, tz);
+        boolean nearL = (lx < BLEND_MARGIN);
+        boolean nearR = (lx > TILE - BLEND_MARGIN);
+        boolean nearT = (lz < BLEND_MARGIN);
+        boolean nearB = (lz > TILE - BLEND_MARGIN);
+
+        if (!nearL && !nearR && !nearT && !nearB) {
+            sampleTileDetailFields(tdC, wx, wz, fallbackH, out13);
+            return;
+        }
+
+        int txNb = nearL ? (tx - 1) : (nearR ? (tx + 1) : tx);
+        int tzNb = nearT ? (tz - 1) : (nearB ? (tz + 1) : tz);
+        double wxC = nearL ? sstep(-BLEND_MARGIN, BLEND_MARGIN, lx)
+                   : (nearR ? sstep(-BLEND_MARGIN, BLEND_MARGIN, TILE - lx) : 1.0);
+        double wzC = nearT ? sstep(-BLEND_MARGIN, BLEND_MARGIN, lz)
+                   : (nearB ? sstep(-BLEND_MARGIN, BLEND_MARGIN, TILE - lz) : 1.0);
+
+        int ntx = (txNb != tx) ? 2 : 1;
+        int ntz = (tzNb != tz) ? 2 : 1;
+        Arrays.fill(out13, 0.0);
+        double[] fTmp = sc.fTmp;
+        for (int j = 0; j < ntz; j++) {
+            int ctz = (j == 0) ? tz : tzNb;
+            double wzTile = (j == 0) ? wzC : (1.0 - wzC);
+            if (wzTile <= 1e-12) continue;
+            for (int i = 0; i < ntx; i++) {
+                int ctx = (i == 0) ? tx : txNb;
+                double wxTile = (i == 0) ? wxC : (1.0 - wxC);
+                double w = wxTile * wzTile;
+                if (w <= 1e-12) continue;
+                TileData td = (ctx == tx && ctz == tz) ? tdC : getTile(st, ctx, ctz);
+                if (td == SKIP_TILE) {
+                    out13[0] += w * fallbackH;
+                    out13[12] += w;
+                } else {
+                    sampleTileDetailFields(td, wx, wz, fallbackH, fTmp);
+                    out13[0] += w * fTmp[0];
+                    for (int k = 1; k < 13; k++) out13[k] += w * fTmp[k];
+                }
+            }
+        }
+    }
+
+    private static double sampleMacroDelta(State st, double wx, double wz) {
+        int mx = (int) Math.floor(wx / MACRO_TILE);
+        int mz = (int) Math.floor(wz / MACRO_TILE);
+        double lx = wx - mx * (double) MACRO_TILE;
+        double lz = wz - mz * (double) MACRO_TILE;
+
+        MacroTileData mtC = getMacroTile(st, mx, mz);
+        boolean nearL = (lx < BLEND_MARGIN_C);
+        boolean nearR = (lx > MACRO_TILE - BLEND_MARGIN_C);
+        boolean nearT = (lz < BLEND_MARGIN_C);
+        boolean nearB = (lz > MACRO_TILE - BLEND_MARGIN_C);
+
+        if (!nearL && !nearR && !nearT && !nearB) {
+            if (mtC == SKIP_MACRO) return 0.0;
+            double fx = (wx - mtC.originXC) / STEP_C;
+            double fz = (wz - mtC.originZC) / STEP_C;
+            int i0 = Math.max(0, Math.min(NC - 2, (int) Math.floor(fx)));
+            int j0 = Math.max(0, Math.min(NC - 2, (int) Math.floor(fz)));
+            return bicubicZ(mtC.zDeltaC, NC, i0, j0,
+                Math.max(0.0, Math.min(1.0, fx - i0)), Math.max(0.0, Math.min(1.0, fz - j0)));
+        }
+
+        int mxNb = nearL ? (mx - 1) : (nearR ? (mx + 1) : mx);
+        int mzNb = nearT ? (mz - 1) : (nearB ? (mz + 1) : mz);
+        double wxC = nearL ? sstep(-BLEND_MARGIN_C, BLEND_MARGIN_C, lx)
+                   : (nearR ? sstep(-BLEND_MARGIN_C, BLEND_MARGIN_C, MACRO_TILE - lx) : 1.0);
+        double wzC = nearT ? sstep(-BLEND_MARGIN_C, BLEND_MARGIN_C, lz)
+                   : (nearB ? sstep(-BLEND_MARGIN_C, BLEND_MARGIN_C, MACRO_TILE - lz) : 1.0);
+
+        int ntx = (mxNb != mx) ? 2 : 1;
+        int ntz = (mzNb != mz) ? 2 : 1;
+        double zDelta = 0.0;
+        for (int j = 0; j < ntz; j++) {
+            int cmz = (j == 0) ? mz : mzNb;
+            double wzTile = (j == 0) ? wzC : (1.0 - wzC);
+            if (wzTile <= 1e-12) continue;
+            for (int i = 0; i < ntx; i++) {
+                int cmx = (i == 0) ? mx : mxNb;
+                double wxTile = (i == 0) ? wxC : (1.0 - wxC);
+                double w = wxTile * wzTile;
+                if (w <= 1e-12) continue;
+                MacroTileData mt = (cmx == mx && cmz == mz) ? mtC : getMacroTile(st, cmx, cmz);
+                if (mt == SKIP_MACRO) continue;
+                double fx = (wx - mt.originXC) / STEP_C;
+                double fz = (wz - mt.originZC) / STEP_C;
+                int i0 = Math.max(0, Math.min(NC - 2, (int) Math.floor(fx)));
+                int j0 = Math.max(0, Math.min(NC - 2, (int) Math.floor(fz)));
+                zDelta += w * bicubicZ(mt.zDeltaC, NC, i0, j0,
+                    Math.max(0.0, Math.min(1.0, fx - i0)), Math.max(0.0, Math.min(1.0, fz - j0)));
+            }
+        }
+        return zDelta;
+    }
+
+    /** 供 Creeks.dirSurf 使用的宏观流域引导面（只读共享 Stage-1 宏瓦片，不触发外围 Stage-2 瓦片风暴）。 */
+    static double applyMacroBase(double x, double z, double hydroH, double tec) {
+        double preBaseH = hydroH + tec;
+        if (preBaseH < SEA - 6.0 && hydroH < SEA - 6.0) return preBaseH;
+
+        State st = requireState();
+        double zDelta = sampleMacroDelta(st, x, z);
+        if (Math.abs(zDelta) <= 1e-6) return preBaseH;
+
+        double seaHi = 14.0 + 14.0 * sstep(-2.0, 2.0, zDelta);
+        double seaFade = sstep(SEA + 1.5, SEA + seaHi, Math.min(hydroH, preBaseH));
+        if (seaFade <= 1e-5) return preBaseH;
+        double prot = seaFade
+                    * WaterMask.calderaFloor(x, z, 0.3)
+                    * WaterMask.youngVolcanoConeFade(x, z);
+        if (zDelta >= 0.0) {
+            double lakeFade = MacroHydro.lakeProtectFade(x, z, preBaseH, 14.0)
+                            * MacroHydro.lakeShoreFade(x, z, preBaseH, 14.0);
+            if (lakeFade <= 1e-5) return preBaseH;
+            prot *= lakeFade * MacroHydro.riverReliefFade(x, z);
+        }
+        if (prot <= 1e-5) return preBaseH;
+
+        return guardedDissectedHeight(x, z, preBaseH, zDelta, prot);
+    }
+
+    /** 替换 A3Dissection：在 dep+tec 基底上施加 FastScape 宏观/中尺度流域解剖增量。 */
+    static double applyBase(double x, double z, double hydroH, double dep, double tec) {
+        double preBaseH = dep + tec;
+        if (preBaseH < SEA - 6.0 && hydroH < SEA - 6.0) return preBaseH;
+
+        State st = requireState();
+        SampleScratch sc = SAMPLE_SCRATCH.get();
+        double zDelta = sampleBlendedDelta(st, x, z, sc, sc.deltaFp);
+        if (Math.abs(zDelta) <= 1e-6) return preBaseH;
+
+        double seaHi = 14.0 + 14.0 * sstep(-2.0, 2.0, zDelta);
+        double seaFade = sstep(SEA + 1.5, SEA + seaHi, Math.min(hydroH, preBaseH));
+        if (seaFade <= 1e-5) return preBaseH;
+        double prot = seaFade
+                    * WaterMask.calderaFloor(x, z, 0.3)
+                    * WaterMask.youngVolcanoConeFade(x, z);
+        if (zDelta >= 0.0) {
+            double lakeFade = MacroHydro.lakeProtectFade(x, z, preBaseH, 14.0)
+                            * MacroHydro.lakeShoreFade(x, z, preBaseH, 14.0);
+            if (lakeFade <= 1e-5) return preBaseH;
+            prot *= lakeFade * MacroHydro.riverReliefFade(x, z);
+        }
+        if (prot <= 1e-5) return preBaseH;
+
+        double depLift = Math.max(0.0, dep - hydroH);
+        if (zDelta < 0.0) {
+            double hydroCut = Math.max(0.0, MacroTerrain.height(x, z) - hydroH);
+            if (hydroCut > 0.0) {
+                zDelta = Math.min(0.0, zDelta + hydroCut);
+            }
+            double fp = sc.deltaFp[0];
+            if (fp < 0.999) {
+                double shallowW = 1.0 - sstep(115.0, 155.0, preBaseH);
+                zDelta *= (1.0 - (1.0 - fp) * shallowW);
+            }
+            if (depLift > 0.0) {
+                double fillCap = 1.5 * depLift;
+                zDelta += (-zDelta * fillCap) / (-zDelta + fillCap);
+            }
+        }
+        return guardedDissectedHeight(x, z, preBaseH, zDelta, prot);
+    }
+
+    private static double guardedDissectedHeight(double x, double z, double preBaseH, double zDelta, double prot) {
+        double out = preBaseH + zDelta * prot;
+        if (zDelta < 0.0) {
+            double rivLift = MacroHydro.riverBankFloorLift(x, z, preBaseH, out);
+            double lakeLift = MacroHydro.lakeBankFloorLift(x, z, preBaseH, out);
+            out += Math.max(rivLift, lakeLift);
+        }
+        double seaFloor = Math.min(preBaseH, SEA + 0.8);
+        if (out < seaFloor) out = seaFloor;
+        return out > 445.0 ? MacroErosion.softTopCap(out) : out;
+    }
+
+    /** 玩家尺度 D1 高山刃脊/冲沟/温和坡面滚丘/3D 褶皱岩层细节（outRegimeW[0] 返回 FastScape 支配区权重）。 */
+    static double samplePlayerDetail(double x, double z, double h, double riverFade, double creekDist,
+                                     double[] outRegimeW) {
+        outRegimeW[0] = 0.0;
+        if (h < SEA + 0.5 || riverFade <= 1e-4) return 0.0;
+
+        State st = requireState();
+        SampleScratch sc = SAMPLE_SCRATCH.get();
+        double[] f = sc.f;
+        sampleBlendedDetail(st, x, z, h, sc, f);
+
+        double zEvolved = f[0];
+        double wbl = f[1], wy = f[2], wfo = f[3], woh = f[4], wpl = f[5];
+        double regW = Math.min(1.0, wy + wfo + wbl + woh + 0.65 * wpl);
+        outRegimeW[0] = regW;
+        if (regW <= 1e-4) return 0.0;
+
+        double wetProtect = sstep(SEA + 0.5, SEA + 8.0, Math.min(h, zEvolved));
+        if (wetProtect <= 1e-4) return 0.0;
+
+        double curv = f[6], sl16 = f[7], fStr = f[8];
+        double steepGuard = 1.0 - 0.78 * sstep(0.62, 1.10, sl16);
+        double softR = f[9], baseR = f[10], sedCov = f[11], fpFade = f[12];
+        long s = st.seed;
+        double refine = 0.0;
+
+        if (wy > 0.05 && zEvolved > 120.0) {
+            double temp = MacroClimate.temperatureAtHeight(x, z, zEvolved);
+            double precip = MacroClimate.precipitation(x, z);
+            double elevW = sstep(120.0, 225.0, zEvolved) * sstep(0.08, 0.55, wy);
+            double ridgePos = Math.max(0.0, curv);
+            double crestBoost = sstep(0.025, 0.28, ridgePos);
+            double faceW = sstep(0.36, 0.78, sl16) * sstep(145.0, 240.0, zEvolved) * (1.0 - sstep(0.20, 0.52, ridgePos));
+
+            double glacW = 0.45 + 0.55 * sstep(4.0, -7.0, temp) * sstep(0.10, 0.38, precip);
+            double hardW = 0.65 + 0.42 * (1.0 - softR) + 0.16 * baseR;
+
+            double qx = x + 7.0 * Relief.fbmPublic(s ^ 0x61C1L, x, z, 58.0, 2, 0.5);
+            double qz = z + 7.0 * Relief.fbmPublic(s ^ 0x61C2L, x, z, 58.0, 2, 0.5);
+            double a1 = softRidged(s ^ 0x61C3L, qx, qz, 64.0, 0.12);
+            double a2 = softRidged(s ^ 0x61C4L, qx * 0.82 - qz * 0.57, qx * 0.57 + qz * 0.82, 34.0, 0.14);
+
+            double ridgeSpine = crestBoost * (2.0 + 3.2 * glacW) * hardW * (a1 * 0.72 + a2 * 0.28 - 0.12);
+            double chuteCut = -faceW * (2.2 * glacW) * sstep(0.45, 0.16, a2);
+            double microRock = sstep(0.32, 0.68, sl16) * 0.55 * hardW * Relief.fbmPublic(s ^ 0x61C5L, qx, qz, 28.0, 2, 0.5);
+
+            refine += wetProtect * elevW * steepGuard * (ridgeSpine + chuteCut + microRock);
+        }
+
+        if (fpFade > 0.02 && (wbl > 0.05 || woh > 0.05 || wfo > 0.05 || wpl > 0.05)) {
+            double gentleMix = (wbl * 1.2 + woh * 1.9 + wfo * 1.4 + wpl * (0.7 + 1.2 * sstep(0.16, 0.48, sl16))) * fpFade;
+            double mesoUnd = Relief.fbmPublic(s ^ 0x41C7L, x, z, 78.0, 2, 0.5) * 0.72
+                           + Relief.fbmPublic(s ^ 0x41C8L, x, z, 36.0, 2, 0.5) * 0.28;
+            refine += wetProtect * gentleMix * mesoUnd;
+        }
+
+        double strataSedW = sstep(0.28, 0.62, sedCov) * (1.0 - sstep(0.45, 0.75, baseR));
+        double strataSlopeW = sstep(0.20, 0.50, sl16) * (1.0 - sstep(0.68, 1.02, sl16));
+        double strataBase = strataSedW * strataSlopeW * wetProtect * fpFade;
+        if (strataBase > 0.02) {
+            Relief.ruggednessInto(x, z, sc.rug4);
+            double mtn = sc.rug4[0];
+            double strataEnv = strataBase * Math.min(1.0, wfo + 0.68 * sstep(15.0, 60.0, mtn) * (1.0 - baseR));
+            if (strataEnv > 0.02) {
+                double effY = zEvolved + 0.85 * fStr;
+                double bench = Geology.strataBenchDelta(x, z, effY);
+                double strataAmp = 0.60 + 0.35 * sstep(0.08, 0.45, wfo);
+                refine += strataEnv * strataAmp * steepGuard * bench;
+            }
+        }
+        return refine;
+    }
+
+    private static double karstInfilWeight(java.util.List<MacroHydro.KarstConduit> conduits, double wx, double wz) {
+        if (conduits == null || conduits.isEmpty()) return 0.0;
+        double best = 0.0;
+        for (MacroHydro.KarstConduit kc : conduits) {
+            if (wx < kc.minX() - 360.0 || wx > kc.maxX() + 360.0
+                || wz < kc.minZ() - 360.0 || wz > kc.maxZ() + 360.0) {
+                continue;
+            }
+            double[] xs = kc.xs(), zs = kc.zs();
+            int n = xs.length;
+            if (n < 2) continue;
+            int stride = n > 32 ? 2 : 1;
+            double bestD2 = Double.POSITIVE_INFINITY, bestArc = 0.0, totalLen = 0.0;
+            for (int i = 0; i < n - 1; i += stride) {
+                int j = Math.min(n - 1, i + stride);
+                double ax = xs[i], az = zs[i], dx = xs[j] - ax, dz = zs[j] - az;
+                double sLen = Math.hypot(dx, dz);
+                double u = sLen > 1e-6 ? Math.max(0.0, Math.min(1.0, ((wx - ax) * dx + (wz - az) * dz) / (sLen * sLen))) : 0.0;
+                double d2 = (wx - (ax + u * dx)) * (wx - (ax + u * dx)) + (wz - (az + u * dz)) * (wz - (az + u * dz));
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    bestArc = totalLen + u * sLen;
+                }
+                totalLen += sLen;
+            }
+            if (bestD2 >= 340.0 * 340.0 || totalLen < 48.0) continue;
+            double endArc = Math.min(bestArc, totalLen - bestArc);
+            double axialW = sstep(16.0, 80.0, endArc);
+            if (axialW <= 1e-5) continue;
+            double latW = sstep(340.0, 140.0, Math.sqrt(bestD2));
+            double w = axialW * latW;
+            if (w > best) best = w;
+        }
+        return best;
+    }
+
+    /** 供 coarsePreCrater 匹配细分辨率 FastScape 起伏阻尼，保持 DH LOD 与终面一致。 */
+    static double regimeWeight(double x, double z) {
+        State st = requireState();
+        return Math.min(1.0, sampleBlendedRegimeWeight(st, x, z));
+    }
+
+    private static double bicubicZ(double[] arr, int n, int i0, int j0, double u, double v) {
+        double r0 = catmullRow(arr, n, i0, Math.max(0, j0 - 1), u);
+        double r1 = catmullRow(arr, n, i0, j0, u);
+        double r2 = catmullRow(arr, n, i0, Math.min(n - 1, j0 + 1), u);
+        double r3 = catmullRow(arr, n, i0, Math.min(n - 1, j0 + 2), u);
+        return pchip1D(r0, r1, r2, r3, v);
+    }
+
+    private static double catmullRow(double[] arr, int n, int i0, int j, double u) {
+        int base = j * n;
+        double p0 = arr[base + Math.max(0, i0 - 1)];
+        double p1 = arr[base + i0];
+        double p2 = arr[base + Math.min(n - 1, i0 + 1)];
+        double p3 = arr[base + Math.min(n - 1, i0 + 2)];
+        return pchip1D(p0, p1, p2, p3, u);
+    }
+
+    private static double pchipSlope(double d0, double d1) {
+        if (d0 * d1 <= 0.0) return 0.0;
+        return (2.0 * d0 * d1) / (d0 + d1);
+    }
+
+    private static double pchip1D(double p0, double p1, double p2, double p3, double t) {
+        double d0 = p1 - p0, d1 = p2 - p1, d2 = p3 - p2;
+        double m1 = pchipSlope(d0, d1);
+        double m2 = pchipSlope(d1, d2);
+        double t2 = t * t, t3 = t2 * t;
+        return (2.0 * t3 - 3.0 * t2 + 1.0) * p1
+             + (t3 - 2.0 * t2 + t) * m1
+             + (-2.0 * t3 + 3.0 * t2) * p2
+             + (t3 - t2) * m2;
+    }
+
+    private static double softRidged(long seed, double x, double z, double wl, double eps) {
+        double v = Relief.fbmPublic(seed, x, z, wl, 1, 0.5) * 1.35;
+        double r = 1.0 - Math.sqrt(v * v + eps * eps) + eps;
+        if (r < 0.0) return 0.0;
+        if (r > 1.0) return 1.0;
+        return r * r;
+    }
+
+    private static double bilerp(double a, double b, double c, double d, double u, double v) {
+        double h0 = a + (b - a) * u;
+        double h1 = c + (d - c) * u;
+        return h0 + (h1 - h0) * v;
+    }
+
+    private static double bilerpFloat(float[] arr, int idx00, int idx10, int idx01, int idx11, double u, double v) {
+        double a = arr[idx00], b = arr[idx10], c = arr[idx01], d = arr[idx11];
+        double h0 = a + (b - a) * u;
+        double h1 = c + (d - c) * u;
+        return h0 + (h1 - h0) * v;
+    }
+
+    private static double sstep(double a, double b, double v) {
+        double t = (v - a) / (b - a);
+        if (t <= 0.0) return 0.0;
+        if (t >= 1.0) return 1.0;
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    private static long hash2(long seed, int x, int z) {
+        long h = seed * 0x9E3779B97F4A7C15L ^ (x * 0xBF58476D1CE4E5B9L) ^ (z * 0x94D049BB133111EBL);
+        h ^= h >>> 30; h *= 0xBF58476D1CE4E5B9L;
+        h ^= h >>> 27; h *= 0x94D049BB133111EBL;
+        h ^= h >>> 31;
+        return h;
+    }
+
+    private static void heapPush(double[] hv, int[] hi, int[] len, double v, int idx) {
+        int k = len[0]++;
+        while (k > 0) {
+            int p = (k - 1) >>> 1;
+            if (hv[p] < v || (hv[p] == v && hi[p] < idx)) break;
+            hv[k] = hv[p]; hi[k] = hi[p]; k = p;
+        }
+        hv[k] = v; hi[k] = idx;
+    }
+
+    private static void heapPop(double[] hv, int[] hi, int[] len) {
+        int n = --len[0];
+        if (n <= 0) return;
+        double lv = hv[n]; int li = hi[n];
+        int k = 0, half = n >>> 1;
+        while (k < half) {
+            int c = (k << 1) + 1, r = c + 1;
+            if (r < n && (hv[r] < hv[c] || (hv[r] == hv[c] && hi[r] < hi[c]))) c = r;
+            if (lv < hv[c] || (lv == hv[c] && li < hi[c])) break;
+            hv[k] = hv[c]; hi[k] = hi[c]; k = c;
+        }
+        hv[k] = lv; hi[k] = li;
+    }
+}

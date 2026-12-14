@@ -97,6 +97,10 @@ public final class Relief {
         return evalNoHydro(x, z, h1, false, null);
     }
 
+    private static double brWeight(double br) {
+        return Math.min(1.0, Math.max(0.0, br / 65.0));
+    }
+
     private static double evalNoHydro(double x, double z, double h1, boolean withDrain, double[] out3) {
         double fc = com.wegener.erosion.WaterMask.coastFade(h1);
         if (fc <= 0) return 0.0;
@@ -106,7 +110,7 @@ public final class Relief {
         long s = MacroClimate.seed();
         double aBase = BASE_AMP * (1 - BASE_SED_DAMP * sed);
         double aKnob = KNOB_AMP * crat;
-        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * br;
+        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * brWeight(br);
         double aMtn = MTN_CRAG_SHARE * Math.max(0, mtn);
         double arid = g[14];
         double glac = sstep(-2, -9, t) * sstep(0.12, 0.30, p);
@@ -144,7 +148,7 @@ public final class Relief {
         long s = MacroClimate.seed();
         double aBase = BASE_AMP * (1 - BASE_SED_DAMP * sed);
         double aKnob = KNOB_AMP * crat;
-        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * br;
+        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * brWeight(br);
         double aMtn = MTN_CRAG_SHARE * Math.max(0, mtn);
         double arid = g[14];
         double[] tb = null;
@@ -188,7 +192,7 @@ public final class Relief {
         long s = MacroClimate.seed();
         double aBase = BASE_AMP * (1 - BASE_SED_DAMP * sed);
         double aKnob = KNOB_AMP * crat;
-        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * br;
+        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * brWeight(br);
         double aMtn = MTN_CRAG_SHARE * Math.max(0, mtn);
         double arid = g[14];
         double[] tb = null;
@@ -219,7 +223,7 @@ public final class Relief {
         // 幅度（半峰谷，格）
         double aBase = BASE_AMP * (1 - BASE_SED_DAMP * sed);      // 0127 4.0→2.5（22 m/格）
         double aKnob = KNOB_AMP * crat;                           // 0127 6.0→3.5（地盾岩丘 ~50–80 m）
-        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * br; // 0127 18/5→7/3.5（0111 按 11 m/格 翻倍；丘陵省高差回归 110–300 m = 5–14 格）
+        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * brWeight(br); // 0127 18/5→7/3.5（0111 按 11 m/格 翻倍；丘陵省高差回归 110–300 m = 5–14 格）
         double aMtn = MTN_CRAG_SHARE * Math.max(0, mtn);          // 0086 0.15→0.06：λ70 各向同性岩脊在山高 150 处 ±22 格，盖过了定向的岭谷（"橘皮"）
         double arid = g[14];                                      // 0129 共享干旱度 Geology.ARID
         double glac = sstep(-2, -9, t) * sstep(0.12, 0.30, p);   // 寒带湿润冰碛丘（排除高纬极干冷荒漠）
@@ -250,7 +254,8 @@ public final class Relief {
             * (UNDUL_L_AMP * fbm(s ^ 0x5E21L, x, z, UNDUL_L_WL, UNDUL_OCT, UNDUL_PERSIST)
              + UNDUL_S_AMP * fbm(s ^ 0x5E22L, x, z, UNDUL_S_WL, UNDUL_OCT, UNDUL_PERSIST)) : 0;   // 0127 3.2/1.3→1.8/0.8（22 m/格 下平原缓丘 ~30–60 m）
         // 0131 断层崖 / 克拉通陡崖 / 大断崖已拆分至 Relief.tectonic()，后置于水文与沉积层之后、A3 与 talus 之前
-        double tableW = tb != null ? tableGeoW * sstep(-42.0, -22.0, tb[2]) : 0.0;
+        // 第一性原理耦合：沿桌山外麓碎屑裙（d∈[-42,-12] 约 30 格）按硬岩桌山覆盖度线性淡出沙丘，使 |∇(M·D)| < tan(34°) 干沙休止角且在岩脚前彻底归零
+        double tableW = tb != null ? sstep(0.02, 0.25, tableGeoW) * sstep(-42.0, -12.0, tb[2]) : 0.0;
         double badR = badEdge <= 0 ? 0 : badEdge * badlandsReliefWithW(s, x, z, badW, h1);
         double dunes = duneRelief(s, x, z, g, h1, badW, tableW, fc, inlandW);
         double pingos = (probeInselbergs && t < 1.0) ? pingoRelief(s, x, z, h1, fc, inlandW) : 0.0;
@@ -264,8 +269,13 @@ public final class Relief {
         double lowGain = Math.max(0.0, 0.92 * inlandDryW - fc);
         double inlandSwell = 0.0;
         if (lowGain > 1e-4 && lowland > 0.0) {
-            double ergDamp = (g[5] >= 8.0 && g[6] < 0.24 && g[0] < 32.0)
-                ? (1.0 - 0.65 * sstep(0.42, 0.62, aridErgFactorWithGeo(s, x, z, g))) : 1.0;
+            double ergDamp = 1.0;
+            if (g[5] > 8.0 && g[6] < 0.24 && g[0] < 32.0) {
+                double ergDryW = sstep(0.24, 0.10, g[6]) * sstep(8.0, 14.0, g[5]) * (1.0 - sstep(18.0, 32.0, g[0]));
+                if (ergDryW > 0.0) {
+                    ergDamp = 1.0 - 0.65 * ergDryW * sstep(0.42, 0.62, aridErgFactorWithGeo(s, x, z, g));
+                }
+            }
             double vn = com.wegener.hydro.MacroHydro.valleyNorm(x, z);
             double fpW = sstep(0.55, 1.05, vn);
             double nL = 0.5 + 0.5 * fbm(s ^ 0x5E21L, x, z, 140.0, 3, 0.52);
@@ -632,7 +642,7 @@ public final class Relief {
      * 改为拉张区内给足高度（权重只管有无）。
      */
     static double faultScarps(long s, double x, double z, double br, double rift) {
-        double w = Math.max(sstep(0.03, 0.15, br), sstep(2, 15, rift));
+        double w = Math.max(sstep(0.03, 0.15, brWeight(br)), sstep(2, 15, rift));
         if (w <= 1e-4) return 0;
         // 0084：按到断层线的实际距离（噪声值 / 梯度）做；
         // 0131 多尺度域扭曲打破直线断面 + 沿走向断距变化 + 变化坡宽 + 崖面岩阶微起伏
@@ -1145,7 +1155,7 @@ public final class Relief {
     static double duneRelief(long s, double x, double z, double[] g, double h1, double badW, double tableW,
                              double fc, double inlandW) {
         double duneFade = Math.max(fc * sstep(65.5, 68.5, h1), inlandW * sstep(63.4, 64.5, h1));
-        if (duneFade <= 0.0 || g[5] < 8.0 || g[6] >= 0.24 || g[0] >= 32.0 || badW >= 0.05 || tableW >= 0.05) {
+        if (duneFade <= 0.0 || g[5] < 8.0 || g[6] >= 0.24 || g[0] >= 32.0 || badW >= 0.25 || tableW >= 1.0) {
             return 0.0;
         }
         double erg = aridErgFactorWithGeo(s, x, z, g);
@@ -1153,7 +1163,7 @@ public final class Relief {
         if (ergW <= 0.0) return 0.0;
         double dryW = sstep(0.24, 0.10, g[6]) * sstep(8.0, 14.0, g[5]) * (1.0 - sstep(18.0, 32.0, g[0]));
         if (dryW <= 0.0) return 0.0;
-        double maskFade = (1.0 - sstep(0.0, 0.05, badW)) * (1.0 - sstep(0.0, 0.05, tableW));
+        double maskFade = (1.0 - sstep(0.0, 0.25, badW)) * (1.0 - tableW);
         double posMode = 1.0 - sstep(68.0, 75.0, h1);
         final double DUNE_BAND = 512.0;
         double bz = z / DUNE_BAND - 0.5;
@@ -1355,13 +1365,66 @@ public final class Relief {
         return geoAt(x, z, 28);
     }
 
+    /** 火山喷发前深部古海相碳酸盐基盘权重（不受表层 1-wVolc 火山岩遮蔽），供地热钙华/硅华分异复用。 */
+    static double buriedCarbonateSubstrateAt(double x, double z) {
+        double marineSed = geoAt(x, z, 33);
+        if (marineSed <= 1e-4) return 0.0;
+        double t = geoAt(x, z, 5);
+        double up = geoAt(x, z, 10);
+        double tSea = t + 0.055 * up;
+        double carbFactor = Math.max(0.25 + 0.75 * sstep(-2.0, 16.0, tSea), 0.78 * sstep(20.0, 75.0, up));
+        return Math.max(0.0, Math.min(1.0, marineSed)) * carbFactor;
+    }
+
     /** 同包 {@link Geology} 复用 64 格节点底层数据（含 fromGeology 与 hNode），免重复求值 MacroTerrain.geology。 */
     static double[] geologyNodeBase(int i, int j) {
         return node(i, j);
     }
 
-    /** 同包 {@link Geology} 读取共享 64 格节点沉积层理平缓起伏偏移。 */
-    static double bedWarpAt(double x, double z) {
+    /** 64 格缓存地质-地貌联合节点（供 FastScape 免重复采样 MacroTerrain.geology 直接复用）。 */
+    public static double[] fastScapeNode(int i, int j) {
+        return node(i, j);
+    }
+
+    /** 双线性采样山地/高原/盆岭/褶皱包络 {mtn, br, plateau, foldEnv}，供水文域扭曲阻尼与谷底寻优复用。 */
+    public static void ruggednessInto(double x, double z, double[] out4) {
+        double fx = x / GEO, fz = z / GEO;
+        int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
+        double tx = fx - i, tz = fz - j;
+        if (tx == 0.0 && tz == 0.0) {
+            double[] a = node(i, j);
+            out4[0] = a[0]; out4[1] = a[4]; out4[2] = a[34]; out4[3] = a[40];
+            return;
+        }
+        double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
+        out4[0] = bilerpNode(a[0], b[0], c[0], d[0], tx, tz);
+        out4[1] = bilerpNode(a[4], b[4], c[4], d[4], tx, tz);
+        out4[2] = bilerpNode(a[34], b[34], c[34], d[34], tx, tz);
+        out4[3] = bilerpNode(a[40], b[40], c[40], d[40], tx, tz);
+    }
+
+    /** 双线性采样共享 64 格节点的高程与褶皱起伏 {height, fold}，供水文谷底寻优免重复求值 MacroTerrain.eval()。 */
+    public static void heightAndFoldInto(double x, double z, double[] out2) {
+        double fx = x / GEO, fz = z / GEO;
+        int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
+        double tx = fx - i, tz = fz - j;
+        if (tx == 0.0 && tz == 0.0) {
+            double[] a = node(i, j);
+            out2[0] = a[28]; out2[1] = a[37];
+            return;
+        }
+        double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
+        out2[0] = bilerpNode(a[28], b[28], c[28], d[28], tx, tz);
+        out2[1] = bilerpNode(a[37], b[37], c[37], d[37], tx, tz);
+    }
+
+    private static double bilerpNode(double a, double b, double c, double d, double tx, double tz) {
+        double h0 = a + (b - a) * tx, h1 = c + (d - c) * tx;
+        return h0 + (h1 - h0) * tz;
+    }
+
+    /** 读取共享 64 格节点沉积层理平缓起伏偏移。 */
+    public static double bedWarpAt(double x, double z) {
         return geoAt(x, z, 30);
     }
 
@@ -1428,7 +1491,8 @@ public final class Relief {
             v = new double[] {mtn, crat, sed, hill, br, t, p, g[14], g[6], Math.min(1e5, g[7]),
                 q[Geology.U], q[Geology.K], q[Geology.BASEMENT], q[Geology.SOFT], q[Geology.ARID], q[Geology.CARBONATE],
                 q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], hNode, tablePreW, bedWarp,
-                ridgeW, trenchW, g[17]};
+                ridgeW, trenchW, g[17],
+                g[4], Math.min(1e5, g[7]), g[9], g[10], g.length > 16 ? g[16] : 0.0, g.length > 18 ? g[18] : 0.0, g.length > 19 ? g[19] : Math.abs(g[10]), q[Geology.VOLC]};
             if (st.nodes.size() > 48_000) st.nodes.clear();
             st.nodes.put(key, v);
         }

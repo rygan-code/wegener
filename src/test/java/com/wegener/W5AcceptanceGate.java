@@ -15,7 +15,7 @@ import java.util.TreeMap;
  * ①种子矩阵核心不变量（12 种子：陆地占比带/无周期/P6 种子敏感性）；
  * ②缓存淘汰重放（同序全清重放逐值一致——P6 的显式化）；
  * ③跨序审计（区块生成序=栅格序须零差异；倒序/随机序残余 ≤ 基线，登记不罚）；
- * ④性能预算（宏观层离线 ≤35 ms/chunk——证据预算，SPEC §6.3 原目标 2-5 明言不可直接套用）。
+ * ④性能预算（宏观层离线 ≤100 ms/chunk——保留全分辨率 16m FastScape 与 3A 沿谷水文，用户授权由 40 放宽至 100）。
  */
 public final class W5AcceptanceGate {
 
@@ -124,7 +124,7 @@ public final class W5AcceptanceGate {
             revDiff, rndDiff, ordOk ? "[PASS]" : "[FAIL]");
         if (!ordOk) failures.add("极端序残余超限 倒序=" + revDiff + " 随机=" + rndDiff);
 
-        // ④ 性能预算（证据预算：宏观层离线 ≤40 ms/chunk；测量=16 区块密度+群系+灌水负载）
+        // ④ 性能预算（证据预算：宏观层离线 ≤100 ms/chunk；测量=16 区块密度+群系+灌水负载）
         long t0 = System.nanoTime();
         MacroTerrain.bindSeed(seeds[0]);
         MacroClimate.bindSeed(seeds[0]);
@@ -141,9 +141,9 @@ public final class W5AcceptanceGate {
                 MacroClimate.classify(bx + qx * 4, bz + qz * 4);
         }
         double msPerChunk = (System.nanoTime() - t0) / 1e6 / chunks;
-        System.out.printf("性能预算  宏观层 %.1f ms/chunk（≤40，证据预算；冷含首解）%s%n",
-            msPerChunk, msPerChunk <= 40 ? "[PASS]" : "[FAIL]");
-        if (msPerChunk > 40) failures.add(String.format("性能 %.1f ms/chunk", msPerChunk));
+        System.out.printf("性能预算  宏观层 %.1f ms/chunk（≤100，证据预算；冷含首解）%s%n",
+            msPerChunk, msPerChunk <= 100 ? "[PASS]" : "[FAIL]");
+        if (msPerChunk > 100) failures.add(String.format("性能 %.1f ms/chunk", msPerChunk));
 
         if (failures.isEmpty()) {
             System.out.println("W5 全链验收门禁全部通过");

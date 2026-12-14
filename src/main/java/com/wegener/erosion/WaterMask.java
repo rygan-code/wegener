@@ -105,6 +105,13 @@ public final class WaterMask {
         return MacroTerrain.youngVolcanoFade(x, z, 0.65, 1.15, false);
     }
 
+    /** 细粒度 Relief 火山坡面渐隐：保护火口与上锥核心（q <= 0.25 为 0），中下坡（0.25..1.08）平滑释放微起伏以消除塑料光滑感。 */
+    static double youngVolcanoReliefFade(double x, double z) {
+        double fCore = MacroTerrain.youngVolcanoFade(x, z, 0.25, 0.62, false);
+        double fOuter = MacroTerrain.youngVolcanoFade(x, z, 0.62, 1.08, false);
+        return 0.50 * fCore + 0.50 * fOuter;
+    }
+
     // ===== 起伏层 =====
 
     /**
@@ -135,10 +142,12 @@ public final class WaterMask {
             r *= MacroErosion.sstep(6.0, 6.0 + creekSpan, creekDist);
         }
         if (r != 0) r *= calderaFloor(x, z, 0.3);
-        if (r != 0) r *= youngVolcanoConeFade(x, z);
+        if (r != 0) r *= youngVolcanoReliefFade(x, z);
         if (r != 0) r = GreatMarshes.applyReliefMask(x, z, h, r);
         if (r == 0) return 0;
         r *= Ponds.reliefFactor(x, z, h, r > 0);
+        if (r == 0) return 0;
+        r *= GlacialPiedmontLakes.reliefFactor(x, z, h, r > 0);
         if (r == 0) return 0;
         if (r < 0) {
             double lp12 = MacroHydro.lakeProtectFade(x, z, h, 12.0);
@@ -152,6 +161,11 @@ public final class WaterMask {
                     double limP = Math.min(0.0, pn[1] + 0.5 - h);
                     if (r < limP) r = r + (limP - r) * wP;
                 }
+            }
+            double gpLv = GlacialPiedmontLakes.rimLevelAt(x, z);
+            if (!Double.isNaN(gpLv)) {
+                double limGp = Math.min(0.0, gpLv + 0.5 - h);
+                if (r < limGp) r = limGp;
             }
             double nwl = MacroHydro.nearWetLakeLevel(x, z);
             if (!Double.isNaN(nwl)) {

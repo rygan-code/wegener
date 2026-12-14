@@ -37,6 +37,7 @@ final class LakeShore {
         int vx = Integer.MIN_VALUE, vz = Integer.MIN_VALUE;
         double l00, l10, l01, l11;
         final long[] path = new long[MAX_STEPS];
+        final long[] seenAnchors = new long[4];
         final double[] outS = new double[4];
         final double[] outL = new double[4];
         final double[] outDepth = new double[4];
@@ -72,12 +73,14 @@ final class LakeShore {
         double clear = Double.NaN;
         for (int i = 0; i < cnt; i++) {
             double s = m.outS[i], L = m.outL[i];
-            double rimT = MacroHydro.sstep01(s / RIM_PEAK)
-                        * MacroHydro.sstep01((RIM_END - s) / (RIM_END - RIM_PEAK));
-            if (rimT > 0.0 && hCarved < L + RIM_MARGIN) {
-                if (Double.isNaN(clear)) clear = channelRimClear(ch);
-                double cand = hCarved + (L + RIM_MARGIN - hCarved) * rimT * clear;
-                if (cand > hOut) hOut = cand;
+            if (s > 0.05 && s < 0.50 && hCarved >= L - 1.8 && hCarved < L + 0.5) {
+                double rimT = MacroHydro.sstep01((s - 0.05) / 0.15)
+                            * (1.0 - MacroHydro.sstep01((s - 0.25) / 0.25));
+                if (rimT > 0.0) {
+                    if (Double.isNaN(clear)) clear = channelRimClear(ch);
+                    double cand = hCarved + (L + 0.4 - hCarved) * rimT * clear;
+                    if (cand > hOut) hOut = cand;
+                }
             }
         }
         return hOut;
@@ -146,14 +149,42 @@ final class LakeShore {
     private static int sampleAllLakes(State st, double x, double z, QuadMemo m) {
         MacroHydro.WetLake[] wl = MacroHydro.wetBoxesAt(MacroHydro.cellX(x), MacroHydro.cellZ(z));
         if (wl.length == 0) return 0;
+
+        int cnt = 0;
+        long[] seenAnchors = m.seenAnchors;
+        boolean hasLegacy = false;
+        for (MacroHydro.WetLake b : wl) {
+            if (b.basin == null) {
+                hasLegacy = true;
+                continue;
+            }
+            long ak = b.basin.anchorKey;
+            boolean dup = false;
+            for (int j = 0; j < cnt; j++) {
+                if (seenAnchors[j] == ak) { dup = true; break; }
+            }
+            if (dup) continue;
+            double s = b.basin.sampleWetS(x, z);
+            if (s > 0.0) {
+                seenAnchors[cnt] = ak;
+                m.outS[cnt] = s;
+                m.outL[cnt] = b.level;
+                m.outDepth[cnt] = b.maxDepth;
+                m.outK[cnt] = b.shoreK;
+                cnt++;
+                if (cnt >= 4) break;
+            }
+        }
+        if (!hasLegacy || cnt >= 4) return cnt;
+
         boolean inRange = false;
         for (MacroHydro.WetLake b : wl) {
-            if (b.distToBox(x, z) < MacroHydro.LAKE_SHORE_RANGE) {
+            if (b.basin == null && b.distToBox(x, z) < MacroHydro.LAKE_SHORE_RANGE) {
                 inRange = true;
                 break;
             }
         }
-        if (!inRange) return 0;
+        if (!inRange) return cnt;
 
         double fx = x / FINE, fz = z / FINE;
         int vx = (int) Math.floor(fx), vz = (int) Math.floor(fz);
@@ -167,10 +198,9 @@ final class LakeShore {
             m.vx = vx; m.vz = vz; m.gen = st.gen;
         }
         double l00 = m.l00, l10 = m.l10, l01 = m.l01, l11 = m.l11;
-        if (Double.isNaN(l00) && Double.isNaN(l10) && Double.isNaN(l01) && Double.isNaN(l11)) return 0;
+        if (Double.isNaN(l00) && Double.isNaN(l10) && Double.isNaN(l01) && Double.isNaN(l11)) return cnt;
 
-        int cnt = 0;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 4 && cnt < 4; i++) {
             double L = i == 0 ? l00 : i == 1 ? l10 : i == 2 ? l01 : l11;
             if (Double.isNaN(L)) continue;
             boolean dup = false;
@@ -188,7 +218,7 @@ final class LakeShore {
             double dMin = Double.MAX_VALUE;
             double genDepth = MacroHydro.LAKE_DEPTH, genK = MacroHydro.LAKE_SHORE_K;
             for (MacroHydro.WetLake b : wl) {
-                if (sameLevel(b.level, L)) {
+                if (b.basin == null && sameLevel(b.level, L)) {
                     double bd = b.distToBox(x, z);
                     if (bd < dMin) {
                         dMin = bd;
@@ -201,6 +231,7 @@ final class LakeShore {
             double wEnv = 1.0 - MacroHydro.sstep01((dMin - ENV_FULL) / (MacroHydro.LAKE_SHORE_RANGE - ENV_FULL));
             double s = wQuad * wEnv;
             if (s > 0.0) {
+                seenAnchors[cnt] = Long.MIN_VALUE;
                 m.outS[cnt] = s;
                 m.outL[cnt] = L;
                 m.outDepth[cnt] = genDepth;

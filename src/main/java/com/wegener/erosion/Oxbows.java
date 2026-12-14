@@ -575,6 +575,7 @@ final class Oxbows {
             }
             double[] pn = Ponds.near(x, z);
             if (pn != null && pn[0] < 1.35) return Double.NEGATIVE_INFINITY;
+            if (GlacialPiedmontLakes.infoAt(x, z) != null) return Double.NEGATIVE_INFINITY;
             if (!Double.isNaN(GreatMarshes.rawWaterLevel(x, z))) return Double.NEGATIVE_INFINITY;
             if ((k & 1) == 0) {
                 int k0 = Math.max(0, k - 1), k1 = Math.min(NP, k + 1);
