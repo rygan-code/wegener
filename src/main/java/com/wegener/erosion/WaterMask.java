@@ -28,7 +28,7 @@ public final class WaterMask {
     // ===== 海 =====
 
     /** 海岸低地渐隐（起伏层的随机起伏与谷—岭）。 */
-    public static double coastFade(double h1) { return MacroErosion.sstep(64, 72, h1); }
+    public static double coastFade(double h1) { return MacroErosion.sstep(64, 80, h1); }
 
     /** 大断崖避开近海低地（13.5 格平缓渐起，与 coastFade 对齐并匹配 GE_H=40，防微弱岸坡放大成单格陡墙）。 */
     public static double coastFadeEscarp(double h1) { return MacroErosion.sstep(63.5, 77.0, h1); }

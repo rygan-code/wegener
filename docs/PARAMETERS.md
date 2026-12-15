@@ -40,11 +40,11 @@
 | 名称 | 含义 | 单位 | 取值范围 | 默认值 | 来源类别 | 覆盖它的验收项 |
 |---|---|---|---|---|---|---|
 | `SHELF_TOP_Y` | 大陆架外缘 | Y | 54–60 | 56 | 原版对照 | §8.1 |
-| `SLOPE_BOTTOM_Y` | 大陆坡脚 | Y | 40–50 | 45 | 原版对照 | §8.1 |
-| `ABYSSAL_TOP_Y` | 深海平原顶 | Y | 40–50 | 45 | 原版对照 | §8.2 |
-| `ABYSSAL_BOTTOM_Y` | 深海平原底 | Y | 30–40 | 35 | 原版对照 | §8.2 |
-| `RIDGE_CREST_Y` | 洋中脊轴 | Y | 48–58 | 52 | 地理常识范围 | §8.1 |
-| `TRENCH_FLOOR_Y` | 海沟底 | Y | 15–35 | 25 | 地理常识范围 | §8.1 |
+| `SLOPE_BOTTOM_Y` | 大陆坡脚 | Y | -35..0 | -15 | 有界折中① | §8.1 |
+| `ABYSSAL_TOP_Y` | 深海平原顶 | Y | -38..-34 | -36 | 有界折中①（0066 `overworld_tall`） | §8.2 |
+| `ABYSSAL_BOTTOM_Y` | 深海平原底 | Y | -44..-40 | -40 | 有界折中①（0066 `overworld_tall`） | §8.2 |
+| `RIDGE_CREST_Y` | 洋中脊轴 | Y | +6..+18 | +12 | 地理常识 / 有界折中① | §8.1 |
+| `TRENCH_FLOOR_Y` | 海沟底 | Y | -56..-32 | -50 | 地理常识 / 0066 世界底限 | §8.1 |
 
 ---
 
@@ -1025,7 +1025,7 @@ SPLIT_BASE_P 终值 {0.50, 0.55, 0.33, 0.13, 0.06, 0.03, 0.02, 0.01}；BELT_GAIN
 | Budyko 温湿径流与蒸发内核 | 共享 `potentialEvapRaw(T, P)` + 温带湿润归一化 `budykoRunoffCoeff`（裸露流域干燥度系数 `ep = 0.40·ePot`）；`flowPair` 与 `lakeBasinBalance` 共用唯一水文内核（P3/D6 单一真相，`lakeBasinBalance` 直接降水采用 `pB·min(1, budykoRunoffCoeff(pB, tB))·AREA_UNIT`，且干旱盆缘未成河漫流随 `basinArid = sstep01((0.30 - pMean)/0.06)` 与 `[WASH_Q, RIVER_Q]` `chTrans` 在山前冲积扇渗漏衰减），零迭代单遍扣减沿程岩性渗漏 + 有水河道（`openWater = sstep01((qIn - 2.8)/3.2)`）$W(Q)$ 绝对蒸发与湖面蒸发 $Q_{\text{out}} = \max(0, Q_{\text{in}} - E_{\text{lake}})$ | `BUDYKO_CREF(0.55, 12°C)`, `ep = 0.40·ePot`, `cRun ∈ [0.25, 1.25]`, 渗漏 `0.030·arid·(0.35+0.65·perm) + 0.015·carb`, 蒸发 `0.048·ePot·arid·openWater·(2W)`, `riverNeed` 凸幂 `aridDef^1.35` | 地理常识范围；`MacroHydro` |
 | `Discharge` Leopold–Maddock 基础幂律 | 低底宽明渠幂律：半宽 $1.2 + 2.95\cdot Q^{0.48}$，均深 $1.15 + 0.62\cdot Q^{0.30}$（大河缓封顶） | `HW0=1.2, HWK=2.95, HWE=0.48`, `D0=1.15, DK=0.62, DE=0.30` | 地理常识/原型标定；`Discharge` |
 | 完整 Manning 明渠连续性 | 严格满足 $W\cdot \bar{D}^{5/3}\cdot S_{\text{eff}}^{1/2}/(n\cdot Q)$ 守恒（$\alpha=0.25, \beta=0.15, \alpha+\frac{5}{3}\beta=0.50$）；跨粗格 $C^0$ 平滑冲积坡（剥离集中瀑布落差 `fallDrop`）、河床糙率 $n \in [0.022, 0.060]$、岩性/产沙/植被三合一宽深比 $r_W \in [0.72, 1.38]$（$\bar{D}_{\text{adj}}\propto r_W^{-3/5}$）、非对称凹岸深泓线 `1.35×`；移除 `varW`/`bendW` | `S_REF=0.008, S_MIN=0.0015, S_MAX=0.06`, `N_REF=0.035, N_MIN=0.022, N_MAX=0.060`, `THALWEG_MULT=1.35` | 地理常识范围；`Discharge` / `MacroHydro` |
-| 非冲积特例与几何限幅 | 峡湾 `fj` 屏蔽冲积展宽；普通汇水起河源平滑渐展 `headTaperWidth`（湖/冰川/喀斯特源头不掐细）；辫状段包络补偿 `+22%`；巨河蜿蜒新增 `MW_K=768` 与曲率限幅 $\|\kappa\|\cdot W < 0.70$；`touchClrMain` 自适应收束 | `MW_K={24..768}`, `braid +22%`, `|kap|*W < 0.70`, `DELTA_Q=40.0, sedFlux>=28, waveE<0.62, estuaryW<0.38` | 地理常识/几何稳健；`MacroHydro` |
+| 非冲积特例与几何限幅 | 峡湾 `fj` 屏蔽冲积展宽；普通汇水起河源平滑渐展 `headTaperWidth`（湖/冰川/喀斯特源头不掐细）；辫状段包络补偿 `+22%`；巨河蜿蜒新增 `MW_K=768` 与曲率限幅 $\|\kappa\|\cdot W < 0.70$；`touchClrMain` 自适应收束 | `MW_K={24..768}`, `braid +22%`, `|kap|*W < 0.70`, `DELTA_Q=40.0, sedFlux>=20, waveE<0.62, estuaryW<0.38` | 地理常识/几何稳健；`MacroHydro` |
 | 河口分汊物理分水与喇叭口 | 高产沙巨河口才分汊，主汊/子汊按 $L_i^{-1/2}\cdot\max(0.35,\cos\theta_i)$ 守恒分水并对父河道扣除实发流量（`tApex`/`tSub` 负台阶）；分汊三角洲压低喇叭口 `0.35×`；单口潮汐喇叭口随宽度温和收敛（全宽软封顶 ~130–140 格） | `estBase = 0.36 + 0.96/(1 + (W/14)^1.5)`, 单口半宽软封顶 `70` 格 | 地理常识/性能预算；`MacroHydro` |
 | 小溪与群系口径同步 | `Creeks` 接入节点平滑坡度与同源 Manning 定律，涌泉改以真实 `Q_karst` 定宽深，包围盒扩至 `W_MAX=9.5, MARGIN=79`；`MacroClimate.wideCreekWater` 河流群系门槛下调对接新溪宽 | `W_MAX=9.5, EDGE_W_BOUND=11.0, wideCreekWater=2.1` | 水系一体/P3；`Creeks` / `MacroClimate` |
 
@@ -1063,3 +1063,17 @@ SPLIT_BASE_P 终值 {0.50, 0.55, 0.33, 0.13, 0.06, 0.03, 0.02, 0.01}；BELT_GAIN
 | 湖泊侵蚀基准面双曲护底（0.6.0 Phase 2） | 移除 `MountainFastScape` 负向下切路径上按高程门控的 `lakeFade` 乘性截断与 `wLake` 平阶钳制，新增纯水平距离衰减（`innerDist=320`, `maxDist=504`）与基准面 `floor=min(preBaseH, level+0.8)` 上的双曲饱和护底抬升 `MacroHydro.lakeBankFloorLift`，消除高原湖岸坡向上突降伪崖壁 | `innerDist=320, maxDist=504 (<512)`, `target=floor+avail^2/(drop+avail)` | `MountainFastScape`, `MacroHydro` |
 | 大泽分汊水道入泽回水平齐（0.6.0 Phase 2） | 新增 `GreatMarshes.gradeChannelsToBasinShore`，以湿缘距 `shoreMargin=max(6.0, hw+4.5)` 锁定泽内段水面等于 `effectiveWL`（入泽段在岸外平滑降落、出泽段在离岸后平稳下跌），并收紧斜坡固岸底界 `containFloor`，消除泽内水道悬空台阶与岸角干漏 | `shoreMargin=max(6.0, hw+4.5)`, `containFloor=max(wl+0.45, ceil(wl)-0.55)` | `GreatMarshes` |
 | 0.6.0 第三阶段小湖/喀斯特/山麓湖地质第一性原理重构 | 废除 `Ponds` 无成因 `geomBase=0.22`、`tg[8]==5`/`tg[18]`/`brN` 裂谷错标及盲目 `+3.6·lgmIce` 极地过饱和，重构为六大物理成因省（`GEN_GLACIAL_SHIELD`/`GEN_GLACIAL_MORAINE`/`GEN_THERMOKARST`/`GEN_ALLUVIAL`/`GEN_RIFT`/`GEN_KARST`）配夏季融冰 `summerTemp>2.2°C`（含 `lat>71°` 点级防滑冰抹平校验）、降水门槛 `P>=0.08`、共享 4 角点双线性成因密度缓存（按 `lgmSheet`/`marginBand`/`permafrostWindow` 门控 `Relief.fbmPublic`）、高造山排除（`SHIELD/RIFT` 点级 `mtn<48` 及 `macroOk` 山地陡坡预拒）、1 步顺坡沉底、10 点粗精测 `baseFinal` 溢流点、成因分档形态/凹度，并将含水喀斯特溶潭自 `KarstTarns` 统一并入 `Ponds(GEN_KARST)`（`KarstTarns` 收敛专职干落水洞对接 3D 洞穴）；`Creeks` 出/入湖溪改由 Budyko 盈余 `climP/PET>=0.80` 放行寒温带、`P/PET>=1.25` 寒带低地(`mtn<35`)起溪并取 `OUT_STEPS=24, OUT_TRACE_BOUND=790`（山麓湖溢流取 `GP_OUT_STEPS=15, GP_OUT_TRACE_BOUND=460`）与开放型 `pOut` `r=5..11`（`GEN_KARST` 抑表流为落水洞伏流）；`GlacialPiedmontLakes` 废除 `lat<46` 平原豁免、湖心 `mtn>=8` 门槛与错伤海岸山系的 `openSeaFade>0.05`（改为 `heightMacro>=64.5` 干陆岸界校验），强检山麓前缘及上游 250–1500 格 LGM 高山冰川累积区、采用 `512` 格内 `SLOTS=4` 象限确定性山麓槽位（配 `nearAnyMacroSlot` 廉价外包盒前筛）、迁至刻溪前 `baseFinal`、修正闭合堤圈闭环 `ρ=0.96` 与顺径向走廊校核、开出终碛溢流决口接入 `Creeks` 融水出流溪及 `WaterMask` 护堤，并于 `hasCandidateInCell` 前置廉价宏观预筛；按 HydroLAKES (~1.8% 含大湖陆面占比，中小型子层对应 `[0.3%,2.2%]`) 与极地/裂谷/出流不变量重校 `W3HydroGate`（显式登记 SPEC P8 256/512 O(1) 单元非迭代预算与 0.83 km/格尺度有界妥协） | `TRIES=34, R=[3..92]`, `summerTemp>2.2°C`, `SHIELD/RIFT mtn<48`, `rimTol∈[4.5..7.5], centerTol∈[0.75..1.50]`, `ALLUVIAL/THERMOKARST wSed>=0.20 & hM<=100/98`, `pondOut P/PET>=0.80, OUT_STEPS=24, OUT_TRACE_BOUND=790, GP_OUT_STEPS=15, GP_OUT_TRACE_BOUND=460, boreal mtn<35`, `piedmont SLOTS=4, h∈[68..172], closedRim ρ=0.96, hMacro>=64.5, upMtn>=28 & upH>=max(145,h0+34) & upT_lgm<=-1.2°C`, `W3 pondKm2/landKm2∈[0.3%,2.2%]` | `Ponds`, `KarstTarns`, `GlacialPiedmontLakes`, `Creeks`, `MacroErosion`, `WaterMask`, `Drainage`, `Oxbows`, `WegenerSurfaceFeatures`, `W3HydroGate` |
+
+
+### 第一性原理第一波重造修订（MacroTerrain 构造底座）
+
+| 名称 | 含义 | 取值 | 来源类别 |
+|---|---|---|---|
+| `OCEAN_AGE_MAX_MA` / `V_SCALE` / `SOFT_TAU` / `WIN_LO..HI` | 空间洋壳年龄场上限、半扩张换算、软最小平滑与窗渐隐 | `180.0 Ma`, `28.0 格/Ma`, `22.0 Ma`, `6800..8350 格` | 地理常识范围 + P8 空间无接缝（`MacroTerrain`） |
+| `RIDGE_THERM_DB_KM` | 洋中脊热浮力峰值（等效空气柱 km，Parsons–Sclater 冷却基准） | `2.45 km` | 地理常识范围 + 原型标定（`MacroTerrain`） |
+| `RHO_MANTLE` / `RHO_CONT` / `RHO_OCEAN` / `RHO_WATER` | 地幔/陆壳/洋壳/海水参考密度 | `3.30 / 2.80 / 2.95 / 1.03 g/cm³` | 地理常识范围（`MacroTerrain`） |
+| `T_CRUST_SEA_KM` / `GAMMA_LAND` / `GAMMA_SEA` / `DB_TRANS` | 海平面参考陆壳厚度、陆上/海洋 Airy 均衡灵敏度及 C1 转折半宽 | `33.0 km`, `1000/22 格/km`, `24.2 格/km`, `0.08 km` | 地理常识范围 + SPEC §0 有界折中①（`MacroTerrain`） |
+| `RIFT_THIN_KM` / `BACKARC_TARGET_KM` | 大陆裂谷纯拉张减薄、弧后扩张新生洋壳目标厚度 | `6.2 km`, `9.5 km` | 地理常识范围（`MacroTerrain`） |
+| `cratonId` 真古缝合线 | `contSite` 同大陆主/次/半岛瓣共享唯一 `cratonId`，仅异源陆瓣计入 `suture` | `cratonId = contSite id` | 地理常识（威尔逊旋回，`MacroTerrain`） |
+| `ARC_FRONT_YOUNG` / `ARC_FRONT_OLD` | Benioff 脱水火山弧起喷前沿距海沟距离（取消前弧早喷与 `vHi` 砍矮） | `940 / 520 格 (+520·accrShift)` | 地理常识范围（`MacroTerrain`） |
+| `LIP_R_MAJ` / `LIP_R_MIN` / `HS_ICE_R` | 大火成岩省（LIP）与冰岛型洋脊热点地球尺度半轴（且热点链遇汇聚边界截断，陆上厚壳全链破火山口/台地化） | `rMaj∈[480,780]`, `rMin∈[360,580]`, `rIce∈[420,680]` | 地理常识范围（~1200–2600 km，`MacroTerrain`） |

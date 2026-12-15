@@ -370,8 +370,8 @@ public final class MacroErosion {
         if (r > 0 && h < 102.0) {
             double inlandW = WaterMask.inlandLowlandFade(x, z, h);
             double wCoast = 1.0 - sstep(74.0, 102.0, h);
-            double clearanceW = sstep(63.25, 65.00, h);
-            double capCoast = 1.5 + (1.1 + 17.4 * clearanceW) * inlandW + 1.15 * Math.max(0.0, h - 64.0);
+            double clearanceW = sstep(63.25, 69.00, h);
+            double capCoast = 1.5 + (1.1 + 17.4 * clearanceW) * inlandW + 0.45 * Math.max(0.0, h - 64.0);
             double rCoast = capCoast * r / Math.sqrt(capCoast * capCoast + r * r);
             r = r + (rCoast - r) * wCoast;
         }
@@ -522,6 +522,7 @@ public final class MacroErosion {
         double bestQ = Double.MAX_VALUE;
         for (double[] vo : com.wegener.terrain.macro.MacroTerrain.volcanoCandidates(x, z)) {
             if (vo.length > 7 && vo[7] == 2) {
+                if (vo[4] > 0.5) continue;
                 long vk = com.wegener.terrain.macro.MacroTerrain.volcanoKey(vo);
                 double re = com.wegener.terrain.macro.MacroTerrain.calderaRe(vo[0], vo[1], vo[2], vk, x, z);
                 if (re >= 1.35 || re >= bestQ) continue;

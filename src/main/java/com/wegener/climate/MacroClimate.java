@@ -728,7 +728,7 @@ public final class MacroClimate {
             double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
             if (q >= 1.55) continue;
             if (vo.length > 7 && vo[7] == 2) {
-                if (q < 0.92 && bestRank <= 2) {
+                if (vo[4] <= 0.5 && q < 0.92 && bestRank <= 2) {
                     int ct = MacroTerrain.calderaType(vo);
                     ClimateZone cz = null;
                     if (ct == MacroTerrain.CAL_YELLOWSTONE) {

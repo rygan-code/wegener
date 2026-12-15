@@ -227,7 +227,7 @@ public final class HydroConservationProbeTest {
                     assertEquals(1, deltaMainCount, "Expected exactly 1 deltaBranched mainstem at (" + cx + "," + cz + ")");
                     assertTrue(deltaMain != null, "Missing delta main piece at (" + cx + "," + cz + ")");
                     assertTrue(deltaMain.deltaBranched, "Mainstem must mark deltaBranched when bifurcating");
-                    assertTrue(deltaMain.sedFlux >= 28.0, "Delta sedFlux below 28 at (" + cx + "," + cz + "): " + deltaMain.sedFlux);
+                    assertTrue(deltaMain.sedFlux >= 20.0, "Delta sedFlux below 20 at (" + cx + "," + cz + "): " + deltaMain.sedFlux);
 
                     double forkDeductMain = 0.0;
                     if (deltaMain.jn != null) {

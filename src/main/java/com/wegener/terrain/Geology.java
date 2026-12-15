@@ -349,11 +349,13 @@ public final class Geology {
                 yield Math.max(ridge, arc) * (1.0 - Relief.sstep(0.48, 0.62, rg[8]));
             }
             case "hydrothermal_active" -> Math.max(
-                Math.max(g[VOLC], Math.max(Relief.sstep(2.0, 12.0, rg[7]), g[SUTURE] * 0.85)),
+                Math.max(g[VOLC], Math.max(Relief.sstep(2.0, 12.0, rg[7]),
+                    Math.max(g[SUTURE] * 0.85, 0.65 * g[FOLDBELT] * Relief.sstep(45.0, 110.0, rg[0])))),
                 provinceScore("ridge_vms", x, z));
             case "hydrothermal_deep" -> Math.max(g[VOLC],
                 Math.max(Relief.sstep(2.0, 12.0, rg[7]),
-                    Math.max(g[SUTURE] * 0.8, provinceScore("ridge_vms", x, z))));
+                    Math.max(Math.max(g[SUTURE] * 0.8, 0.60 * g[FOLDBELT] * Relief.sstep(45.0, 110.0, rg[0])),
+                        provinceScore("ridge_vms", x, z))));
             case "continental_bg" -> rg[8] >= 0.56 ? 1.0 : 0.0;
             default -> 0.0;
         };
