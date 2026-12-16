@@ -17,41 +17,171 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class MacroClimate {
 
-    // ===== 纬度与温度（SPEC §3.4）=====
-    // 纬度周期 16000（赤道到极地 8000）。平面坐标中 lat01 ∈ [0,1] 本身等价地球从赤道到极点的面积占比 u = sin(θ)；
-    // 球面等面积映射 + 极区适度留余（75% 球面角 + 25% 线性角）：热带 0–23.5° 占 ~36–38%、温带 ~45–47%、寒带/极地 ~16–18%。
+    // ===== 纬度与双季轨道辐射 EBM（Wave 2 第一性原理重构）=====
     static final double LAT_PERIOD = 16000;
     static final double LAT_SPHERE_WEIGHT = 0.75;
-    static final double T_EQUATOR = 28.5, T_POLE = -24.0;
-    static final double TEMP_LAT_POWER = 1.58;   // 沿等效地理纬度角 θ/90° 的海平面年均温剖面
-    // 0114 垂直比例尺统一为 1 格 = 22 m（用户选 A：地形上限 450 ≈ 8.5 km ≈ 珠峰、陆地均高 ≈ 770 m ≈ 地球 840 m）→ 递减率 6.5 °C/km × 0.022 = 0.143 °C/格。
-    // 原 0.06 °C/格（隐含 1 格 ≈ 9–11 m）与构造探针的 30 m/格两套口径并存
-    static final double LAPSE_PER_BLOCK = 0.143;
-    static final double TEMP_NOISE_AMP = 2.0, TEMP_NOISE_WL = 1024;   // 有机边界（不破单调：±2 < 带间差）
+    static final double LAPSE_PER_BLOCK = 0.143;          // 22 m/格等效均值（含湿-干连续调制 0.86–1.08×）
+    static final double TEMP_NOISE_AMP = 1.6, TEMP_NOISE_WL = 1024;
 
-    // ===== 降水 =====
-    static final double PRECIP_NOISE_AMP = 0.05, PRECIP_NOISE_WL = 2560;   // 0056b：λ1536→2560——群系边界指状交错（碎片化批评）
-    static final int WIND_CELLS = 64;                // 0055b：24→64（16384 格=大陆宽度级；短行进够不到远海）
-    static final double MOIST_RECHARGE = 0.15;       // 海上每格补水
-    static final double LAND_RAINOUT = 0.030;        // 阶段 2 大陆性增强（0.022→0.030）：使 ~8000 格宽大陆内陆可显著耗水，且不过度挤压温带平原
-    static final double ORO_DEPLETE_PER_BLOCK = 0.0032;    // 阶段 2 强化迎风地形雨影消耗（0.0022→0.0032）
-    static final double ORO_LOCAL_LIFT_PER_BLOCK = 0.0100; // 本格迎风坡增量（与可用气团水汽耦合；阶段1B造山集成后校准迎风坡凝结增益）
-    static final double PRECIP_FLOOR = 0.08;               // 阶段 2 下调平地最低残留（0.25→0.08）：打破高纬内陆被强行兜底成湿润的问题
-    static final int REALM_CELL = 512;                     // 生物地理区系粗格间距（与水文同尺度，缓存 plateKey）
+    private static final int EBM_N = 256;
+    private static final double EBM_S0 = 1361.0;
+    private static final double EBM_OBLIQUITY_RAD = Math.toRadians(23.44);
+    private static final int EBM_ORBIT_STEPS = 24;
+    private static final double EBM_A = 203.0;
+    private static final double EBM_B = 2.06;
+    private static final double EBM_D = 0.46;
+    private static final double EBM_ALPHA_BASE = 0.30;
+    private static final double EBM_ALPHA_ICE = 0.40;
+    private static final double OMEGA_C_LAND = 2.4;
+    private static final double OMEGA_C_OCEAN = 22.0;
+    private static final double B_EFF_SEASON = 4.6;
+    private static final double PLATEAU_HEAT_MAX = 3.4;
 
-    // ===== 粗格缓存 =====
+    private static final double[] EBM_TZONAL = new double[EBM_N + 1];
+    private static final double[] EBM_QABS1 = new double[EBM_N + 1];
+    private static final double[] EBM_SABS = new double[EBM_N + 1];
+
+    // ===== 气压风场与 Clausius–Clapeyron 水汽平流-凝结 =====
+    static final double PRECIP_NOISE_AMP = 0.04, PRECIP_NOISE_WL = 2560;
+    static final int WIND_CELLS = 48;
+    private static final int CC_SEA_SAT_STEPS = 5;
+    private static final double CC_MM_SCALE = 3500.0;
+    private static final double CC_P_HALF_MM = 900.0;
+    private static final double GEOSTROPHIC_GAMMA = 0.28;
+    private static final double THERM_P_COEFF = 0.55;
+    static final int REALM_CELL = 512;
+
+    // ===== Stommel 无散洋流流函数与 PDD 冰川物质平衡 =====
     static final int CELL = 256;
-    static final int COAST_CELL = 512;                     // 2D 洋流 SST 平流、海陆热力季风与大陆度粗格（512=4 个 256 格）
-    static final int CACHE_MAX = 48_000;             // 超限清空（控制 CHM ≤ 65536 桶，防 2MB Humongous 分配；确定性重算）
+    static final int COAST_CELL = 512;
+    static final int CACHE_MAX = 48_000;
+    private static final double LAT_CAP_L0 = 0.83;
+    private static final double LAT_CAP_H = 1.0 - LAT_CAP_L0;
+    private static final double LAT_CAP_G0 =
+        LAT_SPHERE_WEIGHT * (Math.asin(LAT_CAP_L0) / (Math.PI * 0.5)) + (1.0 - LAT_SPHERE_WEIGHT) * LAT_CAP_L0;
+    private static final double LAT_CAP_M0 =
+        LAT_SPHERE_WEIGHT * (2.0 / Math.PI) / Math.sqrt(1.0 - LAT_CAP_L0 * LAT_CAP_L0) + (1.0 - LAT_SPHERE_WEIGHT);
+    private static final double LAT_CAP_DG = 1.0 - LAT_CAP_G0;
+    private static final double LAT_CAP_A = LAT_CAP_M0 * LAT_CAP_H;
+    private static final double LAT_CAP_B = 3.0 * LAT_CAP_DG - 2.0 * LAT_CAP_A;
+    private static final double LAT_CAP_C = LAT_CAP_A - 2.0 * LAT_CAP_DG;
+    private static final double PSI_SCALE = 11.5;
+    private static final int[] STOMMEL_OFFS = {1, 2, 3, 4, 6, 8, 11, 14, 18, 23, 28, 34};
+    private static final double[] STOMMEL_DS = {1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 5.0, 5.0, 6.0};
+    private static final int CUR_ADVECT_STEPS = 14;
+    private static final double CUR_TAU = 5.5;
+    private static final double CUR_DT = 0.95;
+    private static final double PDD_DDF_SNOW = 4.5;
+    private static final double PDD_SIGMA_EFF = 4.242640687119285; // sqrt(2) * 3.0 °C 日际方差
+    private static final int ENCLOSED_SUBSEA_MAX_256 = 128; // 与 MacroHydro.INLAND_MAX=24 (512m格) 同量级的 256m 闭合陆内洼地上限
 
-    private static final int[][] COAST_DIRS = {
-        {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}
-    };
-    private static final int[] COAST_STEPS = {1, 2, 3, 5, 7};
-    private static final int[] CUR_PROBE_STEPS = {2, 6, 10};
-    private static final int CUR_ADVECT_STEPS = 9;
-    private static final double CUR_TAU = 4.5;
-    private static final double CUR_DT = 1.45;
+    private static final int GAUSS1024_N = 21;
+    private static final int[] GAUSS1024_DX = new int[GAUSS1024_N];
+    private static final int[] GAUSS1024_DZ = new int[GAUSS1024_N];
+    private static final double[] GAUSS1024_W = new double[GAUSS1024_N];
+    private static double GAUSS1024_SUMW;
+
+    static {
+        initEbmLut();
+        initGaussStencil();
+    }
+
+    private static void initGaussStencil() {
+        int idx10 = 0;
+        double sumW10 = 0.0;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                int r2 = dx * dx + dz * dz;
+                if (r2 > 5) continue;
+                double w = Math.exp(-r2 / 1.875);
+                GAUSS1024_DX[idx10] = dx;
+                GAUSS1024_DZ[idx10] = dz;
+                GAUSS1024_W[idx10] = w;
+                sumW10 += w;
+                idx10++;
+            }
+        }
+        GAUSS1024_SUMW = sumW10;
+    }
+
+    private static void initEbmLut() {
+        double sinObl = Math.sin(EBM_OBLIQUITY_RAD);
+        double[] qMeanPhi = new double[EBM_N + 1];
+        double[] qHarm1Phi = new double[EBM_N + 1];
+        double[] sAbsPhi = new double[EBM_N + 1];
+        double[] xSin = new double[EBM_N + 1];
+        for (int i = 0; i <= EBM_N; i++) {
+            double g = i / (double) EBM_N;
+            double phi = g * (Math.PI * 0.5);
+            double sinP = Math.sin(phi), cosP = Math.cos(phi);
+            double tanP = cosP > 1e-8 ? sinP / cosP : 1e8;
+            xSin[i] = sinP;
+            double sumQ = 0.0, sumQ1 = 0.0;
+            for (int m = 0; m < EBM_ORBIT_STEPS; m++) {
+                double lam = (2.0 * Math.PI * m) / EBM_ORBIT_STEPS;
+                double sinD = sinObl * Math.cos(lam);
+                double cosD = Math.sqrt(Math.max(0.0, 1.0 - sinD * sinD));
+                double tanD = sinD / Math.max(1e-8, cosD);
+                double cosH0 = Math.max(-1.0, Math.min(1.0, -tanP * tanD));
+                double h0 = Math.acos(cosH0);
+                double qDay = (EBM_S0 / Math.PI) * (h0 * sinP * sinD + cosP * cosD * Math.sin(h0));
+                sumQ += qDay;
+                sumQ1 += qDay * Math.cos(lam);
+            }
+            qMeanPhi[i] = sumQ / EBM_ORBIT_STEPS;
+            qHarm1Phi[i] = (2.0 * sumQ1) / EBM_ORBIT_STEPS;
+            double alpha = EBM_ALPHA_BASE + EBM_ALPHA_ICE * smooth01((90.0 * g - 54.0) / 30.0);
+            sAbsPhi[i] = (1.0 - alpha) * qMeanPhi[i];
+            EBM_SABS[i] = sAbsPhi[i];
+            double qSemiEq = 24.0 * cosP * cosP;
+            EBM_QABS1[i] = (1.0 - alpha) * Math.hypot(qHarm1Phi[i], qSemiEq);
+        }
+        // 在 x = sin(phi) ∈ [0,1] 上投影至 Legendre 偶数阶模态 P0, P2, P4 并解析求解 North 能量平衡方程
+        double s0Hat = 0.0, s2Hat = 0.0, s4Hat = 0.0;
+        final int XN = 512;
+        for (int k = 0; k < XN; k++) {
+            double xm = (k + 0.5) / XN;
+            double gm = Math.asin(xm) / (Math.PI * 0.5);
+            double sAbs = interpLut(sAbsPhi, gm);
+            double xm2 = xm * xm;
+            double p2 = 0.5 * (3.0 * xm2 - 1.0);
+            double p4 = 0.125 * (35.0 * xm2 * xm2 - 30.0 * xm2 + 3.0);
+            double dx = 1.0 / XN;
+            s0Hat += sAbs * dx;
+            s2Hat += 5.0 * sAbs * p2 * dx;
+            s4Hat += 9.0 * sAbs * p4 * dx;
+        }
+        double t0 = (s0Hat - EBM_A) / EBM_B;
+        double t2 = s2Hat / (EBM_B + 6.0 * EBM_D);
+        double t4 = s4Hat / (EBM_B + 20.0 * EBM_D);
+        for (int i = 0; i <= EBM_N; i++) {
+            double x = xSin[i], x2 = x * x;
+            double p2 = 0.5 * (3.0 * x2 - 1.0);
+            double p4 = 0.125 * (35.0 * x2 * x2 - 30.0 * x2 + 3.0);
+            EBM_TZONAL[i] = t0 + t2 * p2 + t4 * p4;
+        }
+    }
+
+    private static double interpLut(double[] lut, double g) {
+        double u = Math.max(0.0, Math.min(1.0, g)) * EBM_N;
+        int i = (int) u;
+        if (i >= EBM_N) return lut[EBM_N];
+        double f = u - i;
+        return lut[i] + (lut[i + 1] - lut[i]) * f;
+    }
+
+    /** 24 节气辐射 EBM 解析纬向海平面年均温（°C）。 */
+    public static double ebmZonalTemp(double g) {
+        return interpLut(EBM_TZONAL, g);
+    }
+
+    private static double ebmQabs1(double g) {
+        return interpLut(EBM_QABS1, g);
+    }
+
+    private static double ebmSabs(double g) {
+        return interpLut(EBM_SABS, g);
+    }
 
     private static final class State {
         final long seed, epoch;
@@ -60,9 +190,15 @@ public final class MacroClimate {
         final ConcurrentHashMap<Long, Double> hcells = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> realm = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> coast = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, Double> land512 = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> landFrac512 = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, double[]> landElev1024 = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, double[]> landElevSmooth1024 = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> rossby512 = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> oceanPsi = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> oceanVel = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> oceanDt = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Double> oceanDtSmooth = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Boolean> enclosedSubSea256 = new ConcurrentHashMap<>();
         State(long seed, long epoch, double phase) {
             this.seed = seed;
             this.epoch = epoch;
@@ -72,10 +208,16 @@ public final class MacroClimate {
 
     private static volatile State STATE;
 
-    /** 粗格气候：h=地表高程，t=地表温度°C，p=降水 0..1。 */
+    /** 粗格气候状态：地表高程、归一降水 [0,1]、双季年降水 (mm/yr) 与背风焚风暖异常 (°C)。 */
     static final class Cell {
-        final double h, t, p;
-        Cell(double h, double t, double p) { this.h = h; this.t = t; this.p = p; }
+        final double h, p, pSumMm, pWinMm, foehnDt;
+        Cell(double h, double p, double pSumMm, double pWinMm, double foehnDt) {
+            this.h = h;
+            this.p = p;
+            this.pSumMm = pSumMm;
+            this.pWinMm = pWinMm;
+            this.foehnDt = foehnDt;
+        }
     }
 
     private MacroClimate() {}
@@ -138,10 +280,14 @@ public final class MacroClimate {
         return s != null ? s.phase : 0.0;
     }
 
-    /** 给定世界 z 处朝向极地的 z 方向符号（+1 为 +z 指向极地，-1 为 -z 指向极地）。 */
+    /** 给定世界 z 处朝向极地的方向权重（赤道与极点 ±200 格内平滑归零，消除跨赤道/极点坡向符号阶跃）。 */
     public static double poleSignZ(double z) {
         double tz = wrapLat(z + latPhase());
-        return tz > LAT_PERIOD * 0.5 ? 1.0 : -1.0;
+        double u = (tz - LAT_PERIOD * 0.5) / (LAT_PERIOD * 0.5);
+        double au = Math.abs(u);
+        double eqFade = smooth01(au / 0.025);
+        double polFade = 1.0 - smooth01((au - 0.975) / 0.025);
+        return (u >= 0.0 ? 1.0 : -1.0) * eqFade * polFade;
     }
 
     /** 离 z=0 最近的赤道 z（门禁/探针按纬度反推窗口用，D5）。 */
@@ -155,11 +301,14 @@ public final class MacroClimate {
         return upwindX(lat01);
     }
 
-    /** 将平面等面积纬度 lat01∈[0,1] 映射为等效地理纬度 0..1（对应 0°..90°；75% 球面 arcsin + 25% 线性留余）。 */
+    /** 将平面等面积纬度 lat01∈[0,1] 映射为极点导数有界、C1 光滑的等效地理纬度 0..1（对应 0°..90°）。 */
     public static double geoLat01(double lat01) {
         double l = lat01 < 0 ? 0 : Math.min(1.0, lat01);
-        double asin01 = Math.asin(l) / (Math.PI * 0.5);
-        return LAT_SPHERE_WEIGHT * asin01 + (1.0 - LAT_SPHERE_WEIGHT) * l;
+        if (l <= LAT_CAP_L0) {
+            return LAT_SPHERE_WEIGHT * (Math.asin(l) / (Math.PI * 0.5)) + (1.0 - LAT_SPHERE_WEIGHT) * l;
+        }
+        double t = (l - LAT_CAP_L0) / LAT_CAP_H;
+        return Math.max(0.0, Math.min(1.0, LAT_CAP_G0 + t * (LAT_CAP_A + t * (LAT_CAP_B + t * LAT_CAP_C))));
     }
 
     /** 给定世界 z 处的等效地理纬度（0°..90°，供门禁按物理纬度检验）。 */
@@ -169,34 +318,42 @@ public final class MacroClimate {
 
     static double upwindX(double lat01) {
         double g = geoLat01(lat01);
-        boolean tropical = g < 0.35, polar = g > 0.67;
-        return (tropical || polar) ? 1.0 : -1.0;   // 带外（兼容旧探针）
+        double[] out = new double[2];
+        windUpwindGInto(g, 1.0, out);
+        return Math.signum(out[0] == 0.0 ? 1.0 : out[0]);
+    }
+
+    /** 三圈环流随季节摆动的纬向海平面气压极向梯度 ∂p/∂g（hPa/rad 标度，负值=向极降压、正值=向极升压）。 */
+    private static double zonalSlpGradPoleward(double g, int season) {
+        double shiftAmp = 0.075 - 0.036 * smooth01((g - 0.45) / 0.35);
+        double gShift = season * shiftAmp * Math.sin(Math.PI * g);
+        double ge = clamp01(g - gShift);
+        // 赤道低槽(0.00)、副热带高压脊(0.34)、高纬副极地低槽(0.84，强波浪区由 2D 气压场主导)、极地高压(1.00)
+        double dSub = -2.0 * ((ge - 0.34) / (0.16 * 0.16)) * 11.5 * Math.exp(-Math.pow((ge - 0.34) / 0.16, 2));
+        double dPolLow = 2.0 * ((ge - 0.84) / (0.18 * 0.18)) * 6.5 * Math.exp(-Math.pow((ge - 0.84) / 0.18, 2));
+        double dPolar = -2.0 * ((ge - 1.00) / (0.14 * 0.14)) * 3.5 * Math.exp(-Math.pow((ge - 1.00) / 0.14, 2));
+        double dEq = 2.0 * (ge / (0.15 * 0.15)) * 4.5 * Math.exp(-Math.pow(ge / 0.15, 2));
+        return dSub + dPolLow + dPolar + dEq;
     }
 
     /**
-     * 南北半球严格镜像对称、赤道/极点 C1 连续的盛行风上风单位向量 {ux, uz}：
-     * 信风偏向极地/赤道辐合 (~10°)，西风带略向极地倾斜 (~10°)，副热带高压脊与极锋带平滑旋转。
+     * 地转–Ekman 解析盛行风上风单位向量 {ux, uz}：严格南北半球镜像对称，赤道与极点 C1 连续。
      */
     private static void windUpwindGInto(double g, double poleSign, double[] out2) {
-        double eqTaper = smooth01(g / 0.12);
-        double polTaper = 1.0 - smooth01((g - 0.85) / 0.15);
-        final double TILT = 0.175;
-        double theta;
-        if (g <= 0.30) {
-            theta = TILT * eqTaper;
-        } else if (g < 0.40) {
-            double u = smooth01((g - 0.30) / 0.10);
-            theta = TILT + Math.PI * u;
-        } else if (g <= 0.60) {
-            theta = Math.PI + TILT;
-        } else if (g < 0.72) {
-            double u = smooth01((g - 0.60) / 0.12);
-            theta = Math.PI + TILT + Math.PI * u;
+        double pGradPole = zonalSlpGradPoleward(g, 0) + 14.0 * Math.exp(-Math.pow(g / 0.09, 2));
+        double f = Math.sin(0.5 * Math.PI * g);
+        double fEff = Math.hypot(f, 0.32 * Math.exp(-Math.pow(g / 0.12, 2)));
+        double gam = 0.22 * smooth01(g / 0.12) * (1.0 - smooth01((g - 0.86) / 0.14));
+        double denom = fEff * fEff + gam * gam;
+        double u = (-fEff * pGradPole) / Math.max(1e-6, denom);
+        double vp = (-gam * pGradPole) / Math.max(1e-6, denom);
+        double spd = Math.hypot(u, vp);
+        if (spd < 1e-9) {
+            out2[0] = 1.0; out2[1] = 0.0;
         } else {
-            theta = 2.0 * Math.PI + TILT * polTaper;
+            out2[0] = -u / spd;
+            out2[1] = (-vp / spd) * poleSign;
         }
-        out2[0] = Math.cos(theta);
-        out2[1] = Math.sin(theta) * poleSign;
     }
 
     /** 兼容纬度参数接口（默认北向极号 +1.0）。 */
@@ -213,45 +370,121 @@ public final class MacroClimate {
         return out;
     }
 
-    /** 纬度带基准降水（按等效地理纬度 g：赤道 ITCZ 湿、~23° 副热带干谷、~50–60° 温带/副极地湿肩、>70° 极地冷干锥化）。 */
+    /** 双季气压风场（含海陆热力季风）的上风单位向量 {ux, uz}。 */
+    public static double[] seasonalWindUpwind(double x, double z, boolean summer) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        coastInto(x, z, m.co);
+        return summer ? new double[]{m.co[4], m.co[5]} : new double[]{m.co[6], m.co[7]};
+    }
+
+    /** 季节动力学垂直上升降水速率（三圈环流、Rodwell–Hoskins 非对称副高、Rossby 弯曲风暴轴与大陆季风）。 */
+    private static double dynSynopticRate(double g, int season, double monsoonConv) {
+        return dynSynopticRate(g, g, season, monsoonConv, 0.0, 0.0);
+    }
+
+    private static double dynSynopticRate(double g, double gBaro, int season, double monsoonConv,
+                                          double subHighAsym, double cont) {
+        double gItcz = season > 0
+            ? (0.085 + 0.080 * smooth01((cont - 0.15) / 0.65))
+            : (season < 0 ? -0.085 : 0.0);
+        double subBeltEnv = 1.0 - smooth01((g - 0.36) / 0.10);
+        double subAsymEff = subHighAsym * subBeltEnv;
+        double gSub = 0.29 + season * 0.060 + 0.020 * subAsymEff;
+        double gStorm = 0.54 + season * 0.035;
+        double gStormEff = 0.65 * g + 0.35 * gBaro;
+        double itczAscent = Math.exp(-Math.pow((g - gItcz) / 0.14, 2));
+        double subAmp = Math.max(0.22, Math.min(1.55, 1.0 + 0.52 * subAsymEff - 0.35 * monsoonConv));
+        double subDry = Math.exp(-Math.pow((g - gSub) / 0.095, 2)) * subAmp;
+        double stormAscent = Math.exp(-Math.pow((gStormEff - gStorm) / 0.21, 2));
+        double polarDry = smooth01((gBaro - 0.81) / 0.22);
+        double eddyConvBoost = 1.0 + 0.85 * smooth01((gStormEff - 0.33) / 0.22) * (1.0 - 0.45 * polarDry);
+        double rate = (0.022 + 0.044 * itczAscent + 0.045 * stormAscent - 0.017 * subDry) * eddyConvBoost
+            * (1.0 - 0.36 * polarDry);
+        if (season > 0) {
+            rate += 0.036 * monsoonConv;
+        } else if (season < 0) {
+            rate *= (1.0 - 0.45 * monsoonConv);
+        }
+        return Math.max(0.004, Math.min(0.115, rate));
+    }
+
+    /** 纯纬度基准降水（0..1；供 MacroTerrain 无循环查询使用，源自 EBM 纬向温湿 Clausius–Clapeyron 基准）。 */
     public static double latitudePrecip(double lat01) {
         return latitudePrecipG(geoLat01(lat01));
     }
 
     private static double latitudePrecipG(double g) {
-        double p = 0.64 + 0.36 * Math.cos(g * Math.PI * 4.0)   // 副热带低槽与低纬湿带随球面纬度角对齐
-            - 0.22 * Math.exp(-Math.pow((g - 0.50) * 6.0, 2))
-            + 0.25 * Math.exp(-Math.pow((g - 0.68) * 8.0, 2)); // 55–64° 副极地泰加湿润肩
-        double t = Math.min(1, Math.max(0, (g - 0.74) / 0.22));
-        return Math.min(1.0, p) * (1 - 0.85 * t * t * (3 - 2 * t)); // 极地锥化（极地荒漠）
+        double qSat = satSpecificHumidity(ebmZonalTemp(g), 63.0);
+        double rate = dynSynopticRate(g, 0, 0.0);
+        double pMm = CC_MM_SCALE * rate * (0.85 * qSat) * (1.0 + 0.35 * smooth01((g - 0.45) / 0.25));
+        return clamp01(pMm / (pMm + CC_P_HALF_MM));
     }
 
-    /** 地表温度（°C，含递减与小噪声；按等效地理纬度计算）。 */
+    /** Clausius–Clapeyron 饱和比湿（g/kg；Magnus 饱和水汽压与海拔气压指数衰减）。 */
+    public static double satSpecificHumidity(double tempC, double hBlocks) {
+        double t = Math.max(-60.0, Math.min(55.0, tempC));
+        double es = 6.112 * Math.exp(17.67 * t / (t + 243.5));
+        double zMeters = 22.0 * Math.max(0.0, hBlocks - 63.0);
+        double pAtm = 1013.25 * Math.exp(-zMeters / 8400.0);
+        return 622.0 * es / Math.max(10.0, pAtm - 0.378 * es);
+    }
+
+    private static double lapseRateForBaseTemp(double tBase) {
+        return LAPSE_PER_BLOCK * (0.86 + 0.22 * smooth01((18.0 - tBase) / 26.0));
+    }
+
+    private static double plateauHeatAt(double x, double z, double h) {
+        if (h <= 100.0) return 0.0;
+        double sm0 = smoothedHeight(x, z);
+        if (sm0 <= 125.0) return 0.0;
+        return PLATEAU_HEAT_MAX * smooth01((h - 100.0) / 40.0) * smooth01((sm0 - 125.0) / 135.0);
+    }
+
+    private static double seasonalAmplitudeFrom(double g, double cont) {
+        double c = clamp01(cont);
+        double omegaC = OMEGA_C_LAND + (OMEGA_C_OCEAN - OMEGA_C_LAND) * Math.pow(1.0 - c, 1.8);
+        return ebmQabs1(g) / Math.hypot(B_EFF_SEASON, omegaC);
+    }
+
+    /** 地表年均温度（°C；P3 单一真相，含 EBM 纬向平衡温、湿干递减率、洋流平流、高原质量增温与背风焚风）。 */
     public static double temperature(double x, double z) {
         return temperatureAtHeight(x, z, MacroTerrain.height(x, z));
     }
 
-    /** 以已知地表高程计算温度（与 {@link #temperature(double, double)} 逐位一致，免重复求 MacroTerrain.height 与 coast[] 分配）。 */
+    private static double seaLevelBaseTemp(double g, double coastDt, double rossbyShift) {
+        double gRaw = g - rossbyShift;
+        double gEff = clamp01(gRaw);
+        double coldPolarEx = gRaw > 1.0 ? Math.max(-4.0, -24.0 * (gRaw - 1.0)) : 0.0;
+        return ebmZonalTemp(gEff) + coldPolarEx + coastDt;
+    }
+
+    /** 以已知地表高程计算年均温度（°C；全图 P3 单一温度真相）。 */
     public static double temperatureAtHeight(double x, double z, double h) {
         State st = requireState();
         long seed = st.seed;
         double g = geoLat01(latitude01(z));
-        double base = T_EQUATOR + (T_POLE - T_EQUATOR) * Math.pow(g, TEMP_LAT_POWER);
-        double noise = TEMP_NOISE_AMP * valueNoise(seed ^ 0xC11A7L, x, z, TEMP_NOISE_WL);
         HMemo m = hMemo(st.epoch);
         coastInto(x, z, m.co);
-        return base - LAPSE_PER_BLOCK * Math.max(0, h - 63) + noise + m.co[0];
+        double tSea = seaLevelBaseTemp(g, m.co[0], m.co[8]);
+        double lapse = lapseRateForBaseTemp(tSea);
+        double platHeat = h > 100.0 ? plateauHeatAt(x, z, h) : 0.0;
+        double foehn = 0.0;
+        if (h > 63.0) {
+            foehn = cellFullBilinear(st, m, x, z, 4);
+        }
+        double noise = TEMP_NOISE_AMP * valueNoise(seed ^ 0xC11A7L, x, z, TEMP_NOISE_WL);
+        return tSea - lapse * Math.max(0.0, h - 63.0) + platHeat + foehn + noise;
     }
 
-    /** 0.5.0 高原群体增温（°C；与群系分类 smoothedHeight 同面逐位一致）。 */
+    /** 0.5.0 兼容接口：高原群体增温效应（已并入 {@link #temperatureAtHeight} P3 单一真相，此处返回实际高原显热增量）。 */
     public static double plateauWarmAt(double x, double z) {
-        double sm0 = smoothedHeight(x, z);
-        return sm0 > 125.0 ? 3.8 * Math.min(1.0, (sm0 - 125.0) / 135.0) : 0.0;
+        return plateauHeatAt(x, z, Math.max(63.0, smoothedHeight(x, z)));
     }
 
-    /** 0.5.0 河流与溪流水面结冰判定统一等效温度（含高原群体增温）。 */
+    /** 河流与溪流结冰判定统一温度（直读 {@link #temperatureAtHeight}，消除双轨 P3 差异）。 */
     public static double riverTemperatureAtHeight(double x, double z, double h) {
-        return temperatureAtHeight(x, z, h) + plateauWarmAt(x, z);
+        return temperatureAtHeight(x, z, h);
     }
 
     /** 0.5.0 与 WaterFill 逐格完全一致的水面淹没判定：体素水顶 (ceil(wl)-1) 须 ≥ 体素地顶 (ceil(hKnown)-1)。 */
@@ -267,11 +500,13 @@ public final class MacroClimate {
         return m.co[3];
     }
 
-    /** 年较差半幅 °C（最暖月−年均 = 年均−最冷月；赤道弱，中高纬大陆腹地强）。 */
+    /** 辐射 EBM 解析季节半幅 °C（最暖月−年均 = 年均−最冷月；耦合 Rossby 热力纬移与海陆热容）。 */
     public static double seasonalAmplitude(double x, double z) {
-        double g = geoLat01(latitude01(z));
-        double latSeason = 0.12 + 0.88 * smooth01((g - 0.08) / 0.48);
-        return (4.5 + 15.5 * continentality(x, z)) * latSeason;
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        coastInto(x, z, m.co);
+        double gEff = clamp01(geoLat01(latitude01(z)) - 0.85 * m.co[8]);
+        return seasonalAmplitudeFrom(gEff, m.co[3]);
     }
 
     /** 指定高程最暖月均温（°C）。 */
@@ -284,6 +519,114 @@ public final class MacroClimate {
         return temperatureAtHeight(x, z, h) - seasonalAmplitude(x, z);
     }
 
+    /** 解析年正积温 PDD（K·day/yr；含 σ_d = 3 °C 日际天气扰动）。 */
+    public static double annualPdd(double tMean, double amp) {
+        double aEff = Math.hypot(amp, PDD_SIGMA_EFF);
+        if (tMean + aEff <= 0.0) return 0.0;
+        if (tMean - aEff >= 0.0) return 365.0 * tMean;
+        double th0 = Math.acos(Math.max(-1.0, Math.min(1.0, -tMean / aEff)));
+        return (365.0 / Math.PI) * (tMean * th0 + aEff * Math.sin(th0));
+    }
+
+    /** 双季解析年固态降雪累积量（mm w.e./yr）。 */
+    public static double annualSnowfallMm(double tMean, double amp, double pSumMm, double pWinMm, double tSnowThresh) {
+        double pMean = 0.5 * (pSumMm + pWinMm);
+        double dP = 0.5 * (pSumMm - pWinMm);
+        double aEff = Math.hypot(amp, PDD_SIGMA_EFF);
+        double u = Math.max(-1.0, Math.min(1.0, (tSnowThresh - tMean) / aEff));
+        double thS = Math.acos(u);
+        return Math.max(0.0, pMean * (1.0 - thS / Math.PI) - (dP / Math.PI) * Math.sin(thS));
+    }
+
+    /** 现代冰川 PDD 年净物质平衡（mm w.e./yr = 降雪累积 − DDF·PDD）。 */
+    public static double glacierMassBalanceMm(double tMean, double amp, double pSumMm, double pWinMm) {
+        double acc = annualSnowfallMm(tMean, amp, pSumMm, pWinMm, 0.5);
+        double melt = PDD_DDF_SNOW * annualPdd(tMean, amp);
+        return acc - melt;
+    }
+
+    /** 指定地点高程的现代 PDD 冰川净物质平衡（mm w.e./yr）。 */
+    public static double glacierMassBalance(double x, double z, double h) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        cellFullBilinearInto(st, m, x, z, m.cell5);
+        double t = temperatureAtHeight(x, z, h);
+        double amp = seasonalAmplitude(x, z);
+        return glacierMassBalanceMm(t, amp, m.cell5[2], m.cell5[3]);
+    }
+
+    /** 末次盛冰期（LGM）极地放大热力–水汽耦合 PDD 冰川净物质平衡（mm w.e./yr），统一驱动峡湾/冰斗/山麓湖。 */
+    public static double lgmGlacierMassBalance(double x, double z, double h) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        cellFullBilinearInto(st, m, x, z, m.cell5);
+        double g = geoLat01(latitude01(z));
+        double sinPhi = Math.sin(0.5 * Math.PI * g);
+        double dtLgm = -(3.0 + 5.5 * sinPhi * sinPhi);
+        double pScale = Math.exp(0.065 * dtLgm);
+        double tLgm = temperatureAtHeight(x, z, h) + dtLgm;
+        double ampLgm = seasonalAmplitude(x, z) * 1.08;
+        return glacierMassBalanceMm(tLgm, ampLgm, m.cell5[2] * pScale, m.cell5[3] * pScale);
+    }
+
+    /** 统一 P3 积雪与雪线判据（地面多年雪盖与高山雪坡共用：平衡线近邻 B > −220 mm/yr 且年降雪 ≥ 65 mm）。 */
+    public static boolean isAboveSnowLine(double x, double z, double h) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        cellFullBilinearInto(st, m, x, z, m.cell5);
+        double t = temperatureAtHeight(x, z, h);
+        double amp = seasonalAmplitude(x, z);
+        double acc = annualSnowfallMm(t, amp, m.cell5[2], m.cell5[3], 0.5);
+        if (acc < 65.0) return false;
+        double bal = acc - PDD_DDF_SNOW * annualPdd(t, amp);
+        return bal > -220.0;
+    }
+
+    /** 质量守恒的高山/季节融雪径流加成（0..0.35；严格受限于实际积雪与 PDD 融水总量，极地无融雪区趋零）。 */
+    public static double snowmeltRunoffBonus(double x, double z, double h) {
+        if (h <= 72.0) return 0.0;
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        cellFullBilinearInto(st, m, x, z, m.cell5);
+        double t = temperatureAtHeight(x, z, h);
+        double amp = seasonalAmplitude(x, z);
+        double acc = annualSnowfallMm(t, amp, m.cell5[2], m.cell5[3], 0.5);
+        double meltPot = PDD_DDF_SNOW * annualPdd(t, amp);
+        double tSum = t + amp;
+        double ablation = (h > 140.0 ? 0.65 * Math.max(0.0, acc - meltPot) * smooth01((tSum + 6.0) / 8.0) : 0.0);
+        double meltMm = Math.min(acc, meltPot + ablation);
+        if (meltMm <= 5.0) return 0.0;
+        return 0.35 * (meltMm / (meltMm + CC_P_HALF_MM)) * smooth01((h - 72.0) / 70.0);
+    }
+
+    /** 基于 EBM 吸收辐射与 PDD 的物理潜在蒸散发 PET（mm/yr）。 */
+    public static double potentialEvapMm(double tMean, double amp, double g) {
+        double radTerm = 0.012 * ebmSabs(g) * (35.0 + 365.0 * smooth01((tMean + amp + 4.0) / 34.0));
+        double pddTerm = 0.15 * annualPdd(tMean, amp);
+        return Math.max(60.0, 1.05 * (0.55 * radTerm + 0.45 * pddTerm));
+    }
+
+    /** 局部 Fu–Budyko 干燥度指数 Φ = PET / P（>1 干旱受水分限制，<1 湿润受能量限制）。 */
+    public static double fuBudykoAridity(double x, double z, double h) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        cellFullBilinearInto(st, m, x, z, m.cell5);
+        double g = geoLat01(latitude01(z));
+        double t = temperatureAtHeight(x, z, h);
+        double amp = seasonalAmplitude(x, z);
+        double pet = potentialEvapMm(t, amp, g);
+        double pAnn = 0.5 * (m.cell5[2] + m.cell5[3]);
+        return pet / Math.max(15.0, pAnn);
+    }
+
+    /** 夏季降水占比 f_sum = P_s / (P_s + P_w)。 */
+    public static double summerPrecipFraction(double x, double z) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        cellFullBilinearInto(st, m, x, z, m.cell5);
+        return m.cell5[2] / Math.max(1.0, m.cell5[2] + m.cell5[3]);
+    }
+
     /** 区分高纬极地苔原/海冰生境（允许北极熊）与中低纬高山苔原（禁止热带/温带高山刷北极熊）。 */
     public static boolean isPolarTundra(double x, double z, double y) {
         if (y > 155.0) return false;
@@ -291,7 +634,7 @@ public final class MacroClimate {
     }
 
     /**
-     * 独立 2D 粗格（512 格）洋流 SST 平流、海陆热力季风与热力大陆度：{ΔT °C, 降水乘子, 降水增量}。
+     * 独立 2D 粗格（512 格）无散洋流 SST 平流、海陆热力季风与热力大陆度：{ΔT °C, 海洋上升流湿抑乘子, 季风向岸指数}。
      */
     public static double[] coast(double x, double z) {
         State st = requireState();
@@ -300,7 +643,7 @@ public final class MacroClimate {
         return new double[] {m.co[0], m.co[1], m.co[2]};
     }
 
-    /** 双线性插值的 2D 洋流速度向量 {u, v}（单位：512 格/步）。 */
+    /** 双线性插值的严格无散 2D Stommel 洋流速度向量 {u, v}（单位：512 格/步）。 */
     public static double[] oceanCurrentVector(double x, double z) {
         State st = requireState();
         HMemo m = hMemo(st.epoch);
@@ -316,184 +659,393 @@ public final class MacroClimate {
         return new double[] {u0 + (u1 - u0) * tz, v0 + (v1 - v0) * tz};
     }
 
-    private static void coastInto(double x, double z, double[] r4) {
+    private static void coastInto(double x, double z, double[] r14) {
+        State st = requireState();
+        coastInto(st, hMemo(st.epoch), x, z, r14);
+    }
+
+    private static void coastInto(State st, HMemo m, double x, double z, double[] r14) {
         double fx = x / COAST_CELL - 0.5, fz = z / COAST_CELL - 0.5;
         int ox = (int) Math.floor(fx), oz = (int) Math.floor(fz);
         double tx = fx - ox, tz = fz - oz;
-        double[] a = coastCell(ox, oz);
+        double[] a = coastCell(st, m, ox, oz);
         if (tx == 0.0 && tz == 0.0) {
-            r4[0] = a[0]; r4[1] = a[1]; r4[2] = a[2]; r4[3] = a[3];
+            System.arraycopy(a, 0, r14, 0, 14);
             return;
         }
         if (tz == 0.0) {
-            double[] b = coastCell(ox + 1, oz);
-            for (int k = 0; k < 4; k++) r4[k] = a[k] + (b[k] - a[k]) * tx;
+            double[] b = coastCell(st, m, ox + 1, oz);
+            for (int k = 0; k < 14; k++) r14[k] = a[k] + (b[k] - a[k]) * tx;
             return;
         }
         if (tx == 0.0) {
-            double[] c = coastCell(ox, oz + 1);
-            for (int k = 0; k < 4; k++) r4[k] = a[k] + (c[k] - a[k]) * tz;
+            double[] c = coastCell(st, m, ox, oz + 1);
+            for (int k = 0; k < 14; k++) r14[k] = a[k] + (c[k] - a[k]) * tz;
             return;
         }
-        double[] b = coastCell(ox + 1, oz), c = coastCell(ox, oz + 1), d = coastCell(ox + 1, oz + 1);
-        for (int k = 0; k < 4; k++) {
+        double[] b = coastCell(st, m, ox + 1, oz), c = coastCell(st, m, ox, oz + 1), d = coastCell(st, m, ox + 1, oz + 1);
+        for (int k = 0; k < 14; k++) {
             double h0 = a[k] + (b[k] - a[k]) * tx, h1 = c[k] + (d[k] - c[k]) * tx;
-            r4[k] = h0 + (h1 - h0) * tz;
+            r14[k] = h0 + (h1 - h0) * tz;
         }
+        // 双线性后重归一双季风场及双季 700 hPa 水汽平流上风向量
+        double sLen = Math.hypot(r14[4], r14[5]);
+        if (sLen > 1e-6) { r14[4] /= sLen; r14[5] /= sLen; }
+        double wLen = Math.hypot(r14[6], r14[7]);
+        if (wLen > 1e-6) { r14[6] /= wLen; r14[7] /= wLen; }
+        double s7Len = Math.hypot(r14[10], r14[11]);
+        if (s7Len > 1e-6) { r14[10] /= s7Len; r14[11] /= s7Len; }
+        double w7Len = Math.hypot(r14[12], r14[13]);
+        if (w7Len > 1e-6) { r14[12] /= w7Len; r14[13] /= w7Len; }
     }
 
     private static double landFrac512(State st, HMemo m, int ox, int oz) {
         long kk = ((long) ox << 32) ^ (oz & 0xFFFFFFFFL);
-        int slot = ((ox & 31) << 4) | (oz & 15);
+        int slot = ((ox & 63) << 6) | (oz & 63);
         if (m.l5kv[slot] && m.l5k[slot] == kk) return m.l5v[slot];
         long k = key(ox, oz);
-        Double v = st.land512.get(k);
-        if (v == null) {
+        Double cached = st.landFrac512.get(k);
+        double lf;
+        if (cached != null) {
+            lf = cached;
+        } else {
             int cx = ox * 2, cz = oz * 2;
-            double lf = 0.25 * (
-                sstep(60.0, 66.0, cellHeight(st, m, cx, cz))
-                + sstep(60.0, 66.0, cellHeight(st, m, cx + 1, cz))
-                + sstep(60.0, 66.0, cellHeight(st, m, cx, cz + 1))
-                + sstep(60.0, 66.0, cellHeight(st, m, cx + 1, cz + 1)));
-            if (st.land512.size() > CACHE_MAX) st.land512.clear();
-            Double prev = st.land512.putIfAbsent(k, lf);
-            v = prev != null ? prev : lf;
+            double h00 = cellHeight(st, m, cx, cz);
+            double h10 = cellHeight(st, m, cx + 1, cz);
+            double h01 = cellHeight(st, m, cx, cz + 1);
+            double h11 = cellHeight(st, m, cx + 1, cz + 1);
+            lf = 0.25 * (sstep(60.0, 66.0, h00) + sstep(60.0, 66.0, h10)
+                + sstep(60.0, 66.0, h01) + sstep(60.0, 66.0, h11));
+            if (st.landFrac512.size() > CACHE_MAX) st.landFrac512.clear();
+            Double prev = st.landFrac512.putIfAbsent(k, lf);
+            if (prev != null) lf = prev;
         }
         m.l5k[slot] = kk;
-        m.l5v[slot] = v;
+        m.l5v[slot] = lf;
         m.l5kv[slot] = true;
-        return v;
+        return lf;
     }
 
-    private static double oceanLand512(State st, HMemo m, int ox, int oz) {
-        return sstep(60.0, 66.0, cellHeight(st, m, ox * 2, oz * 2));
+    private static int landElev1024Slot(State st, HMemo m, int ix, int iz) {
+        long kk = ((long) ix << 32) ^ (iz & 0xFFFFFFFFL);
+        int slot = ((ix & 63) << 6) | (iz & 63);
+        if (m.l10kv[slot] && m.l10k[slot] == kk) return slot;
+        long k = key(ix, iz);
+        double[] le = st.landElev1024.get(k);
+        if (le == null) {
+            double h = MacroTerrain.heightMacro(ix * 1024.0 + 512.0, iz * 1024.0 + 512.0);
+            double lf = sstep(60.0, 66.0, h);
+            double ef = Math.max(0.0, h - 63.0);
+            double df = Math.max(0.0, 63.0 - h);
+            double[] created = {lf, ef, df};
+            if (st.landElev1024.size() > CACHE_MAX) st.landElev1024.clear();
+            double[] prev = st.landElev1024.putIfAbsent(k, created);
+            le = prev != null ? prev : created;
+        }
+        m.l10k[slot] = kk;
+        m.l10v[slot] = le[0];
+        m.e10v[slot] = le[1];
+        m.d10v[slot] = le[2];
+        m.l10kv[slot] = true;
+        return slot;
     }
 
-    private static double eqTempG(double g) {
-        return T_EQUATOR + (T_POLE - T_EQUATOR) * Math.pow(g, TEMP_LAT_POWER);
+    private static int landElevSmooth1024Slot(State st, HMemo m, int ix, int iz) {
+        long kk = ((long) ix << 32) ^ (iz & 0xFFFFFFFFL);
+        int slot = ((ix & 63) << 6) | (iz & 63);
+        if (m.ls10kv[slot] && m.ls10k[slot] == kk) return slot;
+        long k = key(ix, iz);
+        double[] cached = st.landElevSmooth1024.get(k);
+        double outL, outE, outD;
+        if (cached != null) {
+            outL = cached[0];
+            outE = cached[1];
+            outD = cached[2];
+        } else {
+            double sumL = 0.0, sumE = 0.0, sumD = 0.0;
+            for (int i = 0; i < GAUSS1024_N; i++) {
+                int s = landElev1024Slot(st, m, ix + GAUSS1024_DX[i], iz + GAUSS1024_DZ[i]);
+                double w = GAUSS1024_W[i];
+                sumL += w * m.l10v[s];
+                sumE += w * m.e10v[s];
+                sumD += w * m.d10v[s];
+            }
+            if (GAUSS1024_SUMW > 0.0) {
+                outL = sumL / GAUSS1024_SUMW;
+                outE = sumE / GAUSS1024_SUMW;
+                outD = sumD / GAUSS1024_SUMW;
+            } else {
+                int s0 = landElev1024Slot(st, m, ix, iz);
+                outL = m.l10v[s0];
+                outE = m.e10v[s0];
+                outD = m.d10v[s0];
+            }
+            double[] created = {outL, outE, outD};
+            if (st.landElevSmooth1024.size() > CACHE_MAX) st.landElevSmooth1024.clear();
+            double[] prev = st.landElevSmooth1024.putIfAbsent(k, created);
+            if (prev != null) {
+                outL = prev[0];
+                outE = prev[1];
+                outD = prev[2];
+            }
+        }
+        m.ls10k[slot] = kk;
+        m.ls10v[slot] = outL;
+        m.es10v[slot] = outE;
+        m.ds10v[slot] = outD;
+        m.ls10kv[slot] = true;
+        return slot;
     }
 
-    /** 读取整数格缓存的 2D 风生环流速度场（单位：512 格/步）。 */
+    /** 1024m 粗网行星尺度光滑陆地分数在 512m 格心处的双线性采样（供 Sverdrup 洋盆探测与 Rossby 行星波远场使用）。 */
+    private static double landSmoothPlanetary(State st, HMemo m, int ox, int oz) {
+        double fx = ox * 0.5 - 0.25, fz = oz * 0.5 - 0.25;
+        int ix = (int) Math.floor(fx), iz = (int) Math.floor(fz);
+        double tx = fx - ix, tz = fz - iz;
+        double v00 = m.ls10v[landElevSmooth1024Slot(st, m, ix, iz)];
+        double v10 = m.ls10v[landElevSmooth1024Slot(st, m, ix + 1, iz)];
+        double v01 = m.ls10v[landElevSmooth1024Slot(st, m, ix, iz + 1)];
+        double v11 = m.ls10v[landElevSmooth1024Slot(st, m, ix + 1, iz + 1)];
+        double a = v00 + (v10 - v00) * tx, b = v01 + (v11 - v01) * tx;
+        return a + (b - a) * tz;
+    }
+
+    /** 1024m 粗网行星尺度光滑高程在 512m 格心处的双线性采样（供 Rossby 地形波远场使用）。 */
+    private static double elevSmoothPlanetary(State st, HMemo m, int ox, int oz) {
+        double fx = ox * 0.5 - 0.25, fz = oz * 0.5 - 0.25;
+        int ix = (int) Math.floor(fx), iz = (int) Math.floor(fz);
+        double tx = fx - ix, tz = fz - iz;
+        double v00 = m.es10v[landElevSmooth1024Slot(st, m, ix, iz)];
+        double v10 = m.es10v[landElevSmooth1024Slot(st, m, ix + 1, iz)];
+        double v01 = m.es10v[landElevSmooth1024Slot(st, m, ix, iz + 1)];
+        double v11 = m.es10v[landElevSmooth1024Slot(st, m, ix + 1, iz + 1)];
+        double a = v00 + (v10 - v00) * tx, b = v01 + (v11 - v01) * tx;
+        return a + (b - a) * tz;
+    }
+
+    /** 1024m 粗网行星尺度光滑海水深度在 512m 格心处的双线性采样（供正压 f/H 位涡地形转向使用）。 */
+    private static double depthSmoothPlanetary(State st, HMemo m, int ox, int oz) {
+        double fx = ox * 0.5 - 0.25, fz = oz * 0.5 - 0.25;
+        int ix = (int) Math.floor(fx), iz = (int) Math.floor(fz);
+        double tx = fx - ix, tz = fz - iz;
+        double v00 = m.ds10v[landElevSmooth1024Slot(st, m, ix, iz)];
+        double v10 = m.ds10v[landElevSmooth1024Slot(st, m, ix + 1, iz)];
+        double v01 = m.ds10v[landElevSmooth1024Slot(st, m, ix, iz + 1)];
+        double v11 = m.ds10v[landElevSmooth1024Slot(st, m, ix + 1, iz + 1)];
+        double a = v00 + (v10 - v00) * tx, b = v01 + (v11 - v01) * tx;
+        return a + (b - a) * tz;
+    }
+
+    /**
+     * 准定常 Rossby 行星波等效热力纬度偏移（+ = 暖脊向极抬升，- = 冷槽向赤道下压）。
+     * 仅依赖 Layer-1 landSmoothPlanetary、elevSmoothPlanetary 与 geoLat01，无循环依赖、南北半球 C1 光滑且 P6 严格确定性。
+     */
+    private static double rossbyShift512(State st, HMemo m, int ox, int oz) {
+        long kk = ((long) ox << 32) ^ (oz & 0xFFFFFFFFL);
+        int slot = ((ox & 63) << 6) | (oz & 63);
+        if (m.rs5kv[slot] && m.rs5k[slot] == kk) return m.rs5v[slot];
+        long k = key(ox, oz);
+        Double cached = st.rossby512.get(k);
+        double out;
+        if (cached != null) {
+            out = cached;
+        } else {
+            double wz = oz * COAST_CELL + COAST_CELL * 0.5;
+            double g = geoLat01(latitude01(wz));
+            if (g <= 0.12) {
+                out = 0.0;
+            } else {
+                double landLocal = landSmoothPlanetary(st, m, ox, oz);
+                final int[] offs = {2, 5, 9, 14};
+                final double[] rWts = {0.30, 0.28, 0.24, 0.18};
+                double landWest = 0.0, landEast = 0.0;
+                for (int i = 0; i < offs.length; i++) {
+                    int off = offs[i];
+                    double lw = 0.25 * landSmoothPlanetary(st, m, ox - off, oz - 2)
+                        + 0.50 * landSmoothPlanetary(st, m, ox - off, oz)
+                        + 0.25 * landSmoothPlanetary(st, m, ox - off, oz + 2);
+                    double le = 0.25 * landSmoothPlanetary(st, m, ox + off, oz - 2)
+                        + 0.50 * landSmoothPlanetary(st, m, ox + off, oz)
+                        + 0.25 * landSmoothPlanetary(st, m, ox + off, oz + 2);
+                    landWest += rWts[i] * lw;
+                    landEast += rWts[i] * le;
+                }
+                double zonalContrast = landEast - landWest;
+                double hiLatBoost = 1.0 + 0.55 * smooth01((g - 0.50) / 0.18);
+                double thermalWave = 0.088 * zonalContrast * hiLatBoost
+                    + 0.022 * (0.38 - (0.58 * landLocal + 0.42 * landWest));
+
+                double wBelt = smooth01((g - 0.26) / 0.14) * (1.0 - 0.25 * smooth01((g - 0.84) / 0.14));
+                final double[] kOro = {0.22, 0.10, -0.18, -0.52, -0.82, -1.00, -0.92, -0.68, -0.42, -0.20};
+                double oroAcc = 0.0;
+                if (wBelt > 1e-4) {
+                    for (int s = 0; s < kOro.length; s++) {
+                        double elevS = 0.25 * elevSmoothPlanetary(st, m, ox - s, oz - 1)
+                            + 0.50 * elevSmoothPlanetary(st, m, ox - s, oz)
+                            + 0.25 * elevSmoothPlanetary(st, m, ox - s, oz + 1);
+                        double hNorm = smooth01((elevS - 28.0) / 140.0);
+                        oroAcc += kOro[s] * hNorm;
+                    }
+                }
+                double oroWave = 0.075 * (oroAcc / 4.74);
+
+                double posEnv = smooth01((g - 0.34) / 0.16);
+                double negEnv = smooth01((g - 0.16) / 0.18);
+                double polEnv = 1.0 - 0.08 * smooth01((g - 0.92) / 0.08);
+                double raw = thermalWave + wBelt * oroWave;
+                double shaped = raw >= 0.0 ? raw * posEnv * polEnv : raw * negEnv * polEnv;
+                double maxAmp = 0.088 + 0.037 * smooth01((g - 0.48) / 0.14);
+                out = Math.max(-maxAmp, Math.min(maxAmp, shaped));
+            }
+            if (st.rossby512.size() > CACHE_MAX) st.rossby512.clear();
+            Double prev = st.rossby512.putIfAbsent(k, out);
+            if (prev != null) out = prev;
+        }
+        m.rs5k[slot] = kk;
+        m.rs5v[slot] = out;
+        m.rs5kv[slot] = true;
+        return out;
+    }
+
+    /** 副热带+副极地行星风应力旋度流函数包络 Ψ_curl(g)。 */
+    private static double psiCurl(double g) {
+        double sub = Math.sin(Math.PI * g) * Math.exp(-Math.pow((g - 0.30) / 0.17, 2));
+        double pol = Math.sin(Math.PI * g) * Math.exp(-Math.pow((g - 0.69) / 0.18, 2));
+        return PSI_SCALE * (sub - 0.78 * pol);
+    }
+
+    /** 解析 2D C1 光滑 Stommel–Sverdrup 西边界强化流函数 ψ(ox, oz)（耦合全洋盆几何探测、Rossby 斜倾与正压 f/H 地形偏转）。 */
+    private static double oceanPsiCached(State st, HMemo m, int ox, int oz) {
+        long kk = ((long) ox << 32) ^ (oz & 0xFFFFFFFFL);
+        int slot = ((ox & 63) << 6) | (oz & 63);
+        if (m.psikv[slot] && m.psik[slot] == kk) return m.psiv[slot];
+        long k = key(ox, oz);
+        Double cached = st.oceanPsi.get(k);
+        double psi;
+        if (cached != null) {
+            psi = cached;
+        } else {
+            double landHere = landFrac512(st, m, ox, oz);
+            double oceanM = 1.0 - landHere;
+            if (oceanM <= 1e-4) {
+                psi = 0.0;
+            } else {
+                double dW = 0.0, tW = 1.0;
+                for (int kIdx = 0; kIdx < STOMMEL_OFFS.length; kIdx++) {
+                    double mW2d = clamp01(1.0 - landSmoothPlanetary(st, m, ox - STOMMEL_OFFS[kIdx], oz));
+                    double tr = mW2d * (0.20 + 0.80 * mW2d);
+                    double ds = STOMMEL_DS[kIdx];
+                    if (tr < 1.0) tW *= (ds == 1.0 ? tr : Math.pow(tr, ds));
+                    dW += ds * tW;
+                    if (tW == 0.0) break;
+                }
+                double dE = 0.0, tE = 1.0;
+                if (dW > 0.0) {
+                    for (int kIdx = 0; kIdx < STOMMEL_OFFS.length; kIdx++) {
+                        double mE2d = clamp01(1.0 - landSmoothPlanetary(st, m, ox + STOMMEL_OFFS[kIdx], oz));
+                        double tr = mE2d * (0.20 + 0.80 * mE2d);
+                        double ds = STOMMEL_DS[kIdx];
+                        if (tr < 1.0) tE *= (ds == 1.0 ? tr : Math.pow(tr, ds));
+                        dE += ds * tE;
+                        if (tE == 0.0) break;
+                    }
+                }
+                if (dW == 0.0 || dE == 0.0) {
+                    psi = 0.0;
+                } else {
+                    double lW = Math.min(2.6, Math.max(0.8, 0.16 * (dW + dE)));
+                    double stommel = (dE / (dW + dE + 2.0)) * (1.0 - Math.exp(-dW / lW));
+                    double oceanSmooth = 1.0 - landSmoothPlanetary(st, m, ox, oz);
+                    double mask2d = smooth01(oceanM / 0.35) * (0.45 + 0.55 * oceanSmooth);
+                    double basinWestFrac = dW / (dW + dE + 1.5);
+                    double wz = oz * COAST_CELL + COAST_CELL * 0.5;
+                    double g = geoLat01(latitude01(wz));
+                    double rossby = rossbyShift512(st, m, ox, oz);
+                    double effDepth = depthSmoothPlanetary(st, m, ox, oz) / Math.max(0.25, oceanSmooth);
+                    double depthRatio = Math.max(0.45, Math.min(1.30, effDepth / 92.0));
+                    double topoPv = Math.max(-0.055, Math.min(0.040, 0.095 * Math.log(depthRatio)))
+                        * smooth01((oceanSmooth - 0.35) / 0.40) * smooth01((g - 0.18) / 0.16);
+                    double gOcean = clamp01(g - 0.68 * rossby - 0.085 * (basinWestFrac - 0.42) * smooth01((g - 0.22) / 0.18) - topoPv);
+                    double pole = poleSignZ(wz);
+                    psi = psiCurl(gOcean) * pole * mask2d * stommel;
+                }
+            }
+            if (st.oceanPsi.size() > CACHE_MAX) st.oceanPsi.clear();
+            Double prev = st.oceanPsi.putIfAbsent(k, psi);
+            if (prev != null) psi = prev;
+        }
+        m.psik[slot] = kk;
+        m.psiv[slot] = psi;
+        m.psikv[slot] = true;
+        return psi;
+    }
+
+    /** 中心差分由流函数导出严格离散无散的 2D 风生环流速度 u = -∂ψ/∂z, v = +∂ψ/∂x（单位：512 格/步）。 */
     private static double[] oceanVelocityCached(State st, HMemo m, int ix, int iz) {
         long k = key(ix, iz);
         double[] c = st.oceanVel.get(k);
         if (c != null) return c;
-        double[] uv = new double[2];
-        oceanVelocity512(st, m, ix, iz, uv);
+        double u = -0.5 * (oceanPsiCached(st, m, ix, iz + 1) - oceanPsiCached(st, m, ix, iz - 1));
+        double v =  0.5 * (oceanPsiCached(st, m, ix + 1, iz) - oceanPsiCached(st, m, ix - 1, iz));
+        double[] uv = new double[]{u, v};
         if (st.oceanVel.size() > CACHE_MAX) st.oceanVel.clear();
         double[] prev = st.oceanVel.putIfAbsent(k, uv);
         return prev != null ? prev : uv;
     }
 
-    /** 2D 粗格风生环流速度场（单位：512 格/步）及近岸地形边界切向偏转。 */
-    private static void oceanVelocity512(State st, HMemo m, double cx, double cz, double[] uvOut) {
-        double wx = cx * COAST_CELL + COAST_CELL * 0.5;
-        double wz = cz * COAST_CELL + COAST_CELL * 0.5;
-        double g = geoLat01(latitude01(wz));
-        double pole = poleSignZ(wz);
-
-        // 纬向流（低纬信风向西 / 南北赤道流、中纬西风漂流 & 绕极流向东、极地东风微弱向西）
-        double eqDrop = Math.exp(-Math.pow(g / 0.06, 2));
-        double trade = -0.82 * smooth01((0.30 - g) / 0.14) * (1.0 - 0.55 * eqDrop);
-        double westDrift = 1.05 * smooth01((g - 0.27) / 0.14) * (1.0 - smooth01((g - 0.72) / 0.12));
-        double polarEast = -0.35 * smooth01((g - 0.72) / 0.12);
-        double u = trade + westDrift + polarEast;
-
-        // Sverdrup 海洋内部经向慢回流（副热带略向赤道，副极地略向极地）
-        double subGyre = Math.exp(-Math.pow((g - 0.30) / 0.15, 2));
-        double polGyre = Math.exp(-Math.pow((g - 0.62) / 0.13, 2));
-        double vPole = -0.14 * subGyre + 0.12 * polGyre;
-
-        // 中尺度洋盆东西边界探测（最远 ~5.6 km），识别西边界强化（湾流/黑潮）与东边界流（加那利/秘鲁/阿拉斯加）
-        int ix = (int) Math.floor(cx + 0.5);
-        int iz = (int) Math.floor(cz + 0.5);
-        double wLand = 0.0, eLand = 0.0, nLand = 0.0, sLand = 0.0;
-        double ww = 0.0, ew = 0.0, nw = 0.0, sw = 0.0;
-        for (int sIdx = 0; sIdx < CUR_PROBE_STEPS.length; sIdx++) {
-            int step = CUR_PROBE_STEPS[sIdx];
-            double wt = 1.0 / (1.0 + 0.35 * step);
-            wLand += wt * oceanLand512(st, m, ix - step, iz); ww += wt;
-            eLand += wt * oceanLand512(st, m, ix + step, iz); ew += wt;
-            nLand += wt * oceanLand512(st, m, ix, iz + step); nw += wt;
-            sLand += wt * oceanLand512(st, m, ix, iz - step); sw += wt;
-        }
-        wLand /= ww; eLand /= ew; nLand /= nw; sLand /= sw;
-
-        double westBnd = sstep(0.18, 0.58, wLand) * (1.0 - sstep(0.45, 0.85, eLand));
-        double eastBnd = sstep(0.18, 0.58, eLand) * (1.0 - sstep(0.45, 0.85, wLand));
-        // 湾流/黑潮在 34°–54° 东向离岸射流跨越洋盆（西边界暖流在脱离中低纬东岸后随西风向东/向极延伸）
-        double gulfDetatch = sstep(0.32, 0.45, g) * (1.0 - smooth01((g - 0.62) / 0.12));
-        double warmBndLat = smooth01((g - 0.10) / 0.12) * (1.0 - smooth01((g - 0.54) / 0.10));
-        double labColdLat = smooth01((g - 0.54) / 0.10) * (1.0 - smooth01((g - 0.84) / 0.10));
-        double coolEastLat = smooth01((g - 0.10) / 0.10) * (1.0 - smooth01((g - 0.44) / 0.12));
-        double warmEastLat = smooth01((g - 0.46) / 0.12) * (1.0 - smooth01((g - 0.78) / 0.12));
-
-        vPole += 1.15 * westBnd * warmBndLat - 0.78 * westBnd * labColdLat;
-        vPole += -0.88 * eastBnd * coolEastLat + 0.72 * eastBnd * warmEastLat;
-        u += 0.48 * westBnd * gulfDetatch - 0.18 * eastBnd * coolEastLat;
-
-        // 局部海岸梯度切向偏转：抵近陆地时削减向岸法向分量，使洋流顺岸拐弯
-        double glx = 0.5 * (oceanLand512(st, m, ix + 1, iz) - oceanLand512(st, m, ix - 1, iz));
-        double glz = 0.5 * (oceanLand512(st, m, ix, iz + 1) - oceanLand512(st, m, ix, iz - 1));
-        double v = vPole * pole;
-        double gLen = Math.hypot(glx, glz);
-        double lHere = oceanLand512(st, m, ix, iz);
-        if (gLen > 0.05) {
-            double nx = glx / gLen, nz = glz / gLen;
-            double vDot = u * nx + v * nz;
-            double defl = Math.max(sstep(0.10, 0.55, lHere), sstep(0.15, 0.55, gLen));
-            if (vDot > 0.0) {
-                u -= 1.05 * defl * vDot * nx;
-                v -= 1.05 * defl * vDot * nz;
-            }
-            // 沿岸引导顺转微扰（避开正撞半岛）
-            if (Math.hypot(u, v) < 0.25) {
-                double nSign = pole * (g < 0.40 || g > 0.70 ? 1.0 : -1.0);
-                u += 0.30 * defl * (-nz * nSign);
-                v += 0.30 * defl * (nx * nSign);
-            }
-        }
-        double spd = Math.hypot(u, v);
-        if (spd > 1.35) {
-            double sc = 1.35 / spd;
-            u *= sc; v *= sc;
-        } else if (spd < 0.28 && spd > 1e-6) {
-            double sc = 0.28 / spd;
-            u *= sc; v *= sc;
-        }
-        // 半球镜像连续衰减的微小赤道滞止修正
-        double nearLandPole = 0.22 * (sLand - nLand);
-        if (spd < 0.20) v += nearLandPole;
-        uvOut[0] = u;
-        uvOut[1] = v;
+    /** 双线性采样无散 2D 洋流速度场（供半拉格朗日 RK2 回溯平流使用）。 */
+    private static void oceanVelBilinearInto(State st, HMemo m, double gx, double gz, double[] out2) {
+        int ix = (int) Math.floor(gx), iz = (int) Math.floor(gz);
+        double tx = gx - ix, tz = gz - iz;
+        double[] a = oceanVelocityCached(st, m, ix, iz);
+        double[] b = oceanVelocityCached(st, m, ix + 1, iz);
+        double[] c = oceanVelocityCached(st, m, ix, iz + 1);
+        double[] d = oceanVelocityCached(st, m, ix + 1, iz + 1);
+        double u0 = a[0] + (b[0] - a[0]) * tx, u1 = c[0] + (d[0] - c[0]) * tx;
+        double v0 = a[1] + (b[1] - a[1]) * tx, v1 = c[1] + (d[1] - c[1]) * tx;
+        out2[0] = u0 + (u1 - u0) * tz;
+        out2[1] = v0 + (v1 - v0) * tz;
     }
 
-    /** 对海洋或近岸整数粗格位置做缓存式 RK2 半拉格朗日回溯平流 + 牛顿热松弛，得到洋流 SST 异常 °C。 */
+    /** 对海洋或近岸整数粗格做 12 步 RK2 半拉格朗日回溯平流 + 牛顿热松弛，得到洋流 SST 异常 °C。 */
     private static double advectOceanDeltaT(State st, HMemo m, int ox0, int oz0) {
         long k = key(ox0, oz0);
         Double cached = st.oceanDt.get(k);
         if (cached != null) return cached;
         double x = ox0, z = oz0;
-        double eq0 = eqTempG(geoLat01(latitude01(oz0 * COAST_CELL + COAST_CELL * 0.5)));
+        double eq0 = ebmZonalTemp(geoLat01(latitude01(oz0 * COAST_CELL + COAST_CELL * 0.5)));
         double sumW = 0.0, sumDt = 0.0;
         double cumDecay = 1.0;
+        double[] u1 = m.curUv1, u2 = m.curUv2;
         for (int kStep = 1; kStep <= CUR_ADVECT_STEPS; kStep++) {
-            double[] uv1 = oceanVelocityCached(st, m, (int) Math.floor(x + 0.5), (int) Math.floor(z + 0.5));
-            double midX = x - 0.5 * CUR_DT * uv1[0];
-            double midZ = z - 0.5 * CUR_DT * uv1[1];
-            double[] uv2 = oceanVelocityCached(st, m, (int) Math.floor(midX + 0.5), (int) Math.floor(midZ + 0.5));
-            double nx = x - CUR_DT * uv2[0];
-            double nz = z - CUR_DT * uv2[1];
-            double lf = oceanLand512(st, m, (int) Math.floor(nx + 0.5), (int) Math.floor(nz + 0.5));
+            oceanVelBilinearInto(st, m, x, z, u1);
+            double s1 = Math.hypot(u1[0], u1[1]);
+            if (s1 > 1.8) {
+                double sc = 1.8 / s1;
+                u1[0] *= sc;
+                u1[1] *= sc;
+            }
+            double midX = x - 0.5 * CUR_DT * u1[0];
+            double midZ = z - 0.5 * CUR_DT * u1[1];
+            oceanVelBilinearInto(st, m, midX, midZ, u2);
+            double s2 = Math.hypot(u2[0], u2[1]);
+            if (s2 > 1.8) {
+                double sc = 1.8 / s2;
+                u2[0] *= sc;
+                u2[1] *= sc;
+            }
+            double nx = x - CUR_DT * u2[0];
+            double nz = z - CUR_DT * u2[1];
+            double lf = landFrac512(st, m, (int) Math.floor(nx + 0.5), (int) Math.floor(nz + 0.5));
             if (lf > 0.72) {
-                cumDecay *= 0.35;
+                cumDecay *= 0.40;
                 if (cumDecay < 0.06) break;
             } else {
-                cumDecay *= (1.0 - 0.55 * lf);
+                cumDecay *= (1.0 - 0.45 * lf);
             }
             x = nx; z = nz;
             double wz = z * COAST_CELL + COAST_CELL * 0.5;
-            double eqK = eqTempG(geoLat01(latitude01(wz)));
+            double eqK = ebmZonalTemp(geoLat01(latitude01(wz)));
             double w = cumDecay * Math.exp(-kStep / CUR_TAU);
             sumW += w;
             sumDt += w * (eqK - eq0);
@@ -501,147 +1053,182 @@ public final class MacroClimate {
         double out = 0.0;
         if (sumW > 1e-6) {
             double raw = sumDt / sumW;
-            out = Math.max(-5.2, Math.min(5.6, raw * 0.88));
+            out = Math.max(-7.0, Math.min(7.8, raw));
         }
         if (st.oceanDt.size() > CACHE_MAX) st.oceanDt.clear();
         Double prev = st.oceanDt.putIfAbsent(k, out);
         return prev != null ? prev : out;
     }
 
+    /** 5 点各向同性中尺度涡旋热扩散后的海洋 SST 异常 °C（剔除纯陆地格，消除相邻流线水平斑马条纹）。 */
+    private static double advectOceanDeltaTSmooth(State st, HMemo m, int ox0, int oz0) {
+        long k = key(ox0, oz0);
+        Double cached = st.oceanDtSmooth.get(k);
+        if (cached != null) return cached;
+        final int[] dxs = {0, -1, 1, 0, 0};
+        final int[] dzs = {0, 0, 0, -1, 1};
+        final int[] wts = {2, 1, 1, 1, 1};
+        double sumDt = 0.0, sumW = 0.0;
+        for (int i = 0; i < 5; i++) {
+            int sx = ox0 + dxs[i], sz = oz0 + dzs[i];
+            double ow = clamp01(1.0 - landFrac512(st, m, sx, sz));
+            if (ow <= 0.05) continue;
+            double w = wts[i] * ow;
+            sumW += w;
+            sumDt += w * advectOceanDeltaT(st, m, sx, sz);
+        }
+        double out = sumW > 1e-6 ? sumDt / sumW : advectOceanDeltaT(st, m, ox0, oz0);
+        if (st.oceanDtSmooth.size() > CACHE_MAX) st.oceanDtSmooth.clear();
+        Double prev = st.oceanDtSmooth.putIfAbsent(k, out);
+        return prev != null ? prev : out;
+    }
+
+    /** 求解 512 格点处的地转–Ekman 季节风场及 700 hPa 水汽平流上风：写出 {upX, upZ, windX, windZ, up700X, up700Z}。 */
+    private static void pressureWindAtCell(State st, HMemo m, int ox, int oz, double g, double poleSign,
+                                           int season, double[] out6) {
+        double rHere = rossbyShift512(st, m, ox, oz);
+        double gSlp = clamp01(g - 0.85 * rHere * smooth01((g - 0.42) / 0.24));
+        double pZonal = zonalSlpGradPoleward(gSlp, season) + 14.0 * Math.exp(-Math.pow(g / 0.09, 2));
+        double dTls = seasonalAmplitudeFrom(g, 1.0) - seasonalAmplitudeFrom(g, 0.0);
+        double monLat = smooth01(g / 0.08) * (1.0 - 0.85 * smooth01((g - 0.35) / 0.18));
+        double lsW = THERM_P_COEFF * season * dTls * monLat * 2.2;
+        double midEnv = smooth01((g - 0.33) / 0.17) * (1.0 - 0.35 * smooth01((g - 0.90) / 0.10));
+        double subOceanContrast = (season < 0 ? 40.0 : 8.0) * smooth01((g - 0.54) / 0.18);
+        double pLandMid = ((season < 0 ? +1.05 : -0.45) * 62.0 + subOceanContrast) * midEnv;
+        double pRossbyScale = midEnv * 260.0;
+        double lPx = landSmoothPlanetary(st, m, ox + 1, oz) - landSmoothPlanetary(st, m, ox - 1, oz);
+        double lPz = landSmoothPlanetary(st, m, ox, oz + 1) - landSmoothPlanetary(st, m, ox, oz - 1);
+        double rPx = rossbyShift512(st, m, ox + 1, oz) - rossbyShift512(st, m, ox - 1, oz);
+        double rPz = rossbyShift512(st, m, ox, oz + 1) - rossbyShift512(st, m, ox, oz - 1);
+        double px = 0.5 * (-lsW + pLandMid) * lPx + 0.5 * pRossbyScale * rPx;
+        double pzWave = (0.5 * (-lsW + pLandMid) * lPz + 0.5 * pRossbyScale * rPz) * poleSign;
+        double pzPole = pzWave + pZonal;
+        double f = Math.sin(0.5 * Math.PI * g);
+        double fEff = Math.hypot(f, 0.32 * Math.exp(-Math.pow(g / 0.12, 2)));
+        double gam = GEOSTROPHIC_GAMMA * smooth01(g / 0.08) * (1.0 - 0.5 * smooth01((g - 0.88) / 0.12));
+        double denom = Math.max(1e-6, fEff * fEff + gam * gam);
+        double u = (-gam * px - fEff * pzPole) / denom;
+        double vp = (fEff * px - gam * pzPole) / denom;
+        double vz = vp * poleSign;
+        double spd = Math.hypot(u, vz);
+        if (spd < 1e-8) {
+            out6[0] = 1.0; out6[1] = 0.0; out6[2] = -1.0; out6[3] = 0.0;
+        } else {
+            out6[2] = u / spd;
+            out6[3] = vz / spd;
+            out6[0] = -out6[2];
+            out6[1] = -out6[3];
+        }
+        // 700 hPa 高空水汽输送上风：低纬严格等同边界层信风/季风，高纬保留热成风绕极西风与 Rossby 摆动、消除地面 Ekman 极线汇
+        double hiBlend = smooth01((g - 0.52) / 0.24);
+        if (hiBlend <= 1e-6) {
+            out6[4] = out6[0];
+            out6[5] = out6[1];
+        } else {
+            double pZonal700 = (1.0 - hiBlend) * pZonal + hiBlend * Math.min(pZonal, -32.0);
+            double pz700 = pzWave + pZonal700;
+            double gam700 = gam * (1.0 - 0.78 * smooth01((g - 0.45) / 0.25));
+            double denom700 = Math.max(1e-6, fEff * fEff + gam700 * gam700);
+            double u7 = (-gam700 * px - fEff * pz700) / denom700;
+            double vp7 = (fEff * px - gam700 * pz700) / denom700;
+            double vz7 = vp7 * poleSign;
+            double spd7 = Math.hypot(u7, vz7);
+            if (spd7 < 1e-8) {
+                out6[4] = -1.0; out6[5] = 0.0;
+            } else {
+                out6[4] = -u7 / spd7;
+                out6[5] = -vz7 / spd7;
+            }
+        }
+    }
+
     private static double[] coastCell(int ox, int oz) {
         State st = requireState();
-        HMemo m = hMemo(st.epoch);
+        return coastCell(st, hMemo(st.epoch), ox, oz);
+    }
+
+    private static double[] coastCell(State st, HMemo m, int ox, int oz) {
         long kk = ((long) ox << 32) ^ (oz & 0xFFFFFFFFL);
-        int slot = (ox * 31 + oz) & 255;
+        int slot = ((ox & 31) << 5) | (oz & 31);
         if (m.cov[slot] != null && m.cok[slot] == kk) return m.cov[slot];
         long k = key(ox, oz);
         double[] v = st.coast.get(k);
         if (v == null) {
             double landHere = landFrac512(st, m, ox, oz);
+            double landSmooth = landSmoothPlanetary(st, m, ox, oz);
+            double landNear = 0.20 * (landHere
+                + landFrac512(st, m, ox + 1, oz) + landFrac512(st, m, ox - 1, oz)
+                + landFrac512(st, m, ox, oz + 1) + landFrac512(st, m, ox, oz - 1));
             double zC = oz * COAST_CELL + COAST_CELL * 0.5;
             double gLat = geoLat01(latitude01(zC));
             double pole = poleSignZ(zC);
 
-            double wAllSum = 1.5, landAllSum = 1.5 * landHere;
-            double wNearLandSum = 1.0, landNearSum = landHere;
-            double wNearSeaSum = 0.0, seaNearSum = 0.0;
-            double wWSum = 0.0, seaWSum = 0.0, landWSum = 0.0;
-            double wESum = 0.0, seaESum = 0.0, landESum = 0.0;
-            double wEqSum = 0.0, seaEqSum = 0.0;
-            double wPolSum = 0.0, landPolSum = 0.0;
+            // 双季地转-Ekman 气压风场与大陆热力季风
+            double[] wSum = m.windSum;
+            double[] wWin = m.windWin;
+            pressureWindAtCell(st, m, ox, oz, gLat, pole, +1, wSum);
+            pressureWindAtCell(st, m, ox, oz, gLat, pole, -1, wWin);
 
-            for (int d = 0; d < COAST_DIRS.length; d++) {
-                int dirX = COAST_DIRS[d][0], dirZ = COAST_DIRS[d][1];
-                double dirLen = Math.hypot(dirX, dirZ);
-                double seaRun = 0.0;
-                for (int sIdx = 0; sIdx < COAST_STEPS.length; sIdx++) {
-                    int step = COAST_STEPS[sIdx];
-                    double dist = step * dirLen;
-                    if (dist >= 8.5) break;
-                    int dx = dirX * step, dz = dirZ * step;
-                    double tR = 1.0 - dist / 8.5;
-                    double w = tR * tR;
-                    double lf = landFrac512(st, m, ox + dx, oz + dz);
-                    double sf = 1.0 - lf;
-                    seaRun = sf > 0.5 ? seaRun + sf : seaRun * 0.35;
-                    double openSea = sf * sstep(0.65, 1.85, seaRun + (sIdx == 0 && landHere < 0.25 ? 0.8 : 0.0));
+            // 海岸法向（指向洋面离岸方向）与 Ekman 离岸上升流（无纬向硬编码，适用于任意南北半球西岸）
+            double mGx = 0.5 * ((1.0 - landSmoothPlanetary(st, m, ox + 1, oz)) - (1.0 - landSmoothPlanetary(st, m, ox - 1, oz)));
+            double mGz = 0.5 * ((1.0 - landSmoothPlanetary(st, m, ox, oz + 1)) - (1.0 - landSmoothPlanetary(st, m, ox, oz - 1)));
+            double mGradLen = Math.hypot(mGx, mGz);
+            double meanWindX = 0.5 * (wSum[2] + wWin[2]);
+            double meanWindPole = 0.5 * (wSum[3] + wWin[3]) * pole;
+            double fCor = Math.hypot(Math.sin(0.5 * Math.PI * gLat), 0.18);
+            double ekmanX = meanWindPole / fCor;
+            double ekmanZ = (-meanWindX / fCor) * pole;
+            double ekmanOffshore = Math.max(0.0, ekmanX * mGx + ekmanZ * mGz);
+            double coastBand = Math.max(4.0 * landSmooth * (1.0 - landSmooth), sstep(0.08, 0.45, mGradLen * 4.5));
+            double upwellRaw = clamp01(ekmanOffshore * 4.2) * coastBand;
 
-                    wAllSum += w;
-                    landAllSum += w * lf;
-                    if (dist <= 2.5) {
-                        wNearLandSum += w;
-                        landNearSum += w * lf;
-                    }
-                    if (dist <= 3.5) {
-                        wNearSeaSum += w;
-                        seaNearSum += w * openSea;
-                    }
-                    double ux = dx / dist;
-                    if (ux < 0.0) {
-                        double ww = w * ux * ux;
-                        wWSum += ww;
-                        seaWSum += ww * openSea;
-                        landWSum += ww * lf;
-                    } else if (ux > 0.0) {
-                        double we = w * ux * ux;
-                        wESum += we;
-                        seaESum += we * openSea;
-                        landESum += we * lf;
-                    }
-                    double uPol = (dz * pole) / dist;
-                    if (uPol < 0.0) {
-                        double weq = w * (-uPol);
-                        wEqSum += weq;
-                        seaEqSum += weq * openSea;
-                    } else if (uPol > 0.0) {
-                        double wpl = w * uPol;
-                        wPolSum += wpl;
-                        landPolSum += wpl * lf;
-                    }
-                }
-            }
-
-            double landTotal = landAllSum / wAllSum;
-            double landR2 = landNearSum / wNearLandSum;
-            double seaNear = wNearSeaSum > 0.0 ? seaNearSum / wNearSeaSum : 0.0;
-            double seaW = wWSum > 0.0 ? seaWSum / wWSum : 0.0;
-            double landW = wWSum > 0.0 ? landWSum / wWSum : 0.0;
-            double seaE = wESum > 0.0 ? seaESum / wESum : 0.0;
-            double landE = wESum > 0.0 ? landESum / wESum : 0.0;
-            double seaEquat = wEqSum > 0.0 ? seaEqSum / wEqSum : 0.0;
-            double landPole = wPolSum > 0.0 ? landPolSum / wPolSum : 0.0;
-
-            double wSub = Math.exp(-Math.pow((gLat - 0.29) / 0.14, 2));
-            double wMid = Math.exp(-Math.pow((gLat - 0.58) / 0.15, 2));
-            double wMon = Math.exp(-Math.pow((gLat - 0.31) / 0.14, 2));
-
-            double eastContinent = sstep(0.16, 0.52, landE) * sstep(0.18, 0.48, landTotal + 0.35 * landE);
-            double westContinent = sstep(0.16, 0.52, landW) * sstep(0.18, 0.48, landTotal + 0.35 * landW);
-            double westMargin = seaW * eastContinent;
-            double eastMargin = seaE * westContinent;
-            double landDryMask = sstep(0.20, 0.65, landHere + 0.25 * landR2);
-
-            // 2D 半拉格朗日风生环流 SST 平流（纯内陆早退；海岸带沿上风风向复用已缓存的海洋 SST 异常并衰减）
             double dTMarine;
             if (landHere < 0.75) {
-                dTMarine = advectOceanDeltaT(st, m, ox, oz);
-            } else if (seaNear <= 0.02) {
-                dTMarine = 0.0;
+                dTMarine = advectOceanDeltaTSmooth(st, m, ox, oz);
             } else {
-                double[] wUp = m.upw;
-                windUpwindGInto(gLat, pole, wUp);
-                double sumDtL = 0.0, sumWL = 0.0;
-                for (int r = 1; r <= 4; r++) {
-                    int sx = (int) Math.round(ox + wUp[0] * r);
-                    int sz = (int) Math.round(oz + wUp[1] * r);
+                double upX = 0.5 * (wSum[0] + wWin[0]);
+                double upZ = 0.5 * (wSum[1] + wWin[1]);
+                double upLen = Math.hypot(upX, upZ);
+                if (upLen > 1e-6) { upX /= upLen; upZ /= upLen; } else { upX = 1.0; upZ = 0.0; }
+                double elevHere = elevSmoothPlanetary(st, m, ox, oz);
+                double trans = Math.exp(-0.10 * landHere - 0.60 * landHere * smooth01((elevHere - 45.0) / 110.0));
+                double sumDtL = 0.0, sumWL = 0.0, maxTrans = 0.0;
+                for (int r = 1; r <= 8; r++) {
+                    int sx = (int) Math.round(ox + upX * r);
+                    int sz = (int) Math.round(oz + upZ * r);
                     double slf = landFrac512(st, m, sx, sz);
+                    double elevS = slf > 0.0 ? elevSmoothPlanetary(st, m, sx, sz) : 0.0;
                     if (slf < 0.75) {
-                        double dtS = advectOceanDeltaT(st, m, sx, sz);
-                        double wt = (1.0 - slf) * Math.exp(-0.55 * r);
+                        double dtS = advectOceanDeltaTSmooth(st, m, sx, sz);
+                        double wt = trans * (1.0 - slf);
                         sumDtL += wt * dtS;
                         sumWL += wt;
+                        maxTrans = Math.max(maxTrans, trans);
                     }
+                    trans *= Math.exp(-0.15 * slf - 1.15 * slf * smooth01((elevS - 45.0) / 110.0));
+                    if (trans < 0.04) break;
                 }
-                dTMarine = sumWL > 1e-6 ? sumDtL / sumWL : 0.0;
+                dTMarine = sumWL > 1e-6 ? (sumDtL / sumWL) * maxTrans : 0.0;
             }
-            // 副热带东岸上升流冷舌（赤道向风驱动离岸 Ekman 输运冷水上翻）+ 东岸暖海流/西岸冷海流沿岸微调
-            double upwellLat = Math.exp(-Math.pow((gLat - 0.27) / 0.12, 2));
-            double upwelling = -2.4 * upwellLat * westMargin * (1.0 - 0.55 * landTotal);
-            double inlandDecay = 1.0 - 0.80 * sstep(0.35, 0.92, landTotal);
-            double dT = (dTMarine + upwelling) * inlandDecay;
+            double upwelling = -3.2 * upwellRaw * (1.0 - 0.65 * landSmooth);
+            double dT = dTMarine + upwelling;
 
-            double warmOnshore = sstep(0.3, 3.2, dTMarine);
-            double coldOnshore = sstep(-0.3, -2.8, dTMarine);
-            double pMul = 1.0 - 0.68 * Math.max(wSub * westMargin, 0.80 * coldOnshore * sstep(0.12, 0.36, gLat)) * (1.0 - 0.5 * warmOnshore) * landDryMask;
-            double contHeat = sstep(0.22, 0.72, landTotal) * sstep(0.15, 0.55, landPole + 0.55 * landW);
-            double monSource = Math.max(seaE, 0.85 * seaEquat);
-            double monsoonAdd = 0.46 * wMon * contHeat * monSource * (1.0 - 0.85 * westMargin) * landDryMask;
-            double pAdd = monsoonAdd + 0.18 * Math.max(wMid * westMargin, 0.85 * warmOnshore * seaW * sstep(0.35, 0.65, gLat)) * landDryMask
-                        - 0.06 * Math.max(wMid * eastMargin, coldOnshore * seaE * sstep(0.35, 0.65, gLat)) * landDryMask;
+            // 向岸热力季风强度（夏季海风深入暖陆 + 季节风向偏转角）
+            double onshoreSum = Math.max(0.0, -(wSum[2] * mGx + wSum[3] * mGz) * 3.5);
+            double windRev = 0.5 * (1.0 - (wSum[2] * wWin[2] + wSum[3] * wWin[3]));
+            double monsoonIdx = clamp01(landSmooth * (0.45 + 0.55 * windRev)
+                * sstep(0.04, 0.35, onshoreSum + 0.25 * landNear) * (1.0 - sstep(0.36, 0.54, gLat)));
 
-            double contBase = landTotal * (0.35 + 0.65 * (1.0 - seaNear));
-            double cont = clamp01(contBase - 0.22 * wMid * seaW * (1.0 - 0.3 * landW) + 0.12 * wMid * landW * (1.0 - seaW));
-            v = new double[] {dT, pMul, pAdd, cont};
+            double pMulMarine = 1.0 - 0.45 * upwellRaw * sstep(0.08, 0.35, landSmooth);
+            double cont = clamp01(landSmooth * (0.55 + 0.45 * landNear) + 0.15 * Math.max(0.0, landHere - landSmooth));
+            double rossby = rossbyShift512(st, m, ox, oz);
+            double westCoastIdx = Math.max(-1.0, Math.min(1.0, -mGx * 2.4
+                + 0.40 * (landSmoothPlanetary(st, m, ox + 3, oz) - landSmoothPlanetary(st, m, ox - 3, oz))
+                + 0.35 * (landSmoothPlanetary(st, m, ox + 6, oz) - landSmoothPlanetary(st, m, ox - 6, oz))
+                + 0.25 * (landSmoothPlanetary(st, m, ox + 10, oz) - landSmoothPlanetary(st, m, ox - 10, oz))));
+            double subHighAsym = Math.max(-1.0, Math.min(1.0, westCoastIdx + 0.45 * upwellRaw - 0.08 * dTMarine));
+
+            v = new double[] {dT, pMulMarine, monsoonIdx, cont, wSum[0], wSum[1], wWin[0], wWin[1], rossby, subHighAsym, wSum[4], wSum[5], wWin[4], wWin[5]};
             if (st.coast.size() > CACHE_MAX) st.coast.clear();
             double[] prev = st.coast.putIfAbsent(k, v);
             if (prev != null) v = prev;
@@ -651,49 +1238,40 @@ public final class MacroClimate {
         return v;
     }
 
-    /** 降水（0..1，纬度带 × 迎风水分 + 可用水汽耦合迎风坡增量 + 东西岸季风对比）。 */
+    /** 降水（0..1，夏/冬双季 Clausius–Clapeyron 水汽平流–凝结 ODE，无兜底与外挂累加器）。 */
     public static double precipitation(double x, double z) {
         State st = requireState();
-        long seed = st.seed;
         HMemo m = hMemo(st.epoch);
-        double g = geoLat01(latitude01(z));
-        windUpwindGInto(g, poleSignZ(z), m.wind);
-        double wx = m.wind[0], wz = m.wind[1];
-        double[] here = m.here;
-        cellBilinearInto(x, z, here);
-        double prevH = heightBilinear(st, m, x + wx * CELL, z + wz * CELL);
-        double lift = Math.max(0, here[0] - prevH);
-        double latP = latitudePrecipG(g);
-        double availMoist = (0.12 + 0.88 * here[1]) * (0.20 + 0.80 * latP);
-        double oroAdd = ORO_LOCAL_LIFT_PER_BLOCK * lift * availMoist;
-        double pNoise = PRECIP_NOISE_AMP * valueNoise(seed ^ 0xC11B3L, x, z, PRECIP_NOISE_WL);
-        double[] co = m.co;
-        coastInto(x, z, co);
-        return clamp01((latP * (PRECIP_FLOOR + (1 - PRECIP_FLOOR) * here[1]) + oroAdd) * co[1] + co[2] + pNoise);
+        cellFullBilinearInto(st, m, x, z, m.cell5);
+        double pNoise = PRECIP_NOISE_AMP * valueNoise(st.seed ^ 0xC11B3L, x, z, PRECIP_NOISE_WL);
+        return clamp01(m.cell5[1] + pNoise);
     }
 
-    /** 以已知高程 {@code hKnown} 零分配同步计算气温与降水 {@code {T, P}}（与分调完全位一致）。 */
+    /** 年降水量实值（mm/yr）。 */
+    public static double precipitationMm(double x, double z) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        cellFullBilinearInto(st, m, x, z, m.cell5);
+        return 0.5 * (m.cell5[2] + m.cell5[3]);
+    }
+
+    /** 以已知高程 {@code hKnown} 零分配同步计算年均气温与归一降水 {@code {T, P}}（与分调完全位一致）。 */
     public static void tempAndPrecip(double x, double z, double hKnown, double[] out2) {
         State st = requireState();
         long seed = st.seed;
         HMemo m = hMemo(st.epoch);
         double g = geoLat01(latitude01(z));
         double[] co = m.co;
-        coastInto(x, z, co);
-        double base = T_EQUATOR + (T_POLE - T_EQUATOR) * Math.pow(g, TEMP_LAT_POWER);
+        coastInto(st, m, x, z, co);
+        double tSea = seaLevelBaseTemp(g, co[0], co[8]);
+        double lapse = lapseRateForBaseTemp(tSea);
+        double platHeat = hKnown > 100.0 ? plateauHeatAt(x, z, hKnown) : 0.0;
+        cellFullBilinearInto(st, m, x, z, m.cell5);
+        double foehn = hKnown > 63.0 ? m.cell5[4] : 0.0;
         double tNoise = TEMP_NOISE_AMP * valueNoise(seed ^ 0xC11A7L, x, z, TEMP_NOISE_WL);
-        out2[0] = base - LAPSE_PER_BLOCK * Math.max(0, hKnown - 63) + tNoise + co[0];
-        windUpwindGInto(g, poleSignZ(z), m.wind);
-        double wx = m.wind[0], wz = m.wind[1];
-        double[] here = m.here;
-        cellBilinearInto(x, z, here);
-        double prevH = heightBilinear(st, m, x + wx * CELL, z + wz * CELL);
-        double lift = Math.max(0, here[0] - prevH);
-        double latP = latitudePrecipG(g);
-        double availMoist = (0.12 + 0.88 * here[1]) * (0.20 + 0.80 * latP);
-        double oroAdd = ORO_LOCAL_LIFT_PER_BLOCK * lift * availMoist;
+        out2[0] = tSea - lapse * Math.max(0.0, hKnown - 63.0) + platHeat + foehn + tNoise;
         double pNoise = PRECIP_NOISE_AMP * valueNoise(seed ^ 0xC11B3L, x, z, PRECIP_NOISE_WL);
-        out2[1] = clamp01((latP * (PRECIP_FLOOR + (1 - PRECIP_FLOOR) * here[1]) + oroAdd) * co[1] + co[2] + pNoise);
+        out2[1] = clamp01(m.cell5[1] + pNoise);
     }
 
     /** 地表高程（地形层透传）。 */
@@ -853,6 +1431,35 @@ public final class MacroClimate {
         return false;
     }
 
+    private static boolean allRequireHighland120(java.util.EnumSet<ClimateZone> targetZones) {
+        if (targetZones.isEmpty()) return false;
+        for (ClimateZone z : targetZones) {
+            if (z != ClimateZone.FROZEN_PEAKS && z != ClimateZone.JAGGED_PEAKS
+                    && z != ClimateZone.STONY_PEAKS && z != ClimateZone.GROVE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static double maxAllowedColdTargetTemp(java.util.EnumSet<ClimateZone> targetZones) {
+        if (targetZones.isEmpty()) return Double.POSITIVE_INFINITY;
+        double maxT = Double.NEGATIVE_INFINITY;
+        for (ClimateZone z : targetZones) {
+            double zMax = switch (z) {
+                case ICE_SPIKES -> -14.0;
+                case FROZEN_PEAKS -> -10.0;
+                case JAGGED_PEAKS -> -5.0;
+                case GROVE -> -2.0;
+                case SNOWY_SLOPES -> -1.5;
+                default -> Double.POSITIVE_INFINITY;
+            };
+            if (zMax > maxT) maxT = zMax;
+            if (maxT >= 1e9) return Double.POSITIVE_INFINITY;
+        }
+        return maxT;
+    }
+
     /**
      * 两级无水文陆海候选预筛：返回 {@code 2}（主估计严格匹配）、{@code 1}（绿洲/深峡谷/河口宽松回退匹配）或 {@code 0}（不匹配）。
      */
@@ -865,6 +1472,14 @@ public final class MacroClimate {
                 if (vz == ClimateZone.ACTIVE_VOLCANO && hM >= 60.0 && targetZones.contains(ClimateZone.SNOWY_SLOPES)) {
                     return 2;
                 }
+            }
+        } else if (hM >= 72.0
+                && !targetZones.contains(ClimateZone.JAGGED_PEAKS)
+                && !targetZones.contains(ClimateZone.FROZEN_PEAKS)
+                && !targetZones.contains(ClimateZone.ICE_SPIKES)) {
+            ClimateZone vz = volcanoZoneOnly(x, z, hM, null);
+            if (vz == ClimateZone.ACTIVE_VOLCANO) {
+                return 0;
             }
         }
         boolean looseHit = false;
@@ -898,30 +1513,46 @@ public final class MacroClimate {
             }
         }
         double[] rp = com.wegener.terrain.Relief.noHydroParts(x, z, hM);
-        double r0 = rp[0] + rp[1];
-        double k = Math.max(-1.0, Math.min(1.0, r0 / 6.0));
-        double gx = (com.wegener.terrain.Relief.noHydroAt(x + 6.0, z, hM) - com.wegener.terrain.Relief.noHydroAt(x - 6.0, z, hM)) / 12.0
-                  + (MacroTerrain.heightMacro(x + 32.0, z) - MacroTerrain.heightMacro(x - 32.0, z)) / 64.0;
-        double gz = (com.wegener.terrain.Relief.noHydroAt(x, z + 6.0, hM) - com.wegener.terrain.Relief.noHydroAt(x, z - 6.0, hM)) / 12.0
-                  + (MacroTerrain.heightMacro(x, z + 32.0) - MacroTerrain.heightMacro(x, z - 32.0)) / 64.0;
-        double slopeL = Math.hypot(gx, gz);
-        double poleSign = poleSignZ(z);
-        double asp = Math.max(-1.0, Math.min(1.0, gz * poleSign / 0.35));
-        double[] g = com.wegener.terrain.Relief.geology(x, z);
-        double crat = g[1], sed = g[2];
-        double dt = -0.8 * Math.max(0.0, -k) - 0.4 * Math.max(0.0, k) + 1.8 * asp;
-        double dpDry = 0.05 - 0.10 * k - 0.05 * asp - 0.07 * crat + 0.04 * sed;
-        double dv = 0.25 * (crat - 0.5 * sed) + 0.10 * k;
-
         double tec = com.wegener.terrain.Relief.tectonicNoHydro(x, z, hM);
         double baseR = 0.6 * rp[0] + rp[1];
         double hHigh = Math.min(446.0, hM + Math.max(0.0, tec) + baseR + rp[2] + 8.0);
+        if (allRequireHighland120(targetZones) && hHigh < 120.0) {
+            return looseHit ? 1 : 0;
+        }
+        double maxColdT = maxAllowedColdTargetTemp(targetZones);
+        if (maxColdT < 1e9) {
+            State stCold = requireState();
+            HMemo mCold = hMemo(stCold.epoch);
+            coastInto(x, z, mCold.co);
+            double tSeaCold = seaLevelBaseTemp(geoLat01(latitude01(z)), mCold.co[0], mCold.co[8]);
+            double lapseCold = lapseRateForBaseTemp(tSeaCold);
+            if (tSeaCold - lapseCold * Math.max(0.0, hHigh - 63.0) - 6.0 > maxColdT) {
+                return looseHit ? 1 : 0;
+            }
+        }
+        double r0 = com.wegener.terrain.Relief.climateMesoAt(x, z, hM, true);
+        double k = Math.max(-1.0, Math.min(1.0, r0 / 12.0));
+        double gx = (com.wegener.terrain.Relief.climateMesoAt(x + 12.0, z, hM, true)
+                     - com.wegener.terrain.Relief.climateMesoAt(x - 12.0, z, hM, true)) / 24.0
+                  + (MacroTerrain.heightMacro(x + 32.0, z) - MacroTerrain.heightMacro(x - 32.0, z)) / 64.0;
+        double gz = (com.wegener.terrain.Relief.climateMesoAt(x, z + 12.0, hM, true)
+                     - com.wegener.terrain.Relief.climateMesoAt(x, z - 12.0, hM, true)) / 24.0
+                  + (MacroTerrain.heightMacro(x, z + 32.0) - MacroTerrain.heightMacro(x, z - 32.0)) / 64.0;
+        double slopeL = Math.hypot(gx, gz);
+        double gLat = geoLat01(latitude01(z));
+        double poleSign = poleSignZ(z);
+        double radFactor = clamp01((ebmSabs(gLat) - 55.0) / 190.0);
+        double asp = Math.max(-1.0, Math.min(1.0, gz * poleSign * Math.sin(Math.PI * gLat) * radFactor / 0.35));
+        double[] g = com.wegener.terrain.Relief.geology(x, z);
+        double crat = g[1], sed = g[2];
+        double dt = -0.7 * Math.max(0.0, -k) - 0.35 * Math.max(0.0, k) + 1.6 * asp;
+        double dv = 0.25 * (crat - 0.5 * sed) + 0.08 * k;
+
         double hMid = Math.max(63.5, Math.min(446.0, hM + tec + baseR + 0.55 * rp[2]));
         double hLow = Math.max(63.0, hM + Math.min(0.0, tec) + baseR - 36.0);
 
         double sm = smoothedHeight(x, z);
         double smUse = sm < 72.0 ? Math.max(sm, 66.0) : sm;
-        double plateauWarm = smUse > 125.0 ? 3.8 * Math.min(1.0, (smUse - 125.0) / 135.0) : 0.0;
         double steep = 0.0;
         for (int d = 0; d < 4; d++) {
             double dx = d == 0 ? CELL : d == 1 ? -CELL : 0;
@@ -934,10 +1565,14 @@ public final class MacroClimate {
         HMemo m = hMemo(st.epoch);
         double[] tp = m.tpFast;
         tempAndPrecip(x, z, hMid, tp);
-        double cont = m.co[3];
+        double amp = seasonalAmplitudeFrom(clamp01(gLat - 0.85 * m.co[8]), m.co[3]);
+        double pSumMm = m.cell5[2], pWinMm = m.cell5[3];
         double coastMon = m.co[2];
+        double lapseMid = lapseRateForBaseTemp(seaLevelBaseTemp(gLat, m.co[0], m.co[8]));
         long s = st.seed;
-        double tBaseMid = tp[0] + plateauWarm + 0.6 * valueNoise(s ^ 0xC13F1L, x, z, 600) + dt;
+        double tBaseMid = tp[0] + 0.6 * valueNoise(s ^ 0xC13F1L, x, z, 600) + dt;
+        double soilScale = smooth01(tp[1] / 0.25);
+        double dpDry = (0.05 - 0.07 * k - 0.04 * asp - 0.07 * crat + 0.04 * sed) * soilScale;
         double pRaw = tp[1] + 0.025 * valueNoise(s ^ 0xC13F2L, x, z, 760);
         double pMid = Math.max(0.02, Math.min(1.0, pRaw + dpDry));
         double pLow = Math.max(0.02, pMid - 0.03);
@@ -952,8 +1587,8 @@ public final class MacroClimate {
                     && valueNoise(s ^ 0xBA4B0L, x, z, 280) > 0.42) {
                 return 2;
             }
-            double tAtLow = tBaseMid + LAPSE_PER_BLOCK * Math.max(0.0, hMid - hLow) + 1.0;
-            double tAtHigh = tBaseMid - LAPSE_PER_BLOCK * Math.max(0.0, hHigh - hMid) - 1.0;
+            double tAtLow = tBaseMid + lapseMid * Math.max(0.0, hMid - hLow) + 1.0;
+            double tAtHigh = tBaseMid - lapseMid * Math.max(0.0, hHigh - hMid) - 1.0;
             if (tAtLow >= 16.0 && tAtHigh <= 28.0 && pHigh >= 0.64 && hHigh >= 68.0 && hLow < 165.0
                     && (vMicro > 0.56 || coastMon > 0.12)
                     && valueNoise(s ^ 0xBA4B0L, x, z, 280) > 0.42) {
@@ -962,13 +1597,13 @@ public final class MacroClimate {
         }
 
         double lMid = Math.max(0.0, hMid - 63.0);
-        if (targetZones.contains(ClimateZone.classify(tBaseMid, pMid, smUse, steepN, vMicro, k, hMid, slopeL, cont))) {
+        if (targetZones.contains(classifyFullAt(tBaseMid, pMid, smUse, steepN, vMicro, k, hMid, slopeL, amp, gLat, pSumMm, pWinMm))) {
             return 2;
         }
         double hRidge = Math.min(446.0, hM + tec + baseR + rp[2]);
-        double tRidge = tBaseMid - LAPSE_PER_BLOCK * (Math.max(0.0, hRidge - 63.0) - lMid);
+        double tRidge = tBaseMid - lapseMid * (Math.max(0.0, hRidge - 63.0) - lMid);
         if (Math.abs(hRidge - hMid) > 0.5
-                && targetZones.contains(ClimateZone.classify(tRidge, pMid, smUse, steepN, vMicro, k, hRidge, slopeL, cont))) {
+                && targetZones.contains(classifyFullAt(tRidge, pMid, smUse, steepN, vMicro, k, hRidge, slopeL, amp, gLat, pSumMm, pWinMm))) {
             return 2;
         }
         if (looseHit) return 1;
@@ -976,25 +1611,37 @@ public final class MacroClimate {
         double[] hs = {hMid, hHigh, 0.5 * (hMid + hHigh), 0.5 * (hLow + hMid), hLow};
         for (int idx = 0; idx < hs.length; idx++) {
             double hi = hs[idx];
-            double ti = tBaseMid - LAPSE_PER_BLOCK * (Math.max(0.0, hi - 63.0) - lMid);
-            if (targetZones.contains(ClimateZone.classify(ti, pMid, smUse, steepN, vMicro, k, hi, slopeL, cont))) return 1;
-            if (targetZones.contains(ClimateZone.classify(ti, pHigh, smUse, steepN, vMicro, k, hi, slopeL, cont))) return 1;
-            if (targetZones.contains(ClimateZone.classify(ti, pLow, smUse, steepN, vMicro, k, hi, slopeL, cont))) return 1;
+            double ti = tBaseMid - lapseMid * (Math.max(0.0, hi - 63.0) - lMid);
+            if (targetZones.contains(classifyFullAt(ti, pMid, smUse, steepN, vMicro, k, hi, slopeL, amp, gLat, pSumMm, pWinMm))) return 1;
+            if (targetZones.contains(classifyFullAt(ti, pHigh, smUse, steepN, vMicro, k, hi, slopeL, amp, gLat, pSumMm, pWinMm))) return 1;
+            if (targetZones.contains(classifyFullAt(ti, pLow, smUse, steepN, vMicro, k, hi, slopeL, amp, gLat, pSumMm, pWinMm))) return 1;
             if (pHigh - pMid > 0.15 && targetZones.contains(
-                    ClimateZone.classify(ti, 0.5 * (pMid + pHigh), smUse, steepN, vMicro, k, hi, slopeL, cont))) {
+                    classifyFullAt(ti, 0.5 * (pMid + pHigh), smUse, steepN, vMicro, k, hi, slopeL, amp, gLat, pSumMm, pWinMm))) {
                 return 1;
             }
             if (hi <= hMid && targetZones.contains(
-                    ClimateZone.classify(ti + 0.8, pHigh, smUse, steepN, vValley, Math.min(k, -0.5), hi, slopeL, cont))) {
+                    classifyFullAt(ti + 0.8, pHigh, smUse, steepN, vValley, Math.min(k, -0.5), hi, slopeL, amp, gLat, pSumMm, pWinMm))) {
                 return 1;
             }
             if (hi == hHigh) {
                 double kPeak = Math.min(1.0, k + 0.05);
-                if (targetZones.contains(ClimateZone.classify(ti - 1.2, pHigh, smUse, steepN, vMicro, kPeak, hi, slopeL + 0.08, cont))) return 1;
-                if (targetZones.contains(ClimateZone.classify(ti - 1.2, pMid, smUse, steepN, vMicro, kPeak, hi, slopeL + 0.08, cont))) return 1;
+                if (targetZones.contains(classifyFullAt(ti - 1.2, pHigh, smUse, steepN, vMicro, kPeak, hi, slopeL + 0.08, amp, gLat, pSumMm, pWinMm))) return 1;
+                if (targetZones.contains(classifyFullAt(ti - 1.2, pMid, smUse, steepN, vMicro, kPeak, hi, slopeL + 0.08, amp, gLat, pSumMm, pWinMm))) return 1;
             }
         }
         return 0;
+    }
+
+    private static ClimateZone classifyFullAt(double t, double pNorm, double smH, double steepN, double v, double topo,
+                                              double hL, double slopeL, double amp, double gLat, double pSumMm, double pWinMm) {
+        double pAnnMm = CC_P_HALF_MM * pNorm / Math.max(0.02, 1.0 - pNorm);
+        double fSum = pSumMm / Math.max(1.0, pSumMm + pWinMm);
+        double ps = 2.0 * pAnnMm * fSum;
+        double pw = 2.0 * pAnnMm * (1.0 - fSum);
+        double petMm = potentialEvapMm(t, amp, gLat);
+        double balMm = glacierMassBalanceMm(t, amp, pSumMm, pWinMm);
+        return ClimateZone.classify(t, pNorm, smH, steepN, v, topo, hL, slopeL,
+            t + amp, t - amp, ps, pw, petMm, balMm);
     }
 
     private static ClimateZone classifyOceanAt(double x, double z, double t, double hEff) {
@@ -1010,21 +1657,24 @@ public final class MacroClimate {
             return classifyOceanAt(x, z, temperatureAtHeight(x, z, h), Math.min(sm, h));
         }
         double smUse = sm < 72.0 ? Math.max(sm, 66.0) : sm;
-        double plateauWarm = smUse > 125.0 ? 3.8 * Math.min(1.0, (smUse - 125.0) / 135.0) : 0.0;
-        double[] tp = new double[2];
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        double[] tp = m.tpFast;
         tempAndPrecip(x, z, h, tp);
+        double gLat = geoLat01(latitude01(z));
+        double amp = seasonalAmplitudeFrom(clamp01(gLat - 0.85 * m.co[8]), m.co[3]);
+        double pSumMm = m.cell5[2], pWinMm = m.cell5[3];
         double steep = 0;
         for (int d = 0; d < 4; d++) {
             double dx = d == 0 ? CELL : d == 1 ? -CELL : 0;
             double dz = d == 2 ? CELL : d == 3 ? -CELL : 0;
             steep = Math.max(steep, Math.abs(smUse - heightBilinear(x + dx, z + dz)));
         }
-        long s = seed();
-        double t = tp[0] + plateauWarm + 0.6 * valueNoise(s ^ 0xC13F1L, x, z, 600);
+        long s = st.seed;
+        double t = tp[0] + 0.6 * valueNoise(s ^ 0xC13F1L, x, z, 600);
         double p = clamp01(tp[1] + 0.025 * valueNoise(s ^ 0xC13F2L, x, z, 760));
         double v = regionVariant(x, z);
-        double cont = continentality(x, z);
-        return ClimateZone.classify(t, p, smUse, Math.min(1.0, steep / 120.0), v, 0.0, h, 0.0, cont);
+        return classifyFullAt(t, p, smUse, Math.min(1.0, steep / 120.0), v, 0.0, h, 0.0, amp, gLat, pSumMm, pWinMm);
     }
 
     public static ClimateZone classify(double x, double z, double hKnown) {
@@ -1047,7 +1697,7 @@ public final class MacroClimate {
         if (!Double.isNaN(wl) && landOrInland && (Double.isNaN(hKnown) || isVoxelSubmerged(hKnown, wl))) {
             double tWl = riverTemperatureAtHeight(x, z, wl);
             if (tWl < 0) return ClimateZone.FROZEN_RIVER;
-            if (tWl >= 3.0 && tWl <= 32.5) {
+            if (tWl >= 3.5 && tWl <= 32.5) {
                 double[] gm = com.wegener.erosion.MacroErosion.greatMarshInfo(x, z);
                 if (gm != null && gm.length >= 6 && gm[5] > 0.5 && gm[0] >= 0.85 && gm[2] <= 0.0) {
                     return ClimateZone.GREAT_MARSH;
@@ -1060,7 +1710,7 @@ public final class MacroClimate {
             if (gm != null && gm[0] >= 0.25) {
                 double hRef = !Double.isNaN(hKnown) ? hKnown : (!Double.isNaN(gm[4]) ? gm[4] : Math.max(63.0, mh));
                 double gmT = temperatureAtHeight(x, z, hRef);
-                if (gmT >= 3.0 && gmT <= 32.5) {
+                if (gmT >= 3.5 && gmT <= 32.5) {
                     return ClimateZone.GREAT_MARSH;
                 }
             }
@@ -1101,8 +1751,7 @@ public final class MacroClimate {
     static final double CALDERA_VENT_Q = 0.55;   // 地热破火山口内盆热泉区（覆盖 CAL_RC=0.42 及盆缘缓冲）
 
     static ClimateZone volcanoSnow(ClimateZone vz, ClimateZone base, double x, double z, double hL, double ventQ) {
-        boolean coldSnow = ClimateZone.isColdSnowZone(base)
-            || temperatureAtHeight(x, z, hL) < ClimateZone.snowLineTemp(precipitation(x, z));
+        boolean coldSnow = ClimateZone.isColdSnowZone(base) || isAboveSnowLine(x, z, hL);
         if (!coldSnow) return vz;
         if (vz == ClimateZone.GEOTHERMAL_CALDERA) {
             return ventQ < CALDERA_VENT_Q ? vz : base;
@@ -1174,7 +1823,7 @@ public final class MacroClimate {
                         || (!coarse && com.wegener.erosion.MacroErosion.inDeltaWaterwayBuffer(x, z, 0.0)
                             && com.wegener.erosion.CoastalDynamics.info(x, z)[0] <= 0.35);
                     if (!actualWaterway || MacroTerrain.height(x, z) < 61.2) {
-                        ClimateZone oz = ClimateZone.ocean(td, Math.min(sm[0], hL));
+                        ClimateZone oz = ClimateZone.ocean(td, Math.min(sm[0], MacroTerrain.height(x, z)));
                         return oz == ClimateZone.WARM_OCEAN ? ClimateZone.LUKEWARM_OCEAN : oz;
                     }
                     return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
@@ -1214,7 +1863,8 @@ public final class MacroClimate {
                     }
                 }
                 if (!inlandFreshBypass) {
-                    ClimateZone oz = classifyOceanAt(x, z, td, Math.min(sm[0], hL));
+                    double hOcean = Math.min(sm[0], mhLand);
+                    ClimateZone oz = classifyOceanAt(x, z, td, hOcean);
                     if (oz == ClimateZone.WARM_OCEAN
                             && (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15
                                 || com.wegener.erosion.CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25)) {
@@ -1223,7 +1873,7 @@ public final class MacroClimate {
                     if (oz == ClimateZone.KELP_FOREST_OCEAN
                             && (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15
                                 || com.wegener.erosion.CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25)) {
-                        return ClimateZone.ocean(td, Math.min(sm[0], hL));
+                        return ClimateZone.ocean(td, hOcean);
                     }
                     return oz;
                 }
@@ -1260,15 +1910,16 @@ public final class MacroClimate {
         if (sm[0] < 72.0) {
             sm = new double[]{Math.max(sm[0], 66), sm.length > 1 ? sm[1] : 0};
         }
-        // 0085 气温按本地实际高度（最终地形）递减，直接复用已求的 hL；高原群体增温效应抬高雪线与林线
-        double plateauWarm = sm[0] > 125.0 ? 3.8 * Math.min(1.0, (sm[0] - 125.0) / 135.0) : 0.0;
+        // 0085 气温与热力特征已统一由 temperatureAtHeight / tempAndPrecip 给出（含高原质量增温与焚风）
         State st = requireState();
         HMemo m = hMemo(st.epoch);
         double[] tp = m.tpFast;
         tempAndPrecip(x, z, hL, tp);
-        double cont = m.co[3];
+        double gLat = geoLat01(latitude01(z));
+        double amp = seasonalAmplitudeFrom(clamp01(gLat - 0.85 * m.co[8]), m.co[3]);
+        double pSumMm = m.cell5[2], pWinMm = m.cell5[3];
         double coastMon = m.co[2];
-        double t = tp[0] + plateauWarm;
+        double t = tp[0];
 
         double steep = 0;
         for (int d = 0; d < 4; d++) {
@@ -1320,9 +1971,9 @@ public final class MacroClimate {
         }
         // 0.5.0 地理成因大泽湿地：仅在水文耦合的 GreatMarshes 盆地（含奥卡万戈/苏德暖干内流绿洲大泽 4–31.5 °C）
         // 或真实入湖冲积三角洲触发，彻底废除旱地平滑漫滩/普通湖滨的任意噪声大泽。
-        double tClim = tp[0] + plateauWarm;
+        double tClim = tp[0];
         double[] gmZone = com.wegener.erosion.MacroErosion.greatMarshInfo(x, z);
-        if (gmZone != null && gmZone[0] >= 0.25 && t >= 4.0 && t <= 31.5 && hL >= 60.0 && hL <= 118.0) {
+        if (gmZone != null && gmZone[0] >= 0.25 && tClim >= 3.5 && tClim <= 32.5 && t >= 4.0 && t <= 31.5 && hL >= 60.0 && hL <= 118.0) {
             return ClimateZone.GREAT_MARSH;
         }
         if (tClim >= 4.0 && tClim <= 28.0 && t >= 4.0 && t <= 28.0 && p >= 0.36
@@ -1346,7 +1997,7 @@ public final class MacroClimate {
                 return ClimateZone.BADLANDS;
             }
         }
-        return ClimateZone.classify(t, p, sm[0], Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL, cont);
+        return classifyFullAt(t, p, sm[0], Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL, amp, gLat, pSumMm, pWinMm);
     }
 
     /** 100% 无水文的孤立远洋微岛预筛（供 {@code findClosest} 搜索蘑菇岛使用）。 */
@@ -1483,8 +2134,8 @@ public final class MacroClimate {
 
     static double[] microclimate(double x, double z, double prox, double baseP, double baseT, boolean coarse) {
         double h = MacroTerrain.height(x, z);
-        double r0 = coarse ? com.wegener.terrain.Relief.noHydroAt(x, z, h) : com.wegener.terrain.Relief.at(x, z, h);
-        double k = Math.max(-1, Math.min(1, r0 / 6));                 // 相对高低：−1 洼地 … +1 丘顶
+        double r0 = com.wegener.terrain.Relief.climateMesoAt(x, z, h, coarse);
+        double k = Math.max(-1, Math.min(1, r0 / 12));                 // 相对高低（剔除 λ=35 冰碛微丘）：−1 洼地 … +1 丘顶
         boolean isDrySteppe = baseT >= 1.5 && baseT < 15.5 && baseP < 0.24;
         double vn = com.wegener.hydro.MacroHydro.valleyNorm(x, z);
         if (Double.isFinite(prox)) {
@@ -1494,14 +2145,16 @@ public final class MacroClimate {
                 k = Math.min(k, -0.85 * (1.0 - vn / 0.65));             // 河谷底及下谷坡按洼地算，高谷壁与分水岭平滑回归地形起伏（消除 vn=1 处阶跃）
             }
         }
-        double gx = ((coarse ? com.wegener.terrain.Relief.noHydroAt(x + 6, z, h) : com.wegener.terrain.Relief.at(x + 6, z, h))
-                     - (coarse ? com.wegener.terrain.Relief.noHydroAt(x - 6, z, h) : com.wegener.terrain.Relief.at(x - 6, z, h))) / 12
+        double gx = (com.wegener.terrain.Relief.climateMesoAt(x + 12, z, h, coarse)
+                     - com.wegener.terrain.Relief.climateMesoAt(x - 12, z, h, coarse)) / 24
                   + (MacroTerrain.heightMacro(x + 32, z) - MacroTerrain.heightMacro(x - 32, z)) / 64;
-        double gz = ((coarse ? com.wegener.terrain.Relief.noHydroAt(x, z + 6, h) : com.wegener.terrain.Relief.at(x, z + 6, h))
-                     - (coarse ? com.wegener.terrain.Relief.noHydroAt(x, z - 6, h) : com.wegener.terrain.Relief.at(x, z - 6, h))) / 12
+        double gz = (com.wegener.terrain.Relief.climateMesoAt(x, z + 12, h, coarse)
+                     - com.wegener.terrain.Relief.climateMesoAt(x, z - 12, h, coarse)) / 24
                   + (MacroTerrain.heightMacro(x, z + 32) - MacroTerrain.heightMacro(x, z - 32)) / 64;
-        double poleSign = poleSignZ(z);              // z 增大方向是否朝极地
-        double asp = Math.max(-1, Math.min(1, gz * poleSign / 0.35));  // 上坡朝极 = 坡面朝赤道 = 暖
+        double gLat = geoLat01(latitude01(z));
+        double poleSign = poleSignZ(z);              // z 增大方向朝极地权重（赤道/极点平滑归零）
+        double radFactor = clamp01((ebmSabs(gLat) - 55.0) / 190.0);
+        double asp = Math.max(-1, Math.min(1, gz * poleSign * Math.sin(Math.PI * gLat) * radFactor / 0.35));  // 上坡朝极 = 坡面朝赤道 = 暖（受净吸收太阳辐射调制）
         double wet = 1.0 / 3.0;   // 保持与 ClimateZone 既有全域阈值标定一致的 +0.05 土壤基础湿度偏置
         double dc = coarse ? Double.POSITIVE_INFINITY : com.wegener.erosion.Drainage.creekEdgeDistance(x, z);
         if (isDrySteppe) {
@@ -1511,13 +2164,15 @@ public final class MacroClimate {
             if (prox < 2.0) wet = Math.max(wet, 1.0 - prox / 3.0);
             if (dc < 30.0) wet = Math.max(wet, 1.0 - dc / 30.0);
         }
-        double pr = coarse ? Double.POSITIVE_INFINITY : com.wegener.erosion.MacroErosion.pondRho(x, z);
+        double pr = coarse ? Double.POSITIVE_INFINITY : com.wegener.erosion.MacroErosion.pondRhoWithin(x, z, 2.5);
         if (pr < 2.5) wet = Math.max(wet, Math.min(1.0, (2.5 - pr) / 1.5));
         double[] g = com.wegener.terrain.Relief.geology(x, z);
         double crat = g[1], sed = g[2];
-        double dt = -0.8 * Math.max(0, -k) - 0.4 * Math.max(0, k) + 1.8 * asp;
-        double dp = -0.10 * k - 0.05 * asp + 0.15 * wet - 0.07 * crat + 0.04 * sed;
-        double dv = 0.25 * (crat - 0.5 * sed) + 0.10 * k;
+        double dt = -0.7 * Math.max(0, -k) - 0.35 * Math.max(0, k) + 1.6 * asp;
+        double soilScale = smooth01(baseP / 0.25);
+        double dp = (0.05 - 0.07 * k - 0.04 * asp - 0.07 * crat + 0.04 * sed) * soilScale
+                  + 0.15 * Math.max(0.0, wet - 1.0 / 3.0);
+        double dv = 0.25 * (crat - 0.5 * sed) + 0.08 * k;
         return new double[] {dt, dp, dv, k, Math.hypot(gx, gz), pr};
     }
 
@@ -1836,36 +2491,64 @@ public final class MacroClimate {
      * 每次 4 个平滑高程 × 4 次双线性 × 4 个格心 = 64 次查表，而这些格心落在很小的范围里。值是纯函数（逐位不变），换种子按代号作废。
      */
     private static final class HMemo {
-        final long[] k = new long[8192];
-        final double[] v = new double[8192];
-        final boolean[] kv = new boolean[8192];
+        final long[] k = new long[16384];
+        final double[] v = new double[16384];
+        final boolean[] kv = new boolean[16384];
         final long[] ck = new long[256];
         final Cell[] cv = new Cell[256];
         final long[] rk = new long[256];
         final double[] rv = new double[256];
         final boolean[] rkv = new boolean[256];
-        final long[] cok = new long[256];
-        final double[][] cov = new double[256][];
-        final long[] l5k = new long[512];
-        final double[] l5v = new double[512];
-        final boolean[] l5kv = new boolean[512];
-        final double[] co = new double[4];
+        final long[] cok = new long[1024];
+        final double[][] cov = new double[1024][];
+        final long[] l5k = new long[4096];
+        final double[] l5v = new double[4096];
+        final boolean[] l5kv = new boolean[4096];
+        final long[] l10k = new long[4096];
+        final double[] l10v = new double[4096];
+        final double[] e10v = new double[4096];
+        final double[] d10v = new double[4096];
+        final boolean[] l10kv = new boolean[4096];
+        final long[] ls10k = new long[4096];
+        final double[] ls10v = new double[4096];
+        final double[] es10v = new double[4096];
+        final double[] ds10v = new double[4096];
+        final boolean[] ls10kv = new boolean[4096];
+        final long[] rs5k = new long[4096];
+        final double[] rs5v = new double[4096];
+        final boolean[] rs5kv = new boolean[4096];
+        final long[] psik = new long[4096];
+        final double[] psiv = new double[4096];
+        final boolean[] psikv = new boolean[4096];
+        final double[] co = new double[14];
+        final double[] cell5 = new double[5];
         final double[] wind = new double[2];
-        final double[] cellWind = new double[2];
-        final double[] windStep = new double[2];
+        final double[] windSum = new double[6];
+        final double[] windWin = new double[6];
         final double[] here = new double[2];
         final double[] tpFast = new double[2];
         final double[] gOcean = new double[4];
         final double[] curUv1 = new double[2];
         final double[] curUv2 = new double[2];
-        final double[] upw = new double[2];
+        final double[] tmpCo = new double[14];
         final long[] smk = new long[16];
         final double[][] smv = new double[16][9];
         final boolean[] smkv = new boolean[16];
         final double[] shBuf = new double[WIND_CELLS + 2];
-        final double[] rainBuf = new double[WIND_CELLS + 2];
-        final double[] oroBuf = new double[WIND_CELLS + 2];
         final double[] latBuf = new double[WIND_CELLS + 2];
+        final double[] cUxBuf = new double[WIND_CELLS + 2];
+        final double[] cUzBuf = new double[WIND_CELLS + 2];
+        final double[] cCoBuf = new double[WIND_CELLS + 2];
+        final double[] cDtBuf = new double[WIND_CELLS + 2];
+        final double[] cPmulBuf = new double[WIND_CELLS + 2];
+        final double[] cMonBuf = new double[WIND_CELLS + 2];
+        final double[] cRossbyBuf = new double[WIND_CELLS + 2];
+        final double[] cSubAsymBuf = new double[WIND_CELLS + 2];
+        final boolean[] openSeaBuf = new boolean[WIND_CELLS + 2];
+        final long[] encK = new long[512];
+        final byte[] encV = new byte[512]; // 0=未命中, 1=开阔海洋, 2=闭合陆内<63洼地
+        final double[] parcelSum = new double[2];
+        final double[] parcelWin = new double[2];
         long epoch = 0L;
     }
     private static final ThreadLocal<HMemo> HMEMO = ThreadLocal.withInitial(HMemo::new);
@@ -1878,7 +2561,12 @@ public final class MacroClimate {
             java.util.Arrays.fill(m.rkv, false);
             java.util.Arrays.fill(m.cov, null);
             java.util.Arrays.fill(m.l5kv, false);
+            java.util.Arrays.fill(m.l10kv, false);
+            java.util.Arrays.fill(m.ls10kv, false);
+            java.util.Arrays.fill(m.rs5kv, false);
+            java.util.Arrays.fill(m.psikv, false);
             java.util.Arrays.fill(m.smkv, false);
+            java.util.Arrays.fill(m.encV, (byte) 0);
             m.epoch = epoch;
         }
         return m;
@@ -1901,7 +2589,7 @@ public final class MacroClimate {
 
     private static double cellHeight(State st, HMemo m, int cx, int cz) {
         long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
-        int slot = ((cx & 127) << 6) | (cz & 63);
+        int slot = ((cx & 127) << 7) | (cz & 127);
         if (m.kv[slot] && m.k[slot] == kk) return m.v[slot];
         double h = cellHeightSlow(st, cx, cz);
         m.k[slot] = kk;
@@ -1926,60 +2614,69 @@ public final class MacroClimate {
         return new double[] {smoothedHeight(x, z), 0.0};
     }
 
-    /** 双线性插值粗格采样 → [h, m]（格心对齐；4 邻格查询，命中路径仍为哈希查找）。 */
-    static double[] cellBilinear(double x, double z) {
-        double[] out2 = new double[2];
-        cellBilinearInto(x, z, out2);
-        return out2;
+    private static double cellFullBilinear(State st, HMemo m, double x, double z, int fieldIdx) {
+        double fx = x / CELL - 0.5, fz = z / CELL - 0.5;
+        int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
+        double tx = fx - cx, tz = fz - cz;
+        Cell c00 = cell(cx, cz);
+        double v00 = cellField(c00, fieldIdx);
+        if (tx == 0.0 && tz == 0.0) return v00;
+        if (tz == 0.0) {
+            return v00 + (cellField(cell(cx + 1, cz), fieldIdx) - v00) * tx;
+        }
+        if (tx == 0.0) {
+            return v00 + (cellField(cell(cx, cz + 1), fieldIdx) - v00) * tz;
+        }
+        double v10 = cellField(cell(cx + 1, cz), fieldIdx);
+        double v01 = cellField(cell(cx, cz + 1), fieldIdx);
+        double v11 = cellField(cell(cx + 1, cz + 1), fieldIdx);
+        double r0 = v00 + (v10 - v00) * tx, r1 = v01 + (v11 - v01) * tx;
+        return r0 + (r1 - r0) * tz;
     }
 
-    private static void cellBilinearInto(double x, double z, double[] out2) {
-        double fx = x / CELL - 0.5, fz = z / CELL - 0.5;   // 格心坐标系
+    private static double cellField(Cell c, int idx) {
+        return switch (idx) {
+            case 0 -> c.h;
+            case 1 -> c.p;
+            case 2 -> c.pSumMm;
+            case 3 -> c.pWinMm;
+            default -> c.foehnDt;
+        };
+    }
+
+    private static void cellFullBilinearInto(State st, HMemo m, double x, double z, double[] out5) {
+        double fx = x / CELL - 0.5, fz = z / CELL - 0.5;
         int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
         double tx = fx - cx, tz = fz - cz;
         Cell c00 = cell(cx, cz);
         if (tx == 0.0 && tz == 0.0) {
-            out2[0] = c00.h; out2[1] = c00.p;
+            out5[0] = c00.h; out5[1] = c00.p; out5[2] = c00.pSumMm; out5[3] = c00.pWinMm; out5[4] = c00.foehnDt;
             return;
         }
         if (tz == 0.0) {
             Cell c10 = cell(cx + 1, cz);
-            out2[0] = c00.h + (c10.h - c00.h) * tx;
-            out2[1] = c00.p + (c10.p - c00.p) * tx;
+            out5[0] = c00.h + (c10.h - c00.h) * tx;
+            out5[1] = c00.p + (c10.p - c00.p) * tx;
+            out5[2] = c00.pSumMm + (c10.pSumMm - c00.pSumMm) * tx;
+            out5[3] = c00.pWinMm + (c10.pWinMm - c00.pWinMm) * tx;
+            out5[4] = c00.foehnDt + (c10.foehnDt - c00.foehnDt) * tx;
             return;
         }
         if (tx == 0.0) {
             Cell c01 = cell(cx, cz + 1);
-            out2[0] = c00.h + (c01.h - c00.h) * tz;
-            out2[1] = c00.p + (c01.p - c00.p) * tz;
+            out5[0] = c00.h + (c01.h - c00.h) * tz;
+            out5[1] = c00.p + (c01.p - c00.p) * tz;
+            out5[2] = c00.pSumMm + (c01.pSumMm - c00.pSumMm) * tz;
+            out5[3] = c00.pWinMm + (c01.pWinMm - c00.pWinMm) * tz;
+            out5[4] = c00.foehnDt + (c01.foehnDt - c00.foehnDt) * tz;
             return;
         }
         Cell c10 = cell(cx + 1, cz), c01 = cell(cx, cz + 1), c11 = cell(cx + 1, cz + 1);
-        double m0 = c00.p + (c10.p - c00.p) * tx, m1 = c01.p + (c11.p - c01.p) * tx;
-        double h0 = c00.h + (c10.h - c00.h) * tx, h1 = c01.h + (c11.h - c01.h) * tx;
-        out2[0] = h0 + (h1 - h0) * tz;
-        out2[1] = m0 + (m1 - m0) * tz;
-    }
-
-    static long key(int cx, int cz) {
-        return com.wegener.util.HashKeys.of(cx, cz);
-    }
-
-    static final double RECYCLE_MAX = 0.5;   // 0117 热带湿润带陆面再循环（蒸腾回送）抵消的陆上损耗份额
-
-    /**
-     * 0117 陆面水汽再循环：热带湿润带（ITCZ）雨林蒸腾把降水送回气团，陆上损耗减半——亚马孙/刚果雨林深入内陆 ~3000 km
-     * （地球亚马孙降水再循环率 ~25–35%）；副热带干带与中高纬弱（欧亚、北美内陆照常变干）。只按纬度（行进途经点），不读降水——无环。
-     */
-    static double recycling(double lat01) {
-        return recyclingG(geoLat01(lat01));
-    }
-
-    private static double recyclingG(double g) {
-        double warm = 1 - smooth01((g - 0.10) / 0.12);                          // 物理纬度 9°..20°（覆盖真实赤道雨林蒸腾带）
-        if (warm == 0.0) return 0.0;
-        double wet = smooth01((latitudePrecipG(g) - 0.60) / 0.35);
-        return RECYCLE_MAX * warm * wet;
+        for (int k = 0; k < 5; k++) {
+            double v00 = cellField(c00, k), v10 = cellField(c10, k), v01 = cellField(c01, k), v11 = cellField(c11, k);
+            double r0 = v00 + (v10 - v00) * tx, r1 = v01 + (v11 - v01) * tx;
+            out5[k] = r0 + (r1 - r0) * tz;
+        }
     }
 
     private static double smooth01(double t) {
@@ -1987,117 +2684,287 @@ public final class MacroClimate {
         return t * t * (3 - 2 * t);
     }
 
-    /** 粗格：h=地表高程（格心），moisture=沿半球镜像曲线风场流线行进后的剩余水分 0..1。 */
+    /** 判定 256 格心 (cx, cz) 是否处于完全陆围的 &lt;63 闭合陆内洼地（&lt;128 格；仅读 cellHeight，无环依赖且严格 P6 序无关）。 */
+    private static boolean isEnclosedSubSea256(State st, HMemo m, int cx, int cz) {
+        if (cellHeight(st, m, cx, cz) >= 63.0) return false;
+        long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        int slot = ((cx & 31) << 4) | (cz & 15);
+        if (m.encV[slot] != 0 && m.encK[slot] == kk) {
+            return m.encV[slot] == 2;
+        }
+        Boolean cached = st.enclosedSubSea256.get(key(cx, cz));
+        if (cached != null) {
+            m.encK[slot] = kk;
+            m.encV[slot] = cached ? (byte) 2 : (byte) 1;
+            return cached;
+        }
+        int[] qx = new int[ENCLOSED_SUBSEA_MAX_256];
+        int[] qz = new int[ENCLOSED_SUBSEA_MAX_256];
+        java.util.HashSet<Long> vis = new java.util.HashSet<>();
+        int head = 0, tail = 0;
+        qx[0] = cx;
+        qz[0] = cz;
+        tail = 1;
+        vis.add(key(cx, cz));
+        boolean enclosed = true;
+        outer:
+        while (head < tail) {
+            int px = qx[head], pz = qz[head];
+            head++;
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (dx == 0 && dz == 0) continue;
+                    int nx = px + dx, nz = pz + dz;
+                    long nk = key(nx, nz);
+                    if (!vis.add(nk)) continue;
+                    if (cellHeight(st, m, nx, nz) >= 63.0) continue;
+                    Boolean nb = st.enclosedSubSea256.get(nk);
+                    if (nb != null) {
+                        enclosed = nb;
+                        break outer;
+                    }
+                    if (tail >= ENCLOSED_SUBSEA_MAX_256) {
+                        enclosed = false;
+                        break outer;
+                    }
+                    qx[tail] = nx;
+                    qz[tail] = nz;
+                    tail++;
+                }
+            }
+        }
+        if (st.enclosedSubSea256.size() > CACHE_MAX) st.enclosedSubSea256.clear();
+        Boolean res = enclosed;
+        for (int i = 0; i < tail; i++) {
+            st.enclosedSubSea256.put(key(qx[i], qz[i]), res);
+        }
+        m.encK[slot] = kk;
+        m.encV[slot] = enclosed ? (byte) 2 : (byte) 1;
+        return enclosed;
+    }
+
+    /** 判断水汽轨线位置 (x, z) 是否真正位于开阔海洋而非闭合陆内 &lt;63 构造洼地。 */
+    private static boolean isOpenSeaAt(State st, HMemo m, double x, double z, double sh) {
+        if (sh >= 63.0) return false;
+        int cx = (int) Math.floor(x / CELL - 0.5);
+        int cz = (int) Math.floor(z / CELL - 0.5);
+        return (cellHeight(st, m, cx, cz) < 63.0 && !isEnclosedSubSea256(st, m, cx, cz))
+            || (cellHeight(st, m, cx + 1, cz) < 63.0 && !isEnclosedSubSea256(st, m, cx + 1, cz))
+            || (cellHeight(st, m, cx, cz + 1) < 63.0 && !isEnclosedSubSea256(st, m, cx, cz + 1))
+            || (cellHeight(st, m, cx + 1, cz + 1) < 63.0 && !isEnclosedSubSea256(st, m, cx + 1, cz + 1));
+    }
+
+    /** 夏季融冰/开阔海面蒸发等效海表温（海水冰点 -1.8 °C；冬季结冰封盖不适用，且不改变气温与冻海群系判定）。 */
+    private static double summerSeaEvapTemp(double tSea) {
+        return tSea >= -1.8 ? tSea : -1.8 - 0.15 * (-1.8 - tSea);
+    }
+
+    /** 700 hPa 水汽输送上风向（双季统一采用无 Ekman 极线辐合的绕极西风槽脊平流向量）。 */
+    private static void parcelUpwindStep(double[] coTmp, int season, double gs, double[] out2) {
+        if (season > 0) {
+            out2[0] = coTmp[10];
+            out2[1] = coTmp[11];
+        } else {
+            out2[0] = coTmp[12];
+            out2[1] = coTmp[13];
+        }
+    }
+
+    /** 积分单季 Clausius–Clapeyron 水汽平流–凝结轨线，返回 {季折算年降水量 mm/yr, 背风焚风温异常 °C}。 */
+    private static void integrateSeasonParcel(State st, HMemo m, double hx, double hz, double hHere,
+                                              int season, double[] out2) {
+        double[] shBuf = m.shBuf, latBuf = m.latBuf;
+        double[] cCo = m.cCoBuf, cDt = m.cDtBuf, cPmul = m.cPmulBuf, cMon = m.cMonBuf;
+        double[] cRossby = m.cRossbyBuf, cSubAsym = m.cSubAsymBuf;
+        boolean[] openSeaBuf = m.openSeaBuf;
+        double[] coTmp = m.tmpCo;
+        double[] uw700 = m.wind;
+
+        // i = 0 为本地终点，向后回溯至多 WIND_CELLS 步（连续 5 海格达海气准平衡即停）
+        double sx = hx, sz = hz;
+        shBuf[0] = hHere;
+        latBuf[0] = geoLat01(latitude01(sz));
+        coastInto(st, m, sx, sz, coTmp);
+        cCo[0] = coTmp[3]; cDt[0] = coTmp[0]; cPmul[0] = coTmp[1]; cMon[0] = coTmp[2];
+        cRossby[0] = coTmp[8]; cSubAsym[0] = coTmp[9];
+        parcelUpwindStep(coTmp, season, latBuf[0], uw700);
+        double ux = uw700[0], uz = uw700[1];
+
+        boolean sea0 = isOpenSeaAt(st, m, sx, sz, hHere);
+        openSeaBuf[0] = sea0;
+        int seaRun = sea0 ? 1 : 0;
+        int stopAt = 0;
+        boolean satSea = false;
+        for (int i = 1; i <= WIND_CELLS; i++) {
+            sx += ux * CELL;
+            sz += uz * CELL;
+            double sh = heightBilinear(st, m, sx, sz);
+            shBuf[i] = sh;
+            latBuf[i] = geoLat01(latitude01(sz));
+            coastInto(st, m, sx, sz, coTmp);
+            cCo[i] = coTmp[3]; cDt[i] = coTmp[0]; cPmul[i] = coTmp[1]; cMon[i] = coTmp[2];
+            cRossby[i] = coTmp[8]; cSubAsym[i] = coTmp[9];
+            parcelUpwindStep(coTmp, season, latBuf[i], uw700);
+            ux = uw700[0]; uz = uw700[1];
+            stopAt = i;
+            boolean seaI = isOpenSeaAt(st, m, sx, sz, sh);
+            openSeaBuf[i] = seaI;
+            if (seaI) {
+                if (++seaRun >= CC_SEA_SAT_STEPS) {
+                    satSea = true;
+                    break;
+                }
+            } else {
+                seaRun = 0;
+            }
+        }
+
+        // 由远端向本地正向积分比湿 q(s)（g/kg）与潜热-焚风池（含温带/亚寒带风暴轴斜压暖输送带水汽源）
+        double gStart = latBuf[stopAt];
+        boolean startSea = satSea || openSeaBuf[stopAt];
+        double ampStart = seasonalAmplitudeFrom(clamp01(gStart - 0.85 * cRossby[stopAt]), startSea ? 0.0 : cCo[stopAt]);
+        double tStartSea = seaLevelBaseTemp(gStart, cDt[stopAt], cRossby[stopAt]) + season * ampStart;
+        double gBaroStart = clamp01(gStart - 0.80 * cRossby[stopAt]);
+        double gStormStart = 0.65 * gStart + 0.35 * gBaroStart;
+        double stormStart = smooth01((gStormStart - 0.33) / 0.18) * (1.0 - 0.62 * smooth01((gBaroStart - 0.72) / 0.28));
+        double tStartMoist = tStartSea + 9.2 * stormStart * smooth01((13.5 - tStartSea) / 18.5);
+        double q;
+        if (startSea) {
+            double tStartEvap = season > 0 ? summerSeaEvapTemp(tStartSea) : tStartSea;
+            double tStartMoistSea = tStartEvap + 9.2 * stormStart * smooth01((13.5 - tStartEvap) / 18.5);
+            double rhSea = 0.82 + 0.05 * Math.max(-1.0, Math.min(1.0, cDt[stopAt] / 4.0));
+            q = rhSea * satSpecificHumidity(tStartMoistSea, 63.0);
+        } else {
+            double tStartLand = tStartMoist - lapseRateForBaseTemp(tStartSea) * Math.max(0.0, shBuf[stopAt] - 63.0);
+            q = 0.72 * satSpecificHumidity(tStartLand, shBuf[stopAt]);
+        }
+
+        double latentPool = 0.0;
+        double foehn = 0.0;
+        double crestH = Math.max(63.0, shBuf[stopAt]);
+        double prevH = shBuf[stopAt];
+        double pLocalCond = 0.0;
+
+        for (int i = stopAt; i >= 0; i--) {
+            double sh = shBuf[i];
+            double gs = latBuf[i];
+            boolean seaStep = openSeaBuf[i];
+            double amp = seasonalAmplitudeFrom(clamp01(gs - 0.85 * cRossby[i]), seaStep ? 0.0 : cCo[i]);
+            double tSurf = seaLevelBaseTemp(gs, cDt[i], cRossby[i]) + season * amp;
+            double gBaro = clamp01(gs - 0.80 * cRossby[i]);
+            double gStormStep = 0.65 * gs + 0.35 * gBaro;
+            double stormBelt = smooth01((gStormStep - 0.33) / 0.18) * (1.0 - 0.62 * smooth01((gBaro - 0.72) / 0.28));
+            double tMoistBase = tSurf + 9.2 * stormBelt * smooth01((13.5 - tSurf) / 18.5);
+            double synRate = dynSynopticRate(gs, gBaro, season, cMon[i], cSubAsym[i], seaStep ? 0.0 : cCo[i]);
+            double subBeltEnv = 1.0 - smooth01((gs - 0.36) / 0.10);
+            double subAsymEff = cSubAsym[i] * subBeltEnv;
+            double subAmp = Math.max(0.22, Math.min(1.55, 1.0 + 0.52 * subAsymEff - 0.35 * cMon[i]));
+            double subDry = Math.exp(-Math.pow((gs - (0.29 + season * 0.060 + 0.020 * subAsymEff)) / 0.095, 2)) * subAmp;
+            double rhCrit = 0.54 + 0.30 * Math.min(1.35, subDry);
+
+            if (seaStep) {
+                double tSeaEvap = season > 0 ? summerSeaEvapTemp(tSurf) : tSurf;
+                double tSeaMoist = tSeaEvap + 9.2 * stormBelt * smooth01((13.5 - tSeaEvap) / 18.5);
+                double rhSea = (0.84 + 0.05 * Math.max(-1.0, Math.min(1.0, cDt[i] / 4.0))) * cPmul[i];
+                double qEq = rhSea * satSpecificHumidity(tSeaMoist, 63.0);
+                q += 0.36 * (qEq - q);
+                double pSea = synRate * q * cPmul[i];
+                q = Math.max(0.0, q - 0.42 * pSea);
+                latentPool *= 0.55;
+                foehn *= 0.55;
+                crestH = 63.0;
+                if (i == 0) pLocalCond = pSea;
+            } else {
+                double lapse = lapseRateForBaseTemp(tSurf);
+                double tAir = tSurf - lapse * Math.max(0.0, sh - 63.0) + foehn;
+                double tCondBase = tMoistBase;
+                if (season > 0) {
+                    double ampCloud = amp * (1.0 - 0.42 * cCo[i] * smooth01((gs - 0.44) / 0.16)
+                        * (1.0 - 0.65 * Math.min(1.0, subDry)));
+                    double tCondSurf = seaLevelBaseTemp(gs, cDt[i], cRossby[i]) + ampCloud;
+                    tCondBase = tCondSurf + 9.2 * stormBelt * smooth01((13.5 - tCondSurf) / 18.5);
+                }
+                double tParcel = tCondBase - lapse * Math.max(0.0, sh - 63.0) + foehn;
+                double qSat = satSpecificHumidity(tParcel, sh);
+
+                // 迎风地形绝热抬升过饱和凝结
+                double dh = Math.max(0.0, sh - Math.max(63.0, prevH));
+                double tLift = tParcel - lapse * Math.min(95.0, 0.75 * dh);
+                double qSatLift = satSpecificHumidity(tLift, sh);
+                double oroLiftW = smooth01((dh - 2.0) / 18.0);
+                double oroExcess = Math.max(0.0, q - (0.90 - 0.20 * oroLiftW) * qSatLift);
+                double oroForced = dh > 2.0 ? q * (1.0 - Math.exp(-(dh - 2.0) / 145.0)) * 0.56 : 0.0;
+                double pOro = Math.min(q * 0.88, 0.78 * oroExcess + oroForced * cPmul[i]);
+                q -= pOro;
+                if (pOro > 0.0) {
+                    latentPool = latentPool * 0.82 + 0.72 * pOro;
+                    crestH = Math.max(crestH, sh);
+                }
+
+                // 下坡绝热增温焚风释放与下沉抑雨（仅在发生过迎风凝结蓄能之后）
+                double descSubside = smooth01((prevH - sh) / 22.0);
+                if (sh < crestH && latentPool > 1e-4) {
+                    double descW = smooth01((crestH - sh) / 65.0);
+                    double rel = latentPool * 0.48 * descW;
+                    foehn = Math.min(4.8, foehn * 0.78 + rel);
+                    latentPool -= rel;
+                    crestH = Math.max(sh, crestH - 12.0);
+                } else {
+                    foehn *= 0.86;
+                }
+
+                // 极地副极地高纬气旋横向涡动水汽辐合（限于 gBaro > 0.68，不侵蚀温带大陆性梯度，背风下沉关闭）
+                double highLatEddy = smooth01((gBaro - 0.68) / 0.20);
+                double eddyQTarget = 0.56 * satSpecificHumidity(tCondBase - 2.0, sh);
+                double kEddy = 0.055 * highLatEddy * (0.35 + 0.65 * stormBelt) * (1.0 - 0.85 * descSubside)
+                    * (1.0 - 0.45 * smooth01((foehn - 0.25) / 1.4));
+                q += kEddy * Math.max(0.0, eddyQTarget - q);
+
+                // 动力天气系统与对流降水（背风下沉抑雨 + 低湿门控收紧以形成清晰雨影）
+                double leeDamp = (1.0 - 0.55 * descSubside) * (1.0 - 0.45 * smooth01((foehn - 0.25) / 1.4));
+                double rh = q / Math.max(0.05, qSat);
+                double rhGate = smooth01((rh - (rhCrit - 0.34)) / 0.40);
+                double pSyn = synRate * leeDamp * q * cPmul[i] * (0.06 + 0.94 * rhGate);
+                q = Math.max(0.0, q - pSyn);
+
+                // 暖湿平流遇冷陆面的锋面/辐射冷却过饱和凝结（严格水汽质量守恒，替代无声截断）
+                double coolExcess = Math.max(0.0, q - 0.95 * qSat);
+                double pCool = 0.32 * coolExcess * leeDamp;
+                q = Math.max(0.0, q - pCool);
+
+                // 陆面实际蒸散发再循环（森林/湿润带回送高，荒漠/极寒/副热带下沉区归零；不毁灭既有平流水汽）
+                double pStep = pOro + pSyn + pCool;
+                double etRecycle = 0.65 * pStep * smooth01((tAir + 1.5) / 16.0) * smooth01((rh - 0.14) / 0.32)
+                    * (1.0 - 0.48 * Math.min(1.35, subDry));
+                q += Math.min(etRecycle, Math.max(0.0, 0.95 * qSat - q));
+
+                if (i == 0) pLocalCond = pStep;
+            }
+            prevH = sh;
+        }
+
+        out2[0] = CC_MM_SCALE * Math.max(0.0, pLocalCond);
+        out2[1] = !openSeaBuf[0] ? Math.max(0.0, Math.min(4.0, foehn)) : 0.0;
+    }
+
+    /** 粗格气候（256 格）：h=地表高程（格心），双季 Clausius–Clapeyron 水汽 ODE 导出双季降水量与背风焚风。 */
     private static Cell computeCell(State st, HMemo m, int cx, int cz) {
         double hx = cx * CELL + CELL * 0.5, hz = cz * CELL + CELL * 0.5;
         double h = cellHeight(st, m, cx, cz);
-        double[] w0 = m.cellWind;
-        windUpwindGInto(geoLat01(latitude01(hz)), poleSignZ(hz), w0);
-        double ux0 = w0[0], uz0 = w0[1];
-        double[] wStep = m.windStep;
-        double moistureSum = 0;
-        double[] shBuf = m.shBuf;
-        double[] rainBuf = m.rainBuf;
-        double[] oroBuf = m.oroBuf;
-        double[] latBuf = m.latBuf;
-        for (int line = -1; line <= 1; line++) {
-            double sx = hx - uz0 * line * CELL * 0.5, sz = hz + ux0 * line * CELL * 0.5;   // 垂直风向偏移
-            boolean anySea = false, satSea = false, dryZero = false;
-            int seaRun = 0, stopAt = WIND_CELLS;
-            double cumLoss = 0.0;
-            double runOro = 0.0;
-            int sampledSteps = 0;
-            for (int i = 1; i <= WIND_CELLS; i++) {
-                double gs = geoLat01(latitude01(sz));
-                windUpwindGInto(gs, poleSignZ(sz), wStep);
-                sx += wStep[0] * CELL;
-                sz += wStep[1] * CELL;
-                double sh = heightBilinear(st, m, sx, sz);
-                shBuf[i] = sh;
-                latBuf[i] = gs;
-                sampledSteps = i;
-                if (sh < 63.0) {
-                    anySea = true;
-                    runOro = Math.max(0.0, runOro - 0.06);
-                    rainBuf[i] = 0.0;
-                    if (++seaRun == 7) { satSea = true; stopAt = i; break; }
-                } else {
-                    seaRun = 0;
-                    double shadowMask = 1.0 - smooth01((runOro - 0.45) / 0.35);
-                    double coldRetain = 0.44 * smooth01((gs - 0.54) / 0.18);
-                    double tempRetain = 0.30 * smooth01((gs - 0.31) / 0.08)
-                                      * (1.0 - smooth01((gs - 0.62) / 0.12))
-                                      * shadowMask;
-                    double retain = Math.max(recyclingG(gs), Math.max(coldRetain, tempRetain));
-                    rainBuf[i] = LAND_RAINOUT * (1.0 - retain);
-                }
-                if (i >= 2 && !anySea) {
-                    double oroDrop = ORO_DEPLETE_PER_BLOCK * Math.max(0.0, shBuf[i - 1] - Math.max(63.0, sh));
-                    runOro += oroDrop;
-                    cumLoss += rainBuf[i - 1] + oroDrop;
-                    if (cumLoss >= 1.0 + 1e-9) { dryZero = true; break; }
-                }
-            }
-            if (!dryZero) {
-                double accOro = 0.0;
-                for (int i = sampledSteps; i >= 1; i--) {
-                    if (shBuf[i] < 63.0) {
-                        accOro = Math.max(0.0, accOro - 0.06);
-                    } else if (i < sampledSteps) {
-                        accOro += ORO_DEPLETE_PER_BLOCK * Math.max(0.0, shBuf[i] - Math.max(63.0, shBuf[i + 1]));
-                    }
-                    oroBuf[i] = accOro;
-                    if (shBuf[i] >= 63.0) {
-                        double gsHere = latBuf[i];
-                        double shadowMask = 1.0 - smooth01((accOro - 0.45) / 0.35);
-                        double coldRetain = 0.44 * smooth01((gsHere - 0.54) / 0.18);
-                        double tempRetain = 0.30 * smooth01((gsHere - 0.31) / 0.08)
-                                          * (1.0 - smooth01((gsHere - 0.62) / 0.12))
-                                          * shadowMask;
-                        double retain = Math.max(recyclingG(gsHere), Math.max(coldRetain, tempRetain));
-                        rainBuf[i] = LAND_RAINOUT * (1.0 - retain);
-                    }
-                }
-            }
-            double moisture;
-            if (dryZero) {
-                moisture = 0.0;
-            } else {
-                double prevH;
-                int startI;
-                if (satSea) {
-                    moisture = 1.0;
-                    prevH = 63.0;
-                    startI = stopAt - 7;
-                } else {
-                    windUpwindGInto(geoLat01(latitude01(sz)), poleSignZ(sz), wStep);
-                    prevH = heightBilinear(st, m, sx + wStep[0] * CELL, sz + wStep[1] * CELL);
-                    moisture = 0.0;
-                    startI = WIND_CELLS;
-                }
-                for (int i = startI; i >= 1; i--) {
-                    double sh = shBuf[i];
-                    if (sh < 63) {
-                        moisture = Math.min(1.0, moisture + MOIST_RECHARGE);   // 海上补水
-                    } else {
-                        moisture -= rainBuf[i] + ORO_DEPLETE_PER_BLOCK * Math.max(0, sh - Math.max(63, prevH));
-                        moisture = Math.max(0, moisture);
-                    }
-                    prevH = sh;
-                }
-            }
-            // 非副热带高压带、非强背风雨影的大陆腹地对流蒸散发水汽基底（温带/寒带内陆河网不断水，真沙漠仍低至 PRECIP_FLOOR）
-            if (h >= 63.0) {
-                double gLoc = geoLat01(latitude01(hz));
-                double subHighBelt = Math.exp(-Math.pow((gLoc - 0.275) / 0.075, 2));
-                double localOro = dryZero ? runOro : (sampledSteps >= 1 ? oroBuf[1] : 0.0);
-                double shadowLocal = 1.0 - smooth01((localOro - 0.42) / 0.35);
-                double convFloor = 0.14 * (1.0 - subHighBelt) * shadowLocal;
-                moisture = Math.max(moisture, convFloor);
-            }
-            moistureSum += moisture;
-        }
-        return new Cell(h, 0, clamp01(moistureSum / 3));   // t 存 0：温度按查询点实时算（含 x,z 噪声）
+        double[] resSum = m.parcelSum;
+        double[] resWin = m.parcelWin;
+        integrateSeasonParcel(st, m, hx, hz, h, +1, resSum);
+        integrateSeasonParcel(st, m, hx, hz, h, -1, resWin);
+        double pSumMm = resSum[0];
+        double pWinMm = resWin[0];
+        double pAnnMm = 0.5 * (pSumMm + pWinMm);
+        double pNorm = clamp01(pAnnMm / (pAnnMm + CC_P_HALF_MM));
+        double foehnMean = 0.5 * (resSum[1] + resWin[1]);
+        return new Cell(h, pNorm, pSumMm, pWinMm, foehnMean);
+    }
+
+    static long key(int cx, int cz) {
+        return com.wegener.util.HashKeys.of(cx, cz);
     }
 
     // ===== 基元 =====

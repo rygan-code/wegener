@@ -361,7 +361,7 @@ public final class PiedmontSprings {
             double rr = r * shp * 1.12;
             double ux = Math.cos(th + ang), uz = Math.sin(th + ang);
             double rx = cx + rr * ux, rz = cz + rr * uz;
-            double[] rpn = Ponds.near(rx, rz);
+            double[] rpn = Ponds.nearWithin(rx, rz, 1.10);
             if (MacroHydro.nearestRiverEdgeWithin(rx, rz, 20.0, true) < 16.0
                     || Creeks.edgeDistance(rx, rz, 8, false) < 6.0
                     || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
@@ -436,7 +436,7 @@ public final class PiedmontSprings {
                 }
             }
             if (!foundCand) break;
-            double[] bpn = Ponds.near(bestNx, bestNz);
+            double[] bpn = Ponds.nearWithin(bestNx, bestNz, 1.10);
             if (MacroHydro.nearestRiverEdgeWithin(bestNx, bestNz, 18.0, true) < 14.0
                     || Creeks.edgeDistance(bestNx, bestNz, 14, false) < 10.0
                     || !Double.isNaN(MacroHydro.lakeWaterLevel(bestNx, bestNz))

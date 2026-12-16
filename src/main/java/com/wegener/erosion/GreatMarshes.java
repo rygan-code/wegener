@@ -1380,8 +1380,17 @@ public final class GreatMarshes {
                 double s1 = Math.min(48.0, 0.38 * distIn);
                 double p1x = inf.x() + utx * s1, p1z = inf.z() + utz * s1;
                 double p2x = lx - 0.30 * (lx - inf.x()), p2z = lz - 0.30 * (lz - inf.z());
-                double nearLv = MacroHydro.nearestWetRiverLevel(inf.x(), inf.z(), 8.0);
-                double lvStart = Math.max(effectiveWL, Double.isFinite(nearLv) ? Math.min(inf.lv(), nearLv) : inf.lv());
+                double hm0 = MacroHydro.finalHeight(inf.x(), inf.z());
+                double hPre0 = MacroErosion.preTalusForMarsh(inf.x(), inf.z(), hm0);
+                double directLv = MacroHydro.waterLevelForBed(inf.x(), inf.z(), hPre0);
+                double lvStart;
+                if (Double.isFinite(directLv)) {
+                    lvStart = Math.max(effectiveWL, Math.min(inf.lv(), directLv));
+                } else {
+                    double nearLv = MacroHydro.nearestWetRiverLevel(inf.x(), inf.z(), 8.0);
+                    double rawLv = Double.isFinite(nearLv) ? Math.min(inf.lv(), nearLv) : inf.lv();
+                    lvStart = Math.max(effectiveWL, Math.min(rawLv, hPre0 - 0.45));
+                }
                 double hwStart = Math.max(3.5, Math.min(16.0, inf.hw()));
                 double hwEnd = Math.max(hwStart * 1.35, 11.0);
                 double dep = Math.max(2.2, 2.0 + 1.5 * mc.areaFrac());
@@ -1389,10 +1398,12 @@ public final class GreatMarshes {
                 long chanSeed = st.seed ^ ((long) (k + 1) * 0x9E3779B97F4A7C15L);
                 ChannelArc tIn = buildArcCubic(chanSeed, inf.x(), inf.z(), p1x, p1z, p2x, p2z, lx, lz,
                     lvStart, effectiveWL, hwStart, hwEnd, dep, dep);
+                fitDescendingInflowLevels(tIn, lvStart, effectiveWL);
                 if (!validChannelArc(tIn, maxCut, null, null, null, chanList, true, false)) {
                     tIn = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deepEntry,
                         inf.x(), inf.z(), lx, lz, utx, utz, false, true,
                         lvStart, effectiveWL, hwStart, hwEnd, dep, maxCut, chanList);
+                    fitDescendingInflowLevels(tIn, lvStart, effectiveWL);
                     if (!validChannelArc(tIn, maxCut, null, null, null, chanList, true, false)) return null;
                 }
                 chanList.add(tIn);
@@ -2376,6 +2387,33 @@ public final class GreatMarshes {
              + fx * fz * grid[i00 + GN + 1];
     }
 
+    private static void fitDescendingInflowLevels(ChannelArc arc, double lvStart, double effectiveWL) {
+        if (arc == null || arc.xs.length < 2 || lvStart <= effectiveWL + 0.5) return;
+        int n = arc.xs.length;
+        double[] cumS = new double[n];
+        for (int i = 1; i < n; i++) {
+            cumS[i] = cumS[i - 1] + Math.hypot(arc.xs[i] - arc.xs[i - 1], arc.zs[i] - arc.zs[i - 1]);
+        }
+        double totalLen = cumS[n - 1];
+        if (totalLen <= 1e-6) return;
+        arc.lvs[0] = lvStart;
+        arc.lvs[n - 1] = effectiveWL;
+        for (int i = 1; i <= n - 2; i++) {
+            double hm = MacroHydro.finalHeight(arc.xs[i], arc.zs[i]);
+            double hPre = MacroErosion.preTalusForMarsh(arc.xs[i], arc.zs[i], hm);
+            double lvLin = lvStart + (effectiveWL - lvStart) * (cumS[i] / totalLen);
+            double lvTarget = Math.max(effectiveWL, Math.min(lvLin, hPre - 0.45));
+            double segLen = Math.max(1e-6, cumS[i] - cumS[i - 1]);
+            arc.lvs[i] = Math.min(arc.lvs[i - 1],
+                Math.max(effectiveWL, Math.max(arc.lvs[i - 1] - 0.65 * segLen, lvTarget)));
+        }
+        for (int i = n - 2; i >= 1; i--) {
+            double segLen = Math.max(1e-6, cumS[i + 1] - cumS[i]);
+            arc.lvs[i] = Math.max(arc.lvs[i + 1],
+                Math.min(arc.lvs[i], arc.lvs[i + 1] + 0.65 * segLen));
+        }
+    }
+
     /** 将入泽/出泽分汊水道水面沿真实湿地岸线边界平齐至 effectiveWL，杜绝泽内悬空水位跃迁与侧漏。 */
     private static void gradeChannelsToBasinShore(List<ChannelArc> chanList, double[] distToWet,
                                                   double originX, double originZ, double effectiveWL) {
@@ -2400,10 +2438,22 @@ public final class GreatMarshes {
                         for (int i = 1; i < n; i++) arc.lvs[i] = effectiveWL;
                     } else {
                         double sShore = Math.max(1e-6, cumS[iShore]);
-                        for (int i = 0; i <= iShore; i++) {
-                            arc.lvs[i] = lv0 + (effectiveWL - lv0) * sstep01(cumS[i] / sShore);
+                        arc.lvs[0] = lv0;
+                        for (int i = 1; i < iShore; i++) {
+                            double sstepLv = lv0 + (effectiveWL - lv0) * sstep01(cumS[i] / sShore);
+                            arc.lvs[i] = Math.min(arc.lvs[i], sstepLv);
                         }
-                        for (int i = iShore + 1; i < n; i++) arc.lvs[i] = effectiveWL;
+                        for (int i = iShore; i < n; i++) arc.lvs[i] = effectiveWL;
+                        for (int i = 1; i < iShore; i++) {
+                            double segLen = Math.max(1e-6, cumS[i] - cumS[i - 1]);
+                            arc.lvs[i] = Math.min(arc.lvs[i - 1],
+                                Math.max(effectiveWL, Math.max(arc.lvs[i - 1] - 0.65 * segLen, arc.lvs[i])));
+                        }
+                        for (int i = iShore - 1; i >= 1; i--) {
+                            double segLen = Math.max(1e-6, cumS[i + 1] - cumS[i]);
+                            arc.lvs[i] = Math.max(arc.lvs[i + 1],
+                                Math.min(arc.lvs[i], arc.lvs[i + 1] + 0.65 * segLen));
+                        }
                     }
                 }
             } else if (Math.abs(lv0 - effectiveWL) <= 0.05 && lv1 < effectiveWL - 0.05) {

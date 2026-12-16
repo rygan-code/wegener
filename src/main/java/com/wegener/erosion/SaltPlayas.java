@@ -278,7 +278,7 @@ public final class SaltPlayas {
                     || Oxbows.coastalFade(rx, rz) < 0.99) {
                 return null;
             }
-            double[] rpn = Ponds.near(rx, rz);
+            double[] rpn = Ponds.nearWithin(rx, rz, 1.05);
             if (rpn != null && rpn[0] < 1.05) return null;
             if ((k & 1) == 0 && Ponds.at(cx + 0.55 * rr * Math.cos(th + ang), cz + 0.55 * rr * Math.sin(th + ang)) != null) {
                 return null;

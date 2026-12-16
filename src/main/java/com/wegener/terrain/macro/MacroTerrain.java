@@ -643,7 +643,7 @@ public final class MacroTerrain {
         final long[][] hsActiveVkey = new long[1][121];
         int hsLipN, hsIceN;
         final int[] hsLipIdx = new int[121], hsIceIdx = new int[121];
-        final Block[] blocks = new Block[64];
+        final Block[] blocks = new Block[256];
         final double[] d = new double[FINE_N];
         final double[] trkD = new double[FINE_N];
         final int[] trkK = new int[FINE_N];
@@ -690,7 +690,10 @@ public final class MacroTerrain {
         final double[] cs = new double[8];   // 0126 cratonSed 输出（[5]=浅海沉积, [6]=forelandB, [7]=coastal）
         double lastGap, lastSec, lastMicro;
         final boolean[] cont = new boolean[MAX_PLATES], crustDone = new boolean[MAX_PLATES];
-        final ContBlock[] cblk = new ContBlock[32];
+        final ContBlock[] cblk = new ContBlock[64];
+        final Work root;
+        boolean velGuard, calGuard, arcGuard, vbaseGuard;
+        Work workVel, workCal, workNested, workVbase;
         // 参数缓存（键含 epoch → 换种子自动失效；纯函数记忆，不影响结果；仅主 WORK 分配以节省嵌套栈内存）
         final long[] memoX, memoZ, memoEpoch;
         final double[] memoH;
@@ -704,8 +707,9 @@ public final class MacroTerrain {
         final double[][] plateVal;
         final long[] contKeyC;
         final double[][] contVal;
-        Work(SiteCache sites, boolean withMemo) {
+        Work(SiteCache sites, boolean withMemo, Work root) {
             this.sites = sites;
+            this.root = root != null ? root : this;
             if (withMemo) {
                 this.memoX = new long[MEMO]; this.memoZ = new long[MEMO]; this.memoEpoch = new long[MEMO];
                 this.memoH = new double[MEMO];
@@ -725,6 +729,31 @@ public final class MacroTerrain {
             this.contVal = sites.contVal;
             java.util.Arrays.fill(arcCellEp, -1L);
         }
+        Work getWorkVel() { return workVel != null ? workVel : (workVel = new Work(sites, false, root)); }
+        Work getWorkCal() { return workCal != null ? workCal : (workCal = new Work(sites, false, root)); }
+        Work getWorkNested() { return workNested != null ? workNested : (workNested = new Work(sites, false, root)); }
+        Work getWorkVbase() { return workVbase != null ? workVbase : (workVbase = new Work(sites, false, root)); }
+    }
+
+    private static double fastExpm1(double x) {
+        if (x >= 0.01 || x <= -0.01) return Math.exp(x) - 1.0;
+        return x * (1.0 + x * (0.5 + x * (0.16666666666666666 + x * (0.041666666666666664 + x * 0.008333333333333333))));
+    }
+
+    private static double fastLog1p(double x) {
+        return x >= 0.01 ? Math.log(1.0 + x) : Math.log1p(x);
+    }
+
+    private static double fastTanh(double x) {
+        if (x >= 18.0) return 1.0;
+        if (x <= -18.0) return -1.0;
+        double ax = Math.abs(x);
+        if (ax < 0.02) {
+            double x2 = x * x;
+            return x * (1.0 - x2 * (0.3333333333333333 - x2 * 0.13333333333333333));
+        }
+        double e2 = Math.exp(2.0 * x);
+        return (e2 - 1.0) / (e2 + 1.0);
     }
 
     private static final int SITE_CACHE = 8192;   // 2 路组相联
@@ -828,7 +857,7 @@ public final class MacroTerrain {
             double winFade = 1.0 - smoothstep(AGE_WIN_LO, AGE_WIN_HI, d);
             double wCand = B.rsDivW[i] * winFade;
             if (wCand > 0.0) {
-                sum += wCand * Math.expm1((OCEAN_AGE_MAX_MA - tRaw) / OCEAN_AGE_SOFT_TAU);
+                sum += wCand * fastExpm1((OCEAN_AGE_MAX_MA - tRaw) / OCEAN_AGE_SOFT_TAU);
             }
         }
         if (plateSlot >= 0 && m > 1) {
@@ -845,12 +874,12 @@ public final class MacroTerrain {
                 if (tRawLoc >= OCEAN_AGE_MAX_MA) continue;
                 double divW = smoothstep(0.05, 0.35, div) * (1.0 - smoothstep(0.55 * E_CUT, 0.9 * E_CUT, e));
                 if (divW > 0.0) {
-                    sum += divW * Math.expm1((OCEAN_AGE_MAX_MA - tRawLoc) / OCEAN_AGE_SOFT_TAU);
+                    sum += divW * fastExpm1((OCEAN_AGE_MAX_MA - tRawLoc) / OCEAN_AGE_SOFT_TAU);
                 }
             }
         }
         if (sum <= 0.0) return 1.0;
-        double tMa = Math.max(0.0, OCEAN_AGE_MAX_MA - OCEAN_AGE_SOFT_TAU * Math.log1p(sum));
+        double tMa = Math.max(0.0, OCEAN_AGE_MAX_MA - OCEAN_AGE_SOFT_TAU * fastLog1p(sum));
         return tMa / OCEAN_AGE_MAX_MA;
     }
 
@@ -1217,15 +1246,7 @@ public final class MacroTerrain {
         return v;
     }
 
-    private static final ThreadLocal<Work> WORK = ThreadLocal.withInitial(() -> new Work(new SiteCache(), true));
-    private static final ThreadLocal<Work> WORK_NESTED = ThreadLocal.withInitial(() -> new Work(WORK.get().sites, false));
-    private static final ThreadLocal<boolean[]> ARC_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
-    private static final ThreadLocal<Work> WORK_CAL = ThreadLocal.withInitial(() -> new Work(WORK.get().sites, false));
-    private static final ThreadLocal<boolean[]> CAL_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
-    private static final ThreadLocal<Work> WORK_VEL = ThreadLocal.withInitial(() -> new Work(WORK.get().sites, false));
-    private static final ThreadLocal<boolean[]> VEL_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
-    private static final ThreadLocal<Work> WORK_VBASE = ThreadLocal.withInitial(() -> new Work(WORK.get().sites, false));
-    private static final ThreadLocal<boolean[]> VBASE_GUARD = ThreadLocal.withInitial(() -> new boolean[1]);
+    private static final ThreadLocal<Work> WORK = ThreadLocal.withInitial(() -> new Work(new SiteCache(), true, null));
 
     // ===== 核心求值 =====
 
@@ -1239,14 +1260,15 @@ public final class MacroTerrain {
             + WARP_C_AMP * noise(seed ^ 0xA3D07L, x, z, WARP_C_WL, 1);
 
         // 2. 邻域细胞（块缓存）与距离
-        Work w = VEL_GUARD.get()[0] ? WORK_VEL.get()
-            : CAL_GUARD.get()[0] ? WORK_CAL.get()
-            : ARC_GUARD.get()[0] ? WORK_NESTED.get()
-            : VBASE_GUARD.get()[0] ? WORK_VBASE.get()
-            : WORK.get();   // 0082：岛弧火山选址与基底倾角收敛的嵌套求值各自使用独立缓存
+        Work root = WORK.get();
+        Work w = (!root.velGuard && !root.calGuard && !root.arcGuard && !root.vbaseGuard) ? root
+            : root.velGuard ? root.getWorkVel()
+            : root.calGuard ? root.getWorkCal()
+            : root.arcGuard ? root.getWorkNested()
+            : root.getWorkVbase();   // 0082：岛弧火山选址与基底倾角收敛的嵌套求值各自使用独立缓存
         long gx0 = (long) Math.floor(wx / FINE_GRID), gz0 = (long) Math.floor(wz / FINE_GRID);
-        // 细胞块：8×8 直接映射缓存（按需懒分配，覆盖 floodTile 7×7 细胞块窗口不抖动）
-        int bslot = (((int) gx0 & 7) << 3) | ((int) gz0 & 7);
+        // 细胞块：16×16 直接映射缓存（按需懒分配，覆盖宽气候 sweep 与 floodTile 细胞块窗口不抖动）
+        int bslot = (((int) gx0 & 15) << 4) | ((int) gz0 & 15);
         Block B = w.blocks[bslot];
         if (B == null) { B = new Block(); w.blocks[bslot] = B; }
         if (!B.valid || B.seed != seed || B.gx != gx0 || B.gz != gz0) {
@@ -2524,8 +2546,8 @@ public final class MacroTerrain {
             diag.microM1W = w.microM1W;
             diag.microM2W = microM2W;
             diag.iceLipW = iceLipW;
-            if (CAL_GUARD.get()[0]) { diag.crust = crust; diag.core = core; diag.mountain = mEnv; return base; }
-            if (ARC_GUARD.get()[0]) {
+            if (w.root.calGuard) { diag.crust = crust; diag.core = core; diag.mountain = mEnv; return base; }
+            if (w.root.arcGuard) {
                 diag.kind = e1 < 3500 ? bestKind : -1;
                 diag.side = bestSide;
                 diag.e1 = e1;
@@ -2535,7 +2557,7 @@ public final class MacroTerrain {
                 return base;
             }
         }
-        boolean vbaseMode = VBASE_GUARD.get()[0];
+        boolean vbaseMode = w.root.vbaseGuard;
         double hs = vbaseMode ? 0.0 : hotspots(w, seed, x, z);
         double faGate = 1 - smoothstep(0.48, 0.56, cs);
         double regRaw = land > 0 ? noise(seed ^ 0xC7D8EL, wx, wz, REGIONAL_WL, 2) : 0.0;
@@ -2545,7 +2567,7 @@ public final class MacroTerrain {
             dome = w.domeOut[0]; domeW = w.domeOut[1];
         }
         if (diag != null) { diag.dome = dome; diag.domeW = domeW; diag.rift = Math.max(0, -rift); }
-        double arcV = (vbaseMode || ARC_GUARD.get()[0] || e1 > 4200 ? 0 : arcVolcanoes(w, seed, x, z))
+        double arcV = (vbaseMode || w.root.arcGuard || e1 > 4200 ? 0 : arcVolcanoes(w, seed, x, z))
             * (1.0 - smoothstep(0.05, 0.23, w.accrW)) * (1.0 - smoothstep(0.24, 0.68, w.backArcW));
         double mtnTexFade = smoothstep(0.18, 0.62, Math.max(c, smoothstep(50.0, 68.0, isoFull)));
         double mountainDelta = mtnTexFade * (mountain - mEnv) + paleoThickKm * AIRY_B_PER_KM * (sutTex - 1.0);
@@ -2713,7 +2735,7 @@ public final class MacroTerrain {
             else if (B.rPid[b] == pidD) nbD = b;
         }
         double initBnx = side == 0 ? nx : -nx, initBnz = side == 0 ? nz : -nz;
-        double err0 = 600.0 * StrictMath.tanh((w.dP[down] - w.dP[over]) / 1200.0);
+        double err0 = 600.0 * fastTanh((w.dP[down] - w.dP[over]) / 1200.0);
         double px0 = wx + err0 * initBnx, pz0 = wz + err0 * initBnz;
         double bestProx = 0.0;
         double[] trk = w.trkOut;
@@ -2740,7 +2762,7 @@ public final class MacroTerrain {
                 bnx = trk[1] - trk[4]; bnz = trk[2] - trk[5];
                 double bnl = Math.sqrt(bnx * bnx + bnz * bnz + 0.25);
                 bnx /= bnl; bnz /= bnl;
-                double err = 600.0 * StrictMath.tanh((trk[3] - trk[0]) / 1200.0);
+                double err = 600.0 * fastTanh((trk[3] - trk[0]) / 1200.0);
                 px += err * bnx; pz += err * bnz;
             } else {
                 bnx = initBnx; bnz = initBnz;
@@ -2767,7 +2789,7 @@ public final class MacroTerrain {
     private static void evalHotspotLip(
             Work w, long seed, double x, double z, double crustBg, double ridge, double mtn, double trench, double backArcW, double[] out9) {
         for (int i = 0; i < 9; i++) out9[i] = 0.0;
-        if (VEL_GUARD.get()[0] || CAL_GUARD.get()[0]) return;
+        if (w.root.velGuard || w.root.calGuard) return;
         double ocGate = (1.0 - smoothstep(0.14, 0.40, crustBg))
             * (1.0 - smoothstep(8.0, 26.0, trench))
             * (1.0 - smoothstep(0.12, 0.40, backArcW));
@@ -2991,15 +3013,15 @@ public final class MacroTerrain {
         var cache = (st != null && st.seed == seed) ? st.calGeo : null;
         double[] g = cache != null ? cache.get(key) : null;
         if (g != null) return g;
-        boolean[] gd = CAL_GUARD.get();
-        boolean was = gd[0];
+        Work root = WORK.get();
+        boolean was = root.calGuard;
         Diag d = new Diag();
         d.mode = 4;
-        gd[0] = true;
+        root.calGuard = true;
         try {
             eval(seed, hx, hz, d, false);
         } finally {
-            gd[0] = was;
+            root.calGuard = was;
         }
         g = new double[] {d.crust, d.core, com.wegener.climate.MacroClimate.latitudePrecip(com.wegener.climate.MacroClimate.latitude01(seed, hz))};
         if (cache != null) {
@@ -3131,14 +3153,14 @@ public final class MacroTerrain {
             Double cached = st.volcBase.get(bk);
             if (cached != null) return cached;
         }
-        boolean[] g = VBASE_GUARD.get();
-        boolean was = g[0];
-        g[0] = true;
+        Work root = WORK.get();
+        boolean was = root.vbaseGuard;
+        root.vbaseGuard = true;
         double b0;
         try {
             b0 = eval(seed, vo[0], vo[1], null, false);
         } finally {
-            g[0] = was;
+            root.vbaseGuard = was;
         }
         if (canCache) {
             if (st.volcBase.size() > 48_000) st.volcBase.clear();
@@ -3531,13 +3553,13 @@ public final class MacroTerrain {
     private static final double[] NO_HOTSPOT = {Double.NaN};
 
     private static double[] plateVelocityIsolated(Work callerW, long seed, double x, double z) {
-        boolean[] g = VEL_GUARD.get();
-        boolean was = g[0];
-        g[0] = true;
+        Work root = callerW.root;
+        boolean was = root.velGuard;
+        root.velGuard = true;
         try {
             return plateVelocity(seed, x, z);
         } finally {
-            g[0] = was;
+            root.velGuard = was;
         }
     }
 
@@ -3778,8 +3800,8 @@ public final class MacroTerrain {
         long gx0 = (long) Math.floor(x / PANGAEA_GRID), gz0 = (long) Math.floor(z / PANGAEA_GRID);
         // 下限 PANGAEA_FLOOR：低于它时 f+扰动 必在陆核边缘之外（地壳恒 0），取 max 不改变结果，
         // 却允许按距离下界剪掉远处陆核（椭圆距离 ≥ 0.75×欧氏距离）
-        // 32×32 陆核块，32 槽（8×4）直接映射按需懒分配（覆盖极扁长半岛与簇聚位移最远 3.28 格距外伸；块边界紧包剪枝防数组越界）
-        int cslot = (((int) gx0 & 7) << 2) | ((int) gz0 & 3);
+        // 32×32 陆核块，64 槽（8×8）直接映射按需懒分配（覆盖极扁长半岛与簇聚位移最远 3.28 格距外伸；块边界紧包剪枝防数组越界）
+        int cslot = (((int) gx0 & 7) << 3) | ((int) gz0 & 7);
         ContBlock blk = w.cblk[cslot];
         if (blk == null) {
             blk = new ContBlock();
@@ -4765,15 +4787,15 @@ public final class MacroTerrain {
             return v;
         }
         double cx = (gx + 0.2 + 0.6 * u01(mix(k, 1))) * ARC_GRID, cz = (gz + 0.2 + 0.6 * u01(mix(k, 2))) * ARC_GRID;
-        boolean[] g = ARC_GUARD.get();
-        boolean was = g[0];
+        Work root = WORK.get();
+        boolean was = root.arcGuard;
         Diag d = new Diag();
         d.mode = 3;
-        g[0] = true;
+        root.arcGuard = true;
         try {
             eval(seed, cx, cz, d, false);   // 边界类型/侧/距离/地壳值/平板俯冲宏求值即完备
         } finally {
-            g[0] = was;
+            root.arcGuard = was;
         }
         double prob = u01(mix(k, 3));
         double sh = smoothstep(0.04, 0.32, d.accrShift);

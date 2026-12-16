@@ -202,7 +202,7 @@ public final class MacroErosion {
         double crkW = 1.0;
         double oxW = 1.0;
         if (includeFineHydro) {
-            double[] pn = Ponds.near(x, z);
+            double[] pn = Ponds.nearWithin(x, z, 1.65);
             pondW = pn == null ? 1.0 : sstep(1.30, 1.65, pn[0]);
             if (pondW <= 1e-4) return h;
             crkW = sstep(2.0, 12.0, Drainage.creekSignedEdgeDistance(x, z));
@@ -807,6 +807,12 @@ public final class MacroErosion {
     /** 0081c 小气候用：最近小湖的归一化距离 rho（无 +∞）。 */
     public static double pondRho(double x, double z) {
         double[] pn = Ponds.near(x, z);
+        return pn == null ? Double.POSITIVE_INFINITY : pn[0];
+    }
+
+    /** 0081c 小气候用：最近小湖的归一化距离 rho（仅搜索 ρ &lt; maxRho；无 → +∞）。 */
+    public static double pondRhoWithin(double x, double z, double maxRho) {
+        double[] pn = Ponds.nearWithin(x, z, maxRho);
         return pn == null ? Double.POSITIVE_INFINITY : pn[0];
     }
 

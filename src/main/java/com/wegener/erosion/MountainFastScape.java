@@ -1487,7 +1487,7 @@ public final class MountainFastScape {
         if (wetProtect <= 1e-4) return 0.0;
 
         double curv = f[6], sl16 = f[7], fStr = f[8];
-        double steepGuard = 1.0 - 0.78 * sstep(0.62, 1.10, sl16);
+        double steepGuard = 1.0 - 0.88 * sstep(0.55, 0.92, sl16);
         double softR = f[9], baseR = f[10], sedCov = f[11], fpFade = f[12];
         long s = st.seed;
         double refine = 0.0;
@@ -1523,7 +1523,7 @@ public final class MountainFastScape {
         }
 
         double strataSedW = sstep(0.28, 0.62, sedCov) * (1.0 - sstep(0.45, 0.75, baseR));
-        double strataSlopeW = sstep(0.20, 0.50, sl16) * (1.0 - sstep(0.68, 1.02, sl16));
+        double strataSlopeW = sstep(0.20, 0.50, sl16) * (1.0 - sstep(0.58, 0.86, sl16));
         double strataBase = strataSedW * strataSlopeW * wetProtect * fpFade;
         if (strataBase > 0.02) {
             Relief.ruggednessInto(x, z, sc.rug4);
@@ -1653,7 +1653,7 @@ public final class MountainFastScape {
     private static void heapPush(double[] hv, int[] hi, int[] len, double v, int idx) {
         int k = len[0]++;
         while (k > 0) {
-            int p = (k - 1) >>> 1;
+            int p = (k - 1) >>> 2;
             if (hv[p] < v || (hv[p] == v && hi[p] < idx)) break;
             hv[k] = hv[p]; hi[k] = hi[p]; k = p;
         }
@@ -1664,12 +1664,19 @@ public final class MountainFastScape {
         int n = --len[0];
         if (n <= 0) return;
         double lv = hv[n]; int li = hi[n];
-        int k = 0, half = n >>> 1;
-        while (k < half) {
-            int c = (k << 1) + 1, r = c + 1;
-            if (r < n && (hv[r] < hv[c] || (hv[r] == hv[c] && hi[r] < hi[c]))) c = r;
-            if (lv < hv[c] || (lv == hv[c] && li < hi[c])) break;
-            hv[k] = hv[c]; hi[k] = hi[c]; k = c;
+        int k = 0;
+        for (;;) {
+            int c0 = (k << 2) + 1;
+            if (c0 >= n) break;
+            int best = c0;
+            double bv = hv[c0]; int bi = hi[c0];
+            int end = Math.min(n, c0 + 4);
+            for (int c = c0 + 1; c < end; c++) {
+                double cv = hv[c]; int ci = hi[c];
+                if (cv < bv || (cv == bv && ci < bi)) { best = c; bv = cv; bi = ci; }
+            }
+            if (lv < bv || (lv == bv && li < bi)) break;
+            hv[k] = bv; hi[k] = bi; k = best;
         }
         hv[k] = lv; hi[k] = li;
     }

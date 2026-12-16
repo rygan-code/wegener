@@ -163,10 +163,10 @@ public final class GlacialCirques {
     }
 
     private static Cirque validate(long s, int gx, int gz, double cx, double cz, double r) {
-        if (MacroTerrain.height(cx, cz) < 145.0) return null;
+        double hMacro = MacroTerrain.height(cx, cz);
+        if (hMacro < 145.0) return null;
         double prec = MacroClimate.precipitation(cx, cz);
-        double lgmDrop = 4.5 * sstep(35.0, 55.0, MacroClimate.geoLatitudeDeg(cz)) * sstep(0.28, 0.55, prec);
-        if (MacroClimate.temperature(cx, cz) - lgmDrop >= -6.0 || prec < 0.30) return null;
+        if (prec < 0.25 || MacroClimate.lgmGlacierMassBalance(cx, cz, hMacro) <= 0.0) return null;
         for (double[] vo : MacroTerrain.volcanoCandidates(cx, cz)) {
             double dv = Math.hypot(cx - vo[0], cz - vo[1]);
             if (vo.length > 7 && vo[7] == 2) {
@@ -237,7 +237,7 @@ public final class GlacialCirques {
                     || Creeks.edgeDistance(rx, rz, 12, false) < 5.0) {
                 return null;
             }
-            double[] rpn = Ponds.near(rx, rz);
+            double[] rpn = Ponds.nearWithin(rx, rz, 1.05);
             if ((rpn != null && rpn[0] < 1.05)
                     || ((k & 1) == 0 && Ponds.at(cx + 0.55 * rr * ux, cz + 0.55 * rr * uz) != null)) {
                 return null;

@@ -19,7 +19,7 @@ public final class Discharge {
     public static final double S_REF = 0.008, S_MIN = 0.0015, S_MAX = 0.06;
     public static final double N_REF = 0.035, N_MIN = 0.022, N_MAX = 0.060;
     public static final double MANNING_ALPHA = 0.25, MANNING_BETA = 0.15;
-    public static final double THALWEG_MULT = 1.35;
+    public static final double THALWEG_MULT = 1.54; // 与 Drainage.carveBed 抛物槽 (1 - u^1.85) 截面积守恒：D_max / D̄ = (1.85+1)/1.85 ≈ 1.5405
     public static final double RW_MIN = 0.72, RW_MAX = 1.38;
     static final double KM_PER_BLOCK = 0.83, HACK_C = 1.4, HACK_E = 0.6, Q_AREA = 256.0 * 256.0;
 

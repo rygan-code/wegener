@@ -31,8 +31,8 @@ final class Creeks {
     static final double STEP = 24;          // 追踪步长（12→24：追踪成本是冷启动大头）
     static final int MAX_STEPS = 20;        // 最长 480 格（< 1 格 → 查询窗 3×3；0080m 试过 768/5×5：冷启动 +~20 ms/chunk，密度提升主要来自溪流门槛）
     static final int MIN_STEPS = 2;         // 最短 48 格
-    static final int OUT_STEPS = 24; // 0080q 湖出流溪最多步数（24 步 = 576 格，兼顾湿地湖出流连通性与远邻计算隔离）
-    static final double OUT_TRACE_BOUND = 790.0;
+    static final int OUT_STEPS = 42; // 湖出流溪最多步数（42 步 = 1008 格，受 bound5x5 安全内边距 SAFE_5X5_PAD=127 严格限幅于 5×5 窗内，完整跨过结晶盾地 800–1050 格宽分水岭）
+    static final double OUT_TRACE_BOUND = 1220.0;
     static final int GP_OUT_STEPS = 15; // 山麓冰川湖终碛溢流溪（15 步 = 360 格）
     static final double GP_OUT_TRACE_BOUND = 460.0;
     static final int SEA_MIN_STEPS = 14;    // 直接入海的溪最短 336 格，减少沿海梳状平行短溪，促使其优先汇入附近干流
@@ -76,6 +76,7 @@ final class Creeks {
         final double joinLv;      // 汇入的河/湖/海水位（并入别的溪时不用）
         final boolean fromLake;   // 从小湖/冰川湖溢出口接出的出流溪（口部保持足够宽度）
         final double lakeEvapLoss; // 0.5.0 源湖 Budyko P/PET 蒸发损耗分数 ∈ [0, 0.85]
+        final double lakeRadius;   // 0.7.0 源湖名义半径（供湖出流溪按集水面积折算初始水量）
         final double headCapLv;    // 若源头为固定水位冰川山麓湖则限定水位上限（否则 NaN）
         double p = 0.5;           // 0123 源格降水 + 山地产流（流量换算用；build 末尾统一赋值）
         final Creek into;         // 并入的溪（本格先追出的，或 0126 更高优先级邻格的终稿溪），否则 null
@@ -103,10 +104,15 @@ final class Creeks {
         }
 
         Creek(State state, double[] xs, double[] zs, double[] lv, double joinLv, Creek into, int intoSeg, double intoT, boolean fromLake, double lakeEvapLoss, double headCapLv) {
+            this(state, xs, zs, lv, joinLv, into, intoSeg, intoT, fromLake, lakeEvapLoss, headCapLv, 0.0);
+        }
+
+        Creek(State state, double[] xs, double[] zs, double[] lv, double joinLv, Creek into, int intoSeg, double intoT, boolean fromLake, double lakeEvapLoss, double headCapLv, double lakeRadius) {
             this.state = state;
             this.fromLake = fromLake;
             this.lakeEvapLoss = lakeEvapLoss;
             this.headCapLv = headCapLv;
+            this.lakeRadius = lakeRadius;
             if (into != null) {   // 0107 并入点落到下游溪蜿蜒后的实际位置（原按其原折线定，蜿蜒后会偏开几格）
                 double[] q = into.pointAt(intoSeg + intoT);
                 int nPts = xs.length;
@@ -234,6 +240,12 @@ final class Creeks {
             return k;
         }
 
+        /** 外流湖上游集水区基准流量（按湖沼学典型集水面积比 D_R ≈ 16 折算 A_catch = 16·π·R²，再经 flowScale 扣减湖面 Budyko 蒸发损耗）。 */
+        double lakeBaseQ() {
+            if (!fromLake || lakeRadius <= 0.0) return 0.0;
+            return Math.max(0.0, p) * (16.0 * Math.PI * lakeRadius * lakeRadius / (256.0 * 256.0));
+        }
+
         double karstExitHalfW() {
             return karstBaseQ() > 0.0 ? halfWidth(0.0) : 0.0;
         }
@@ -241,7 +253,7 @@ final class Creeks {
         double halfWidth(double pp) {
             double L = upLen(pp);
             double kbq = karstBaseQ();
-            double qq = q(L) * flowScale() + kbq;
+            double qq = (q(L) + lakeBaseQ()) * flowScale() + kbq;
             double slp = smoothSlopeAt(pp);
             double[] ha = hydroAttrs();
             double n = com.wegener.hydro.Discharge.bedRoughness(slp, ha[0], ha[2], qq);
@@ -249,6 +261,7 @@ final class Creeks {
             double fullW = com.wegener.hydro.Discharge.manningHalfWidth(qq, slp, n, rW);
             if (kbq > 0.0) return Math.min(W_MAX, fullW);
             if (fromLake) {
+                if (lakeRadius > 0.0) return Math.min(W_MAX, fullW);
                 double fL = sstep01(L / 90.0);
                 double wMin = Math.min(2.2, fullW);
                 return Math.min(W_MAX, wMin + (fullW - wMin) * fL);
@@ -262,7 +275,7 @@ final class Creeks {
         double depthAt(double pp) {
             double L = upLen(pp);
             double kbq = karstBaseQ();
-            double qq = q(L) * flowScale() + kbq;
+            double qq = (q(L) + lakeBaseQ()) * flowScale() + kbq;
             double slp = smoothSlopeAt(pp);
             double[] ha = hydroAttrs();
             double n = com.wegener.hydro.Discharge.bedRoughness(slp, ha[0], ha[2], qq);
@@ -271,6 +284,7 @@ final class Creeks {
                 com.wegener.hydro.Discharge.manningMeanDepth(qq, slp, n, rW));
             if (kbq > 0.0) return fullD;
             if (fromLake) {
+                if (lakeRadius > 0.0) return fullD;
                 double fL = sstep01(L / 90.0);
                 return fullD * (0.85 + 0.15 * fL);
             }
@@ -289,7 +303,7 @@ final class Creeks {
         }
 
         double outletDischarge() {
-            return q(totalUp()) * flowScale();
+            return (q(totalUp()) + lakeBaseQ()) * flowScale();
         }
 
         /** 本溪全长 + 汇入它的支流总长（计入下游溪的上游长度）。 */
@@ -2386,7 +2400,7 @@ final class Creeks {
         }
         if (MacroHydro.finalHeight(snap(x), snap(z)) < SEA + (aimTarget != null ? 0.4 : 2.0)) return null;   // 海/海边（陆海按河槽面判，见下；吸附格点与 dirSurf 共用缓存）
         double h = dirSurf(state, x, z);
-        boolean mtnTrace = maxSteps >= MTN_MAX_STEPS;
+        boolean mtnTrace = head == null && maxSteps >= MTN_MAX_STEPS;
         int stepCap = mtnTrace ? maxSteps * 2 : maxSteps;
         double[] xs = new double[stepCap + 24], zs = new double[stepCap + 24], hs = new double[stepCap + 24];
         int n = 0;
@@ -2670,7 +2684,7 @@ final class Creeks {
                     break;
                 }
                 boolean isoCoast = isoCoastCand;
-                if (!seaLenStrict && !isoCoast) {
+                if (head == null && !seaLenStrict && !isoCoast) {
                     if (mtnTrace || step < ISO_SEA_MIN_STEPS || com.wegener.hydro.MacroHydro.inlandSea(x, z)) return null;
                     if (com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) <= 520.0) return null;
                     isoCoast = true;
@@ -2678,7 +2692,7 @@ final class Creeks {
                 boolean liftedDryPit = !com.wegener.hydro.MacroHydro.isOpenOceanAt(x, z)
                     && com.wegener.hydro.MacroHydro.inlandBasinProtectFade(x, z) > 0.5;
                 if (liftedDryPit) return null;
-                if (!mtnTrace && !com.wegener.hydro.MacroHydro.inlandSea(x, z)) {
+                if (head == null && !mtnTrace && !com.wegener.hydro.MacroHydro.inlandSea(x, z)) {
                     double rEdge = isoCoast ? Double.POSITIVE_INFINITY : com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z);
                     if (rEdge <= 260.0) {
                         return null;
@@ -2820,9 +2834,9 @@ final class Creeks {
             sx[i] = 0.5 * xs[i] + 0.25 * (xs[i - 1] + xs[i + 1]);
             sz[i] = 0.5 * zs[i] + 0.25 * (zs[i - 1] + zs[i + 1]);
         }
-        double evapLoss = (head != null && src != null && src.length >= 3)
-            ? Ponds.chainEvapLossFraction(src[0], src[1], src[2]) : 0.0;
-        return new Creek(state, sx, sz, lv, join, into, intoSeg, intoT, head != null, evapLoss, headCapLv);
+        double lakeR = (head != null && src != null && src.length >= 3 && Double.isFinite(src[2])) ? Math.max(0.0, src[2]) : 0.0;
+        double evapLoss = lakeR > 0.0 ? Ponds.chainEvapLossFraction(src[0], src[1], lakeR) : 0.0;
+        return new Creek(state, sx, sz, lv, join, into, intoSeg, intoT, head != null, evapLoss, headCapLv, lakeR);
     }
 
     static double dirSurf(double x, double z) {

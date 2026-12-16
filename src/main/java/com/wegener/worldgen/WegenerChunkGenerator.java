@@ -1646,8 +1646,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 }
                 if (isTundraZone(zone)) continue;
                 boolean coldSnowZone = WaterFill.isColdSlopeSnowBiome(zone);
-                boolean belowSnowLine = tempLoc <= com.wegener.climate.ClimateZone.snowLineTemp(
-                    com.wegener.climate.MacroClimate.precipitation(x, z));
+                boolean belowSnowLine = com.wegener.climate.MacroClimate.isAboveSnowLine(x, z, y0);
                 if (polarLow && (!coldSnowZone || !belowSnowLine)) continue;
                 boolean treelessSnow = zone == com.wegener.climate.ClimateZone.SNOWY_SLOPES
                     || zone == com.wegener.climate.ClimateZone.FROZEN_PEAKS
@@ -2593,20 +2592,22 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     }
                 }
 
-                double rho = com.wegener.erosion.MacroErosion.pondRho(x, z);
-                if (!onStoneRim && tLoc < 0.0 && rho >= 1.0 && rho <= 1.45) {
-                    double rw = sstep01((1.45 - rho) / 0.45);
-                    double rh = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7E201L, x, z, 14.0, 2, 0.5);
-                    if (rh < 0.78 * rw) {
-                        var rimSt = (rh < 0.28 ? net.minecraft.world.level.block.Blocks.MUD
-                            : rh < 0.56 ? net.minecraft.world.level.block.Blocks.PODZOL
-                            : net.minecraft.world.level.block.Blocks.MOSS_BLOCK).defaultBlockState();
-                        chunk.setBlockState(bp.set(x, y0, z), rimSt, false);
-                        if (tLoc < -7.0 && rh < 0.16 * rw && y0 >= 65) {
-                            bp.set(x, y0 - 2, z);
-                            var sub = chunk.getBlockState(bp);
-                            if (!sub.isAir() && sub.getFluidState().isEmpty() && !sub.is(net.minecraft.world.level.block.Blocks.BEDROCK)) {
-                                chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.PACKED_ICE.defaultBlockState(), false);
+                if (!onStoneRim && tLoc < 0.0) {
+                    double rho = com.wegener.erosion.MacroErosion.pondRhoWithin(x, z, Math.nextUp(1.45));
+                    if (rho >= 1.0 && rho <= 1.45) {
+                        double rw = sstep01((1.45 - rho) / 0.45);
+                        double rh = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7E201L, x, z, 14.0, 2, 0.5);
+                        if (rh < 0.78 * rw) {
+                            var rimSt = (rh < 0.28 ? net.minecraft.world.level.block.Blocks.MUD
+                                : rh < 0.56 ? net.minecraft.world.level.block.Blocks.PODZOL
+                                : net.minecraft.world.level.block.Blocks.MOSS_BLOCK).defaultBlockState();
+                            chunk.setBlockState(bp.set(x, y0, z), rimSt, false);
+                            if (tLoc < -7.0 && rh < 0.16 * rw && y0 >= 65) {
+                                bp.set(x, y0 - 2, z);
+                                var sub = chunk.getBlockState(bp);
+                                if (!sub.isAir() && sub.getFluidState().isEmpty() && !sub.is(net.minecraft.world.level.block.Blocks.BEDROCK)) {
+                                    chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.PACKED_ICE.defaultBlockState(), false);
+                                }
                             }
                         }
                     }

@@ -97,6 +97,44 @@ public final class Relief {
         return evalNoHydro(x, z, h1, false, null);
     }
 
+    /** 气候/生物群系专用的中宏观地质起伏（剔除 λ=35 格冰碛微丘、平原缓波、沙丘与冻胀丘以免群系椒盐效应）。 */
+    public static double climateMesoAt(double x, double z, double h1, boolean noHydro) {
+        double fc = com.wegener.erosion.WaterMask.coastFade(h1);
+        if (fc <= 0.0) return 0.0;
+        Memo rm = MEMO.get();
+        double[] g = noHydro ? rm.gStaticParts : rm.gParts;
+        geoInto(x, z, g);
+        double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[4];
+        long s = MacroClimate.seed();
+        double aBase = BASE_AMP * (1 - BASE_SED_DAMP * sed);
+        double aKnob = KNOB_AMP * crat;
+        double aHill = HILL_PROV_AMP * hill + BR_RELIEF_AMP * brWeight(br);
+        double aMtn = MTN_CRAG_SHARE * Math.max(0, mtn);
+        double arid = g[14];
+        double flat = 1.0;
+        double cliffs = karstRelief(s, x, z, g, h1) + alpineAreteRelief(s, x, z, g, h1);
+        if (!noHydro) {
+            double[] tb = null;
+            if (g[16] > 1e-4) {
+                double tableW = g[16] * tablelandDissection(x, z);
+                if (tableW > 1e-4) tb = tablelandEval(s, x, z, tableW, h1);
+            }
+            double badW = badlandsW(s, x, z, g);
+            double badEdge = sstep(0.02, 0.06, badW);
+            double badTop = badEdge > 0 ? badEdge * badW * sstep(0.35, 0.39, fbm(s ^ 0x3E5AL, x, z, 420, 3, 0.5)) : 0;
+            flat = 1.0 - 0.85 * Math.max(tb != null ? tb[1] : 0.0, badTop);
+            double badR = badEdge <= 0 ? 0.0 : badEdge * badlandsReliefWithW(s, x, z, badW, h1);
+            cliffs += (tb != null ? tb[0] : 0.0) + badR + inselbergs(s, x, z);
+        }
+        double f150 = fbm(s ^ 0x5E11L, x, z, MESO_WL, MESO_OCT, MESO_PERSIST);
+        double mh = Math.min(1, hill);
+        double mesoN = mh > 0 ? f150 + (fbm(s ^ 0x5E19L, x, z, MESO_HILL_WL, MESO_OCT, MESO_PERSIST) - f150) * mh : f150;
+        double meso = flat * (aBase + aHill) * (1 - ARID_RELIEF_DAMP * arid) * mesoN;
+        double knob = aKnob > 0 ? aKnob * (ridged(s ^ 0x5E12L, x, z, KNOB_WL) - 0.555) * 2.5 : 0;
+        double crag = aMtn > 0 ? aMtn * (ridged(s ^ 0x5E13L, x, z, MTN_CRAG_WL) - 0.555) * 2.5 : 0;
+        return fc * (meso + knob + crag + cliffs);
+    }
+
     private static double brWeight(double br) {
         return Math.min(1.0, Math.max(0.0, br / 65.0));
     }
@@ -1224,9 +1262,19 @@ public final class Relief {
 
     private static final java.util.concurrent.atomic.AtomicLong STATE_GEN = new java.util.concurrent.atomic.AtomicLong(1L);
 
+    private static final class RawGeo {
+        final double[] g;
+        final double hNode;
+        RawGeo(double[] g, double hNode) {
+            this.g = g;
+            this.hNode = hNode;
+        }
+    }
+
     private static final class State {
         final long worldEpoch, probeGen, cacheGen;
         final ConcurrentHashMap<Long, double[]> nodes = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, RawGeo> rawGeo = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> contr = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> hint = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Boolean> dry = new ConcurrentHashMap<>();
@@ -1265,8 +1313,10 @@ public final class Relief {
     /** 线程内直接映射小缓存（同一区块反复查同几个节点）。 */
     private static final class Memo {
         static final int GRAD_MASK = 1023;
-        final long[] k = new long[512];
-        final double[][] v = new double[512][];
+        final long[] k = new long[4096];
+        final double[][] v = new double[4096][];
+        final long[] rk = new long[4096];
+        final RawGeo[] rv = new RawGeo[4096];
         final double[] gTec = new double[17];
         final double[] gPond = new double[17];
         final double[] gParts = new double[17];
@@ -1286,18 +1336,57 @@ public final class Relief {
     }
     private static final ThreadLocal<Memo> MEMO = ThreadLocal.withInitial(Memo::new);
 
+    private static Memo memo(State st) {
+        Memo m = MEMO.get();
+        if (m.epoch != st.cacheGen) {
+            java.util.Arrays.fill(m.v, null);
+            java.util.Arrays.fill(m.rv, null);
+            java.util.Arrays.fill(m.fgOk, false);
+            m.epoch = st.cacheGen;
+        }
+        return m;
+    }
+
+    private static RawGeo rawGeoNode(int i, int j) {
+        State st = state();
+        Memo m = memo(st);
+        long key = ((long) i << 32) ^ (j & 0xFFFFFFFFL);
+        int slot = (i * 31 + j) & 4095;
+        if (m.rv[slot] != null && m.rk[slot] == key) return m.rv[slot];
+        RawGeo rg = st.rawGeo.get(key);
+        if (rg == null) {
+            double x = (double) i * GEO, z = (double) j * GEO;
+            double[] g = MacroTerrain.geology(x, z);
+            double hNode = MacroTerrain.height(x, z);
+            RawGeo created = new RawGeo(g, hNode);
+            if (st.rawGeo.size() > 48_000) st.rawGeo.clear();
+            RawGeo prev = st.rawGeo.putIfAbsent(key, created);
+            rg = prev != null ? prev : created;
+        }
+        m.rk[slot] = key;
+        m.rv[slot] = rg;
+        return rg;
+    }
+
     /** 海洋构造与海域沉积字段 {@code {地壳crust, 洋脊权重ridgeW, 海沟/岛弧权重trenchW, 浅海碳酸盐潜势marineSed}}，双线性插值免分配。 */
     public static void oceanGeoInto(double x, double z, double[] out4) {
         double fx = x / GEO, fz = z / GEO;
         int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
         double tx = fx - i, tz = fz - j;
-        double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
-        int[] idx = {8, 31, 32, 33};
-        for (int m = 0; m < 4; m++) {
-            int k = idx[m];
-            double h0 = a[k] + (b[k] - a[k]) * tx, h1 = c[k] + (d[k] - c[k]) * tx;
-            out4[m] = h0 + (h1 - h0) * tz;
-        }
+        double[] ga = rawGeoNode(i, j).g, gb = rawGeoNode(i + 1, j).g, gc = rawGeoNode(i, j + 1).g, gd = rawGeoNode(i + 1, j + 1).g;
+        int ka = (int) Math.round(ga[8]), kb = (int) Math.round(gb[8]), kc = (int) Math.round(gc[8]), kd = (int) Math.round(gd[8]);
+        out4[0] = bilerpNode(ga[6], gb[6], gc[6], gd[6], tx, tz);
+        out4[1] = bilerpNode(
+            ka == 2 ? sstep(480.0, 140.0, ga[7]) : 0.0,
+            kb == 2 ? sstep(480.0, 140.0, gb[7]) : 0.0,
+            kc == 2 ? sstep(480.0, 140.0, gc[7]) : 0.0,
+            kd == 2 ? sstep(480.0, 140.0, gd[7]) : 0.0, tx, tz);
+        out4[2] = bilerpNode(
+            (ka == 1 || ka == 7) ? sstep(520.0, 180.0, ga[7]) : 0.0,
+            (kb == 1 || kb == 7) ? sstep(520.0, 180.0, gb[7]) : 0.0,
+            (kc == 1 || kc == 7) ? sstep(520.0, 180.0, gc[7]) : 0.0,
+            (kd == 1 || kd == 7) ? sstep(520.0, 180.0, gd[7]) : 0.0, tx, tz);
+        out4[3] = bilerpNode(ga[17], gb[17], gc[17], gd[17], tx, tz);
     }
 
     /** 海洋构造与海域沉积字段（分配新数组便捷版本）。 */
@@ -1362,7 +1451,11 @@ public final class Relief {
 
     /** 宏观高程近似（双线性插值 64 格节点底层数据）。 */
     public static double macroHeightApprox(double x, double z) {
-        return geoAt(x, z, 28);
+        double fx = x / GEO, fz = z / GEO;
+        int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
+        double tx = fx - i, tz = fz - j;
+        return bilerpNode(rawGeoNode(i, j).hNode, rawGeoNode(i + 1, j).hNode,
+            rawGeoNode(i, j + 1).hNode, rawGeoNode(i + 1, j + 1).hNode, tx, tz);
     }
 
     /** 火山喷发前深部古海相碳酸盐基盘权重（不受表层 1-wVolc 火山岩遮蔽），供地热钙华/硅华分异复用。 */
@@ -1392,15 +1485,19 @@ public final class Relief {
         int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
         double tx = fx - i, tz = fz - j;
         if (tx == 0.0 && tz == 0.0) {
-            double[] a = node(i, j);
-            out4[0] = a[0]; out4[1] = a[4]; out4[2] = a[34]; out4[3] = a[40];
+            double[] a = rawGeoNode(i, j).g;
+            out4[0] = a[0]; out4[1] = a[5]; out4[2] = a[4]; out4[3] = a.length > 19 ? a[19] : Math.abs(a[10]);
             return;
         }
-        double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
+        double[] a = rawGeoNode(i, j).g, b = rawGeoNode(i + 1, j).g, c = rawGeoNode(i, j + 1).g, d = rawGeoNode(i + 1, j + 1).g;
         out4[0] = bilerpNode(a[0], b[0], c[0], d[0], tx, tz);
-        out4[1] = bilerpNode(a[4], b[4], c[4], d[4], tx, tz);
-        out4[2] = bilerpNode(a[34], b[34], c[34], d[34], tx, tz);
-        out4[3] = bilerpNode(a[40], b[40], c[40], d[40], tx, tz);
+        out4[1] = bilerpNode(a[5], b[5], c[5], d[5], tx, tz);
+        out4[2] = bilerpNode(a[4], b[4], c[4], d[4], tx, tz);
+        out4[3] = bilerpNode(
+            a.length > 19 ? a[19] : Math.abs(a[10]),
+            b.length > 19 ? b[19] : Math.abs(b[10]),
+            c.length > 19 ? c[19] : Math.abs(c[10]),
+            d.length > 19 ? d[19] : Math.abs(d[10]), tx, tz);
     }
 
     /** 双线性采样共享 64 格节点的高程与褶皱起伏 {height, fold}，供水文谷底寻优免重复求值 MacroTerrain.eval()。 */
@@ -1409,13 +1506,13 @@ public final class Relief {
         int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
         double tx = fx - i, tz = fz - j;
         if (tx == 0.0 && tz == 0.0) {
-            double[] a = node(i, j);
-            out2[0] = a[28]; out2[1] = a[37];
+            RawGeo a = rawGeoNode(i, j);
+            out2[0] = a.hNode; out2[1] = a.g[10];
             return;
         }
-        double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
-        out2[0] = bilerpNode(a[28], b[28], c[28], d[28], tx, tz);
-        out2[1] = bilerpNode(a[37], b[37], c[37], d[37], tx, tz);
+        RawGeo a = rawGeoNode(i, j), b = rawGeoNode(i + 1, j), c = rawGeoNode(i, j + 1), d = rawGeoNode(i + 1, j + 1);
+        out2[0] = bilerpNode(a.hNode, b.hNode, c.hNode, d.hNode, tx, tz);
+        out2[1] = bilerpNode(a.g[10], b.g[10], c.g[10], d.g[10], tx, tz);
     }
 
     private static double bilerpNode(double a, double b, double c, double d, double tx, double tz) {
@@ -1451,16 +1548,16 @@ public final class Relief {
     static double[] node(int i, int j) {
         State st = state();
         long s = MacroClimate.seed();
-        Memo m = MEMO.get();
-        if (m.epoch != st.cacheGen) { java.util.Arrays.fill(m.v, null); java.util.Arrays.fill(m.fgOk, false); m.epoch = st.cacheGen; }
+        Memo m = memo(st);
         long key = ((long) i << 32) ^ (j & 0xFFFFFFFFL);
-        int slot = (int) ((i * 31 + j) & 511);
+        int slot = (i * 31 + j) & 4095;
         if (m.v[slot] != null && m.k[slot] == key) return m.v[slot];
         double[] v = st.nodes.get(key);
         if (v == null) {
             double x = (double) i * GEO, z = (double) j * GEO;
-            double[] g = MacroTerrain.geology(x, z);
-            double hNode = MacroTerrain.height(x, z);
+            RawGeo rg = rawGeoNode(i, j);
+            double[] g = rg.g;
+            double hNode = rg.hNode;
             double mtn = g[0], crat = g[1], sed = g[2], hill = g[3], br = g[5];
             MacroClimate.tempAndPrecip(x, z, hNode, m.tp);
             double t = m.tp[0], p = m.tp[1];

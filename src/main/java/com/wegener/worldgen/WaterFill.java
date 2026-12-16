@@ -352,7 +352,7 @@ public final class WaterFill {
                 zone = com.wegener.climate.MacroClimate.classifyMacroFast(x, z);
             }
             if (!isColdSlopeSnowBiome(zone)) return 2;
-            if (temp > com.wegener.climate.ClimateZone.snowLineTemp(com.wegener.climate.MacroClimate.precipitation(x, z))) {
+            if (!com.wegener.climate.MacroClimate.isAboveSnowLine(x, z, h0)) {
                 return 2;
             }
         }
@@ -405,8 +405,7 @@ public final class WaterFill {
         if (cz == com.wegener.climate.ClimateZone.STONY_PEAKS) {
             if (y0 >= 145) {
                 double tLoc = com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, y0);
-                if (tLoc <= -3.5 && tLoc <= com.wegener.climate.ClimateZone.snowLineTemp(
-                        com.wegener.climate.MacroClimate.precipitation(x, z))
+                if (tLoc <= -3.5 && com.wegener.climate.MacroClimate.isAboveSnowLine(x, z, y0)
                         && alpineRockSnowPolicy(x, z, y0) != 0) {
                     return 4;
                 }

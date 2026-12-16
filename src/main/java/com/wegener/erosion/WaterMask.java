@@ -153,7 +153,7 @@ public final class WaterMask {
             double lp12 = MacroHydro.lakeProtectFade(x, z, h, 12.0);
             double ls12 = MacroHydro.lakeShoreFade(x, z, h, 12.0);
             r *= lp12 * ls12;
-            double[] pn = Ponds.near(x, z);
+            double[] pn = Ponds.nearWithin(x, z, 13.0);
             if (pn != null) {
                 double de = (pn[0] - 1.0) * pn[2];
                 if (de < 36.0) {

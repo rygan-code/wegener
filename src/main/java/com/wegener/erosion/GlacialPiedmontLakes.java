@@ -196,10 +196,7 @@ public final class GlacialPiedmontLakes {
         double hMacro0 = MacroTerrain.height(cx0, cz0);
         if (hMacro0 < 68.0 || hMacro0 > 172.0) return false;
         double prec = MacroClimate.precipitation(cx0, cz0);
-        if (prec < 0.25) return false;
-        double lat = MacroClimate.geoLatitudeDeg(cz0);
-        double lgmDrop = 5.5 * sstep(30.0, 52.0, lat) * sstep(0.24, 0.50, prec);
-        if (MacroClimate.temperatureAtHeight(cx0, cz0, hMacro0) - lgmDrop >= 5.5) return false;
+        if (prec < 0.22 || MacroClimate.lgmGlacierMassBalance(cx0, cz0, hMacro0) <= -1800.0) return false;
         return !MacroTerrain.inActiveVolcanoCore(cx0, cz0, 90.0);
     }
 
@@ -290,10 +287,7 @@ public final class GlacialPiedmontLakes {
         double hMacro0 = MacroTerrain.height(cx0, cz0);
         if (hMacro0 < 68.0 || hMacro0 > 172.0) return null;
         double prec = MacroClimate.precipitation(cx0, cz0);
-        if (prec < 0.25) return null;
-        double lat = MacroClimate.geoLatitudeDeg(cz0);
-        double lgmDrop = 5.5 * sstep(30.0, 52.0, lat) * sstep(0.24, 0.50, prec);
-        if (MacroClimate.temperatureAtHeight(cx0, cz0, hMacro0) - lgmDrop >= 5.5) return null;
+        if (prec < 0.22 || MacroClimate.lgmGlacierMassBalance(cx0, cz0, hMacro0) <= -1800.0) return null;
 
         // 严禁在无山平坦平原生成"山麓湖"：本点须位于山地包络前沿且上游 250–1500 格须存在 LGM 高山冰川累积区
         double[] tg0 = MacroTerrain.geology(cx0, cz0);
@@ -319,11 +313,8 @@ public final class GlacialPiedmontLakes {
                 double[] utg = MacroTerrain.geology(ux, uz);
                 if (utg[0] < 28.0) continue;
                 double upPrec = MacroClimate.precipitation(ux, uz);
-                if (upPrec < 0.25) continue;
-                double upLat = MacroClimate.geoLatitudeDeg(uz);
-                double upDrop = 5.5 * sstep(28.0, 52.0, upLat) * sstep(0.24, 0.50, upPrec);
-                double upTlgm = MacroClimate.temperatureAtHeight(ux, uz, upH) - upDrop;
-                if (upTlgm <= -1.2) {
+                if (upPrec < 0.22) continue;
+                if (MacroClimate.lgmGlacierMassBalance(ux, uz, upH) > 0.0) {
                     hasAlpineGlacier = true;
                     break;
                 }

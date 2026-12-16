@@ -22,11 +22,13 @@
 
 **最高设计准则**：**地质第一性原理优先**——地形组织、相对尺度比与地貌主导权必须由板块运动、地壳增厚与岩浆/能量通量守恒决定。  
 **基准**：Minecraft 原生参数（海平面 63、建造上限 512、原版海洋深度）  
-**有界折中**：仅允许因①全局均匀尺度压缩、②Minecraft 方块高度/斜率可读性边界、③单列 O(1) 非迭代性能预算（P8）对物理细节作有限近似；禁止以"视觉/局部游戏性"为由破坏因果链或打补偿性补丁，所有折中须记录在 [PARAMETERS.md](PARAMETERS.md) 并经评审确认。当前已批准显式登记的 4 项有界折中：
+**有界折中**：仅允许因①全局均匀尺度压缩、②Minecraft 方块高度/斜率可读性边界、③单列 O(1) 非迭代性能预算（P8）对物理细节作有限近似；禁止以"视觉/局部游戏性"为由破坏因果链或打补偿性补丁，所有折中须记录在 [PARAMETERS.md](PARAMETERS.md) 并经评审确认。当前已批准显式登记的 6 项有界折中：
 1. **海洋垂向有界压缩（Wave 1）**：受 MC `min_y = -64 / MIN_HEIGHT = -56` 世界底限约束，水下 Airy 均衡灵敏度采用有界海洋标度 `GAMMA_SEA = 24.2 格/km`，将真实 `-4 km` 深海映射至 `y ≈ -40`、洋中脊脊轴 `y ≈ +12`、海沟最低 `-56`。
 2. **次网格微水体参数化（Wave 3）**：对低于 16m DEM 分辨率的 4–12 格微洼地/山麓泉保留受浅层潜水面 $H_{\text{wt}}$ 与沉积层强门控的次网格参数化。
 3. **深部干洞玩法保留（Wave 4）**：浅层潜水面仅控制地表湿地、泉眼与浅层水体，不对 `y < 63` 深部常规探洞层实施全饱和淹水。
 4. **地质合法微量铁/铜生存兜底（Wave 4）**：在严格删除全部跨岩性万能背景矿前提下，仅在风化淋滤/基性岩脉等合法次要成因中保留主矿带 `5–10%` 的微量铁/铜防出生点软锁。
+5. **无迭代解析 Stommel–Sverdrup–f/H 二维流函数（Wave 2）**：在统一 `GAUSS1024_N = 21` 行星高斯网格（`landSmoothPlanetary` / `elevSmoothPlanetary` / `depthSmoothPlanetary`）上以 `12` 步展缩洋盆探针（`STOMMEL_OFFS = {1,2,3,4,6,8,11,14,18,23,28,34}`、`STOMMEL_DS`，覆盖 `17408` 格跨洋盆尺度）与倾斜 `rossbyShift512` 构筑解析 Stommel 西边界强化流函数 $\psi(x, z)$（`PSI_SCALE = 11.5`，耦合正压地形位涡 $f/H$ 约束 `topoPv ∈ [-0.055, 0.040]` 与拓宽副极地环流 `psiCurl` `0.69 / σ=0.18 / -0.78`），中心差分导出严格离散无散速度场，配合 `14` 步（`CUR_DT = 0.95`、`CUR_TAU = 5.5`、RK2 流速上限 `1.8`）半拉格朗日海表温度平流、5 点各向同性中尺度涡动扩散 `advectOceanDeltaTSmooth` 及 `elevSmoothPlanetary` 地形与陆面摩擦衰减（平缓平原保留 `0.15` 海岸衰减），替代全球正压涡度 PDE 迭代求解，保证 $O(1)$ 延迟（SPEC `P8`）。
+6. **球面等面积极帽、Rossby 行星波与双季谐波 EBM–C–C 轨线（Wave 2）**：以 `LAT_PERIOD = 16000`、`LAT_SPHERE_WEIGHT = 0.75` 与 $C^1$ Hermite 极帽映射（`LAT_CAP_L0 = 0.83`）对齐球面等面积物理纬度；耦合统一行星高斯场海陆热力对比与 Charney–Eliassen PV 地形背风槽构成的零直流 Rossby 行星波 `rossbyShift512`、24 节气 Legendre 谐波 EBM、700 hPa 高空水汽引导、Rodwell–Hoskins 非对称副高 `subHighAsym`、夏/冬双季至多 48 步闭合 Clausius–Clapeyron 水汽平流–凝结 ODE 及质量守恒冷却凝结（`pCool = 0.32`），替代逐日全球大气环流模式（GCM）时间步进（SPEC `P8`）。
 
 ---
 
@@ -137,10 +139,12 @@ POLAR_SPAN_BLOCKS = 12000      // 南极到北极
 ### 3.4 气候
 
 ```
-纬度带宽度 = 3000 格/主气候带
-温度：赤道高、两极低，随纬度单调
-高度递减：每升高 100 格降温，雪线 ~140
-降水：纬度带 + 迎风/背风效应
+纬度坐标 = 半波 8000 格（周期 16000），球面等面积 + C1 Hermite 极帽映射 geoLat01(LAT_SPHERE_WEIGHT=0.75, LAT_CAP_L0=0.83)
+温度：24节气轨道辐射 EBM + Rossby 行星波调制 + 海陆热容季节幅 + 湿干递减率 + 高原显热 + 背风焚风（P3 单一温度真相）
+雪线与冰川：夏/冬双季解析 PDD 物质平衡（降雪累积 − 正积温融化，统一现代与 LGM 冰川/峡湾/雪线）
+风场与降水：地转–Ekman 气压风 + 700 hPa 高空水汽引导 + 准定常 Rossby 行星波（260 hPa 尺度）+ 大陆热力季风 + Rodwell–Hoskins 非对称副高 + Clausius–Clapeyron 水汽平流–凝结 ODE（含冷却凝结 pCool=0.32）+ Fu–Budyko 干燥度
+洋流与海洋：统一行星高斯网格（`GAUSS1024_N=21` `landSmoothPlanetary`/`elevSmoothPlanetary`/`depthSmoothPlanetary`）无散 Stommel–Sverdrup–f/H 流函数 ψ(x,z)（`PSI_SCALE=11.5`, 12 步 `STOMMEL_OFFS`, `topoPv ∈ [-0.055, 0.040]`, 拓宽副极地环流 `psiCurl`）+ Ekman 离岸上升流 + `14` 步（`CUR_DT=0.95, CUR_TAU=5.5`）RK2 SST 平流 + 5 点涡动扩散 `advectOceanDeltaTSmooth`；深海沟群系 `ABYSSAL_TRENCH_OCEAN` 纯由俯冲权重与深海地形门控（`trenchW>=0.22 && h<-34.0`）
+局部小气候、水文与定位器：`Relief.climateMesoAt` 剥离 λ=35 冰碛/λ=28,64 平原微波/沙丘/冻胀丘；坡向辐射按 ebmSabs 调制；大气双季降水与土壤水分解耦（glacierBalMm 仅读大气降水，土壤偏移按 smooth01(baseP/0.25) 缩放）；平地寒/极带仅由 glacierBalMm、tSummer、tWinter、Φ 与宏观坡度驱动；水文对齐（`Creeks.OUT_STEPS=42`/`lakeBaseQ()`、`Discharge.THALWEG_MULT=1.54`、`MacroHydro.STEEP_HIGHLAND_MOUTH_H=120.0`、`Ponds.nearWithin`、`WegenerBiomeLocator.locateAlpine`）
 ```
 
 ---

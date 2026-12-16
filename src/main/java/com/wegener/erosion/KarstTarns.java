@@ -171,7 +171,7 @@ final class KarstTarns {
             double rr = r * (1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2));
             double rx = cx + rr * Math.cos(th + ang), rz = cz + rr * Math.sin(th + ang);
             double mx = cx + 0.55 * rr * Math.cos(th + ang), mz = cz + 0.55 * rr * Math.sin(th + ang);
-            double[] rpn = Ponds.near(rx, rz);
+            double[] rpn = Ponds.nearWithin(rx, rz, 1.05);
             if (Creeks.edgeDistance(rx, rz, 8, false) < 5.0
                     || MacroHydro.nearestRiverEdgeWithin(rx, rz, 12.0, true) < 8.0
                     || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))

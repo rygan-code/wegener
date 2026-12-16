@@ -538,7 +538,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 return rock;
             }
             double tempLoc = MacroClimate.temperatureAtHeight(x, z, y0);
-            if (tempLoc < ClimateZone.snowLineTemp(MacroClimate.precipitation(x, z))) {
+            if (MacroClimate.isAboveSnowLine(x, z, y0)) {
                 return Blocks.SNOW_BLOCK.defaultBlockState();
             }
             return (vn > 0.72 ? Blocks.PODZOL : (vn < 0.22 ? Blocks.COARSE_DIRT : Blocks.GRASS_BLOCK)).defaultBlockState();
@@ -703,7 +703,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
 
             boolean coldSnowCover = !isTundra
                 && (WaterFill.isColdSlopeSnowBiome(zone) || y0 >= 145)
-                && tempLoc < ClimateZone.snowLineTemp(pLoc)
+                && MacroClimate.isAboveSnowLine(x, z, y0)
                 && tempLoc <= (y0 >= 145 ? -3.5 : -5.0);
 
             if (coldSnowCover) {
@@ -761,7 +761,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 topThickOut[0] = Math.max(1, Math.min(exposedDrop + 1, 24));
                 return rock;
             }
-            if (!isTundra && tempLoc < ClimateZone.snowLineTemp(pLoc)) {
+            if (!isTundra && MacroClimate.isAboveSnowLine(x, z, y0)) {
                 if (exposedDrop >= 2) {
                     topThickOut[0] = Math.max(1, Math.min(exposedDrop, Math.max(3, step)));
                     if (exposedDrop >= topThickOut[0]) {

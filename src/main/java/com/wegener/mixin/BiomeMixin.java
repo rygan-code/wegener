@@ -90,9 +90,6 @@ public abstract class BiomeMixin {
             }
             double p = MacroClimate.precipitation(pos.getX(), pos.getZ());
             double thresh = ClimateZone.snowfallTemp(p);
-            if (self.getBaseTemperature() < 0.15F) {
-                thresh = Math.min(0.0, thresh + 1.5);
-            }
             cir.setReturnValue(t > thresh);
         } catch (IllegalStateException ignored) {
             return;
@@ -115,13 +112,14 @@ public abstract class BiomeMixin {
         }
         try {
             if (MacroClimate.isBound() && isWegenerOverworld(level)) {
-                double t = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
-                double p = MacroClimate.precipitation(pos.getX(), pos.getZ());
-                double groundSnowThresh = ((Biome) (Object) this).getBaseTemperature() < 0.15F
-                    ? Math.max(-2.0, ClimateZone.snowLineTemp(p))
-                    : ClimateZone.snowLineTemp(p);
-                if (t > groundSnowThresh) {
-                    return false;
+                boolean coldZone = ((Biome) (Object) this).getBaseTemperature() < 0.15F;
+                boolean aboveSnow = MacroClimate.isAboveSnowLine(pos.getX(), pos.getZ(), pos.getY());
+                if (!aboveSnow) {
+                    if (!coldZone
+                            || MacroClimate.glacierMassBalance(pos.getX(), pos.getZ(), pos.getY()) <= -900.0
+                            || MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY()) > -1.0) {
+                        return false;
+                    }
                 }
             }
             if (pos.getY() >= 64 && MacroClimate.isBound() && isWegenerOverworld(level)) {

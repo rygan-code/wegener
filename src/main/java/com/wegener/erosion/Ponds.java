@@ -310,9 +310,17 @@ final class Ponds {
 
     /** 0081b 最近小湖 {ρ, 湖面, 半径}（只查安全包络内的候选；无 → null）——供牛轭湖避让与小气候查询。 */
     static double[] near(double x, double z) {
+        return nearWithin(x, z, Double.POSITIVE_INFINITY);
+    }
+
+    /** 0081b 带归一化半径上限 {@code maxRho} 的最近小湖查询（ρ &lt; maxRho，无或 maxRho ≤ 0 → null）。 */
+    static double[] nearWithin(double x, double z, double maxRho) {
+        if (maxRho <= 0.0) return null;
         State st = STATE;
         int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
-        double best = Double.POSITIVE_INFINITY, lv = Double.NaN, rad = 0;
+        boolean finiteCap = Double.isFinite(maxRho);
+        double outerBound = finiteCap ? Math.min(MAX_RELIEF_REACH_BOUND, maxRho * REACH_MAX) : MAX_RELIEF_REACH_BOUND;
+        double best = maxRho, lv = Double.NaN, rad = 0;
         for (int dz = -2; dz <= 2; dz++) {
             for (int dx = -2; dx <= 2; dx++) {
                 boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
@@ -321,20 +329,23 @@ final class Ponds {
                 if (outer) {
                     cdx = cellAxisDist(x, ox);
                     cdz = cellAxisDist(z, oz);
-                    if (cdx >= MAX_RELIEF_REACH_BOUND || cdz >= MAX_RELIEF_REACH_BOUND) continue;
+                    if (cdx >= outerBound || cdz >= outerBound) continue;
                 }
                 RawCell rc = rawCell(st, ox, oz);
                 double[][] raw = rc.q;
                 if (raw.length == 0) continue;
                 if (x < rc.minInfX || x > rc.maxInfX || z < rc.minInfZ || z > rc.maxInfZ) continue;
-                if (outer && (rc.maxReach <= CELL || cdx > rc.maxReach || cdz > rc.maxReach)) continue;
+                if (finiteCap && maxRho <= 1.6 && (x < rc.minR16X || x > rc.maxR16X || z < rc.minR16Z || z > rc.maxR16Z)) continue;
+                double cellMaxR = finiteCap ? Math.min(rc.maxReach, maxRho * rc.maxBaseReach) : rc.maxReach;
+                if (outer && (cellMaxR <= CELL || cdx > cellMaxR || cdz > cellMaxR)) continue;
                 Object[] ev = rc.eval;
                 double[] infR = rc.infReach;
+                double[] baseR = rc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
                     Object o = OBJ_ARR.getAcquire(ev, i);
                     if (o == REJECT) continue;
                     double[] q = raw[i];
-                    double reach = infR[i];
+                    double reach = finiteCap ? Math.min(infR[i], maxRho * baseR[i]) : infR[i];
                     if (outer && reach <= CELL) continue;
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     double rho;

@@ -573,7 +573,7 @@ final class Oxbows {
                 // 下游连通端不得撞湖，只允许接入流动河道
                 if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return Double.NEGATIVE_INFINITY;
             }
-            double[] pn = Ponds.near(x, z);
+            double[] pn = Ponds.nearWithin(x, z, 1.35);
             if (pn != null && pn[0] < 1.35) return Double.NEGATIVE_INFINITY;
             if (GlacialPiedmontLakes.infoAt(x, z) != null) return Double.NEGATIVE_INFINITY;
             if (!Double.isNaN(GreatMarshes.rawWaterLevel(x, z))) return Double.NEGATIVE_INFINITY;
@@ -586,7 +586,7 @@ final class Oxbows {
                     double bankOff = 1.15 * s.wArr[k] + LEVEE_W;
                     for (int side = -1; side <= 1; side += 2) {
                         double bx = x + side * nx * bankOff, bz = z + side * nz * bankOff;
-                        double[] bpn = Ponds.near(bx, bz);
+                        double[] bpn = Ponds.nearWithin(bx, bz, 1.35);
                         if (bpn != null && bpn[0] < 1.35) return Double.NEGATIVE_INFINITY;
                         if (!Double.isNaN(GreatMarshes.rawWaterLevel(bx, bz))) return Double.NEGATIVE_INFINITY;
                         if (!Double.isNaN(MacroHydro.lakeWaterLevel(bx, bz))) return Double.NEGATIVE_INFINITY;
@@ -654,7 +654,7 @@ final class Oxbows {
             int[] sIdxs = {0, mid, SCAR_NP - 1};
             for (int si : sIdxs) {
                 double sx = s.scarAx[si], sz = s.scarAz[si];
-                double[] spn = Ponds.near(sx, sz);
+                double[] spn = Ponds.nearWithin(sx, sz, 1.35);
                 if (!Double.isNaN(GreatMarshes.rawWaterLevel(sx, sz))
                         || !Double.isNaN(MacroHydro.lakeWaterLevel(sx, sz))
                         || (spn != null && spn[0] < 1.35)) {
@@ -667,7 +667,7 @@ final class Oxbows {
             int[] sIdxs = {0, mid, SCAR_NP - 1};
             for (int si : sIdxs) {
                 double sx = s.scarBx[si], sz = s.scarBz[si];
-                double[] spn = Ponds.near(sx, sz);
+                double[] spn = Ponds.nearWithin(sx, sz, 1.35);
                 if (!Double.isNaN(GreatMarshes.rawWaterLevel(sx, sz))
                         || !Double.isNaN(MacroHydro.lakeWaterLevel(sx, sz))
                         || (spn != null && spn[0] < 1.35)) {
@@ -702,7 +702,7 @@ final class Oxbows {
                 if (!Double.isNaN(GreatMarshes.rawWaterLevel(oxp, ozp))) { oOk = false; break; }
                 if (Creeks.edgeDistance(oxp, ozp, 24, false) < 22.0) { oOk = false; break; }
                 if (MacroHydro.hasRiverConfluenceOrBranchNear(oxp, ozp, hostMidX, hostMidZ, 105.0)) { oOk = false; break; }
-                double[] pn = Ponds.near(oxp, ozp);
+                double[] pn = Ponds.nearWithin(oxp, ozp, 1.35);
                 if (pn != null && pn[0] < 1.35) { oOk = false; break; }
                 double g = MacroErosion.withCrater(oxp, ozp, MacroErosion.finalNoCrater(oxp, ozp));
                 if (g < level - 1.5 || g > level + 5.5) { oOk = false; break; }

@@ -118,7 +118,7 @@ public final class WegenerBiomeLocator {
     static boolean isNarrowPatchLandZone(ClimateZone z) {
         return switch (z) {
             case SUNFLOWER_PLAINS, FLOWER_FOREST, CHERRY_GROVE, OLD_GROWTH_BIRCH_FOREST,
-                 ICE_SPIKES, BAMBOO_JUNGLE, DARK_FOREST, MEADOW -> true;
+                 ICE_SPIKES, BAMBOO_JUNGLE, DARK_FOREST, MEADOW, GROVE -> true;
             default -> false;
         };
     }
@@ -251,6 +251,18 @@ public final class WegenerBiomeLocator {
             if (hasBadlands) {
                 locateBadlands(ox, oy, oz, effRadius, spec, minYBlock, maxYBlock, deadlineNs, probeBudget, best);
             }
+            boolean wantAlpine = false;
+            boolean onlyAlpine = !targetZones.isEmpty();
+            for (ClimateZone z : targetZones) {
+                if (isAlpineZone(z)) {
+                    wantAlpine = true;
+                } else {
+                    onlyAlpine = false;
+                }
+            }
+            if (wantAlpine && System.nanoTime() <= deadlineNs && probeBudget[0] > 0) {
+                locateAlpine(ox, oy, oz, effRadius, spec, bounds, minYBlock, maxYBlock, deadlineNs, probeBudget, best);
+            }
 
             boolean allCoveredByLocators = !hasCave && !hasStandardLand && !hasOcean;
             if (allCoveredByLocators) {
@@ -266,13 +278,14 @@ public final class WegenerBiomeLocator {
                 }
                 return best.hit;
             }
+            if (onlyAlpine && findClosest && best.hit != null && !hasCave && !hasUnknownSurface && !hasOcean) {
+                return best.hit;
+            }
         }
 
         boolean alpineBandOnly = !targetZones.isEmpty();
         for (ClimateZone z : targetZones) {
-            if (z != ClimateZone.GROVE && z != ClimateZone.SNOWY_SLOPES
-                    && z != ClimateZone.JAGGED_PEAKS && z != ClimateZone.FROZEN_PEAKS
-                    && z != ClimateZone.STONY_PEAKS) {
+            if (!isAlpineZone(z)) {
                 alpineBandOnly = false;
                 break;
             }
@@ -312,7 +325,7 @@ public final class WegenerBiomeLocator {
             int dStart = pass == 0 ? 0 : farStart;
             int dEnd = pass == 0 ? nearMax : effRadius;
             int step = pass == 0 ? nearStep : 128;
-            boolean denseNarrow = pass == 1 && minLandTier == 2 && hasNarrowPatchLand;
+            boolean denseNarrow = pass == 1 && hasNarrowPatchLand;
             for (int d = dStart; d <= dEnd; ) {
                 int curStep = (pass == 1 && d >= 6400 && !denseNarrow) ? 256 : step;
                 if (best.hit != null && d > Math.ceil(Math.sqrt(best.distSq))) break;
@@ -382,6 +395,33 @@ public final class WegenerBiomeLocator {
                     if (hit != null) {
                         if (!findClosest) return hit;
                         best.update(dSq, hit);
+                    } else if (findClosest && !directOnly && curStep >= 128 && bounds.minH() >= 120.0
+                            && spec.targetZones().contains(ClimateZone.GROVE)) {
+                        double hMParent = MacroTerrain.heightMacro(ox + dx, oz + dz);
+                        if (hMParent >= 88.0
+                                && (MacroClimate.temperatureAtHeight(ox + dx, oz + dz, 63.0)
+                                    - 0.143 * Math.max(0.0, hMParent + 140.0 - 63.0) - 4.0 <= bounds.maxT()
+                                    || hasNearbyVolcano(ox + dx, oz + dz))) {
+                            int sx64 = dx >= 0 ? -64 : 64;
+                            int sz64 = dz >= 0 ? -64 : 64;
+                            int[][] subPts = {
+                                {dx + sx64, dz},
+                                {dx, dz + sz64},
+                                {dx + sx64, dz + sz64}
+                            };
+                            for (int[] sp : subPts) {
+                                if (evalBudget[0] <= 0) break;
+                                double subDSq = (double) sp[0] * sp[0] + (double) sp[1] * sp[1];
+                                if (subDSq >= best.distSq) continue;
+                                Hit subHit = checkColumn(ox + sp[0], oy, oz + sp[1], spec, hasUnknownSurface,
+                                    hasHydroWater, hasShore, hasBadlands, hasMushroom, hasOcean, hasStandardLand,
+                                    findClosest, volcanoOnly, landOnly, oceanOnly, bounds, deadlineNs,
+                                    minYBlock, maxYBlock, evalBudget, minLandTier);
+                                if (subHit != null) {
+                                    best.update(subDSq, subHit);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -410,18 +450,20 @@ public final class WegenerBiomeLocator {
             case REDWOOD_FOREST -> 6.5;
             case FLOWER_FOREST -> 9.5;
             case WINDSWEPT_GRAVELLY_HILLS -> 1.5;
+            case GROVE -> -16.0;
             default -> Double.NEGATIVE_INFINITY;
         };
     }
 
     private static double zoneMaxTempBound(ClimateZone z) {
         return switch (z) {
-            case ICE_SPIKES -> -13.5;
-            case SNOWY_PLAINS -> -12.0;
+            case ICE_SPIKES -> -15.0;
+            case SNOWY_PLAINS -> -4.0;
             case FROZEN_PEAKS -> -11.0;
             case JAGGED_PEAKS -> -6.0;
-            case GROVE, SNOWY_SLOPES -> -5.5;
-            case SNOWY_TAIGA -> -2.0;
+            case SNOWY_SLOPES -> -1.5;
+            case GROVE -> -2.0;
+            case SNOWY_TAIGA -> -1.5;
             case FROZEN_OCEAN, DEEP_FROZEN_OCEAN -> -1.5;
             case SNOWY_BEACH -> -1.0;
             case BOREAL_BOG -> 9.0;
@@ -472,7 +514,7 @@ public final class WegenerBiomeLocator {
 
     private static double zoneMinPrecipBound(ClimateZone z) {
         return switch (z) {
-            case BOREAL_BOG -> 0.50;
+            case BOREAL_BOG -> 0.42;
             case DARK_FOREST, FLOWER_FOREST -> 0.38;
             case CHERRY_GROVE -> 0.36;
             case GROVE -> 0.34;
@@ -748,7 +790,7 @@ public final class WegenerBiomeLocator {
                             && MacroHydro.riverEdgeDistance(qwx, qwz) <= 0.0) {
                         double qtBed = MacroClimate.riverTemperatureAtHeight(qwx, qwz, qwlBed);
                         ClimateZone zFast = qtBed < 0.0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
-                        if (zFast == ClimateZone.RIVER && qtBed >= 3.0 && qtBed <= 32.5) {
+                        if (zFast == ClimateZone.RIVER && qtBed >= 3.5 && qtBed <= 32.5) {
                             double[] gm = MacroErosion.greatMarshInfo(qwx, qwz);
                             if (gm != null && gm.length >= 6 && gm[5] > 0.5 && gm[0] >= 0.85 && gm[2] <= 0.0) {
                                 zFast = ClimateZone.GREAT_MARSH;
@@ -1067,6 +1109,79 @@ public final class WegenerBiomeLocator {
         });
     }
 
+    private static boolean isAlpineZone(ClimateZone z) {
+        return switch (z) {
+            case GROVE, FROZEN_PEAKS, JAGGED_PEAKS, STONY_PEAKS, SNOWY_SLOPES -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * 定位器 H：高山森林与山地冰雪峰带（512 格高程/温度/降水包围预筛 + 64 格无水文候选点直探），
+     * 避免远距稀疏高山（如 GROVE）退化为全环 128 格逐列暴力扫描。
+     */
+    private static void locateAlpine(int ox, int oy, int oz, int effRadius, SearchSpec spec,
+                                     MacroBounds bounds, int minYBlock, int maxYBlock,
+                                     long deadlineNs, int[] probeBudget, BestHit best) {
+        int searchRadius = Math.max(effRadius, (int) Math.ceil(effRadius * 1.42));
+        double probeMaxDSq = (double) searchRadius * searchRadius;
+        double minSubH = bounds.minH() >= 120.0 ? 95.0 : 70.0;
+        int[] subOffsets = {0, 64, 128, 192, 256, 320, 384, 448};
+        visitCellsExpanding(ox, oz, searchRadius, 512, deadlineNs, probeBudget, best, (cx, cz) -> {
+            double baseX = cx * 512.0;
+            double baseZ = cz * 512.0;
+            if (baseX + 512.0 < ox - effRadius || baseX > ox + effRadius
+                    || baseZ + 512.0 < oz - effRadius || baseZ > oz + effRadius) {
+                return;
+            }
+            double ccx = baseX + 256.0;
+            double ccz = baseZ + 256.0;
+
+            double hC = MacroTerrain.heightMacro(ccx, ccz);
+            if (hC < 32.0) return;
+
+            double x0 = baseX + 32.0, z0 = baseZ + 32.0;
+            double x1 = baseX + 480.0, z1 = baseZ + 480.0;
+            double h00 = MacroTerrain.heightMacro(x0, z0);
+            double h10 = MacroTerrain.heightMacro(x1, z0);
+            double h01 = MacroTerrain.heightMacro(x0, z1);
+            double h11 = MacroTerrain.heightMacro(x1, z1);
+            double hMax = Math.max(hC, Math.max(Math.max(h00, h10), Math.max(h01, h11)));
+            if (hMax < 80.0) return;
+
+            double tSea = MacroClimate.temperatureAtHeight(ccx, ccz, 63.0);
+            if (tSea + 9.0 < bounds.minT()) return;
+            double lapseCell = tSea >= 14.0 ? 0.120 : 0.143;
+            if (bounds.maxT() < 1e9
+                    && tSea - lapseCell * Math.max(0.0, hMax + 65.0 - 63.0) - 9.0 > bounds.maxT()) {
+                return;
+            }
+
+            for (int sx : subOffsets) {
+                double px = baseX + sx;
+                if (Math.abs(px - ox) > effRadius) continue;
+                for (int sz : subOffsets) {
+                    double pz = baseZ + sz;
+                    if (Math.abs(pz - oz) > effRadius) continue;
+                    double dx = px - ox, dz = pz - oz;
+                    double dSq = dx * dx + dz * dz;
+                    if (dSq >= best.distSq) continue;
+                    double hSub = MacroTerrain.heightMacro(px, pz);
+                    if (hSub < minSubH) continue;
+                    if (bounds.maxT() < 1e9
+                            && tSea - lapseCell * Math.max(0.0, hSub + 55.0 - 63.0) - 7.5 > bounds.maxT()) {
+                        continue;
+                    }
+                    if (MacroClimate.landCandidateTierNoHydro(px, pz, spec.targetZones()) > 0
+                            && tryProbePoint(px, pz, ox, oy, oz, probeMaxDSq, spec,
+                                    minYBlock, maxYBlock, deadlineNs, probeBudget, best)) {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
     private static Hit checkColumn(int wx, int oy, int wz, SearchSpec spec,
                                    boolean hasUnknownSurface, boolean hasHydroWater,
                                    boolean hasShore, boolean hasBadlands, boolean hasMushroom,
@@ -1100,27 +1215,40 @@ public final class WegenerBiomeLocator {
             if (bounds.maxV() < 1e9 && MacroClimate.regionVariant(wx, wz) - 0.23 > bounds.maxV()) {
                 return null;
             }
-            if (bounds.minH() > -1e9 && MacroTerrain.heightMacro(wx, wz) < bounds.minH() - 85.0 && !hasNearbyVolcano(wx, wz)) {
-                return null;
+            double hM = Double.NaN;
+            if (bounds.minH() > -1e9) {
+                hM = MacroTerrain.heightMacro(wx, wz);
+                double hMargin = bounds.minH() >= 120.0 ? 50.0 : 85.0;
+                if (hM < bounds.minH() - hMargin && !hasNearbyVolcano(wx, wz)) {
+                    return null;
+                }
             }
-            if (bounds.maxH() < 1e9 && MacroTerrain.heightMacro(wx, wz) > bounds.maxH() + 45.0) {
-                return null;
+            if (bounds.maxH() < 1e9) {
+                if (Double.isNaN(hM)) hM = MacroTerrain.heightMacro(wx, wz);
+                if (hM > bounds.maxH() + 45.0) {
+                    return null;
+                }
             }
-            if (bounds.minP() > -1e9 && MacroClimate.precipitation(wx, wz) + 0.34 < bounds.minP()) {
-                return null;
-            }
-            if (bounds.maxP() < 1e9 && MacroClimate.precipitation(wx, wz) - 0.25 > bounds.maxP()) {
-                return null;
-            }
-            if (bounds.minT() > -1e9 && MacroClimate.temperatureAtHeight(wx, wz, 63.0) + 6.5 < bounds.minT()) {
-                return null;
+            double tSea = Double.NaN;
+            if (bounds.minT() > -1e9) {
+                tSea = MacroClimate.temperatureAtHeight(wx, wz, 63.0);
+                if (tSea + 6.5 < bounds.minT()) {
+                    return null;
+                }
             }
             if (bounds.maxT() < 1e9) {
-                double tSea = MacroClimate.temperatureAtHeight(wx, wz, 63.0);
-                double hCeil = MacroTerrain.heightMacro(wx, wz) + 105.0;
+                if (Double.isNaN(tSea)) tSea = MacroClimate.temperatureAtHeight(wx, wz, 63.0);
+                if (Double.isNaN(hM)) hM = MacroTerrain.heightMacro(wx, wz);
+                double hCeil = hM + 105.0;
                 if (tSea - 0.143 * Math.max(0.0, hCeil - 63.0) - 3.5 > bounds.maxT() && !hasNearbyVolcano(wx, wz)) {
                     return null;
                 }
+            }
+            if (bounds.minP() > 0.34 && MacroClimate.precipitation(wx, wz) + 0.34 < bounds.minP()) {
+                return null;
+            }
+            if (bounds.maxP() < 0.75 && MacroClimate.precipitation(wx, wz) - 0.25 > bounds.maxP()) {
+                return null;
             }
         }
 

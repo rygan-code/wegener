@@ -1077,3 +1077,34 @@ SPLIT_BASE_P 终值 {0.50, 0.55, 0.33, 0.13, 0.06, 0.03, 0.02, 0.01}；BELT_GAIN
 | `cratonId` 真古缝合线 | `contSite` 同大陆主/次/半岛瓣共享唯一 `cratonId`，仅异源陆瓣计入 `suture` | `cratonId = contSite id` | 地理常识（威尔逊旋回，`MacroTerrain`） |
 | `ARC_FRONT_YOUNG` / `ARC_FRONT_OLD` | Benioff 脱水火山弧起喷前沿距海沟距离（取消前弧早喷与 `vHi` 砍矮） | `940 / 520 格 (+520·accrShift)` | 地理常识范围（`MacroTerrain`） |
 | `LIP_R_MAJ` / `LIP_R_MIN` / `HS_ICE_R` | 大火成岩省（LIP）与冰岛型洋脊热点地球尺度半轴（且热点链遇汇聚边界截断，陆上厚壳全链破火山口/台地化） | `rMaj∈[480,780]`, `rMin∈[360,580]`, `rIce∈[420,680]` | 地理常识范围（~1200–2600 km，`MacroTerrain`） |
+
+### 第一性原理第二波重造修订（MacroClimate 与 ClimateZone 空间气候热力学）
+
+| 名称 | 含义 | 取值 | 来源类别 |
+|---|---|---|---|
+| `LAT_PERIOD` / `LAT_SPHERE_WEIGHT` / `LAT_CAP_L0` | 球面等面积极地周长周期、球面斜率权重与 $C^1$ Hermite 极帽平滑过渡起点（`geoLat01`） | `16000 格`, `0.75`, `0.83` | 几何物理 + SPEC §0 有界折中⑥（`MacroClimate`） |
+| `EBM_S0` / `EBM_OBLIQUITY_DEG` / `EBM_ORBIT_STEPS` | 太阳常数、黄赤交角、24 节气轨道积分步数（预计算 $\overline{Q}, Q_1, \alpha$） | `1361.0 W/m²`, `23.44°`, `24` | 地理/天文常识 + SPEC §0 有界折中⑥（`MacroClimate`） |
+| `EBM_A` / `EBM_B` / `EBM_D` | North–Budyko 线性长波出射常数与经向涡动热扩散系数 | `203.0 W/m²`, `2.06 W/(m²·K)`, `0.46 W/(m²·K)` | 地理常识范围 + 原型标定（`MacroClimate`） |
+| `EBM_ALPHA_BASE` / `EBM_ALPHA_ICE` | 低纬背景反照率与极地冰雪反照率增量 | `0.30`, `+0.40` | 地理常识范围（`MacroClimate`） |
+| `OMEGA_C_LAND` / `OMEGA_C_OCEAN` / `B_EFF_SEASON` | 陆地与海洋有效热容季节阻尼及辐射反馈系数（解析季节半幅，全链路 `gLat - 0.85·rossby` P3 同步） | `2.4`, `22.0`, `4.6` | 地理常识范围（`MacroClimate`） |
+| `LAPSE_PER_BLOCK` / `PLATEAU_HEAT_MAX` | 湿-干环境直减率（22 m/格均值）与高原质量抬升显热上限（并入 P3 单一温度场） | `0.143 °C/格`（`0.86–1.08×`）, `+3.4 °C` | 地理常识范围（`MacroClimate`） |
+| `rossbyShift512` / `pRossbyScale` | 统一行星网格（`GAUSS1024_N=21` `landSmoothPlanetary`/`elevSmoothPlanetary`）海陆热力波与 Charney–Eliassen PV 地形背风槽构成的零直流 Rossby 行星波、高纬西风衰减调和及平缓平原海岸 `0.15` 衰减 | `offs={2,5,9,14}`, `pRossbyScale=260.0`, 平原海风衰减 `0.15` | 地球流体力学常识（`MacroClimate`） |
+| `PSI_SCALE` / `STOMMEL_OFFS` / `CUR_ADVECT_STEPS` | 统一行星网格 Stommel–Sverdrup–$f/H$ 洋流强度（正压位涡 `topoPv ∈ [-0.055, 0.040]`、拓宽副极地环流 `psiCurl` `0.69 / σ=0.18 / -0.78`）、12 步展缩东西洋盆探针（17,408 格跨距）、RK2 SST 平流与 5 点中尺度涡动扩散 `advectOceanDeltaTSmooth` | `PSI_SCALE=11.5`, `STOMMEL_OFFS={1,2,3,4,6,8,11,14,18,23,28,34}`, `CUR_ADVECT_STEPS=14`, `CUR_DT=0.95`, `CUR_TAU=5.5`, 流速上限 `1.8` | 地理常识 + SPEC §0 有界折中⑤（`MacroClimate`） |
+| `GEOSTROPHIC_GAMMA` / `THERM_P_COEFF` / `700 hPa` | 地表 Ekman 摩擦阻尼、大陆热力高/低压气压扰动系数、夏季极区热低压（`-0.45·62`）与高纬绕极 700 hPa 水汽平流上风向量（消除海角/极点放射条纹） | `0.28`（1D `0.22`）, `0.55 hPa/K`, `coast[10..13]` | 物理第一性原理（`MacroClimate`） |
+| `CC_STEPS` / `CC_MM_SCALE` / `CC_P_HALF_MM` | 双季 C–C 水汽平流–凝结 ODE：48 步闭合（5 海步早退）、`subHighAsym` Rodwell–Hoskins 非对称副高、`summerSeaEvapTemp` 海水冰点下限 `-1.8 °C`、夏季北极低云折减 `ampCloud`（`0.42`）、质量守恒冷却过饱和凝结 `pCool`、`oroLiftW`、冷空气暖输送带与 `etRecycle` 陆面再循环 | `48` 步, `3500.0 mm/yr/(g/kg)`, `900.0 mm/yr`, `pCool=0.32`, `etRecycle=0.65` | 地理常识 + SPEC §0 有界折中⑥（`MacroClimate`） |
+| `ENCLOSED_SUBSEA_MAX_256` | 闭合陆内 `<63` 构造洼地与开阔大洋的 256m 8-连通 BFS 判别上限（`isEnclosedSubSea256`，禁止干旱吐鲁番/死谷式闭合洼地触发虚假海面补水；只读 `cellHeight`，P6 序无关） | `128` 格（对应 `MacroHydro.INLAND_MAX=24`） | 物理第一性原理（`MacroClimate`） |
+| `PDD_DDF_SNOW` / `PDD_SIGMA_D` / `LGM_DT_EQ..POL` | 度日融雪因子、日际天气扰动标准差、末次盛冰期极地放大降温 | `4.5 mm/(K·d)`, `3.0 °C`, `-3.0..-8.5 °C` | 地理常识范围（统一雪线/冰川/峡湾/融雪，`MacroClimate`） |
+| `FJORD_CATCHMENT_AAR` | 海岸溢流冰川流域累积区面积比（1–2 km 双环 16 向山地累积高程 `hCatchment` 与谷底消融区 `AAR=0.75` 加权 LGM 净平衡） | `0.25·lgmBal + 0.75·lgmBalSrc`（`lgmBalSrc>0`, `R=1024/2048`） | 冰川学第一性原理（`MacroHydro.computeFjord`） |
+| `PET_RAD_PDD` | 基于 EBM 吸收辐射与年正积温的物理潜在蒸散发混合权重 | `1.05·(0.55·rad + 0.45·0.15·PDD)` | 地理常识范围（`MacroClimate.potentialEvapMm`） |
+| `SNOWFALL_T_WET..DRY` | 湿球修正天空雨雪转换门槛（湿区 `+0.5 °C`，干区蒸发冷却升至 `+2.5 °C`） | `+0.5..+2.5 °C` | 物理第一性原理（`ClimateZone`） |
+| `FU_OMEGA` | Fu–Budyko 流域蒸散发水热耦合形参 $\varpi$ | `2.6` | 地理常识范围（`ClimateZone`） |
+| `riverNeed coldLowEvap` / 下游河沼坡度 | 寒高原低蒸发成河门控补充 `pHere>0.11`；大泽下切入流 `hPre-0.45` 单调坡度上线 `0.65·segLen` 与深切口回落；`MacroHydro` `backPlane` 渐变宽度 `max(14, 2.6·rawBackPlane)` 与 `vCutInc` `16.0` | `coldLowEvap * sstep01((pHere-0.11)/0.07)`, `0.65`, `fadeW>=14`, `16.0` | 原型标定 + 几何连续性（`MacroHydro`, `GreatMarshes`） |
+| `Relief.climateMesoAt` | 小气候专用中宏观起伏（剥离 `λ=35` 冰碛微丘、`λ=28/64` 平原缓波、沙丘与冻胀丘，消除寒/极带群系椒盐边界） | `MESO_WL=150, KNOB_WL=135, MTN_CRAG_WL=175` | 物理第一性原理 + SPEC P8（`Relief`） |
+| `radFactor`（`ebmSabs` 坡向辐射权重） | 坡向日照微气候 `asp` 按 EBM 净吸收太阳辐射加权（极夜/低纬阴坡零微扰收敛） | `clamp01((ebmSabs(gLat) - 55.0) / 190.0)` | 物理第一性原理（`MacroClimate.microclimate`） |
+| `soilScale` & 外源河滨湿润偏置 | 土壤水分微气候与大气双季降水 `(pSumMm, pWinMm)` 解耦（`glacierBalMm` 仅受大气降水控制；土壤偏移随 `baseP` 缩放，河/溪/湖滨独立叠加外源润湿） | `soilScale = smooth01(baseP / 0.25)`, `+0.15·max(0, wet - 1/3)` | 物理第一性原理（`MacroClimate`） |
+| 寒/极带低地群系物理边界 | 彻底废除随机 `regionVariant` 与 `topo` 二值切换，按冰川物质平衡 `glacierBalMm`、生长期夏温 `tSummer`、冬寒 `tWinter`、地形及坡度分区（同步 `WegenerBiomeLocator` 搜索上限） | `ICE_SPIKES: t<-16 && glacierBalMm<=45 (locator maxT=-15)`；`SNOWY_TAIGA: (t<-4 && tWinter<=-18 && p>=0.24) \|\| (tSummer∈[6.5,10), p>=0.36, tSummer>=7.8 \|\| tWinter<=-8.5) (maxT=-1.5)`；`BOREAL_BOG: glacierBalMm<=0, t∈[-2.5,7.5], h<98, steep<0.16, slope<0.15 (minP=0.42)` | 生物地理/冰川学第一性原理（`ClimateZone`, `WegenerBiomeLocator`） |
+| `ABYSSAL_TRENCH_OCEAN` 俯冲深沟门槛 | 废除非俯冲深海沟杂点，仅在板块俯冲权重 `trenchW` 达标且光滑海深低于 `-34` 时判为海沟群系 | `trenchW >= 0.22 && h < -34.0`（传入 `Math.min(sm[0], mhLand)`） | 板块构造第一性原理（`ClimateZone.ocean`, `MacroClimate`） |
+| `Creeks.OUT_STEPS` / `lakeBaseQ` | 湖泊出流溪分水岭追踪上限延拓（跨过结晶盾地 800–1050 格宽分水岭）及湖泊集水面积产流基准 | `OUT_STEPS=42`, `OUT_TRACE_BOUND=1220.0`, `lakeBaseQ()=p·16πR²/256²` | 水文第一性原理 + 守恒标定（`Creeks`） |
+| `Discharge.THALWEG_MULT` | 深泓最大水深与 `Drainage.carveBed` 抛物槽 `(1 - u^1.85)` 过水断面积守恒倍率 | `1.54`（精确比 `(1.85+1)/1.85 ≈ 1.5405`） | 水力学截面积守恒（`Discharge`, `Drainage`） |
+| `MacroHydro.STEEP_HIGHLAND_MOUTH_H` | 陡峻海岸山崖口门高程门槛与 `SHORT_STUB_Q` 对齐（消除低缓丘陵沿海短桩豁免） | `STEEP_HIGHLAND_MOUTH_H=120.0`, `SHORT_STUB_Q=16.0` | 地貌/水文动力学（`MacroHydro`） |
+| `Ponds.nearWithin` / `WegenerBiomeLocator.locateAlpine` | 距离阈值 0-ULP 剪枝小湖邻近查询（`pondRhoWithin(x,z,2.5)`）及 `512m` 分块预筛 + `64m` 无水文直探高山定位器（含冷目标提前剪枝 `maxAllowedColdTargetTemp`） | `nearWithin(x, z, maxRho)`, `locateAlpine` `hC>=32, hMax>=80, 64m subOffsets` | SPEC P8 O(1) 无漂移优化（`Ponds`, `MacroClimate`, `WegenerBiomeLocator`） |
