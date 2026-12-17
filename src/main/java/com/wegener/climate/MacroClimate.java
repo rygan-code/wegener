@@ -1410,7 +1410,7 @@ public final class MacroClimate {
     /**
      * 100% 无水文/侵蚀状态依赖的陆海表面群系候选包络判定（供 {@code WegenerBiomeSource} / {@code WegenerBiomeLocator} 两阶段预筛使用）：
      * 使用 {@code MacroTerrain} + {@code Relief.noHydroParts} + {@code Relief.tectonicNoHydro} 构造高度与温湿区间，
-     * 完全不触发 {@code MacroHydro.computeTile} / {@code Creeks} / {@code Ponds} / {@code A3Dissection}。
+     * 完全不触发 {@code MacroHydro.computeTile} / {@code Creeks} / {@code Ponds}。
      */
     public static boolean matchesLandCandidateNoHydro(double x, double z, java.util.EnumSet<ClimateZone> targetZones) {
         return landCandidateTierNoHydro(x, z, targetZones) > 0;
@@ -1530,15 +1530,11 @@ public final class MacroClimate {
                 return looseHit ? 1 : 0;
             }
         }
-        double r0 = com.wegener.terrain.Relief.climateMesoAt(x, z, hM, true);
-        double k = Math.max(-1.0, Math.min(1.0, r0 / 12.0));
-        double gx = (com.wegener.terrain.Relief.climateMesoAt(x + 12.0, z, hM, true)
-                     - com.wegener.terrain.Relief.climateMesoAt(x - 12.0, z, hM, true)) / 24.0
-                  + (MacroTerrain.heightMacro(x + 32.0, z) - MacroTerrain.heightMacro(x - 32.0, z)) / 64.0;
-        double gz = (com.wegener.terrain.Relief.climateMesoAt(x, z + 12.0, hM, true)
-                     - com.wegener.terrain.Relief.climateMesoAt(x, z - 12.0, hM, true)) / 24.0
-                  + (MacroTerrain.heightMacro(x, z + 32.0) - MacroTerrain.heightMacro(x, z - 32.0)) / 64.0;
-        double slopeL = Math.hypot(gx, gz);
+        double[] ts = new double[3];
+        topoAndSlopeInto(x, z, hM, true, ts);
+        double k = ts[0];
+        double slopeL = ts[1];
+        double gz = ts[2];
         double gLat = geoLat01(latitude01(z));
         double poleSign = poleSignZ(z);
         double radFactor = clamp01((ebmSabs(gLat) - 55.0) / 190.0);
@@ -1992,7 +1988,7 @@ public final class MacroClimate {
             double bw = com.wegener.terrain.Relief.badlands(x, z);
             if (bw > 0.5) {
                 if (p >= 0.20 && valueNoise(s ^ 0xBAD2L, x, z, 300) > 0.45) return ClimateZone.WOODED_BADLANDS;
-                double incDepth = com.wegener.erosion.A3Dissection.depth(x, z);
+                double incDepth = com.wegener.terrain.Relief.dissectionIndex(x, z);
                 if (slopeL > 0.35 || (mc[3] < -0.25 && incDepth >= 16.0) || incDepth >= 19.0) return ClimateZone.ERODED_BADLANDS;
                 return ClimateZone.BADLANDS;
             }
@@ -2132,10 +2128,44 @@ public final class MacroClimate {
         return microclimate(x, z, prox, baseP, baseT, false);
     }
 
+    /**
+     * 物理地形位置指数（TPI）与局地坡度：低地（h<=104）沿用中尺度基岩起伏 + 宏观面梯度；
+     * 山地（h>104，随 sstep(104,148,h) 平滑入场）叠加真实 MacroTerrain.height 64 格 TPI 与坡度包络，
+     * 使冰封山峰/尖峭山峰/裸岩峰严格锚定真实山脊角峰而非合成噪声，同时保持 NoHydro 与 WithHydro 同口径。
+     * out3 = {k ∈ [-1,1], slope, gzMacroForAspect}
+     */
+    private static void topoAndSlopeInto(double x, double z, double h, boolean coarse, double[] out3) {
+        double r0 = com.wegener.terrain.Relief.climateMesoAt(x, z, h, coarse);
+        double gxMeso = (com.wegener.terrain.Relief.climateMesoAt(x + 12.0, z, h, coarse)
+                       - com.wegener.terrain.Relief.climateMesoAt(x - 12.0, z, h, coarse)) / 24.0;
+        double gzMeso = (com.wegener.terrain.Relief.climateMesoAt(x, z + 12.0, h, coarse)
+                       - com.wegener.terrain.Relief.climateMesoAt(x, z - 12.0, h, coarse)) / 24.0;
+        double gx = gxMeso + (MacroTerrain.heightMacro(x + 32.0, z) - MacroTerrain.heightMacro(x - 32.0, z)) / 64.0;
+        double gz = gzMeso + (MacroTerrain.heightMacro(x, z + 32.0) - MacroTerrain.heightMacro(x, z - 32.0)) / 64.0;
+        double slope = Math.hypot(gx, gz);
+        if (h > 104.0) {
+            double alpW = sstep(104.0, 148.0, h);
+            double hxP = MacroTerrain.height(x + 64.0, z);
+            double hxM = MacroTerrain.height(x - 64.0, z);
+            double hzP = MacroTerrain.height(x, z + 64.0);
+            double hzM = MacroTerrain.height(x, z - 64.0);
+            double tpi64 = h - 0.25 * (hxP + hxM + hzP + hzM);
+            r0 += alpW * tpi64;
+            double slopeT = Math.hypot(gxMeso + (hxP - hxM) / 128.0, gzMeso + (hzP - hzM) / 128.0);
+            if (slopeT > slope) {
+                slope += alpW * (slopeT - slope);
+            }
+        }
+        out3[0] = Math.max(-1.0, Math.min(1.0, r0 / 12.0));
+        out3[1] = slope;
+        out3[2] = gz;
+    }
+
     static double[] microclimate(double x, double z, double prox, double baseP, double baseT, boolean coarse) {
         double h = MacroTerrain.height(x, z);
-        double r0 = com.wegener.terrain.Relief.climateMesoAt(x, z, h, coarse);
-        double k = Math.max(-1, Math.min(1, r0 / 12));                 // 相对高低（剔除 λ=35 冰碛微丘）：−1 洼地 … +1 丘顶
+        double[] ts = new double[3];
+        topoAndSlopeInto(x, z, h, coarse, ts);
+        double k = ts[0];
         boolean isDrySteppe = baseT >= 1.5 && baseT < 15.5 && baseP < 0.24;
         double vn = com.wegener.hydro.MacroHydro.valleyNorm(x, z);
         if (Double.isFinite(prox)) {
@@ -2145,12 +2175,8 @@ public final class MacroClimate {
                 k = Math.min(k, -0.85 * (1.0 - vn / 0.65));             // 河谷底及下谷坡按洼地算，高谷壁与分水岭平滑回归地形起伏（消除 vn=1 处阶跃）
             }
         }
-        double gx = (com.wegener.terrain.Relief.climateMesoAt(x + 12, z, h, coarse)
-                     - com.wegener.terrain.Relief.climateMesoAt(x - 12, z, h, coarse)) / 24
-                  + (MacroTerrain.heightMacro(x + 32, z) - MacroTerrain.heightMacro(x - 32, z)) / 64;
-        double gz = (com.wegener.terrain.Relief.climateMesoAt(x, z + 12, h, coarse)
-                     - com.wegener.terrain.Relief.climateMesoAt(x, z - 12, h, coarse)) / 24
-                  + (MacroTerrain.heightMacro(x, z + 32) - MacroTerrain.heightMacro(x, z - 32)) / 64;
+        double slope = ts[1];
+        double gz = ts[2];
         double gLat = geoLat01(latitude01(z));
         double poleSign = poleSignZ(z);              // z 增大方向朝极地权重（赤道/极点平滑归零）
         double radFactor = clamp01((ebmSabs(gLat) - 55.0) / 190.0);
@@ -2173,7 +2199,7 @@ public final class MacroClimate {
         double dp = (0.05 - 0.07 * k - 0.04 * asp - 0.07 * crat + 0.04 * sed) * soilScale
                   + 0.15 * Math.max(0.0, wet - 1.0 / 3.0);
         double dv = 0.25 * (crat - 0.5 * sed) + 0.08 * k;
-        return new double[] {dt, dp, dv, k, Math.hypot(gx, gz), pr};
+        return new double[] {dt, dp, dv, k, slope, pr};
     }
 
     /**

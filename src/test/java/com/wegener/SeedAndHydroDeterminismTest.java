@@ -1369,9 +1369,9 @@ public final class SeedAndHydroDeterminismTest {
         final long seed = -900948403471812074L;
         bindAll(seed);
 
-        // D5: 0.7.0 Wave 1 D5 重锚主河槽与弯道（(-11584,-16000) / x=-12032）
-        assertTrue(WaterFill.top(-11584, -16000) != WaterFill.NONE,
-            "陡坡河谷沙洲抑断后 (-11584,-16000) 须保持常年过水");
+        // D5: 0.7.0 Wave 3A D5 重锚主河槽中线（(-11602,-16000) / x=-12740；原 -11584 落于东岸外 0.48m）
+        assertTrue(WaterFill.top(-11602, -16000) != WaterFill.NONE,
+            "陡坡河谷沙洲抑断后 (-11602,-16000) 须保持常年过水");
 
         int wetInChan = 0, dryInChan = 0;
         for (int z = -16040; z <= -15960; z++) {
@@ -2606,9 +2606,9 @@ public final class SeedAndHydroDeterminismTest {
         assertNotNull(dryKarstMouth, "干燥喀斯特洞口在定位锚点邻域必须存在可步入的山坡破空洞门");
         auditDryKarstConnectedToDeepCaverns3D(2115L, dryKarstMouth[0], dryKarstMouth[1], dryKarstMouth[2]);
 
-        // 4. 喀斯特溶洞入口全 3D 端到端连通常规洞穴与暗河校验（0.7.0 Wave 2 v4 D5 重锚：(-12681,-17220) 与 (-7012,-19176)）
+        // 4. 喀斯特溶洞入口全 3D 端到端连通常规洞穴与暗河校验（0.7.0 Wave 3A D5 重锚：(-12504,-15273) 与 (-7012,-19176)）
         int[][] nb6 = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, 1, 0}};
-        int[][] karstTargets = {{-12681, -17220}, {-7012, -19176}};
+        int[][] karstTargets = {{-12504, -15273}, {-7012, -19176}};
         for (int[] kt : karstTargets) {
             List<double[]> nearby = com.wegener.erosion.Drainage.karstHeadwatersNear(
                 kt[0] - 96, kt[1] - 96, kt[0] + 96, kt[1] + 96, 64.0);
@@ -6920,9 +6920,9 @@ public final class SeedAndHydroDeterminismTest {
         bindAll(-2662159691234659329L);
         int tundraCount = 0;
         int barrensCount = 0;
-        // 0.7.0 Wave 2 D5 重锚：(-3504, -9776)±24
-        for (int z = -9800; z <= -9753; z++) {
-            for (int x = -3528; x <= -3481; x++) {
+        // 0.7.0 Wave 3A D5 重锚：(-3472, -9752)±24（寒漠边界北东偏移 45m）
+        for (int z = -9776; z <= -9729; z++) {
+            for (int x = -3496; x <= -3449; x++) {
                 double h0 = MacroErosion.finalHeight(x, z);
                 int y0 = (int) Math.ceil(h0) - 1;
                 if (WaterFill.top(x, z) != WaterFill.NONE || WaterFill.lavaTop(x, z) != WaterFill.NONE) continue;
@@ -6939,7 +6939,7 @@ public final class SeedAndHydroDeterminismTest {
             }
         }
         assertTrue(tundraCount > 0 && barrensCount > 0,
-            "(-3504, -9776) 邻域须同时覆盖 TUNDRA 与 PERIGLACIAL_BARRENS: tundra=" + tundraCount + ", barrens=" + barrensCount);
+            "(-3472, -9752) 邻域须同时覆盖 TUNDRA 与 PERIGLACIAL_BARRENS: tundra=" + tundraCount + ", barrens=" + barrensCount);
 
         long[] seeds = {-2662159691234659329L, 263728757772868551L, 42L};
         int coreRockCount = 0;

@@ -84,6 +84,9 @@ public final class MacroErosion {
         final boolean[] bfOk = new boolean[1024];
         final double[] rp4 = new double[4];
         final double[] fsReg = new double[1];
+        final double[] st2 = new double[2];
+        int lastDepCx = Integer.MIN_VALUE, lastDepCz = Integer.MIN_VALUE;
+        double[][] lastDepArr = null;
     }
     private static final ThreadLocal<WorkMemo> WMEMO = ThreadLocal.withInitial(WorkMemo::new);
 
@@ -92,6 +95,9 @@ public final class MacroErosion {
         if (m.gen != st.epoch) {
             java.util.Arrays.fill(m.fhOk, false);
             java.util.Arrays.fill(m.bfOk, false);
+            m.lastDepCx = Integer.MIN_VALUE;
+            m.lastDepCz = Integer.MIN_VALUE;
+            m.lastDepArr = null;
             m.gen = st.epoch;
         }
         return m;
@@ -124,7 +130,6 @@ public final class MacroErosion {
         GreatMarshes.bindSeed(seed);
         KarstTarns.bindSeed(seed);   // 喀斯特封闭溶潭
         PiedmontSprings.bindSeed(seed);
-        A3Dissection.bindSeed(seed);   // 0074：解剖层缓存随种子失效（P6）
         MountainFastScape.bindSeed(seed);
     }
 
@@ -143,7 +148,6 @@ public final class MacroErosion {
         GreatMarshes.clearState();
         KarstTarns.clearState();
         PiedmontSprings.clearState();
-        A3Dissection.clearState();
         MountainFastScape.clearState();
     }
 
@@ -325,7 +329,7 @@ public final class MacroErosion {
         }
         double riverFade = MacroHydro.riverReliefFade(x, z);
         if (riverFade <= 0) return h + sf;
-        double creekDist = Creeks.edgeDistance(x, z, 84, false);
+        double creekDist = Creeks.edgeDistance(x, z, 68.0, false);
         if (creekDist <= 6.0) return h + sf;
         if (dk > 0) {
             if (!maskReady) {
@@ -345,21 +349,23 @@ public final class MacroErosion {
         com.wegener.terrain.Relief.partsInto4(x, z, h, rp);
         double[] fsReg = wm.fsReg;
         double fsDetail = MountainFastScape.samplePlayerDetail(x, z, h, riverFade, creekDist, fsReg);
-        double rp0 = rp[0], rp1 = rp[1], rp2 = rp[2], rp3 = rp[3];
-        if (rp0 == 0 && rp1 == 0 && rp2 == 0 && rp3 == 0 && fsDetail == 0.0) {
+        double rp0 = rp[0], rp1 = rp[1], rp3 = rp[3];
+        if (rp0 == 0 && rp1 == 0 && rp3 == 0 && fsDetail == 0.0) {
             double hBase = h + dk + sf + shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false)
                 + inlandFlatBasinMicroRelief(seed, x, z, h, riverFade, creekDist, false);
             return hBase + salinePaleoTerrace(x, z, hBase, riverFade);
         }
         double fsDamp = 1.0 - 0.65 * fsReg[0];
         rp0 *= fsDamp;
-        rp2 *= fsDamp;
         rp3 *= fsDamp;
-        // 0083 谷—岭：离最近水道（河谷边缘 / 溪槽边）越远越高，1 − e^(−d/70) 饱和到谷—岭幅度——水道是谷底、分水岭是山脊；随机起伏降到六成作细节
-        // 距离只用溪/干沟（按外扩包围盒算，封顶 DRAIN_MAX，距离场连续）。0084：原也用"到河谷边缘的距离"——河段只在谷内（归一距离 <1）查得到，
-        // 谷外即"无河段"，距离从 0 跳到封顶，谷—岭高度在谷边缘跳变（出生点南 (1670,1821) 一格 20 格的墙，叠了断层崖）。河谷本有刻出的谷坡
-        double dmin = rp2 == 0 ? 0 : Creeks.edgeDistance(x, z, DRAIN_MAX);
-        double r = 0.6 * rp0 + rp1 + rp3 + rp2 * (1 - Math.exp(-dmin / DRAIN_L)) + fsDetail;
+        double r = 0.6 * rp0 + rp1 + rp3 + fsDetail;
+        if (r < 0.0) {
+            if (h < 76.0) {
+                double du = deltaU(x, z);
+                if (du < 1.35) r *= sstep(1.05, 1.35, du);
+            }
+            r *= alluvialFanReliefFade(STATE, x, z);
+        }
         // 高山峰顶正起伏按顶部净空以 C2 代数锥渐隐收敛（仅极高 405+ 起柔收，保留常规雪山角峰锐度）
         if (r > 0 && h > 405) {
             double wTop = sstep(405, 435, h);
@@ -406,7 +412,7 @@ public final class MacroErosion {
         if (riverFade <= 1e-4) return 0.0;
         double crkW = 1.0;
         if (!coarse) {
-            if (Double.isNaN(creekDist)) creekDist = Creeks.edgeDistance(x, z, 84, false);
+            if (Double.isNaN(creekDist)) creekDist = Creeks.edgeDistance(x, z, 68.0, false);
             crkW = sstep(6.0, 20.0, creekDist);
             if (crkW <= 1e-4) return 0.0;
         }
@@ -444,7 +450,7 @@ public final class MacroErosion {
         }
         double crkW = 1.0;
         if (!coarse) {
-            if (Double.isNaN(creekDist)) creekDist = Creeks.edgeDistance(x, z, 84, false);
+            if (Double.isNaN(creekDist)) creekDist = Creeks.edgeDistance(x, z, 68.0, false);
             crkW = sstep(6.0, 20.0, creekDist);
             if (crkW <= 1e-4) return 0.0;
         }
@@ -740,9 +746,15 @@ public final class MacroErosion {
                 com.wegener.terrain.Relief.partsInto4Coarse(x, z, result, rp);
                 double fsDamp = result >= 63.5 ? (1.0 - 0.65 * MountainFastScape.regimeWeight(x, z)) : 1.0;
                 rp[0] *= fsDamp;
-                rp[2] *= fsDamp;
                 rp[3] *= fsDamp;
-                double r = 0.6 * rp[0] + rp[1] + rp[3] + 0.55 * rp[2];
+                double r = 0.6 * rp[0] + rp[1] + rp[3];
+                if (r < 0.0) {
+                    if (result < 76.0) {
+                        double du = deltaU(x, z);
+                        if (du < 1.35) r *= sstep(1.05, 1.35, du);
+                    }
+                    r *= alluvialFanReliefFade(st, x, z);
+                }
                 if (r != 0.0) {
                     if (r > 0 && result > 405) {
                         double wTop = sstep(405, 435, result);
@@ -1328,22 +1340,50 @@ public final class MacroErosion {
         return preTalusFromHydro(st, x, z, MacroHydro.finalHeight(x, z));
     }
 
+    /** 仅供 Ponds 选址预筛使用的 Stage-1 基准面（免触发外围 Stage-2 FastScape 瓦片求解风暴）。 */
+    static double macroBaseForPondScreen(double x, double z) {
+        State st = STATE;
+        double hydroH = MacroHydro.finalHeight(x, z);
+        double dep = deposit(st, x, z, hydroH);
+        double fsBase = MountainFastScape.applyMacroBaseForPond(x, z, hydroH, dep, 0.0);
+        return applyStage2Denudation(x, z, hydroH, dep, fsBase);
+    }
+
     private static double preTalusFromHydro(State st, double x, double z, double hydroH) {
         double dep = deposit(st, x, z, hydroH);
-        double tec = com.wegener.terrain.Relief.tectonic(x, z, dep);
-        if (tec < 0) {
-            if (dep >= 64.0) tec = Math.max(tec, 64.0 - dep);
-            double vn = MacroHydro.valleyNorm(x, z);
-            if (vn < 1.0) {
-                double[] cp = MacroHydro.channelProfile(x, z);
-                if (cp != null && dep + tec < cp[2] + 0.8) {
-                    double clamped = Math.min(0.0, Math.max(tec, cp[2] + 0.8 - dep));
-                    double wClamp = 1.0 - sstep(0.75, 1.0, vn);
-                    tec = tec + (clamped - tec) * wClamp;
-                }
-            }
+        double fsBase = MountainFastScape.applyBase(x, z, hydroH, dep, 0.0);
+        return applyStage2Denudation(x, z, hydroH, dep, fsBase);
+    }
+
+    /** Stage 2 净负向（<= 0）桌山/恶地与克拉通深风化差异剥蚀，叠于 FastScape 之上并用局部基准面与河湖岸防低门槛连续兜底。 */
+    static double applyStage2Denudation(double x, double z, double hydroH, double dep, double fsBase) {
+        if (fsBase <= 64.25) return fsBase;
+        WorkMemo wm = workMemo(STATE);
+        double[] st2 = wm.st2;
+        if (!com.wegener.terrain.Relief.stage2DenudationInto(x, z, fsBase, st2)) return fsBase;
+        double insel = st2[1];
+        if (insel < -1e-6) {
+            insel *= MacroHydro.riverReliefFade(x, z);
         }
-        return MountainFastScape.applyBase(x, z, hydroH, dep, tec);
+        double raw = st2[0] + insel;
+        if (raw >= -1e-6) return fsBase;
+        double prot = WaterMask.calderaFloor(x, z, 0.3) * WaterMask.youngVolcanoConeFade(x, z);
+        if (prot <= 1e-5) return fsBase;
+        if (fsBase < 76.0) {
+            double du = deltaU(x, z);
+            if (du < 1.35) prot *= sstep(1.05, 1.35, du);
+        }
+        prot *= alluvialFanReliefFade(STATE, x, z);
+        if (prot <= 1e-5) return fsBase;
+        double localBase = MacroHydro.localBaseLevel(x, z);
+        double floor = Math.min(fsBase, Math.max(64.2, localBase));
+        double out = Math.min(fsBase, smoothFloor(fsBase + raw * prot, floor, 4.0));
+        if (out < fsBase) {
+            double rivLift = MacroHydro.riverBankFloorLift(x, z, fsBase, out);
+            double lakeLift = MacroHydro.lakeBankFloorLift(x, z, fsBase, out);
+            out = Math.min(fsBase, out + Math.max(rivLift, lakeLift));
+        }
+        return out;
     }
 
     static double compute(State st, double x, double z) {
@@ -1594,6 +1634,35 @@ public final class MacroErosion {
             }
         }
         return found ? new double[]{bestU, bestApex, bestR} : null;
+    }
+
+    /** 0132 冲积扇区内负向剥蚀/负起伏的 C1 连续避让系数 ∈ [0, 1]（扇心近 0，u ∈ [0.85, 1.18] 与扇区边平缓恢复 1）。 */
+    private static double alluvialFanReliefFade(State st, double x, double z) {
+        int cx = (int) Math.floor(x / 512.0), cz = (int) Math.floor(z / 512.0);
+        WorkMemo wm = workMemo(st);
+        double[][] deps;
+        if (wm.lastDepArr != null && wm.lastDepCx == cx && wm.lastDepCz == cz) {
+            deps = wm.lastDepArr;
+        } else {
+            deps = depCellsNear(st, cx, cz);
+            wm.lastDepCx = cx;
+            wm.lastDepCz = cz;
+            wm.lastDepArr = deps;
+        }
+        if (deps.length == 0) return 1.0;
+        double fade = 1.0;
+        for (double[] dc : deps) {
+            if (!Double.isNaN(dc[5])) continue;
+            double dirW = alluvialFanSectorWeight(dc, x, z);
+            if (dirW <= 1e-4) continue;
+            double rFan = Math.max(1.0, dc[3]);
+            double u = Math.sqrt((x - dc[0]) * (x - dc[0]) + (z - dc[1]) * (z - dc[1])) / rFan;
+            if (u < 1.18) {
+                double f = 1.0 - dirW * (1.0 - sstep(0.85, 1.18, u));
+                if (f < fade) fade = f;
+            }
+        }
+        return fade;
     }
 
     /** 0080y 列所在三角洲扇的最小 u（无扇 = +∞）——群系用（三角洲平原判湿地）。 */

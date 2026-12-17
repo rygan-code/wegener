@@ -43,10 +43,10 @@ public final class WaterMask {
         return hW * (1.0 - os) * MacroErosion.sstep(0.28, 0.55, cont);
     }
 
-    /** 深内陆平缓低盆地安全权重（0=开阔海/水下，1=远离外海的 h ∈ (62.05, 63.15) 陆地，在 62.85..63.15 与 inlandLowlandFade 互补衔接）。 */
+    /** 深内陆平缓低盆地安全权重（0=开阔海/水下，1=远离外海的 h ∈ (62.05, 64.20) 泛滥平原，覆盖微砂堤区间）。 */
     public static double inlandFlatBasinFade(double x, double z, double h1) {
-        if (h1 <= 62.05 || h1 >= 63.15) return 0.0;
-        double hW = MacroErosion.sstep(62.05, 62.25, h1) * (1.0 - MacroErosion.sstep(62.85, 63.15, h1));
+        if (h1 <= 62.05 || h1 >= 64.20) return 0.0;
+        double hW = MacroErosion.sstep(62.05, 62.25, h1) * (1.0 - MacroErosion.sstep(63.65, 64.20, h1));
         double os = MacroHydro.openSeaFade(x, z);
         if (os >= 0.999) return 0.0;
         double cont = com.wegener.climate.MacroClimate.continentality(x, z);
@@ -65,11 +65,6 @@ public final class WaterMask {
     /** 河槽列（与 MacroHydro.waterLevel 的河道分支同口径；A3 不刻）。 */
     static boolean riverWetColumn(double x, double z) {
         return MacroHydro.isRiverWetColumn(x, z);
-    }
-
-    /** 0128 A3 大湖渐隐：随距湿湖格连续距离平滑衰减（d≥448 渐隐为 1.0），消灭 512 边界台阶。 */
-    static double a3LakeFade(double x, double z, double h) {
-        return MacroHydro.lakeProtectFade(x, z, h, A3Dissection.HEAD);
     }
 
     private static double lakeReliefFade(double x, double z, double h) {
@@ -100,7 +95,7 @@ public final class WaterMask {
         return MacroTerrain.calderaFloorFade(x, z, CAL_LO, CAL_HI, keep);
     }
 
-    /** 活/年轻火山锥（vo[4] <= 1.5 且非破火山口）避让起伏叠加，与 A3Dissection / Relief.tectonic / MacroHydro.carve 口径对齐。 */
+    /** 活/年轻火山锥（vo[4] <= 1.5 且非破火山口）避让起伏叠加，与 MountainFastScape / Relief.tectonic / MacroHydro.carve 口径对齐。 */
     static double youngVolcanoConeFade(double x, double z) {
         return MacroTerrain.youngVolcanoFade(x, z, 0.65, 1.15, false);
     }
@@ -128,7 +123,7 @@ public final class WaterMask {
         if (r == 0) return 0;
         double riverFade = MacroHydro.riverReliefFade(x, z);
         if (riverFade <= 0) return 0;
-        double creekDist = Creeks.edgeDistance(x, z, 84, false);
+        double creekDist = Creeks.edgeDistance(x, z, 68.0, false);
         return relief(x, z, h, r, riverFade, creekDist);
     }
 
@@ -136,8 +131,8 @@ public final class WaterMask {
         if (r == 0) return 0;
         r *= riverFade;
         if (r != 0) {
-            double baseSpan = Math.max(18.0, Math.min(72.0, Math.abs(r) * 2.2));
-            double mtnSpan = Math.max(24.0, Math.min(76.0, Math.abs(r) * 3.4));
+            double baseSpan = Math.max(18.0, Math.min(54.0, Math.abs(r) * 2.2));
+            double mtnSpan = Math.max(24.0, Math.min(60.0, Math.abs(r) * 3.4));
             double creekSpan = baseSpan + (mtnSpan - baseSpan) * MacroErosion.sstep(140.0, 180.0, h);
             r *= MacroErosion.sstep(6.0, 6.0 + creekSpan, creekDist);
         }

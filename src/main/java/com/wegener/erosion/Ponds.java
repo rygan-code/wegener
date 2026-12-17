@@ -746,14 +746,19 @@ final class Ponds {
         double v = (double) DBL_ARR.getAcquire(ac, i);
         if (v == UNSET) {
             double[] q = rc.q[i];
+            double cx = q[I_X], cz = q[I_Z];
+            byte gen = (byte) Math.round(q[I_GEN]);
             if (!macroOk(st, rc, gx, gz, i)
-                    || MacroHydro.hasChannel(q[I_X], q[I_Z])
-                    || !Double.isNaN(MacroHydro.lakeWaterLevel(q[I_X], q[I_Z]))
-                    || !Double.isNaN(GreatMarshes.rawWaterLevel(q[I_X], q[I_Z]))
-                    || overlapsBigger(st, gx, gz, i, q)) {
+                    || overlapsBigger(st, gx, gz, i, q)
+                    || MacroTerrain.inActiveVolcanoCore(cx, cz, 50.0)
+                    || !nonHydroHostOk(cx, cz, gen)
+                    || !preHydroCardinalMountainOk(q)
+                    || MacroHydro.hasChannel(cx, cz)
+                    || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))
+                    || !Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))) {
                 v = Double.NaN;
             } else {
-                v = siteLevel(q);
+                v = siteLevel(q, cx, cz, gen);
             }
             DBL_ARR.setRelease(ac, i, v);
         }
@@ -1138,6 +1143,18 @@ final class Ponds {
         return Math.max(0.0, Math.min(0.85, 1.0 / Math.max(1.0, ratio)));
     }
 
+    private static boolean preHydroCardinalMountainOk(double[] q) {
+        double[] p = new double[2];
+        for (int k = 0; k < RIM_N; k += 4) {
+            rawPoint(q, 1.1, 2.0 * Math.PI * k / RIM_N, p);
+            double hPre = MacroHydro.preHydroHeight(p[0], p[1]);
+            if (hPre >= 96.0 && Relief.pondMountainDrainOrReject(p[0], p[1], hPre, MTN_DRAIN_MAX, MTN_LIFT_MAX) < 0.0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** 出口：宏观面上湖岸（ρ=1.15，8 粗测 + 2 邻角精修至 15°）最低的方向，{湖内 ρ=0.9 点, 湖岸外 ρ=1.15 溢出点}。只用原始候选（Creeks 撒溪源用，不能依赖选址）。 */
     static double[][] outletStart(double[] q) {
         Pond sh = new Pond(null, q, 0, 0);
@@ -1145,14 +1162,14 @@ final class Ponds {
         for (int k = 0; k < 8; k++) {
             double th = 2 * Math.PI * k / 8.0;
             double[] p = sh.point(1.15, th);
-            double h = surf(p[0], p[1]);
+            double h = siteSurf(p[0], p[1]);
             if (h < best) { best = h; bt0 = th; }
         }
         double bt = bt0, fineStep = 2 * Math.PI / RIM_N;
         for (int s = -1; s <= 1; s += 2) {
             double th = bt0 + s * fineStep;
             double[] p = sh.point(1.15, th);
-            double h = surf(p[0], p[1]);
+            double h = siteSurf(p[0], p[1]);
             if (h < best) { best = h; bt = th; }
         }
         return new double[][]{sh.point(0.9, bt), sh.point(1.15, bt)};
@@ -1440,53 +1457,63 @@ final class Ponds {
         return false;
     }
 
-    /** 选址（只看地形与成因宿主契约，不看小溪）：通过则返回基础湖面，否则 NaN。 */
-    private static double siteLevel(double[] q) {
-        double cx = q[I_X], cz = q[I_Z], r = q[I_R];
-        byte gen = (byte) Math.round(q[I_GEN]);
-        if (MacroTerrain.inActiveVolcanoCore(cx, cz, 50.0)) return Double.NaN;
-        if (MacroHydro.hasChannel(cx, cz)
-                || MacroHydro.nearestRiverEdgeWithin(cx, cz, 10.0, true) < 8.0) return Double.NaN;
-        if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))) return Double.NaN;
-        if (!Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))) return Double.NaN;
-
-        // 点级成因宿主再校验（严防成因湖逸出地质母体或悬停于干丘陵）
-        double hM = MacroTerrain.heightMacro(cx, cz);
-        if (gen == GEN_ALLUVIAL) {
-            if (MacroHydro.nearestRiverEdgeWithin(cx, cz, 240.0, true) > 220.0 && hM > 72.0) return Double.NaN;
-        } else if (gen == GEN_RIFT) {
+    private static boolean nonHydroHostOk(double cx, double cz, byte gen) {
+        if (gen == GEN_RIFT) {
             double[] tg = MacroTerrain.geology(cx, cz);
-            if (tg[0] >= 48.0) return Double.NaN;
-            if (tg[14] < 2.5 && !(Math.round(tg[8]) == 5 && tg[7] < 2600.0 && tg[5] < 14.0 && extensionalTroughSignal(cx, cz, hM) > 0.12)) {
-                return Double.NaN;
+            if (tg[0] >= 48.0) return false;
+            if (tg[14] < 2.5) {
+                double hM = MacroTerrain.heightMacro(cx, cz);
+                if (!(Math.round(tg[8]) == 5 && tg[7] < 2600.0 && tg[5] < 14.0 && extensionalTroughSignal(cx, cz, hM) > 0.12)) {
+                    return false;
+                }
             }
-        } else if (gen == GEN_GLACIAL_SHIELD) {
-            if (MacroTerrain.geology(cx, cz)[0] >= 48.0) return Double.NaN;
-        } else if (gen == GEN_KARST) {
+            return true;
+        }
+        if (gen == GEN_GLACIAL_SHIELD) {
+            return MacroTerrain.geology(cx, cz)[0] < 48.0;
+        }
+        if (gen == GEN_KARST) {
+            double hM = MacroTerrain.heightMacro(cx, cz);
             double p = MacroClimate.precipitation(cx, cz);
             double t = MacroClimate.temperatureAtHeight(cx, cz, Math.max(SEA, hM));
-            if (t < 3.5 || p < 0.30) return Double.NaN;
+            if (t < 3.5 || p < 0.30) return false;
             double[] tg = MacroTerrain.geology(cx, cz);
             double[] geo = com.wegener.terrain.Geology.fromGeology(tg, p, t);
-            if (geo[com.wegener.terrain.Geology.CARBONATE] < 0.28 || geo[com.wegener.terrain.Geology.VOLC] >= 0.35
-                    || geo[com.wegener.terrain.Geology.U] >= 100.0) return Double.NaN;
-        } else if (gen == GEN_THERMOKARST) {
+            return !(geo[com.wegener.terrain.Geology.CARBONATE] < 0.28 || geo[com.wegener.terrain.Geology.VOLC] >= 0.35
+                    || geo[com.wegener.terrain.Geology.U] >= 100.0);
+        }
+        if (gen == GEN_THERMOKARST) {
+            double hM = MacroTerrain.heightMacro(cx, cz);
             double t = MacroClimate.temperatureAtHeight(cx, cz, Math.max(SEA, hM));
             double tSum = MacroClimate.summerTemp(cx, cz, Math.max(SEA, hM));
-            if (t >= -0.5 || tSum <= 1.2 || MacroTerrain.geology(cx, cz)[0] >= 20.0) return Double.NaN;
+            return !(t >= -0.5 || tSum <= 1.2 || MacroTerrain.geology(cx, cz)[0] >= 20.0);
+        }
+        return true;
+    }
+
+    /** 选址（只看地形与成因宿主契约，不看小溪）：通过则返回基础湖面，否则 NaN。 */
+    private static double siteLevel(double[] q, double cx, double cz, byte gen) {
+        double r = q[I_R];
+        if (MacroHydro.nearestRiverEdgeWithin(cx, cz, 10.0, true) < 8.0) return Double.NaN;
+        if (gen == GEN_ALLUVIAL && MacroHydro.nearestRiverEdgeWithin(cx, cz, 240.0, true) > 220.0
+                && MacroTerrain.heightMacro(cx, cz) > 72.0) {
+            return Double.NaN;
         }
 
         double[] p = new double[2];
         double[] rx = new double[RIM_N], rz = new double[RIM_N];
-        for (int k = 0; k < RIM_N; k += 4) {
-            rawPoint(q, 1.1, 2 * Math.PI * k / RIM_N, p);
-            rx[k] = p[0]; rz[k] = p[1];
-            if (MacroHydro.hasChannel(rx[k], rz[k])
-                    || MacroHydro.nearestRiverEdgeWithin(rx[k], rz[k], 10.0, true) < 8.0) return Double.NaN;
-            if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx[k], rz[k]))) return Double.NaN;
-            if (!Double.isNaN(GreatMarshes.rawWaterLevel(rx[k], rz[k]))) return Double.NaN;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int k = 0; k < RIM_N; k++) {
+                if ((pass == 0) != ((k & 3) == 0)) continue;
+                rawPoint(q, 1.1, 2 * Math.PI * k / RIM_N, p);
+                rx[k] = p[0]; rz[k] = p[1];
+                if (MacroHydro.hasChannel(rx[k], rz[k])
+                        || MacroHydro.nearestRiverEdgeWithin(rx[k], rz[k], 10.0, true) < 8.0) return Double.NaN;
+                if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx[k], rz[k]))) return Double.NaN;
+                if (!Double.isNaN(GreatMarshes.rawWaterLevel(rx[k], rz[k]))) return Double.NaN;
+            }
         }
-        double hc = surf(cx, cz);
+        double hc = siteSurf(cx, cz);
         if (hc < SEA + 3) return Double.NaN;
         if (gen == GEN_ALLUVIAL && hc >= 122.0) return Double.NaN;
         if (gen == GEN_THERMOKARST && hc >= 122.0) return Double.NaN;
@@ -1498,15 +1525,7 @@ final class Ponds {
         for (int pass = 0; pass < 2; pass++) {
             for (int k = 0; k < RIM_N; k++) {
                 if ((pass == 0) != ((k & 3) == 0)) continue;
-                if (pass != 0) {
-                    rawPoint(q, 1.1, 2 * Math.PI * k / RIM_N, p);
-                    rx[k] = p[0]; rz[k] = p[1];
-                    if (MacroHydro.hasChannel(rx[k], rz[k])
-                            || MacroHydro.nearestRiverEdgeWithin(rx[k], rz[k], 10.0, true) < 8.0) return Double.NaN;
-                    if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx[k], rz[k]))) return Double.NaN;
-                    if (!Double.isNaN(GreatMarshes.rawWaterLevel(rx[k], rz[k]))) return Double.NaN;
-                }
-                double h = surf(rx[k], rz[k]);
+                double h = siteSurf(rx[k], rz[k]);
                 if (h - 0.5 < SEA + 2) return Double.NaN;
                 lo = Math.min(lo, h); hi = Math.max(hi, h);
                 rimSum += h;
@@ -1526,6 +1545,13 @@ final class Ponds {
      * 接出流并依预设地质成因省赋予物理湖盆深度参数。
      */
     private static Pond buildPond(State st, RawCell rc, int gx, int gz, int idx, double[] q, double level) {
+        double[] rp = new double[2];
+        double surfLo = Double.MAX_VALUE;
+        for (int k = 0; k < RIM_N; k++) {
+            rawPoint(q, 1.1, 2.0 * Math.PI * k / RIM_N, rp);
+            surfLo = Math.min(surfLo, surf(rp[0], rp[1]));
+        }
+        level = Math.min(level, surfLo - 0.5);
         if (level < SEA + 2) return null;
         double cx = q[I_X], cz = q[I_Z];
         if (q[I_R] < CHAIN_R_MIN || q[I_OUT] <= 0.5) {
@@ -1535,7 +1561,6 @@ final class Ponds {
             if (Double.isFinite(cr[0]) && cr[0] <= reach(q) + cr[1] + 16.0 && cr[2] < level - 0.25) {
                 breachCheck = true;
             }
-            double[] rp = new double[2];
             for (int k = 0; k < 12; k++) {
                 rawPoint(q, 1.08, 2.0 * Math.PI * k / 12.0, rp);
                 double[] rcr = Creeks.at(rp[0], rp[1]);
@@ -1617,6 +1642,11 @@ final class Ponds {
         if (gen == GEN_RIFT) return Math.min(0.95, 0.30 + 0.015 * r);
         if (gen == GEN_KARST) return Math.min(1.00, 0.35 + 0.020 * r);
         return Math.min(1.50, 0.40 + 0.025 * r);
+    }
+
+    /** 选址预筛面：Stage-1 MacroFastScape + 沉积 + Stage-2 剥蚀（零 Stage-2 外围瓦片求解）。 */
+    private static double siteSurf(double x, double z) {
+        return MacroErosion.macroBaseForPondScreen(x, z);
     }
 
     /** 选址用的面：刻溪前的最终面（0080r：不依赖小溪层，见 accepted）。 */

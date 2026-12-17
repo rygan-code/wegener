@@ -1730,7 +1730,7 @@ final class Creeks {
     }
 
     private static int seedOrder(int kind) {
-        return kind < 0 ? 0 : (kind == 0 ? 1 : (kind == 3 ? 2 : (kind == 2 ? 3 : 4)));
+        return kind < 0 ? 0 : (kind == 3 ? 1 : (kind == 2 ? 2 : (kind == 0 ? 3 : 4)));
     }
 
     /** 点 (x, z) 到已构建溪流包围盒或未构建种子最大欧氏半径内（reach 已含 MARGIN，不再重复扣除并消除方形对角线膨胀）。 */
@@ -2861,9 +2861,8 @@ final class Creeks {
         } else {
             double sx = kx * 0.25, sz = kz * 0.25;
             double hm = MacroHydro.finalHeight(sx, sz);
-            double tec = com.wegener.terrain.Relief.tectonic(sx, sz, hm);
-            if (tec < 0 && hm >= 64.0) tec = Math.max(tec, 64.0 - hm);
-            v = MountainFastScape.applyMacroBase(sx, sz, hm, tec);
+            double fsH = MountainFastScape.applyMacroBase(sx, sz, hm, 0.0);
+            v = MacroErosion.applyStage2Denudation(sx, sz, hm, hm, fsH);
             if (st.dirs.size() > 48_000) st.dirs.clear();
             Double prev = st.dirs.putIfAbsent(k, v);
             if (prev != null) v = prev;

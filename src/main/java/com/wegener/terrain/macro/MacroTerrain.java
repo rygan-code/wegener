@@ -471,6 +471,28 @@ public final class MacroTerrain {
         return new double[] {d.mountain, d.crat, d.sed, d.hillProv, d.plateau, d.basinRange, d.crust, d.e1, d.kind, d.hotspot, d.fold, d.conv, d.dome, d.domeW, d.rift, d.core, d.arcVolc, d.marineSed, d.suture, d.foldEnv, d.accrW, d.backArcW, d.transRidgeW, d.lipW, d.microW, d.plateAge, d.base, d.accrShift, d.landLipW, d.microM1W, d.microM2W, d.iceLipW};
     }
 
+    /** 512m 宏观水文/快速门控专用的轻量地质矢量（fine=false，跳过百格侵蚀沟谷与细脊，构造与板块字段与 geology() 完全一致）。 */
+    public static double[] geologyMacro(double x, double z) {
+        State st = requireState();
+        long seed = st.seed;
+        Diag d = new Diag();
+        double h = eval(seed, x, z, d, false);
+        Work w = WORK.get();
+        long kx = Double.doubleToLongBits(x), kz = Double.doubleToLongBits(z);
+        long ms = seed ^ 0x3AC50L;
+        int slot = (int) (mix(mix(ms, kx), kz) & (MEMO - 1));
+        w.memoX2[slot] = kx; w.memoZ2[slot] = kz; w.memoEpoch2[slot] = st.epoch; w.memoH2[slot] = h;
+        return new double[] {d.mountain, d.crat, d.sed, d.hillProv, d.plateau, d.basinRange, d.crust, d.e1, d.kind, d.hotspot, d.fold, d.conv, d.dome, d.domeW, d.rift, d.core, d.arcVolc, d.marineSed, d.suture, d.foldEnv, d.accrW, d.backArcW, d.transRidgeW, d.lipW, d.microW, d.plateAge, d.base, d.accrShift, d.landLipW, d.microM1W, d.microM2W, d.iceLipW};
+    }
+
+    /** 极速板块边界距离 e1（仅算 Voronoi 板界距离，跳过地壳/噪声/地貌求值，供 Gabor 断层走向对齐用）。 */
+    public static double plateBoundaryDist(double x, double z) {
+        Diag d = new Diag();
+        d.mode = 6;
+        eval(requireSeed(), x, z, d, false);
+        return Math.min(1e5, d.e1);
+    }
+
     /** 0126 第 8 步板内起伏（陆上部分；从 eval 拆出——eval 字节码须留在 JVM 8000 字节 JIT 上限以内）。 */
     private static double intraplate(long seed, double x, double z, double wx, double wz, double base, double c, double sed, double land,
                                      double e1, double sutureWide, double mtn, double hillProv, double regRaw, boolean fine) {
@@ -1505,6 +1527,10 @@ public final class MacroTerrain {
             diag.vbz = vzV / cwV;
             return 0.0;
         }
+        if (diag != null && diag.mode == 6) {
+            diag.e1 = computeE1(w, m);
+            return 0.0;
+        }
         if (diag != null && diag.mode == 3) {
             double e1Pre = computeE1(w, m);
             if (e1Pre >= 2450.0) {
@@ -1575,6 +1601,10 @@ public final class MacroTerrain {
             diag.core = core;
             return 0.0;
         }
+        if (diag != null && diag.mode == 6) {
+            diag.e1 = computeE1(w, m);
+            return 0.0;
+        }
         if (diag != null && diag.mode == 3) {
             diag.kind = w.e1 < 3500 ? w.bestKind : -1;
             diag.side = w.bestSide;
@@ -1606,7 +1636,7 @@ public final class MacroTerrain {
         w.crustDone[0] = false;
         if (diag != null) {
             if (diag.mode == 1) { diag.vbx = vbx; diag.vbz = vbz; return 0.0; }
-            if (diag.mode == 3) { diag.kind = -1; diag.e1 = Double.MAX_VALUE; diag.platAndes = 0.0; return 0.0; }
+            if (diag.mode == 3 || diag.mode == 6) { diag.kind = -1; diag.e1 = Double.MAX_VALUE; diag.platAndes = 0.0; return 0.0; }
         }
         double coastN = PANGAEA_SHAPE * perlinFbm(seed ^ 0x9A27L, wx, wz, PANGAEA_SHAPE_WL, PANGAEA_SHAPE_OCT);
         w.om[0] = 1.0;

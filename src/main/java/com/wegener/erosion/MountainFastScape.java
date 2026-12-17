@@ -192,6 +192,7 @@ public final class MountainFastScape {
 
     private static final class SolverScratch {
         final double[][] geoNodesC = new double[CN_C * CN_C][];
+        final double[] geoHPreC = new double[CN_C * CN_C];
         final boolean[] volcCoreC = new boolean[CN_C * CN_C];
         final double[] hmC = new double[NNC];
         final double[][] geoNodesF = new double[CN_F * CN_F][];
@@ -350,6 +351,7 @@ public final class MountainFastScape {
         SolverScratch sc = SOLVER_SCRATCH.get();
 
         double[][] geoNodesC = sc.geoNodesC;
+        double[] geoHPreC = sc.geoHPreC;
         boolean[] volcCoreC = sc.volcCoreC;
         for (int cj = 0; cj < CN_C; cj++) {
             int nj = gj0C + cj * 4;
@@ -357,10 +359,13 @@ public final class MountainFastScape {
             for (int ci = 0; ci < CN_C; ci++) {
                 int idx = cj * CN_C + ci;
                 int ni = gi0C + ci * 4;
+                double wx = ni * 64.0;
                 double[] v = Relief.fastScapeNode(ni, nj);
                 geoNodesC[idx] = v;
+                geoHPreC[idx] = (((int) v[42] & 15) != 0 && v[28] > 63.5)
+                    ? Relief.preHydroFastScapeHeight(wx, wz, v)
+                    : v[28];
                 if (v[36] > 0.05 || v[38] > 0.05 || v[41] > 0.05) {
-                    double wx = ni * 64.0;
                     volcCoreC[idx] = (MacroTerrain.calderaAt(wx, wz) != null
                         || MacroTerrain.inActiveVolcanoCore(wx, wz, 230.4));
                 } else {
@@ -423,7 +428,7 @@ public final class MountainFastScape {
                 int c00 = cj0 * CN_C + ci0, c10 = c00 + 1, c01 = c00 + CN_C, c11 = c01 + 1;
                 double[] v00 = geoNodesC[c00], v10 = geoNodesC[c10], v01 = geoNodesC[c01], v11 = geoNodesC[c11];
 
-                double hm = bilerp(v00[28], v10[28], v01[28], v11[28], ctx, ctz);
+                double hm = bilerp(geoHPreC[c00], geoHPreC[c10], geoHPreC[c01], geoHPreC[c11], ctx, ctz);
                 hmC[idx] = hm;
 
                 double mtn = bilerp(v00[0], v10[0], v01[0], v11[0], ctx, ctz);
@@ -593,7 +598,9 @@ public final class MountainFastScape {
                 double wx64 = ni * 64.0;
                 double[] v = Relief.fastScapeNode(ni, nj);
                 geoNodesF[idx] = v;
-                geoHNodeF[idx] = v[28];
+                geoHNodeF[idx] = (((int) v[42] & 15) != 0 && v[28] > 63.5)
+                    ? Relief.preHydroFastScapeHeight(wx64, wz, v)
+                    : v[28];
                 geoFoldF[idx] = v[37];
                 if (v[36] > 0.05 || v[38] > 0.05 || v[41] > 0.05) {
                     volcCoreF[idx] = (MacroTerrain.calderaAt(wx64, wz) != null
@@ -1411,7 +1418,25 @@ public final class MountainFastScape {
         return guardedDissectedHeight(x, z, preBaseH, zDelta, prot);
     }
 
-    /** 替换 A3Dissection：在 dep+tec 基底上施加 FastScape 宏观/中尺度流域解剖增量。 */
+    /** 查询 FastScape Stage-1 (128m) 真实负向流域下切深度（格，>= 0）；未绑定或非活性区安全返回 0.0，不触发 Stage-2 瓦片风暴。 */
+    public static double macroIncisionDepth(double x, double z) {
+        State st = STATE;
+        if (st == null) return 0.0;
+        double zDelta = sampleMacroDelta(st, x, z);
+        return zDelta < 0.0 ? -zDelta : 0.0;
+    }
+
+    /** 仅采样 Stage-1 宏瓦片的流域基准面供 Ponds 预筛（与 applyBase 同口径但不触发外围 Stage-2 瓦片求解）。 */
+    static double applyMacroBaseForPond(double x, double z, double hydroH, double dep, double tec) {
+        double preBaseH = dep + tec;
+        if (preBaseH < SEA - 6.0 && hydroH < SEA - 6.0) return preBaseH;
+        State st = requireState();
+        double zDelta = sampleMacroDelta(st, x, z);
+        if (Math.abs(zDelta) <= 1e-6) return preBaseH;
+        return applyDissectionDelta(x, z, hydroH, dep, preBaseH, zDelta, 1.0);
+    }
+
+    /** 替换 A3Dissection：在 dep 基底上施加 FastScape 宏观/中尺度流域解剖增量。 */
     static double applyBase(double x, double z, double hydroH, double dep, double tec) {
         double preBaseH = dep + tec;
         if (preBaseH < SEA - 6.0 && hydroH < SEA - 6.0) return preBaseH;
@@ -1420,7 +1445,11 @@ public final class MountainFastScape {
         SampleScratch sc = SAMPLE_SCRATCH.get();
         double zDelta = sampleBlendedDelta(st, x, z, sc, sc.deltaFp);
         if (Math.abs(zDelta) <= 1e-6) return preBaseH;
+        return applyDissectionDelta(x, z, hydroH, dep, preBaseH, zDelta, sc.deltaFp[0]);
+    }
 
+    private static double applyDissectionDelta(double x, double z, double hydroH, double dep,
+                                               double preBaseH, double zDelta, double fp) {
         double seaHi = 14.0 + 14.0 * sstep(-2.0, 2.0, zDelta);
         double seaFade = sstep(SEA + 1.5, SEA + seaHi, Math.min(hydroH, preBaseH));
         if (seaFade <= 1e-5) return preBaseH;
@@ -1437,11 +1466,10 @@ public final class MountainFastScape {
 
         double depLift = Math.max(0.0, dep - hydroH);
         if (zDelta < 0.0) {
-            double hydroCut = Math.max(0.0, MacroTerrain.height(x, z) - hydroH);
+            double hydroCut = Math.max(0.0, MacroHydro.preHydroHeight(x, z) - hydroH);
             if (hydroCut > 0.0) {
                 zDelta = Math.min(0.0, zDelta + hydroCut);
             }
-            double fp = sc.deltaFp[0];
             if (fp < 0.999) {
                 double shallowW = 1.0 - sstep(115.0, 155.0, preBaseH);
                 zDelta *= (1.0 - (1.0 - fp) * shallowW);

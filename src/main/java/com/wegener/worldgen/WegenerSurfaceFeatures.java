@@ -3,7 +3,6 @@ package com.wegener.worldgen;
 import com.wegener.block.WegenerBlocks;
 import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
-import com.wegener.erosion.A3Dissection;
 import com.wegener.erosion.CoastalDynamics;
 import com.wegener.erosion.Drainage;
 import com.wegener.erosion.MacroErosion;
@@ -793,7 +792,7 @@ public final class WegenerSurfaceFeatures {
                 double vW = sstep01((MacroHydro.valleyNorm(x, z) - 0.95) / 0.25)
                     * sstep01((Drainage.creekSignedEdgeDistance(x, z) - 1.2) / 1.5);
                 double concW = Math.max(
-                    sstep01((A3Dissection.depth(x, z) - 2.2) / 3.2),
+                    sstep01((Relief.dissectionIndex(x, z) - 2.2) / 3.2),
                     sstep01((concave - 0.15) / 0.45)
                 );
                 double gW = tW * pW * hW * slpW * vW * concW;
@@ -831,7 +830,7 @@ public final class WegenerSurfaceFeatures {
                         }
                         continue;
                     }
-                    double iceCore = (inCirqueGlacier && ci[0] < 0.58) || concave >= 0.55 || A3Dissection.depth(x, z) >= 6.0 ? 1.0 : 0.4;
+                    double iceCore = (inCirqueGlacier && ci[0] < 0.58) || concave >= 0.55 || Relief.dissectionIndex(x, z) >= 6.0 ? 1.0 : 0.4;
                     double wx = x + 9.0 * Relief.fbmPublic(seed ^ 0x61A35L, x, z, 28.0, 2, 0.5);
                     double wz = z + 9.0 * Relief.fbmPublic(seed ^ 0x61A37L, x, z, 28.0, 2, 0.5);
                     double crevRidge = 1.0 - Math.abs(Relief.fbmPublic(seed ^ 0x61A38L, wx * 0.7, wz * 1.1, 18.0, 2, 0.5));
