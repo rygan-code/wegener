@@ -4261,12 +4261,12 @@ public final class SeedAndHydroDeterminismTest {
             "(-5277160886139164165) (-4000,-2976) 山脉冷湿坡须发育连续融雪溪流与河道: wet="
                 + northSlopeWet + ", creekWet=" + northSlopeCreekWet);
 
-        // 7g. 活火山熔岩流 (72413, -64063) 采样命中与无拦阻坝校验（0.7.0 Wave 1 D5 重锚）
-        assertNotNull(VolcanicLavaFlows.sample(-5277160886139164165L, 72413, -64063),
-            "(72413,-64063) 活火山熔岩流采样不应为 null");
+        // 7g. 活火山熔岩流 (-63857, -74553) 采样命中与无拦阻坝校验（0.7.0 群岛重构 D5 重锚）
+        assertNotNull(VolcanicLavaFlows.sample(-5277160886139164165L, -63857, -74553),
+            "(-63857,-74553) 活火山熔岩流采样不应为 null");
         int lavaCoreChecked = 0, lavaCoreBlocked = 0;
-        for (int lz = -64063 - 48; lz <= -64063 + 48; lz++) {
-            for (int lx = 72413 - 48; lx <= 72413 + 48; lx++) {
+        for (int lz = -74553 - 48; lz <= -74553 + 48; lz++) {
+            for (int lx = -63857 - 48; lx <= -63857 + 48; lx++) {
                 double[] lf = VolcanicLavaFlows.sample(-5277160886139164165L, lx, lz);
                 if (lf == null) continue;
                 if (lf[1] <= 0.40 && lf[2] <= 0.85) {
@@ -4299,7 +4299,7 @@ public final class SeedAndHydroDeterminismTest {
             }
         }
         assertTrue(lavaCoreChecked >= 80 && lavaCoreBlocked == 0,
-            "(72413,-64063) 活火山熔岩流中轴线不得出现横向固化拦阻坝: checked="
+            "(-63857,-74553) 活火山熔岩流中轴线不得出现横向固化拦阻坝: checked="
                 + lavaCoreChecked + ", blocked=" + lavaCoreBlocked);
 
         int uWetCols = 0, uGe3Cols = 0, wideCreekRiverCols = 0;
@@ -4588,29 +4588,29 @@ public final class SeedAndHydroDeterminismTest {
             }
 
             if (seed == -5277160886139164165L) {
-                // 0.7.0 Wave 2 D5 重锚：失流河走廊 (-11520,-32000)±200 同时包含有水河槽与渐变干河床且纵剖面连续
+                // 0.7.0 群岛重构 D5 重锚：失流河走廊 (-11376,-31856)±200 同时包含有水河槽与渐变干河床且纵剖面连续
                 int wetCols = 0, dryWashCols = 0;
-                for (int z = -32200; z <= -31800; z += 4) {
-                    for (int x = -11720; x <= -11320; x += 4) {
+                for (int z = -32056; z <= -31656; z += 4) {
+                    for (int x = -11576; x <= -11176; x += 4) {
                         if (MacroHydro.isRiverWetColumn(x, z)) wetCols++;
                         double[] cp = MacroHydro.channelProfile(x, z);
                         if (cp != null && cp[4] > 0.5) dryWashCols++;
                     }
                 }
                 assertTrue(wetCols > 0 && dryWashCols > 0,
-                    "失流河走廊 [-11720..-11320, -32200..-31800] 须同时包含有水河槽与渐变干河床: wet="
+                    "失流河走廊 [-11576..-11176, -32056..-31656] 须同时包含有水河槽与渐变干河床: wet="
                         + wetCols + " wash=" + dryWashCols);
 
-                double prevFh = MacroErosion.finalHeight(-11520, -32200);
+                double prevFh = MacroErosion.finalHeight(-11376, -32056);
                 double maxCorridorJump = 0.0;
-                for (int z = -32199; z <= -31800; z++) {
-                    double curFh = MacroErosion.finalHeight(-11520, z);
+                for (int z = -32055; z <= -31656; z++) {
+                    double curFh = MacroErosion.finalHeight(-11376, z);
                     double j = Math.abs(curFh - prevFh);
                     if (j > maxCorridorJump) maxCorridorJump = j;
                     prevFh = curFh;
                 }
                 assertTrue(maxCorridorJump < 6.0,
-                    "失流河走廊 x=-11520, z∈[-32200,-31800] 纵剖面最大单格高差须 < 6.0，实测=" + maxCorridorJump);
+                    "失流河走廊 x=-11376, z∈[-32056,-31656] 纵剖面最大单格高差须 < 6.0，实测=" + maxCorridorJump);
             }
         }
 
@@ -8337,16 +8337,18 @@ public final class SeedAndHydroDeterminismTest {
     /** #40 Phase 0.6.0 地球动力学(Phase 1B) + 3A 谷底路由汇点 + MountainFastScape 地貌不变量。 */
     @Test
     void phase060GeodynamicsAndFastScapeInvariants() {
-        // (a) Phase 1B 热沉降 ageBath 空间分异 + Relief.heightAndFoldInto 零 ALLOC 与确定性
+        // (a) Phase 1B 热沉降 ageBath 空间分异（0.7.0 空间洋龄下覆盖 7 km 纯洋壳洋脊冷却翼与成熟深洋盆）+ Relief.heightAndFoldInto 零 ALLOC 与确定性
         bindAll(2115L);
         int bathCnt = 0;
         double minBath = Double.POSITIVE_INFINITY, maxBath = Double.NEGATIVE_INFINITY;
         for (int z = -32000; z <= 32000; z += 2000) {
             for (int x = -32000; x <= 32000; x += 2000) {
+                int kd = MacroTerrain.plateKind(x, z);
                 if (MacroTerrain.crustValue(x, z) < 0.001
-                        && MacroTerrain.faultDist(x, z) > 2500.0
-                        && MacroTerrain.plateKind(x, z) == -1
-                        && MacroTerrain.volcanoAt(x, z) == null) {
+                        && MacroTerrain.faultDist(x, z) > 1500.0
+                        && (kd == -1 || kd == 2 || kd == 3)
+                        && MacroTerrain.volcanoAt(x, z) == null
+                        && MacroTerrain.crustThicknessKm(x, z) <= 7.5) {
                     double hm = MacroTerrain.heightMacro(x, z);
                     if (hm > -34.5) continue;
                     bathCnt++;

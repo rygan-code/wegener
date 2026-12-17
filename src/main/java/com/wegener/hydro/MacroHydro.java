@@ -9287,7 +9287,7 @@ public final class MacroHydro {
             if (!flowsInto(st, ux, uz, mx, mz)) continue;
             double[] uqs = flowPair(st, ux, uz);
             double qu = uqs[0];
-            if (uqs.length > 2 && uqs[2] > 0.5) {
+            if (uqs.length > 2 && uqs[2] > 0.5 && !isSecondaryShortMouthTributary(st, ux, uz, mx, mz)) {
                 rivBranches++;
             } else if (!isSuppressPeakOrVolcano(cellCenter(ux), cellCenter(uz), height(st, ux, uz))
                     && runoffP(st, ux, uz) < WASH_ARID && qu >= WASH_Q) {

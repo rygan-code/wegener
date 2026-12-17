@@ -390,7 +390,7 @@
 | 运动（0076） | POLE_DIST_MIN/MAX、CONT_PLATE_SLOW | 1.2–4.0 板格距、0.55 | 声明 | 欧拉极刚体旋转；陆块板慢 |
 | 边界（0076） | NORMAL_EPS / NORMAL_REACH | 700 / 3000 | 结构 | 局部法向：中心处软化、(1−d/R)³ 核 |
 | 耦合（0076） | CONT_SPLIT_PROB / CONT_ASSIGN_MARGIN | 0.25 / 0.08 | 声明 | 大陆整块归板（25% 允许撕开） |
-| 热点（0076） | HS_GRID/PROB、TRAIL、VOLCANOES、H/R、SUBSIDE | 11000/0.40、5200、6、118/380、0.80 | 声明 | 地幔固定热点链 |
+| 热点（0076） | HS_GRID/PROB、TRAIL、VOLCANOES、H/R、SUBSIDE | 11000/0.40、5200、6、118/380、0.72 | 声明 | 地幔固定热点链（配热隆起保达尔文序列） |
 | 热点（0076） | HS_LAND_AMP / HS_LAND_WIDEN | 0.35 / 2.2 | 声明 | 陆上为宽缓火山高原 |
 | 板块 | WARP_A/B/C | 2200@9000 / 420@2400 / 90@640 | 声明 | 板界弯曲（最短波 ≪ 山带宽） |
 | 边界 | E_CUT | 4000 | 结构 | 边界作用最远距离（>3000 起连续淡出） |
@@ -408,7 +408,7 @@
 | 碰撞 | PLATEAU_H / FORELAND_D / COLL_THICKEN | 72 / 14 / 0.55@2600 | 声明 | 高原、前陆、缝合带成陆 |
 | 俯冲 | ANDES_H、CENTER、W_OUT/W_IN | 130–195、850、750/1500 | 声明 | 安第斯型海岸山脉 |
 | 俯冲 | TRENCH_D、CENTER、W | 46、240、300 | 声明 | 海沟（俯冲侧） |
-| 岛弧 | ARC_H、CENTER、W | 88–122、600、480 | 声明 | 洋内岛弧（峰顶露头成岛） |
+| 岛弧 | ARC_H、CENTER、W | 88–122、600、560 | 声明 | 洋内岛弧（分段底辟 + Airy 均衡成岛） |
 | 离散 | RIDGE_H / FLANK / CREST_W | 52 / 3600 / 700 | 声明 | 洋中脊（抬到脊顶深度，洋底随离脊加深） |
 | 离散 | RIFT_D/W、SHOULDER | 38/460、16@880 | 声明 | 陆内裂谷与陆上裂谷肩 |
 | 离散 | OPEN_THIN / OPEN_JITTER | 1.0 / 900@2600 | 声明 | 快速离散撕开陆核、裂开岸线不规则 |
@@ -1077,6 +1077,7 @@ SPLIT_BASE_P 终值 {0.50, 0.55, 0.33, 0.13, 0.06, 0.03, 0.02, 0.01}；BELT_GAIN
 | `cratonId` 真古缝合线 | `contSite` 同大陆主/次/半岛瓣共享唯一 `cratonId`，仅异源陆瓣计入 `suture` | `cratonId = contSite id` | 地理常识（威尔逊旋回，`MacroTerrain`） |
 | `ARC_FRONT_YOUNG` / `ARC_FRONT_OLD` | Benioff 脱水火山弧起喷前沿距海沟距离（取消前弧早喷与 `vHi` 砍矮） | `940 / 520 格 (+520·accrShift)` | 地理常识范围（`MacroTerrain`） |
 | `LIP_R_MAJ` / `LIP_R_MIN` / `HS_ICE_R` | 大火成岩省（LIP）与冰岛型洋脊热点地球尺度半轴（且热点链遇汇聚边界截断，陆上厚壳全链破火山口/台地化） | `rMaj∈[480,780]`, `rMin∈[360,580]`, `rIce∈[420,680]` | 地理常识范围（~1200–2600 km，`MacroTerrain`） |
+| 板块动力学群岛重构参数 | 洋内分段岛弧（汇聚门控、`arcEGate` 距界门控、`BUOY_ARC` `ρ=2.83`、凹形 `u*(2-u)` 替代核 `uArc`、弧壳厚度与底辟分段增厚）、弧后花彩海峡与 `baRiftActive` 爱琴海地垒、M1 裂离陆块带与 M2 西兰大陆微陆块、大洋热点热隆起 `HS_SWELL_DECAY`、浅海褶皱/古缝合带门控 | `ARC_CONV_LO=0.30, ARC_CONV_HI=0.72, ARC_W=560`, `arcEGate=1900..2500`, `RHO_MICRO_CONT=2.82`, `BUOY_ARC(2.83)`, `uArc=1.35`, `tArcBase=26.0..28.5, tArcSeg=11.5..14.0`, `baRiftActive=0.24..0.50`, `baHorstLiftKm=3.8 (cap +1.5)`, `uM1=2.00, tM1=32.5+9.5`, `uM2=1.25, tM2=29.5+9.8`, `HS_SUBSIDE=0.72`, `HS_SWELL_DECAY={1.00,0.80,0.58,0.35,0.14,0.0}`, `foldShelf=0.36..0.74`, `paleoShelf=0.34..0.72` | 地球动力学标定 + SPEC §4.2（`MacroTerrain`） |
 
 ### 第一性原理第二波重造修订（MacroClimate 与 ClimateZone 空间气候热力学）
 

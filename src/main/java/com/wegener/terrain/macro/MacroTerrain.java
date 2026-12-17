@@ -92,7 +92,8 @@ public final class MacroTerrain {
     static final double HS_ISL_W = 1.95;            // 大洋火山岛基座外扩倍数（岛体面积远大于中心火山锥）
     // 0090 黄石型破火山口（大陆热点上的超级火山）：内陆热点链最年轻的一座在厚陆壳上（0124 calderaKind，原 40% 哈希）不成锥，成宽缓流纹岩熔岩高原 + 中央大破火山口
     // （环形断层陡壁、平底、中央复活穹隆、低处积湖）。高原半径 = 锥底半径 × CAL_W，高 = 锥高 × CAL_H；破火山口半径 CAL_RC（占高原半径）、深 CAL_D（占高原高）
-    static final double HS_SUBSIDE = 0.80;          // 最老火山相对最新的下沉比例（海山/平顶海山）
+    static final double HS_SUBSIDE = 0.72;          // 最老火山相对最新的下沉比例（配热隆起后保留完整达尔文群岛-环礁-海山序列）
+    private static final double[] HS_SWELL_DECAY = {1.00, 0.80, 0.58, 0.35, 0.14, 0.0};
     // 第一性原理回撤：此前 HS_LAND_AMP=1.9, HS_LAND_WIDEN=1.32 系为弥补构造造山稀缺而引入的补偿性放大；
     // 随碰撞与板内造山力学回归主体，陆上热点回撤至与地幔柱通量及地球盾状火山匹配的幅度与半径
     static final double HS_LAND_AMP = 1.22, HS_LAND_WIDEN = 0.95;
@@ -205,10 +206,10 @@ public final class MacroTerrain {
     static final double ALTIPLANO_H = 82;
     static final double ALTIPLANO_START = 1450, ALTIPLANO_IN = 2250, ALTIPLANO_FADE_LO = 2950, ALTIPLANO_FADE_HI = 3850;
     static final double FOREARC_D = 22, FOREARC_C = 250, FOREARC_W = 650;   // 0080d：弧前陡坡（仰冲侧，板界外 ~900 格内）
-    static final double ARC_CONV_LO = 0.40, ARC_CONV_HI = 0.85;
+    static final double ARC_CONV_LO = 0.30, ARC_CONV_HI = 0.72;
     static final double STRENGTH_MIN = 0.40;                    // 中等汇聚造山高度下限（提高普通造山带海拔，不再只靠特强碰撞）
     static final double TRENCH_D = 46, TRENCH_CENTER = 240, TRENCH_W = 300;
-    static final double ARC_H_MIN = 88, ARC_H_MAX = 122, ARC_CENTER = 600, ARC_W = 480;
+    static final double ARC_H_MIN = 88, ARC_H_MAX = 122, ARC_CENTER = 600, ARC_W = 560;
     static final double RIDGE_H = 52, RIDGE_FLANK = 3000, RIDGE_CREST_W = 700;
     static final double RIDGE_AXIAL_D = 9, RIDGE_AXIAL_W = 130;
     static final double RIFT_D = 38, RIFT_W = 460, RIFT_SHOULDER_H = 16, RIFT_SHOULDER_C = 880, RIFT_SHOULDER_W = 560;
@@ -653,8 +654,9 @@ public final class MacroTerrain {
         final double[] sc = new double[2];
         final double[] pairE = new double[MAX_PLATES * (MAX_PLATES - 1) / 2];
         double mtn, plateau, trench, ridge, rift, shoulder, transform, dCrust, foreland, forearc;
-        double accrW, accrLift, accrShift, backArcW, transRidgeW, plateAge, microM1W, microM1Rel, microM1ThickKm, farComp, microField;
+        double accrW, accrLift, accrShift, backArcW, transRidgeW, plateAge, microM1W, microM1Rel, microM1SpineW, farComp, microField;
         double thickRidgeKm, thickPlatKm, platAndes, riftThinKm, backArcThinW, openThinFactor, trThickKm, accrThickKm;
+        double arcThickKm, arcRepW, arcWedgeDb, baStraitThinW, baTransHorstKm;
         double ridgeE, ridgeDiv, ridgeDivW;
         final double[] oceanFeat = new double[9];
         final double[] domeOut = new double[2];
@@ -1567,7 +1569,7 @@ public final class MacroTerrain {
         if (diag != null) { diag.vbx = vbx; diag.vbz = vbz; diag.suture = suture; }
 
         // 5. 板块对边界作用（软最小加权，全部连续）
-        evalPairs(w, B, seed, wx, wz, coastN, m, diag);
+        evalPairs(w, B, seed, wx, wz, coastN, sutureWide, m, diag);
         if (diag != null && (diag.mode == 2 || diag.mode == 4)) {
             diag.crust = clamp01(crust + w.dCrust);
             diag.core = core;
@@ -1632,9 +1634,10 @@ public final class MacroTerrain {
         w.mtn = 0; w.plateau = 0; w.trench = 0; w.forearc = 0; w.ridge = 0;
         w.rift = 0; w.shoulder = 0; w.transform = 0; w.dCrust = 0; w.foreland = 0;
         w.accrW = 0; w.accrLift = 0; w.accrShift = 0; w.backArcW = 0; w.transRidgeW = 0;
-        w.microM1W = 0; w.microM1Rel = 0; w.microM1ThickKm = 0; w.farComp = 0;
+        w.microM1W = 0; w.microM1Rel = 0; w.microM1SpineW = 0; w.farComp = 0;
         w.thickRidgeKm = 0; w.thickPlatKm = 0; w.platAndes = 0;
         w.riftThinKm = 0; w.backArcThinW = 0; w.openThinFactor = 0; w.trThickKm = 0; w.accrThickKm = 0;
+        w.arcThickKm = 0; w.arcRepW = 0; w.arcWedgeDb = 0; w.baStraitThinW = 0; w.baTransHorstKm = 0;
         w.bestSlabAge = 0.5;
         w.mgx = 0; w.mgz = 0; w.fold = 0; w.foldEnv = 0; w.hdW = 0; w.brAcc = 0; w.brW = 0;
         w.axC = 0; w.axS = 0; w.axN = 0;
@@ -1665,7 +1668,7 @@ public final class MacroTerrain {
     }
 
     /** 0132 §5 板块对边界作用独立方法：局部标量寄存器累加器 + 辅助方法（零 Arrays.fill、字节码 < 5500 B）。 */
-    private static void evalPairs(Work w, Block B, long seed, double wx, double wz, double coastN, int m, Diag diag) {
+    private static void evalPairs(Work w, Block B, long seed, double wx, double wz, double coastN, double sutureWide, int m, Diag diag) {
         double e1 = computeE1(w, m);
         double tau = PAIR_TAU0 + PAIR_TAU_K * (e1 == Double.MAX_VALUE ? 0 : e1);
         double openJit = Double.NaN;
@@ -1676,7 +1679,8 @@ public final class MacroTerrain {
         double mtn = 0, plateau = 0, trench = 0, ridge = 0, rift = 0, shoulder = 0, transform = 0, dCrust = 0, foreland = 0;
         double accrW = 0, accrLift = 0, accrShift = 0, backArcW = 0, transRidgeW = 0, microM1W = 0, microM1Rel = 0, farComp = 0;
         double thickRidgeKm = 0, thickPlatKm = 0, platAndes = 0;
-        double riftThinKm = 0, backArcThinW = 0, openThinFactor = 0, trThickKm = 0, accrThickKm = 0, microThickKm = 0;
+        double riftThinKm = 0, backArcThinW = 0, openThinFactor = 0, trThickKm = 0, accrThickKm = 0, microM1SpineW = 0;
+        double arcThickKm = 0, arcRepW = 0, arcWedgeDb = 0, baStraitThinW = 0, baTransHorstKm = 0;
         double bestW = 0, bestSide = 0, bestSlabAge = 0.5;
         int bestKind = -1;
         double mgx = 0, mgz = 0;
@@ -1744,7 +1748,8 @@ public final class MacroTerrain {
                 double pfold = 0, pfoldEnv = 0, phd = 0, pbr = 0, pbrW = 0, pfa = 0;
                 double pAccrW = 0, pAccrLift = 0, pAccrShift = 0, pBackArcW = 0, pTransRidgeW = 0, pMicroM1W = 0, pMicroM1Rel = 0, pFarComp = 0;
                 double pThickRidge = 0, pThickPlat = 0, pPlatAndes = 0;
-                double pRiftThinKm = 0, pBackArcThinW = 0, pOpenThin = 0, pTrThickKm = 0, pAccrThickKm = 0, pMicroThickKm = 0;
+                double pRiftThinKm = 0, pBackArcThinW = 0, pOpenThin = 0, pTrThickKm = 0, pAccrThickKm = 0, pMicroM1SpineW = 0;
+                double pArcThickKm = 0, pArcRepW = 0, pArcWedgeDb = 0, pBaStraitThinW = 0, pBaTransHorstKm = 0;
                 double foldOrog = smoothstep(0.14, 0.36, convPos);
                 double foldDev = 0;
                 if (foldOrog > 0) {
@@ -1776,7 +1781,7 @@ public final class MacroTerrain {
                 }
                 if (wAndesA > 0 || wAndesB > 0) {
                     if (strength < 0) strength = lerp(STRENGTH_MIN, 1.0, smoothstep(0.15, 0.9, conv));
-                    evalPairAndes(w, seed, wx, wz, sA, cA, cB, coreA, coreB, ageA, ageB, conv, convW, obl,
+                    evalPairAndes(w, seed, wx, wz, nx, nz, sutureWide, sA, cA, cB, coreA, coreB, ageA, ageB, conv, convW, obl,
                         collUsedA, collUsedB, wAndesA, wAndesB, foldDev, foldOrog, strength, dOut, fd, tmp);
                     pm += tmp[0]; pmD += tmp[1]; pp += tmp[2]; ppD += tmp[3];
                     pt += tmp[4]; pfa += tmp[5]; pc += tmp[6];
@@ -1784,27 +1789,39 @@ public final class MacroTerrain {
                     pBackArcW = tmp[10]; pAccrShift = Math.max(pAccrShift, tmp[11]);
                     pThickRidge += tmp[12]; pThickPlat += tmp[13]; pPlatAndes += tmp[14];
                     pBackArcThinW = tmp[10];
+                    pBaStraitThinW = tmp[15]; pBaTransHorstKm = tmp[16];
                 }
-                if (wArc > 0) {
+                double arcEGate = wArc > 0 ? 1.0 - smoothstep(1900.0, 2500.0, e) : 0.0;
+                if (wArc > 0 && arcEGate > 0.0) {
                     if (strength < 0) strength = lerp(STRENGTH_MIN, 1.0, smoothstep(0.15, 0.9, conv));
                     if (arcUnderA < 0) arcUnderA = smoothstep(-0.14, 0.14, (ageA - ageB) + 0.35 * pairPush(w.pr[ia], w.pr[ib]));
                     double downAge = lerp(ageB, ageA, arcUnderA);
-                    double hiKm = lerp(28.0, 36.0, smoothstep(0.15, 0.85, downAge)) * strength;
-                    double hi = hiKm * AIRY_B_PER_KM;
+                    double diapirN = 0.65 * noise(seed ^ 0xA8C51L, wx, wz, 1500.0, 2)
+                        + 0.35 * noise(seed ^ 0xA8C52L, wx, wz, 820.0, 2);
+                    double segCore = smoothstep(-0.20, 0.26, diapirN);
+                    double ageS = smoothstep(0.15, 0.85, downAge);
+                    double tArcBase = lerp(26.0, 28.5, ageS) * (0.90 + 0.10 * strength);
+                    double tArcSeg = segCore * lerp(11.5, 14.0, 0.5 * strength + 0.5 * ageS);
+                    double wArcEff = wArc * arcEGate;
                     for (int side = 0; side < 2; side++) {
                         double sw = side == 0 ? 1 - arcUnderA : arcUnderA;
                         if (sw <= 0) continue;
                         double s = side == 0 ? sA : -sA;
                         double aShift = side == 0 ? dOut[0] : dOut[1];
-                        double arcC = lerp(ARC_CENTER, 1420.0, aShift);
-                        double arcW = lerp(ARC_W, 390.0, aShift);
-                        double arcBand = bell((s - arcC) / arcW);
-                        double arcPm = wArc * sw * hi * arcBand;
-                        pm += arcPm;
-                        pmD += (side == 0 ? 1 : -1) * wArc * sw * hi * bell3D((s - arcC) / arcW) / arcW;
-                        pt += wArc * sw * TRENCH_D * bell((s + TRENCH_CENTER) / TRENCH_W);
-                        pAccrShift = Math.max(pAccrShift, wArc * sw * aShift);
-                        pThickRidge += wArc * sw * hiKm * arcBand;
+                        double arcBand0 = bell((s - ARC_CENTER) / ARC_W);
+                        double arcBand1 = bell((s - 1420.0) / 430.0);
+                        double arcBand = lerp(arcBand0, arcBand1, aShift);
+                        double arcBandD = lerp(bell3D((s - ARC_CENTER) / ARC_W) / ARC_W,
+                            bell3D((s - 1420.0) / 430.0) / 430.0, aShift);
+                        double rep = wArcEff * sw * arcBand;
+                        pArcRepW += rep;
+                        pArcThickKm += rep * (tArcBase + tArcSeg);
+                        pArcWedgeDb += rep * (0.55 + 0.30 * segCore) * (0.72 + 0.28 * strength);
+                        double hiRel = wArcEff * sw * (12.0 + 26.0 * segCore) * strength * arcBand;
+                        pm += hiRel;
+                        pmD += (side == 0 ? 1 : -1) * wArcEff * sw * (12.0 + 26.0 * segCore) * strength * arcBandD;
+                        pt += wArcEff * sw * TRENCH_D * bell((s + TRENCH_CENTER) / TRENCH_W);
+                        pAccrShift = Math.max(pAccrShift, wArcEff * sw * aShift);
                     }
                 }
                 if (wRidge > 0) {
@@ -1823,7 +1840,7 @@ public final class MacroTerrain {
                     pc += tmp[0]; px += tmp[1];
                     pTransRidgeW = tmp[2]; pMicroM1W = tmp[3]; pFarComp = tmp[4]; pMicroM1Rel = tmp[5];
                     pOpenThin = tmp[6]; pTrThickKm = tmp[7];
-                    pMicroThickKm += tmp[8];
+                    pMicroM1SpineW += tmp[8];
                 }
                 if (wRift > 0) {
                     evalPairRift(w, seed, wx, wz, sA, e, coreA, coreB, wRift, tmp);
@@ -1892,11 +1909,15 @@ public final class MacroTerrain {
                 microM1W += wt * g * pMicroM1W;
                 farComp += wt * g * pFarComp;
                 microM1Rel += wt * g * pMicroM1Rel;
-                // store M1 thickness inside w.microM1ThickKm via reuse or microThickKm
                 thickRidgeKm += wt * g * pThickRidge;
                 thickPlatKm += wt * g * pThickPlat;
                 platAndes += wt * g * pPlatAndes;
-                microThickKm += wt * g * pMicroThickKm;
+                microM1SpineW += wt * g * pMicroM1SpineW;
+                arcThickKm += wt * g * pArcThickKm;
+                arcRepW += wt * g * pArcRepW;
+                arcWedgeDb += wt * g * pArcWedgeDb;
+                baStraitThinW += wt * g * pBaStraitThinW;
+                baTransHorstKm += wt * g * pBaTransHorstKm;
 
                 if (diag != null && wt > bestW) {
                     bestW = wt;
@@ -1907,7 +1928,7 @@ public final class MacroTerrain {
                     double cDivMean = 0.5 * (Math.max(0.0, cA + pcThin) + Math.max(0.0, cB + pcThin));
                     double wRidgeEff = wRidge * (1.0 - smoothstep(0.28, 0.58, cDivMean));
                     double wRiftEff = Math.max(wRift, wRidge * smoothstep(0.28, 0.58, cDivMean));
-                    double[] ks = {wColl, wAndesA + wAndesB, wRidgeEff, wTrans, 0, wRiftEff, 0, wArc};
+                    double[] ks = {wColl, wAndesA + wAndesB, wRidgeEff, wTrans, 0, wRiftEff, 0, wArc * arcEGate};
                     for (int k = 0; k < ks.length; k++) {
                         if (ks[k] > best) { best = ks[k]; bestKind = k; }
                     }
@@ -1925,7 +1946,8 @@ public final class MacroTerrain {
         accrW /= denom; accrLift /= denom; accrShift /= denom; backArcW /= denom; transRidgeW /= denom;
         microM1W /= denom; microM1Rel /= denom; farComp /= denom;
         thickRidgeKm /= denom; thickPlatKm /= denom; platAndes /= denom;
-        riftThinKm /= denom; backArcThinW /= denom; openThinFactor /= denom; trThickKm /= denom; accrThickKm /= denom; microThickKm /= denom;
+        riftThinKm /= denom; backArcThinW /= denom; openThinFactor /= denom; trThickKm /= denom; accrThickKm /= denom; microM1SpineW /= denom;
+        arcThickKm /= denom; arcRepW /= denom; arcWedgeDb /= denom; baStraitThinW /= denom; baTransHorstKm /= denom;
         mgx /= denom; mgz /= denom; fold /= denom; foldEnv /= denom;
         hdW /= denom; brAcc /= denom; brW /= denom;
         w.mtn = mtn; w.plateau = plateau; w.trench = trench; w.forearc = forearc; w.ridge = ridge;
@@ -1935,7 +1957,9 @@ public final class MacroTerrain {
         w.thickRidgeKm = thickRidgeKm; w.thickPlatKm = thickPlatKm; w.platAndes = platAndes;
         w.riftThinKm = riftThinKm; w.backArcThinW = backArcThinW; w.openThinFactor = openThinFactor;
         w.trThickKm = trThickKm; w.accrThickKm = accrThickKm;
-        w.microM1ThickKm = microThickKm;
+        w.microM1SpineW = microM1SpineW;
+        w.arcThickKm = arcThickKm; w.arcRepW = arcRepW; w.arcWedgeDb = arcWedgeDb;
+        w.baStraitThinW = baStraitThinW; w.baTransHorstKm = baTransHorstKm;
         w.mgx = mgx; w.mgz = mgz; w.fold = fold; w.foldEnv = foldEnv; w.hdW = hdW; w.brAcc = brAcc; w.brW = brW;
         w.axC = axC; w.axS = axS; w.axN = axN;
         w.ridgeAxC = ridgeAxC; w.ridgeAxS = ridgeAxS; w.ridgeAxN = ridgeAxN;
@@ -2188,12 +2212,13 @@ public final class MacroTerrain {
 
     /** 0.6.0 活动陆缘与 Uyeda-Kanamori 弧后边缘海（Airy 地壳增厚 + 平板俯冲带标记 + 平滑斜坡过渡）。 */
     private static void evalPairAndes(
-            Work w, long seed, double wx, double wz, double sA, double cA, double cB, double coreA, double coreB,
+            Work w, long seed, double wx, double wz, double nx, double nz, double sutureWide, double sA, double cA, double cB, double coreA, double coreB,
             double ageA, double ageB, double conv, double convW, double obl, double collUsedA, double collUsedB,
             double wAndesA, double wAndesB, double foldDev, double orogeny, double strength,
-            double[] accrOut, double[] fd, double[] out15) {
+            double[] accrOut, double[] fd, double[] out17) {
         double pm = 0, pmD = 0, pp = 0, ppD = 0, pt = 0, pfa = 0, pc = 0, pfold = 0, pfoldEnv = 0, pr = 0;
         double pBackArcW = 0, pAccrShift = 0, pThickRidge = 0, pThickPlat = 0, pPlatAndes = 0;
+        double pBaStraitThinW = 0, pBaTransHorstKm = 0;
         double convPos = Math.max(0.0, conv);
         double convSat = Math.sqrt(convPos / (convPos + 0.14));
         for (int side = 0; side < 2; side++) {
@@ -2210,7 +2235,7 @@ public final class MacroTerrain {
             double rollbackDrive = smoothstep(0.24, 0.68, slabAge) * retreatGate;
             double pullApartDrive = smoothstep(0.22, 0.62, obl) * retreatGate * (0.45 + 0.55 * slabAge);
             double baDrive = Math.max(rollbackDrive, 0.95 * pullApartDrive) * (1.0 - 0.65 * platAndes);
-            double coreGate = 1.0 - smoothstep(0.28, 0.56, coreOver);
+            double coreGate = 1.0 - smoothstep(0.32, 0.64, coreOver);
             double baStr = smoothstep(0.08, 0.42, ww * baDrive * coreGate);
             double offSh = accrOut[2 + side];
             double baStart = lerp(1100.0, 1380.0, offSh);
@@ -2225,6 +2250,12 @@ public final class MacroTerrain {
                     pBackArcW += baOpen;
                 }
             }
+            if (baOpen > 0.05 && baOpen < 0.95) {
+                double baTrans = 4.0 * baOpen * (1.0 - baOpen);
+                double hWave1 = cosP(2.0 * Math.PI * (s / 720.0 + 0.45 * noise(seed ^ 0xAE6E1L, wx, wz, 1400.0, 2)));
+                double hWave2 = Math.max(-1.0, Math.min(1.0, 1.55 * noise(seed ^ 0xAE6E2L, wx, wz, 950.0, 2)));
+                pBaTransHorstKm += baTrans * (0.55 * hWave1 + 0.45 * hWave2);
+            }
             pr += ptExtra;
             double baDamp = 1.0 - 0.96 * baOpen;
             double thickAndesKm = lerp(20.5, 31.5,
@@ -2235,8 +2266,17 @@ public final class MacroTerrain {
             double orogProfD = andesOrogenProfileD(sShiftInland);
             if (baStr > 1e-4) {
                 double arcCtr = lerp(740.0, 1120.0, offSh);
-                double festoon = 0.72 * bell((s - arcCtr) / 360.0);
-                double festoonD = 0.72 * bellD((s - arcCtr) / 360.0) / 360.0;
+                double straitDamp = 1.0;
+                if (baStr > 0.15 && s > 250.0 && s < baStart + 450.0) {
+                    double stN = noise(seed ^ 0x57A17L, wx, wz, 1750.0, 2);
+                    double weakDrive = Math.min(1.0, (0.5 + 0.5 * stN) * (0.65 + 0.35 * obl) + 0.40 * sutureWide);
+                    double straitBand = bell((s - arcCtr) / 520.0);
+                    double straitW = smoothstep(0.18, 0.60, baStr) * smoothstep(0.50, 0.80, weakDrive) * straitBand;
+                    pBaStraitThinW += straitW;
+                    straitDamp = 1.0 - 0.88 * straitW;
+                }
+                double festoon = 0.72 * bell((s - arcCtr) / 360.0) * straitDamp;
+                double festoonD = 0.72 * bellD((s - arcCtr) / 360.0) / 360.0 * straitDamp;
                 orogProf = lerp(orogProf, festoon, baStr);
                 orogProfD = lerp(orogProfD, festoonD, baStr);
             }
@@ -2266,10 +2306,11 @@ public final class MacroTerrain {
             pfa += ww * FOREARC_D * bell((s - FOREARC_C) / FOREARC_W);
             pAccrShift = Math.max(pAccrShift, ww * offSh);
         }
-        out15[0] = pm; out15[1] = pmD; out15[2] = pp; out15[3] = ppD;
-        out15[4] = pt; out15[5] = pfa; out15[6] = pc; out15[7] = pfold;
-        out15[8] = pfoldEnv; out15[9] = pr; out15[10] = pBackArcW; out15[11] = pAccrShift;
-        out15[12] = pThickRidge; out15[13] = pThickPlat; out15[14] = pPlatAndes;
+        out17[0] = pm; out17[1] = pmD; out17[2] = pp; out17[3] = ppD;
+        out17[4] = pt; out17[5] = pfa; out17[6] = pc; out17[7] = pfold;
+        out17[8] = pfoldEnv; out17[9] = pr; out17[10] = pBackArcW; out17[11] = pAccrShift;
+        out17[12] = pThickRidge; out17[13] = pThickPlat; out17[14] = pPlatAndes;
+        out17[15] = pBaStraitThinW; out17[16] = pBaTransHorstKm;
     }
 
     /** 0.6.0 宽洋盆 M1 微陆块 + 大洋压扭转换脊 + 远场挤压拱隆（从 evalPairs 拆出）。 */
@@ -2277,7 +2318,7 @@ public final class MacroTerrain {
             long seed, double wx, double wz, double sA, double e, double cA, double cB,
             double conv, double shear, double divW, double open, double wOpen, double openJit, double pf, double[] out9) {
         double pc = 0.0, px = 0.0, trW = 0.0, m1W = 0.0, farC = 0.0, m1Rel = 0.0;
-        double openThin = 0.0, trThickKm = 0.0, m1ThickKm = 0.0;
+        double openThin = 0.0, trThickKm = 0.0, m1SpineW = 0.0;
         if (wOpen > 0) {
             double openW = 500 + 2200 * open;
             double eJ = e + OPEN_JITTER * openJit;
@@ -2285,24 +2326,24 @@ public final class MacroTerrain {
             pc -= wOpen * OPEN_THIN * thinMask;
             openThin = wOpen * thinMask;
             double cSideHere = lerp(cB, cA, smoothstep(-240.0, 240.0, sA));
-            double wideOpen = smoothstep(0.50, 0.84, open);
+            double wideOpen = smoothstep(0.28, 0.68, open);
             double riftedCont = wOpen * wideOpen * smoothstep(0.32, 0.72, cSideHere);
             if (riftedCont > 1e-4 && eJ > 0.24 * openW && eJ < 0.94 * openW) {
                 double cPreRib = Math.max(0.0, cSideHere - wOpen * OPEN_THIN * thinMask);
-                double offGate = 1.0 - smoothstep(0.04, 0.14, cPreRib);
+                double offGate = 1.0 - smoothstep(0.08, 0.28, cPreRib);
                 if (offGate > 0.0) {
-                    double ribSeg = smoothstep(0.06, 0.48, noise1(seed ^ 0x31C11L, wx, wz, 5400.0));
+                    double ribSeg = smoothstep(-0.04, 0.42, noise1(seed ^ 0x31C11L, wx, wz, 5400.0));
                     if (ribSeg > 0) {
-                        double ribBand = bell((eJ - 0.42 * openW) / (0.11 * openW));
+                        double ribBand = bell((eJ - 0.44 * openW) / (0.18 * openW));
                         double troughBand = bell((eJ - 0.68 * openW) / (0.14 * openW));
                         double ribW = riftedCont * ribSeg * ribBand * offGate;
-                        double spRib = smoothstep(0.54, 0.84, noise(seed ^ 0x31C12L, wx, wz, 1300.0, 2))
-                            * bell((eJ - 0.42 * openW) / (0.055 * openW));
+                        double spRib = smoothstep(-0.10, 0.34, noise(seed ^ 0x31C12L, wx, wz, 1300.0, 2))
+                            * bell((eJ - 0.44 * openW) / (0.13 * openW));
                         double shelfTarget = 0.37 + 0.19 * spRib;
                         double dLift = Math.max(0.0, shelfTarget - cPreRib);
                         pc += ribW * dLift - riftedCont * ribSeg * troughBand * offGate * 0.78;
                         m1W += ribW;
-                        m1ThickKm += ribW * (21.0 + 6.5 * spRib);
+                        m1SpineW += ribW * spRib;
                         m1Rel += ribW * (2.5 * perlinFbm(seed ^ 0x31C13L, wx, wz, 520.0, 2) + 4.0 * spRib);
                     }
                 }
@@ -2335,7 +2376,7 @@ public final class MacroTerrain {
             }
         }
         out9[0] = pc; out9[1] = px; out9[2] = trW; out9[3] = m1W; out9[4] = farC; out9[5] = m1Rel;
-        out9[6] = openThin; out9[7] = trThickKm; out9[8] = m1ThickKm;
+        out9[6] = openThin; out9[7] = trThickKm; out9[8] = m1SpineW;
     }
 
     /** 0132 §6-8 地壳基面 + 构造增量 + 板内起伏独立方法（保持字节码可完全内联）。 */
@@ -2349,7 +2390,7 @@ public final class MacroTerrain {
         double axC = w.axC, axS = w.axS, axN = w.axN, bestSide = w.bestSide;
         int bestKind = w.bestKind;
 
-        double microM1ThickKm = w.microM1ThickKm;
+        double microM1ThickKm = 0.0;
 
         // 6. 地壳 → 基面（0.6.0/0.7.0：单列物理态 + 分段海/陆 Airy 均衡；c 仅管海陆掩膜与陆架几何）
         double passive = smoothstep(PASSIVE_LO, PASSIVE_HI, e1 == Double.MAX_VALUE ? 1e9 : e1);
@@ -2361,7 +2402,7 @@ public final class MacroTerrain {
         double dCrustOc = w.oceanFeat[0], ocExtraRel = w.oceanFeat[1];
         double oceanLipW = w.oceanFeat[2], microM2W = w.oceanFeat[3];
         double landLipRel = w.oceanFeat[4], landLipW = w.oceanFeat[5], iceLipW = w.oceanFeat[6];
-        double lipOcThickKm = w.oceanFeat[7], microM2ThickKm = w.oceanFeat[8];
+        double lipOcThickKm = w.oceanFeat[7], microM2SpineW = w.oceanFeat[8];
         double landLipThickKm = landLipW * lerp(3.8, 6.2, landLipW);
         double microW = clamp01(Math.max(w.microM1W, microM2W));
         double c0 = dCrustOc > 0.0 ? crustBg + dCrustOc : crust + dCrust;
@@ -2404,16 +2445,51 @@ public final class MacroTerrain {
             rhoBase = lerp(rhoBase, RHO_OCEAN, openThinW);
         }
         double baThinW = clamp01(w.backArcThinW);
-        if (baThinW > 1e-4) {
-            tBaseKm = lerp(tBaseKm, Math.min(tBaseKm, BACKARC_TARGET_KM), baThinW);
-            rhoBase = lerp(rhoBase, RHO_OCEAN, baThinW);
+        double baHorst = Math.max(-1.0, Math.min(1.0, w.baTransHorstKm));
+        double baRiftActive = smoothstep(0.24, 0.50, baThinW);
+        double baHorstPos = smoothstep(0.12, 0.52, baHorst) * (1.0 - smoothstep(0.68, 0.92, baThinW));
+        double baThinEff = baThinW > 1e-4
+            ? clamp01(baThinW * (1.0 - 0.92 * baHorstPos) + 0.28 * Math.max(0.0, -baHorst) * baRiftActive)
+            : 0.0;
+        double baHorstLiftKm = baHorstPos * baRiftActive * 3.8;
+        double tBasePreBa = tBaseKm;
+        if (baThinEff > 1e-4) {
+            tBaseKm = lerp(tBaseKm, Math.min(tBaseKm, BACKARC_TARGET_KM), baThinEff);
+            rhoBase = lerp(rhoBase, RHO_OCEAN, baThinEff);
+        }
+        if (baHorstLiftKm > 1e-4) {
+            tBaseKm = Math.min(tBaseKm + baHorstLiftKm, tBasePreBa + 1.5 * baRiftActive);
+        }
+        if (w.baStraitThinW > 1e-4) {
+            tBaseKm = lerp(tBaseKm, Math.min(tBaseKm, 24.5), clamp01(w.baStraitThinW));
         }
         if (w.riftThinKm > 1e-4) {
             tBaseKm = Math.max(CRUST_OCEAN_KM, tBaseKm - w.riftThinKm * smoothstep(0.30, 0.65, cBase));
         }
-        double buoyBase = ((RHO_MANTLE - rhoBase) / RHO_MANTLE) * tBaseKm;
         double cBaseThin = cBase * (1.0 - openThinW);
-        double oceanMask = (1.0 - smoothstep(0.15, 0.45, cBaseThin)) * (1.0 - baThinW);
+        double ocSlot = 1.0 - smoothstep(0.28, 0.58, cBaseThin);
+        double uM1 = clamp01(w.microM1W * 2.00);
+        double m1Rep = uM1 * (2.0 - uM1) * ocSlot;
+        double uM2 = clamp01(microM2W * 1.25);
+        double m2Rep = uM2 * (2.0 - uM2) * ocSlot;
+        double microRepW = Math.max(m1Rep, m2Rep);
+        double tM1 = 32.5 + 9.5 * clamp01(w.microM1SpineW / Math.max(0.06, w.microM1W));
+        double tM2 = 29.5 + 9.8 * clamp01(microM2SpineW / Math.max(0.08, microM2W));
+        double tMicro = m1Rep >= m2Rep ? tM1 : tM2;
+        double uArc = clamp01(w.arcRepW * 1.35);
+        double arcRep = uArc * (2.0 - uArc) * ocSlot;
+        double tArc = arcRep > 1e-4 ? (w.arcThickKm / Math.max(1e-4, w.arcRepW)) : CRUST_OCEAN_KM;
+        double repSum = microRepW + arcRep;
+        if (repSum > 1e-4) {
+            double repTot = Math.min(1.0, repSum);
+            double fMicro = microRepW / repSum, fArc = arcRep / repSum;
+            double tRep = fMicro * tMicro + fArc * tArc;
+            double rhoRep = fMicro * RHO_MICRO_CONT + fArc * 2.83;
+            tBaseKm = lerp(tBaseKm, Math.max(tBaseKm, tRep), repTot);
+            rhoBase = lerp(rhoBase, rhoRep, repTot);
+        }
+        double buoyBase = ((RHO_MANTLE - rhoBase) / RHO_MANTLE) * tBaseKm;
+        double oceanMask = (1.0 - smoothstep(0.15, 0.45, cBaseThin)) * (1.0 - baThinEff) * (1.0 - Math.min(1.0, repSum));
         w.plateAge = 0.5;
         double dBOceanTherm = 0.0;
         if (oceanMask > 0.0 || diag != null) {
@@ -2421,7 +2497,7 @@ public final class MacroTerrain {
             w.plateAge = ageNow;
             if (oceanMask > 0.0) dBOceanTherm += oceanMask * oceanThermalBuoyancyKm(ageNow);
         }
-        if (baThinW > 0.0) dBOceanTherm += baThinW * oceanThermalBuoyancyKm(0.28);
+        if (baThinEff > 0.0) dBOceanTherm += baThinEff * oceanThermalBuoyancyKm(0.28);
         double base = airyElevation(buoyBase, dBOceanTherm);
         double preSagBase = base;
         double land = smoothstep(0.50, 0.66, c);
@@ -2467,7 +2543,8 @@ public final class MacroTerrain {
                 mountain = lowM + (highM - lowM) * alpW;
             }
         }
-        double folds = fold * FOLD_H * smoothstep(0.72, 0.92, c);
+        double foldShelf = smoothstep(0.36, 0.74, cBase) * lerp(0.42, 1.0, smoothstep(0.48, 0.80, cBase));
+        double folds = fold * FOLD_H * foldShelf;
         double basinRange = brAcc * BR_H * land;
         double hillProv = 0, hillRel = 0, hgx = 0, hgz = 0;
         if (land > 0) {
@@ -2492,11 +2569,11 @@ public final class MacroTerrain {
         }
         // 0.6.0/0.7.0：真古缝合带分级——仅异源 cratonId 静态古缝合带作乌拉尔/阿巴拉契亚型中等造山带
         double paleoThickKm = 0.0, paleoH = 0.0, sutTex = 1.0;
-        if (land > 0 && sutureWide > 1e-4) {
+        double paleoShelf = smoothstep(0.34, 0.72, cBase);
+        if (paleoShelf > 1e-4 && sutureWide > 1e-4) {
             double sutureBurial = 1.0 - 0.55 * Math.max(forelandB, coastal);
-            double coastRise = smoothstep(0.58, 0.88, c);
             double eGate = smoothstep(550, 1500, e1 == Double.MAX_VALUE ? 1e9 : e1);
-            double interior = land * eGate * coastRise * sutureBurial * (1.0 - smoothstep(30, 95, mtn));
+            double interior = eGate * paleoShelf * sutureBurial * (1.0 - smoothstep(30, 95, mtn));
             if (interior > 1e-4) {
                 double sutSeg = 0.12 + 0.88 * smoothstep(-0.28, 0.36, perlin(seed ^ 0x9A2F1L, wx, wz, 2600.0));
                 double sutShape = 0.72 * suture + 0.28 * sutureWide * smoothstep(0.15, 0.65, sutureWide);
@@ -2513,19 +2590,20 @@ public final class MacroTerrain {
                 axC * an, axS * an, relief * (1 - HD_ERO_DAMP * Math.min(1, hdW)));
         }
         double sialThickKm = w.thickRidgeKm * along * baSeaMask + w.thickPlatKm * baSeaMask + reactThickKm + paleoThickKm + landLipThickKm;
-        double microThickKm = microM1ThickKm + microM2ThickKm;
-        double totalThickKm = tBaseKm + sialThickKm + w.accrThickKm + lipOcThickKm + w.trThickKm + microThickKm;
+        double totalThickKm = tBaseKm + sialThickKm + w.accrThickKm + lipOcThickKm + w.trThickKm;
         double buoyTotal = buoyBase
             + BUOY_CONT * sialThickKm
             + BUOY_ACCR * w.accrThickKm
-            + BUOY_PLAT * (lipOcThickKm + w.trThickKm)
-            + BUOY_MICRO * microThickKm;
-        double dBTotalTherm = dBOceanTherm + (shoulder * land + cratH) / GAMMA_LAND;
+            + BUOY_PLAT * (lipOcThickKm + w.trThickKm);
+        double hsSwellDb = (crustBg < 0.35 && !w.root.velGuard && !w.root.calGuard && !w.root.arcGuard)
+            ? hotspotSwellDbKm(w, seed, x, z, crustBg) : 0.0;
+        double wedgeDb = arcRep > 1e-4 ? (w.arcWedgeDb / Math.max(1e-4, w.arcRepW)) * arcRep : 0.0;
+        double dBTotalTherm = dBOceanTherm + wedgeDb + hsSwellDb + (shoulder * land + cratH) / GAMMA_LAND;
         double isoFull = airyElevation(buoyTotal, dBTotalTherm) - sedSag;
         if (diag != null) {
             diag.crustThickKm = totalThickKm;
             diag.fold = folds;
-            diag.foldEnv = w.foldEnv * FOLD_H * smoothstep(0.72, 0.92, c);
+            diag.foldEnv = w.foldEnv * FOLD_H * foldShelf;
             diag.hd = hdW;
             diag.br = brW;
             diag.hillProv = hillProv;
@@ -2580,8 +2658,9 @@ public final class MacroTerrain {
             ? intraplate(seed, x, z, wx, wz, base, c, sed, land, e1, sutureWide, mtn, hillProv, regRaw, fine)
                 * (1.0 - 0.85 * clamp01(w.backArcW))
             : 0;
-        if (fine && ocean > 0) {
-            detail += ocean * ABYSSAL_HILL_AMP * noise(seed ^ 0xAB155L, x, z, ABYSSAL_HILL_WL, 2);
+        double oceanAbyss = ocean * (1.0 - smoothstep(50.0, 63.0, isoFull));
+        if (fine && oceanAbyss > 0) {
+            detail += oceanAbyss * ABYSSAL_HILL_AMP * noise(seed ^ 0xAB155L, x, z, ABYSSAL_HILL_WL, 2);
         }
 
         // 0080e：海岸带细起伏
@@ -2923,21 +3002,21 @@ public final class MacroTerrain {
             long seed, double wx, double wz, double microField, double crustBg, double ridge,
             double trench, double backArcW, double oceanLipW, double[] out9) {
         if (microField <= 1e-4) return;
-        double m2Gate = (1.0 - smoothstep(0.05, 0.20, crustBg))
-            * (1.0 - smoothstep(8.0, 24.0, trench))
-            * (1.0 - smoothstep(4.0, 18.0, ridge))
-            * (1.0 - smoothstep(0.12, 0.38, backArcW))
+        double m2Gate = (1.0 - smoothstep(0.02, 0.20, crustBg))
+            * (1.0 - smoothstep(4.0, 32.0, trench))
+            * (1.0 - smoothstep(4.0, 24.0, ridge))
+            * (1.0 - smoothstep(0.12, 0.42, backArcW))
             * (1.0 - smoothstep(0.20, 0.55, oceanLipW));
         if (m2Gate <= 1e-4) return;
         double mf = microField + 0.18 * smoothstep(0.0, 0.14, microField) * perlinFbm(seed ^ 0x31C22L, wx, wz, 1350.0, 2);
-        double mShelf = m2Gate * smoothstep(0.06, 0.44, mf);
+        double mShelf = m2Gate * smoothstep(0.06, 0.42, mf);
         if (mShelf <= 1e-4) return;
-        double spNoise = smoothstep(0.42, 0.76, noise(seed ^ 0x31C23L, wx, wz, 1200.0, 2));
-        double mSpine = m2Gate * smoothstep(0.50, 0.84, mf) * spNoise;
+        double spNoise = smoothstep(0.18, 0.58, noise(seed ^ 0x31C23L, wx, wz, 1200.0, 2));
+        double mSpine = m2Gate * smoothstep(0.38, 0.75, mf) * spNoise;
         out9[0] += mShelf * 0.38 + mSpine * 0.22;
         out9[1] += mShelf * (2.5 * perlinFbm(seed ^ 0x31C04L, wx, wz, 520.0, 2));
         out9[3] = mShelf;
-        out9[8] += mShelf * 22.0 + mSpine * 6.5;
+        out9[8] = mSpine;
     }
 
     /**
@@ -3409,7 +3488,7 @@ public final class MacroTerrain {
                 double t = j / (double) (HS_VOLCANOES - 1);
                 double dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
                 double rbMax = HS_R * (1.0 - 0.3 * t);
-                double maxScaleJ = Math.max(j <= 2 ? HS_ISL_W : 1.0, HS_LAND_WIDEN * CAL_W);
+                double maxScaleJ = Math.max(j <= 3 ? HS_ISL_W : 1.0, HS_LAND_WIDEN * CAL_W);
                 double rmMaxUpper = rbMax * 1.19 * maxScaleJ;
                 if (d2 >= rmMaxUpper * rmMaxUpper) continue;
                 double sz = volcSize(vkey, j);
@@ -3418,7 +3497,7 @@ public final class MacroTerrain {
                 double[] cg = calGeo(seed, mix(vkey, 0xC6E0L + j), cx, cz);
                 boolean isOcean = 1.0 - smoothstep(0.30, 0.50, cg[0]) > 0.5;
                 double widen = isOcean ? 1.0 : HS_LAND_WIDEN;
-                boolean oceanIsl = isOcean && j <= 2;
+                boolean oceanIsl = isOcean && j <= 3;
                 int ck = !isOcean ? calderaKindFromGeo(vkey, cg) : -1;
                 boolean isCal = ck >= 0;
                 double rmFactor = isCal ? CAL_W : (oceanIsl ? HS_ISL_W : 1.0);
@@ -3427,12 +3506,13 @@ public final class MacroTerrain {
                 if (d2 >= rm * rm) continue;
                 double dist = Math.sqrt(d2);
                 double ampScale = isOcean ? 1.0 : HS_LAND_AMP;
+                double subFactor = hotspotSubsideFactor(j);
                 if (isCal) {
                     // 0090/0.7.0 硅铝质破火山口序列（黄石—蛇河平原）：高原走 L⁴ 融合，环形断层深度随 j 侵蚀变浅
                     double rr = dist / (rb * CAL_W);
                     if (rr < 1.0) {
                         if (j == 0) siteCalRr = rr;
-                        double a = amp * ampScale * (1 - HS_SUBSIDE * t) * sz * CAL_H;
+                        double a = amp * ampScale * subFactor * sz * CAL_H;
                         double shp = craterShape(vkey, j, Math.atan2(z - cz, x - cx));
                         double cr = rb * CAL_W;
                         double calPlat = a * (1.0 - smoothstep(j >= 3 ? 0.35 : 0.45, 1.0, rr));
@@ -3449,7 +3529,7 @@ public final class MacroTerrain {
                 double calAtten = (j > 0 && siteCalRr < 0.95) ? smoothstep(0.55, 0.95, siteCalRr) : 1.0;
                 if (calAtten <= 1e-6) continue;
                 if (oceanIsl) {
-                    double a = amp * ampScale * (1 - HS_SUBSIDE * t) * sz;
+                    double a = amp * ampScale * subFactor * sz;
                     double thOff = 6.2831853 * u01(mix(vkey, 0x151A0L + j));
                     double dOff = (0.20 + 0.16 * u01(mix(vkey, 0x151A1L + j))) * rb;
                     double px = cx + dOff * Math.cos(thOff), pz = cz + dOff * Math.sin(thOff);
@@ -3462,7 +3542,7 @@ public final class MacroTerrain {
                     double ped = 0;
                     if (rP < 1.0) {
                         double bP = bell(rP);
-                        ped = 0.78 * a * (bP * (1.0 - 0.34 * bP) / 0.66) * calAtten;
+                        ped = (j == 3 ? 0.62 : 1.0) * 0.78 * a * (bP * (1.0 - 0.34 * bP) / 0.66) * calAtten;
                         double p2 = ped * ped;
                         pedSum4 += p2 * p2;
                     }
@@ -3499,7 +3579,7 @@ public final class MacroTerrain {
                 }
                 double r = dist / rb;
                 if (r < 1) {
-                    double a = amp * ampScale * (1 - HS_SUBSIDE * t) * sz, cone = a * hsShape(r, widen);
+                    double a = amp * ampScale * subFactor * sz, cone = a * hsShape(r, widen);
                     double ang = Math.atan2(z - cz, x - cx);
                     double shp = craterShape(vkey, j, ang), re = r / shp, rcj = craterRadius(vkey, j);   // 0082 火山口轮廓不规则
                     double craterRetain = j == 0 ? 1.0 : olderCraterRetain;
@@ -3534,6 +3614,50 @@ public final class MacroTerrain {
             sum -= crat[k * 4 + 1] * (jj == 0 ? 1.0 : smoothstep(0.35, 0.55, share));
         }
         return sum;
+    }
+
+    /** 大洋地幔柱热隆起（Hotspot Swell）热浮力增量（km；仅大洋区域，复用 HS_GRID 缓存与 calGeo 缓存）。 */
+    private static double hotspotSwellDbKm(Work w, long seed, double x, double z, double crustBg) {
+        double reach = HS_TRAIL * SPEED_MAX * 1.45 + 1400.0;
+        int rad = (int) Math.ceil(reach / HS_GRID) + 1;
+        long gx0 = (long) Math.floor(x / HS_GRID), gz0 = (long) Math.floor(z / HS_GRID);
+        double[][] activeSites;
+        long[] activeVkeys;
+        int activeN;
+        if (rad <= 5) {
+            activeN = ensureHotspotGrid(w, seed, gx0, gz0, rad);
+            activeSites = w.hsActive[0];
+            activeVkeys = w.hsActiveVkey[0];
+        } else {
+            int cap = (2 * rad + 1) * (2 * rad + 1);
+            activeSites = new double[cap][];
+            activeVkeys = new long[cap];
+            activeN = collectHotspotSites(w, seed, gx0, gz0, rad, activeSites, activeVkeys);
+        }
+        double bestSw = 0.0;
+        for (int si = 0; si < activeN; si++) {
+            double[] hsr = activeSites[si];
+            long vkey = activeVkeys[si];
+            double ox = x - hsr[0], oz = z - hsr[1];
+            double siteReach = hsr[3 + 2 * HS_VOLCANOES] + 1500.0;
+            if (ox * ox + oz * oz > siteReach * siteReach) continue;
+            double ampNorm = hsr[16];
+            for (int j = 0; j < HS_VOLCANOES; j++) {
+                double cx = hsr[3 + 2 * j], cz = hsr[3 + 2 * j + 1];
+                if (Double.isNaN(cx)) break;
+                double dec = HS_SWELL_DECAY[j];
+                if (dec <= 0.0) continue;
+                double t = j / (double) (HS_VOLCANOES - 1);
+                double rSw = lerp(1050.0, 1400.0, ampNorm) * (1.0 - 0.18 * t);
+                double dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
+                if (d2 >= rSw * rSw) continue;
+                double cg0 = calGeo(seed, mix(vkey, 0xC6E0L + j), cx, cz)[0];
+                if (1.0 - smoothstep(0.30, 0.50, cg0) <= 0.5) continue;
+                double sw = dec * bell(Math.sqrt(d2) / rSw) * lerp(0.80, 1.15, ampNorm);
+                if (sw > bestSw) bestSw = sw;
+            }
+        }
+        return bestSw * (1.0 - smoothstep(0.15, 0.35, crustBg));
     }
 
     /** 碰撞极性判据：A 向 B 推进的速度 − B 向 A 推进的速度（板心速度投影到两板中心连线）。 */
@@ -4596,10 +4720,10 @@ public final class MacroTerrain {
         return j == 0 ? VOLC_ACTIVE : j <= 2 ? VOLC_EXTINCT : VOLC_OLD;
     }
 
-    /** 热点火山链第 j 座相对初生峰高的下沉剩余系数 (1 - HS_SUBSIDE * t)，供平顶海山历史波切校验。 */
+    /** 热点火山链第 j 座相对初生峰高的下沉剩余系数 (1 - HS_SUBSIDE * t^1.15)，供平顶海山历史波切校验。 */
     public static double hotspotSubsideFactor(int j) {
         double t = Math.max(0.0, Math.min(1.0, j / (double) (HS_VOLCANOES - 1)));
-        return 1.0 - HS_SUBSIDE * t;
+        return 1.0 - HS_SUBSIDE * Math.pow(t, 1.15);
     }
 
     /**
@@ -4674,7 +4798,7 @@ public final class MacroTerrain {
                 double[] cg = calGeo(seed, mix(k, 0xC6E0L + j), cx, cz);
                 boolean ocean = 1.0 - smoothstep(0.30, 0.50, cg[0]) > 0.5;
                 double widen = ocean ? 1.0 : HS_LAND_WIDEN, sz = volcSize(k, j);
-                double peak = hsr[2] * (1 - HS_SUBSIDE * t) * (ocean ? 1 : HS_LAND_AMP) * sz;
+                double peak = hsr[2] * hotspotSubsideFactor(j) * (ocean ? 1 : HS_LAND_AMP) * sz;
                 int ck = !ocean ? calderaKindFromGeo(k, cg) : -1;   // 0124/0.7.0 陆上热点按序列依次成破火山口与流纹岩台地
                 boolean cal = ck >= 0;
                 v[j] = new double[] {cx, cz, HS_R * widen * (1 - 0.3 * t) * Math.sqrt(sz) * (cal ? CAL_W : 1), peak * (cal ? CAL_H : 1), j, ocean ? 1 : 0, (int) k, cal ? 2 : 0, ck, 0.0, (int) (k >>> 32)};
@@ -4778,7 +4902,7 @@ public final class MacroTerrain {
         long k = mix(mix(seed ^ 0xA2C0L, gx), gz);
         double[] v = cache != null ? cache.get(k) : null;
         if (v != null) return v;
-        if (u01(mix(k, 3)) >= 0.55) {
+        if (u01(mix(k, 3)) >= 0.60) {
             v = new double[] {Double.NaN};
             if (cache != null) {
                 if (cache.size() > 48_000) cache.clear();
@@ -4804,7 +4928,7 @@ public final class MacroTerrain {
         boolean isOcean = d.crust < 0.5;
         double flatGap = isOcean ? 1.0 : 1.0 - smoothstep(0.42, 0.72, d.platAndes);
         double arcFlux = smoothstep(0.12, 0.55, d.conv) * flatGap;
-        double arcProb = (isOcean ? 0.50 : 0.42) * arcFlux;
+        double arcProb = (isOcean ? 0.56 : 0.42) * arcFlux;
         boolean okArc = (d.kind == KIND_SUBDUCTION || d.kind == KIND_ARC) && d.side > 0 && d.e1 > sLo && d.e1 < sHi
             && d.accrW < 0.03 && d.backArcW < 0.20 && prob < arcProb;
         boolean okRift = !okArc && d.kind == KIND_RIFT && d.crust >= 0.45 && d.e1 < 650 && prob < 0.24;
@@ -4849,7 +4973,7 @@ public final class MacroTerrain {
             for (long gz = gz0 - 1; gz <= gz0 + 1; gz++) {
                 for (long gx = gx0 - 1; gx <= gx0 + 1; gx++) {
                     long k = mix(mix(seed ^ 0xA2C0L, gx), gz);
-                    if (u01(mix(k, 3)) >= 0.55) continue;
+                    if (u01(mix(k, 3)) >= 0.60) continue;
                     double sx = (gx + 0.2 + 0.6 * u01(mix(k, 1))) * ARC_GRID;
                     double sz = (gz + 0.2 + 0.6 * u01(mix(k, 2))) * ARC_GRID;
                     if (gx != gx0 || gz != gz0) {
