@@ -417,6 +417,85 @@ final class Ponds {
     }
 
     /**
+     * 起伏层多湖连续渐隐与负起伏限切单次入口：单遍 5×5 遍历内同时计算所有小湖的平滑渐隐连乘与最近小湖岸线钳位，
+     * 彻底消除 {@link WaterMask} 原先串联调用 {@code reliefFactor + nearWithin(13.0)} 导致的双遍 5×5 扫描。
+     */
+    static double applyReliefMask(double x, double z, double h, double r) {
+        if (r == 0.0) return 0.0;
+        boolean positive = r > 0.0;
+        State st = STATE;
+        int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
+        double factor = 1.0;
+        double bestRho = 13.0;
+        double bestLv = Double.NaN, bestR = 0.0;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
+                int ox = gx + dx, oz = gz + dz;
+                double cdx = 0.0, cdz = 0.0;
+                if (outer) {
+                    cdx = cellAxisDist(x, ox);
+                    cdz = cellAxisDist(z, oz);
+                    if (cdx >= MAX_RELIEF_REACH_BOUND || cdz >= MAX_RELIEF_REACH_BOUND) continue;
+                }
+                RawCell rc = rawCell(st, ox, oz);
+                double[][] raw = rc.q;
+                if (raw.length == 0) continue;
+                if (x < rc.minInfX || x > rc.maxInfX || z < rc.minInfZ || z > rc.maxInfZ) continue;
+                if (outer && (rc.maxReach <= CELL || cdx > rc.maxReach || cdz > rc.maxReach)) continue;
+                Object[] ev = rc.eval;
+                double[] infR = rc.infReach;
+                for (int i = 0; i < raw.length; i++) {
+                    Object o = OBJ_ARR.getAcquire(ev, i);
+                    if (o == REJECT) continue;
+                    double[] q = raw[i];
+                    double maxReach = infR[i];
+                    if (outer && maxReach <= CELL) continue;
+                    if (Math.abs(x - q[I_X]) > maxReach || Math.abs(z - q[I_Z]) > maxReach) continue;
+                    double rho;
+                    Pond p;
+                    if (o != null) {
+                        p = (Pond) o;
+                        rho = p.rho(x, z);
+                    } else {
+                        rho = rawRho(q, x, z);
+                        if ((rho - 1.0) * q[I_R] >= 36.0) continue;
+                        p = eval(st, rc, ox, oz, i);
+                        if (p == null) continue;
+                    }
+                    if (rho < 1.0) return 0.0;
+                    double de = (rho - 1.0) * p.r;
+                    if (de < 36.0) {
+                        if (positive) {
+                            factor *= MacroErosion.sstep(0.0, 36.0, de);
+                            if (factor <= 0.0) return 0.0;
+                        } else {
+                            double f = Math.max(MacroErosion.sstep(p.level + 0.5, p.level + 12.0, h),
+                                                MacroErosion.sstep(18.0, 36.0, de))
+                                     * MacroErosion.sstep(0.0, 12.0, de);
+                            factor *= f;
+                            if (factor <= 0.0) return 0.0;
+                            if (rho < bestRho) {
+                                bestRho = rho;
+                                bestLv = p.level;
+                                bestR = p.r;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        r *= factor;
+        if (!positive && r < 0.0 && !Double.isNaN(bestLv)) {
+            double de = (bestRho - 1.0) * bestR;
+            double wP = 1.0 - MacroErosion.sstep(18.0, 36.0, de);
+            double limP = Math.min(0.0, bestLv + 0.5 - h);
+            if (r < limP) r = r + (limP - r) * wP;
+        }
+        return r;
+    }
+
+    /**
      * 起伏层多湖连续渐隐因子 ∈ [0, 1]：遍历安全包络 {@code reach(q) * (1 + 40/r)} 内全部小湖，
      * 按各自物理岸距 {@code de = (rho - 1) * r} 独立计算平滑渐隐并连乘融合，
      * 避免原 {@link #near} 按归一化 {@code rho} 抢夺单一胜出者时在远巨湖与近小池间单格突变。
@@ -1283,12 +1362,29 @@ final class Ponds {
         double tSum = MacroClimate.summerTemp(x, z, hClim);
         double iceFreeSummer = sstep((tSum - 2.2) / 4.5);   // 常年封冻极地冰盖核心区平滑退化至 0
 
-        double lat = MacroClimate.geoLatitudeDeg(z);
-        double lgmSheet = sstep((lat - 44.0) / 10.0) * sstep((9.5 - t) / 8.5) * sstep((p - 0.18) / 0.22);
-
         double[] tg = MacroTerrain.geology(x, z);
         double[] geo = com.wegener.terrain.Geology.fromGeology(tg, p, t);
         double mtn = tg[0], crat = tg[1], br = tg[5], rift = tg[14];
+
+        double permafrostWindow = sstep((-0.5 - t) / 4.0) * (1.0 - sstep((-15.0 - t) / 6.0)) * sstep((tSum - 2.2) / 4.5);
+
+        // 统一归口 LGM 质量平衡（含大陆冰盖 ~2.1 km 穹隆抬升反馈 Δh=96 格 ≈ 2110m，对应劳伦泰/芬诺斯坎底亚冰盖）+ 512m/128m 守恒冰通量 Q_ice
+        double pIceW = sstep((p - 0.16) / 0.20);
+        double lgmSheet = 0.0;
+        if (pIceW > 0.0 && mtn < 56.0 && (iceFreeSummer > 0.0 || permafrostWindow > 0.0)) {
+            double lgmBalBare = MacroClimate.lgmGlacierMassBalance(x, z, hClim);
+            double lgmBalDome = MacroClimate.lgmGlacierMassBalance(x, z, hClim + 96.0);
+            double sig = Math.max(sstep((lgmBalBare + 220.0) / 520.0), sstep((lgmBalDome + 420.0) / 720.0));
+            if (sig < 1.0) {
+                double qIce512 = MacroHydro.iceFluxAt(x, z);
+                sig = Math.max(sig, sstep(qIce512 / 1.8));
+            }
+            if (sig < 1.0 && mtn >= 22.0 && t < 6.0 && lgmBalBare > -1600.0) {
+                double qIce128 = MountainFastScape.macroIceFluxAt(x, z);
+                sig = Math.max(sig, sstep(qIce128 / 35.0));
+            }
+            lgmSheet = sig * pIceW;
+        }
         double wSed = geo[com.wegener.terrain.Geology.SED];
         double wBase = geo[com.wegener.terrain.Geology.BASEMENT];
         double wVolc = geo[com.wegener.terrain.Geology.VOLC];
@@ -1296,7 +1392,6 @@ final class Ponds {
         double uUp = geo[com.wegener.terrain.Geology.U];
 
         double marginBand = sstep((lgmSheet - 0.08) / 0.25) * (1.0 - 0.55 * sstep((lgmSheet - 0.72) / 0.28));
-        double permafrostWindow = sstep((-0.5 - t) / 4.0) * (1.0 - sstep((-15.0 - t) / 6.0)) * sstep((tSum - 2.2) / 4.5);
 
         // 区域性湖群包络（破除全陆均匀撒点：盾地湖群、冰碛带、热喀斯特湖群呈真实空间集聚；仅当气候/冰盖门控非零时求 fbm）
         double shieldCluster = 0.25;
@@ -1372,12 +1467,14 @@ final class Ponds {
         return sstep((8.5 - MacroClimate.temperature((gx + 0.5) * CELL, (gz + 0.5) * CELL)) / 10);
     }
 
-    /** 区域冰流方向（由 MacroTerrain 区域地形下坡梯度与极地-赤道冰盖总坡共同驱动）。 */
+    /** 区域冰流方向（由地形下坡梯度 + 守恒冰通量 Q_ice 输运梯度 + LGM 冰帽物质平衡梯度共同驱动）。 */
     static double iceFlow(double x, double z) {
-        double dx = MacroTerrain.heightMacro(x - 768, z) - MacroTerrain.heightMacro(x + 768, z);
-        double dz = MacroTerrain.heightMacro(x, z - 768) - MacroTerrain.heightMacro(x, z + 768);
-        double latGrad = (MacroClimate.latitude01(z - 256) - MacroClimate.latitude01(z + 256)) * 280.0;
-        dz += latGrad;
+        double dx = (MacroTerrain.heightMacro(x - 768, z) - MacroTerrain.heightMacro(x + 768, z))
+            + 14.0 * (MacroHydro.iceFluxAt(x + 512, z) - MacroHydro.iceFluxAt(x - 512, z))
+            + 0.06 * (MacroClimate.lgmGlacierMassBalance(x - 512, z, 64.0) - MacroClimate.lgmGlacierMassBalance(x + 512, z, 64.0));
+        double dz = (MacroTerrain.heightMacro(x, z - 768) - MacroTerrain.heightMacro(x, z + 768))
+            + 14.0 * (MacroHydro.iceFluxAt(x, z + 512) - MacroHydro.iceFluxAt(x, z - 512))
+            + 0.06 * (MacroClimate.lgmGlacierMassBalance(x, z - 512, 64.0) - MacroClimate.lgmGlacierMassBalance(x, z + 512, 64.0));
         if (Math.abs(dx) < 1e-6 && Math.abs(dz) < 1e-6) return 0.0;
         return Math.atan2(dz, dx);
     }

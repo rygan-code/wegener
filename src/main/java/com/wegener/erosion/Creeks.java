@@ -581,7 +581,7 @@ final class Creeks {
                             && h0 >= SEA + 7.0) {
                         kind = Drainage.HEAD_KARST_CAVE;
                         baseR = 5.8 + 2.6 * sstep01((hBack24 - lv0 - 6.0) / 14.0);
-                    } else if (temp < -3.0 || (h0 >= 155.0 && temp < 1.5)) {
+                    } else if (isGlacialHead(hx, hz, h0, temp)) {
                         kind = Drainage.HEAD_GLACIAL;
                         baseR = 2.9;
                     } else if (upSlope < 0.035 && h0 < 115.0 && precip >= 0.30) {
@@ -616,6 +616,13 @@ final class Creeks {
                 return hm;
             }
         }
+    }
+
+    private static boolean isGlacialHead(double hx, double hz, double h0, double temp) {
+        if (temp >= 3.5) return false;
+        if (h0 >= 145.0 && temp < 1.5 && MacroClimate.lgmGlacierMassBalance(hx, hz, h0) > 0.0) return true;
+        if (MacroHydro.iceFluxAt(hx, hz) >= 1.0) return true;
+        return MountainFastScape.macroIceFluxAt(hx, hz) >= 12.0;
     }
 
     private static final class HeadMeta {
@@ -1006,8 +1013,8 @@ final class Creeks {
                 }
             }
             double[] gm = GreatMarshes.infoAt(x, z);
-            if (gm != null && gm[2] > 0.0 && gm[2] <= 22.0 && Double.isFinite(gm[4])) {
-                double wGm = sstep01(gm[2] / 3.0) * (1.0 - sstep01((gm[2] - 2.0) / 20.0));
+            if (gm != null && gm[2] > 0.0 && gm[2] <= 8.0 && Double.isFinite(gm[4])) {
+                double wGm = sstep01(gm[2] / 2.0) * (1.0 - sstep01((gm[2] - 2.0) / 6.0));
                 double wCr = Math.max(sstep01((d - w) / 4.0), sstep01(((gm[4] - 0.15) - lv) / 0.8));
                 if (wGm > 1e-6 && wCr > 1e-6) {
                     double minRim = gm[4] + 0.45;

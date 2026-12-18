@@ -126,6 +126,7 @@ public final class MountainFastScape {
         final float[] qWater;
         final float[] qIce;
         final short[] rec;
+        volatile double[][] cirqueHeads;
 
         /** Sentinel for ocean/flat-lowland skipped tiles. */
         TileData() {
@@ -148,6 +149,7 @@ public final class MountainFastScape {
             this.qWater = null;
             this.qIce = null;
             this.rec = null;
+            this.cirqueHeads = null;
         }
 
         TileData(double ox, double oz, double[] z, double[] zDelta,
@@ -174,8 +176,11 @@ public final class MountainFastScape {
             this.qWater = qWater;
             this.qIce = qIce;
             this.rec = rec;
+            this.cirqueHeads = null;
         }
     }
+
+    private static final double[][] EMPTY_CIRQUE_HEADS = new double[0][];
 
     private static final TileData SKIP_TILE = new TileData();
 
@@ -1717,6 +1722,169 @@ public final class MountainFastScape {
         State st = STATE;
         if (st == null) return 0.0;
         return sampleFineFloatField(st, x, z, false);
+    }
+
+    /**
+     * 仅读取 Stage-1 (128m) 共享宏观瓦片与全局 {@link MacroHydro#iceFluxAt} 判断山麓冰川消融末端，
+     * 不触发外围 Stage-2 16m 瓦片风暴；向 {@code out4} 写入 {@code {qIceLocal, qIceUpMax, iceDx, iceDz}}。
+     */
+    static boolean macroIceTerminusAt(double x, double z, double[] out4) {
+        State st = STATE;
+        if (st == null) return false;
+        int mx = (int) Math.floor(x / MACRO_TILE);
+        int mz = (int) Math.floor(z / MACRO_TILE);
+        MacroTileData mtC = getMacroTile(st, mx, mz);
+        double qIceLocal = sampleMacroFloatField(st, x, z, true);
+        double gx = 0.0, gz = 0.0;
+        if (mtC != SKIP_MACRO) {
+            double fx = (x - mtC.originXC) / STEP_C;
+            double fz = (z - mtC.originZC) / STEP_C;
+            int i0 = Math.max(1, Math.min(NC - 2, (int) Math.round(fx)));
+            int j0 = Math.max(1, Math.min(NC - 2, (int) Math.round(fz)));
+            int idx = j0 * NC + i0;
+            gx = mtC.zC[idx - 1] - mtC.zC[idx + 1];
+            gz = mtC.zC[idx - NC] - mtC.zC[idx + NC];
+        }
+        double gLen = Math.hypot(gx, gz);
+        if (gLen < 1.2) {
+            gx = MacroTerrain.heightMacro(x - 64.0, z) - MacroTerrain.heightMacro(x + 64.0, z);
+            gz = MacroTerrain.heightMacro(x, z - 64.0) - MacroTerrain.heightMacro(x, z + 64.0);
+            gLen = Math.hypot(gx, gz);
+        }
+        if (gLen < 0.4) return false;
+        double iceDx = gx / gLen, iceDz = gz / gLen;
+        double qIceUpMax = sampleMacroFloatField(st, x - 128.0 * iceDx, z - 128.0 * iceDz, true);
+        qIceUpMax = Math.max(qIceUpMax, sampleMacroFloatField(st, x - 256.0 * iceDx, z - 256.0 * iceDz, true));
+        qIceUpMax = Math.max(qIceUpMax, sampleMacroFloatField(st, x - 384.0 * iceDx, z - 384.0 * iceDz, true));
+        double cA = Math.cos(0.25), sA = Math.sin(0.25);
+        double upLx = -(iceDx * cA - iceDz * sA), upLz = -(iceDx * sA + iceDz * cA);
+        double upRx = -(iceDx * cA + iceDz * sA), upRz = -(-iceDx * sA + iceDz * cA);
+        qIceUpMax = Math.max(qIceUpMax, sampleMacroFloatField(st, x + 256.0 * upLx, z + 256.0 * upLz, true));
+        qIceUpMax = Math.max(qIceUpMax, sampleMacroFloatField(st, x + 256.0 * upRx, z + 256.0 * upRz, true));
+        out4[0] = qIceLocal;
+        out4[1] = qIceUpMax;
+        out4[2] = iceDx;
+        out4[3] = iceDz;
+        return Math.max(qIceLocal, qIceUpMax) > 1.0 || MacroHydro.iceFluxAt(x, z) > 0.05;
+    }
+
+    /**
+     * 基于 Stage-2 (16m) 已求解瓦片拓扑特征（高程、LGM 冰通量、汇水面积、坡度与脊曲率）提取至多 4 处最优高山冰斗源头候选：
+     * {@code {wx, wz, downX, downZ, lgmBal, qIce, aspectW}}，避免 256m 随机哈希偏心撒点。
+     */
+    static double[][] cirqueHeadsInTile(int tx, int tz) {
+        State st = STATE;
+        if (st == null) return EMPTY_CIRQUE_HEADS;
+        TileData td = getTile(st, tx, tz);
+        if (td == SKIP_TILE) return EMPTY_CIRQUE_HEADS;
+        double[][] cached = td.cirqueHeads;
+        if (cached != null) return cached;
+
+        final int maxCand = 280;
+        double[] cSc = new double[maxCand];
+        double[] cX = new double[maxCand];
+        double[] cZ = new double[maxCand];
+        double[] cDx = new double[maxCand];
+        double[] cDz = new double[maxCand];
+        double[] cBal = new double[maxCand];
+        double[] cQIce = new double[maxCand];
+        double[] cAsp = new double[maxCand];
+        int[] cIdx = new int[maxCand];
+        int nCand = 0;
+
+        int end = CROP_PAD + TILE_NODES;
+        for (int cj = CROP_PAD + 1; cj < end; cj += 2) {
+            double wz = td.originZ + cj * (double) STEP;
+            double lz = wz - tz * (double) TILE;
+            if (lz < 16.0 || lz > TILE - 16.0) continue;
+            double poleSign = MacroClimate.poleSignZ(wz);
+            double[] windUp = MacroClimate.windUpwindPublic(wz);
+            int row = cj * NCROP;
+            for (int ci = CROP_PAD + 1; ci < end; ci += 2) {
+                int idx = row + ci;
+                double zv = td.z[idx];
+                if (zv < 145.0) continue;
+                double slp = td.slope16[idx];
+                if (slp < 0.10 || slp > 1.15) continue;
+                double qW = td.qWater[idx];
+                if (qW > 28.0) continue;
+                double qIce = td.qIce[idx];
+                double wx = td.originX + ci * (double) STEP;
+                double lx = wx - tx * (double) TILE;
+                if (lx < 16.0 || lx > TILE - 16.0) continue;
+                double lgmBal = MacroClimate.lgmGlacierMassBalance(wx, wz, zv);
+                if (qIce <= 0.15 && lgmBal <= 0.0) continue;
+                if (lgmBal <= 0.0) continue;
+
+                double gx = td.z[idx - 1] - td.z[idx + 1];
+                double gz = td.z[idx - NCROP] - td.z[idx + NCROP];
+                double gLen = Math.hypot(gx, gz);
+                if (gLen < 0.8) continue;
+                double downX = gx / gLen, downZ = gz / gLen;
+                double shade = downZ * poleSign;
+                double lee = -(downX * windUp[0] + downZ * windUp[1]);
+                double aspectW = 0.55 * sstep(-0.35, 0.65, shade) + 0.45 * sstep(-0.35, 0.65, lee);
+                if (aspectW < 0.18) continue;
+
+                double score = sstep(0.0, 650.0, lgmBal)
+                    * aspectW
+                    * sstep(0.10, 0.42, slp) * (1.0 - sstep(0.85, 1.25, slp))
+                    * (0.50 + 0.50 * sstep(0.0, 2.5, qIce))
+                    * (1.0 - 0.60 * sstep(6.0, 26.0, qW))
+                    * (1.0 - 0.45 * sstep(0.05, 0.30, td.ridgeCurv[idx]));
+                if (score <= 1e-4) continue;
+                if (nCand < maxCand) {
+                    cSc[nCand] = score;
+                    cX[nCand] = wx;
+                    cZ[nCand] = wz;
+                    cDx[nCand] = downX;
+                    cDz[nCand] = downZ;
+                    cBal[nCand] = lgmBal;
+                    cQIce[nCand] = qIce;
+                    cAsp[nCand] = aspectW;
+                    cIdx[nCand] = idx;
+                    nCand++;
+                }
+            }
+        }
+
+        if (nCand == 0) {
+            td.cirqueHeads = EMPTY_CIRQUE_HEADS;
+            return EMPTY_CIRQUE_HEADS;
+        }
+        double[][] sel = new double[4][];
+        int selCnt = 0;
+        boolean[] used = new boolean[nCand];
+        for (int pick = 0; pick < 4; pick++) {
+            int best = -1;
+            double bestSc = -1.0;
+            for (int i = 0; i < nCand; i++) {
+                if (used[i]) continue;
+                if (cSc[i] > bestSc + 1e-12 || (Math.abs(cSc[i] - bestSc) <= 1e-12 && best >= 0 && cIdx[i] < cIdx[best])) {
+                    bestSc = cSc[i];
+                    best = i;
+                }
+            }
+            if (best < 0) break;
+            used[best] = true;
+            double bx = cX[best], bz = cZ[best];
+            boolean close = false;
+            for (int k = 0; k < selCnt; k++) {
+                double dx = bx - sel[k][0], dz = bz - sel[k][1];
+                if (dx * dx + dz * dz < 110.0 * 110.0) {
+                    close = true;
+                    break;
+                }
+            }
+            if (close) {
+                pick--;
+                continue;
+            }
+            sel[selCnt++] = new double[] {bx, bz, cDx[best], cDz[best], cBal[best], cQIce[best], cAsp[best]};
+        }
+        double[][] res = selCnt == 0 ? EMPTY_CIRQUE_HEADS : Arrays.copyOf(sel, selCnt);
+        td.cirqueHeads = res;
+        return res;
     }
 
     /** 仅采样 Stage-1 宏瓦片的流域基准面供 Ponds 预筛（与 applyBase 同口径但不触发外围 Stage-2 瓦片求解）。 */

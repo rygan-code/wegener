@@ -4,37 +4,53 @@ import com.wegener.climate.MacroClimate;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.util.HashKeys;
+import com.wegener.util.SeedEpoch;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 重度阿尔卑斯高山冰川冰斗（Cirque）、弧形终碛坝（Terminal Moraine）与封闭高山冰斗湖（Tarn）：
- * 在雪线以上湿冷高山（{@code h >= 165, T < -6.5 °C, P >= 0.30}）以 {@code 256×256} 自包含单元刻出 10–15.5 格深冰斗碗，
- * 于下坡倾泻口沿隆起 3.5–5.8 格终碛坝，并经 24 点封闭圈闭校验灌入严防悬空水的封闭高山冰斗湖。
+ * 阿尔卑斯高山冰川冰斗（Cirque）、弧形终碛坝（Terminal Moraine）与封闭高山冰斗湖（Tarn）：
+ * 直接由 {@link MountainFastScape#cirqueHeadsInTile(int, int)} 从 16m Stage-2 瓦片缓存提取
+ * 真实高坡低汇水 LGM 冰斗源头拓扑，以统一 `Q_ice` / 质量平衡驱动尺度，并在 {@code baseFinal}
+ * 与 {@link WaterMask} 起伏层之前求值，彻底废除 256m 随机哈希撒点与 Stage 7 未缓存级联。
  */
 public final class GlacialCirques {
     private GlacialCirques() {}
 
-    static final int GRID = 256;
-    private static final double PAD = 60.0;
-    private static final double R_MIN = 28.0, R_MAX = 40.0;
-    private static final double LOBE = 1.15;   // R_MAX * LOBE * 1.26 = 57.96 < PAD(60)，绝不跨格
-    private static final double P_KEEP = 0.92;
+    static final int GRID = MountainFastScape.TILE; // 512，与 MountainFastScape 瓦片一一对齐
+    private static final double R_MIN = 28.0, R_MAX = 41.0;
+    private static final double LOBE = 1.15;
+    private static final double SEARCH_PAD = 47.0;  // R_MAX * LOBE * 1.32 - 16.0 = 46.24 < SEARCH_PAD < BLEND_MARGIN(48.0)
     private static final int RIM_N = 24;
     private static final int CACHE_MAX = 48_000;
-    private static final Object REJECT = new Object();
+    private static final Cirque[] EMPTY_TILE = new Cirque[0];
 
     private static final class State {
         final long seed;
-        final ConcurrentHashMap<Long, Object> cirques = new ConcurrentHashMap<>();
-        State(long seed) { this.seed = seed; }
+        final long epoch;
+        final int[] rank;
+        final ConcurrentHashMap<Long, Cirque[]> tiles = new ConcurrentHashMap<>();
+
+        State(long seed, long epoch) {
+            this.seed = seed;
+            this.epoch = epoch;
+            this.rank = rankPerm(seed);
+        }
     }
 
-    private static volatile State STATE = new State(0L);
+    private static volatile State STATE = new State(0L, 0L);
+
+    private static final class TileMemo {
+        long epoch = Long.MIN_VALUE;
+        int tx, tz;
+        Cirque[] list = EMPTY_TILE;
+    }
+    private static final ThreadLocal<TileMemo> TILE_MEMO = ThreadLocal.withInitial(TileMemo::new);
+    private static final ThreadLocal<double[]> WB_SCRATCH = ThreadLocal.withInitial(() -> new double[5]);
 
     static final class Cirque {
         final double cx, cz, r, bowlFloor, moraineAmp, tarnLevel, downX, downZ;
         final boolean hasTarn;
-        final double ang, a1, a2, p1, p2;
+        final double ang, a1, a2, p1, p2, reach;
 
         Cirque(double cx, double cz, double r, double bowlFloor, double moraineAmp,
                boolean hasTarn, double tarnLevel, double downX, double downZ,
@@ -53,6 +69,7 @@ public final class GlacialCirques {
             this.a2 = a2;
             this.p1 = p1;
             this.p2 = p2;
+            this.reach = r * LOBE * 1.32;
         }
 
         double shape(double th) {
@@ -82,14 +99,33 @@ public final class GlacialCirques {
     }
 
     static void bindSeed(long s) {
-        STATE = new State(s);
+        STATE = new State(s, SeedEpoch.nextErosion());
     }
 
     static void clearState() {
-        STATE = new State(0L);
+        STATE = new State(0L, SeedEpoch.nextErosion());
     }
 
-    /** 在连续未刻溶潭地形 {@code h} 上刻凹高山冰斗碗并堆叠下坡弧形终碛坝。 */
+    private static int rank(State st, int tx, int tz) {
+        return st.rank[(tx & 1) | ((tz & 1) << 1)];
+    }
+
+    private static int[] rankPerm(long s) {
+        int[] r = {0, 1, 2, 3};
+        long h = s ^ 0xC1903L;
+        for (int i = 3; i > 0; i--) {
+            h += 0x9E3779B97F4A7C15L;
+            long z = h;
+            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+            z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+            z ^= z >>> 31;
+            int j = (int) Long.remainderUnsigned(z, i + 1);
+            int tmp = r[i]; r[i] = r[j]; r[j] = tmp;
+        }
+        return r;
+    }
+
+    /** 在连续高程 {@code h} 上刻凹高山冰斗碗并堆叠下坡弧形终碛坝（运行于 withRelief 之前）。 */
     static double carve(double x, double z, double h) {
         if (h < 124.0) return h;
         Cirque c = at(x, z);
@@ -117,6 +153,21 @@ public final class GlacialCirques {
         return lv;
     }
 
+    /** 起伏层掩膜：保护冰斗碗底与终碛岸晕不被 withRelief 破坏，并在湖缘钳制负起伏防漏水。 */
+    static double applyReliefMask(double x, double z, double h, double r) {
+        if (r == 0.0 || h < 120.0) return r;
+        Cirque c = atBox(x, z, 1.32);
+        if (c == null) return r;
+        double rho = c.rho(x, z);
+        if (rho >= 1.32) return r;
+        double out = r * sstep(0.95, 1.32, rho);
+        if (out < 0.0 && c.hasTarn && rho >= 0.88 && rho <= 1.30) {
+            double lim = Math.min(0.0, c.tarnLevel + 0.5 - h);
+            if (out < lim) out = lim;
+        }
+        return out;
+    }
+
     /**
      * 查询 {@code (x, z)} 冰斗状态：{rho, moraineWeight, bowlWeight, hasTarn(0/1), downX, downZ}，无返回 {@code null}。
      */
@@ -132,41 +183,116 @@ public final class GlacialCirques {
     }
 
     private static Cirque at(double x, double z) {
+        return atBox(x, z, 1.26);
+    }
+
+    private static Cirque[] getOrEvalTileCached(State st, int tx, int tz) {
+        TileMemo tm = TILE_MEMO.get();
+        if (tm.epoch == st.epoch && tm.tx == tx && tm.tz == tz) return tm.list;
+        Cirque[] list = getOrEvalTile(st, tx, tz);
+        tm.epoch = st.epoch;
+        tm.tx = tx;
+        tm.tz = tz;
+        tm.list = list;
+        return list;
+    }
+
+    private static Cirque atBox(double x, double z, double rhoPad) {
         State st = STATE;
-        long s = st.seed;
-        int gx = Math.floorDiv((int) Math.floor(x), GRID);
-        int gz = Math.floorDiv((int) Math.floor(z), GRID);
-        long m = cellMix(s, gx, gz);
-        if ((m & 0xFFFFL) * (1.0 / 65536.0) >= P_KEEP) return null;
-        double uX = ((m >>> 16) & 0xFFFFL) * (1.0 / 65536.0);
-        double uZ = ((m >>> 32) & 0xFFFFL) * (1.0 / 65536.0);
-        double uR = ((m >>> 48) & 0xFFFFL) * (1.0 / 65536.0);
-        double cx = gx * (double) GRID + PAD + (GRID - 2.0 * PAD) * uX;
-        double cz = gz * (double) GRID + PAD + (GRID - 2.0 * PAD) * uZ;
-        double r = R_MIN + (R_MAX - R_MIN) * uR;
-        double reach = r * LOBE * 1.26;
-        if (Math.abs(x - cx) > reach || Math.abs(z - cz) > reach) return null;
-        return getOrEval(st, gx, gz, cx, cz, r);
-    }
-
-    private static Cirque getOrEval(State st, int gx, int gz, double cx, double cz, double r) {
-        long key = HashKeys.of(gx, gz);
-        Object cached = st.cirques.get(key);
-        if (cached == null) {
-            Cirque c = validate(st.seed, gx, gz, cx, cz, r);
-            cached = c == null ? REJECT : c;
-            if (st.cirques.size() > CACHE_MAX) st.cirques.clear();
-            Object prev = st.cirques.putIfAbsent(key, cached);
-            if (prev != null) cached = prev;
+        int tx = Math.floorDiv((int) Math.floor(x), GRID);
+        int tz = Math.floorDiv((int) Math.floor(z), GRID);
+        Cirque best = null;
+        double bestRho = Double.POSITIVE_INFINITY;
+        Cirque[] center = getOrEvalTileCached(st, tx, tz);
+        for (Cirque c : center) {
+            double reach = c.r * LOBE * rhoPad;
+            if (Math.abs(x - c.cx) > reach || Math.abs(z - c.cz) > reach) continue;
+            double rho = c.rho(x, z);
+            if (rho < rhoPad && rho < bestRho) {
+                bestRho = rho;
+                best = c;
+            }
         }
-        return cached == REJECT ? null : (Cirque) cached;
+        double lx = x - tx * (double) GRID;
+        double lz = z - tz * (double) GRID;
+        int dxMin = lx < SEARCH_PAD ? -1 : 0;
+        int dxMax = lx > GRID - SEARCH_PAD ? 1 : 0;
+        int dzMin = lz < SEARCH_PAD ? -1 : 0;
+        int dzMax = lz > GRID - SEARCH_PAD ? 1 : 0;
+        for (int dz = dzMin; dz <= dzMax; dz++) {
+            for (int dx = dxMin; dx <= dxMax; dx++) {
+                if (dx == 0 && dz == 0) continue;
+                for (Cirque c : getOrEvalTile(st, tx + dx, tz + dz)) {
+                    double reach = c.r * LOBE * rhoPad;
+                    if (Math.abs(x - c.cx) > reach || Math.abs(z - c.cz) > reach) continue;
+                    double rho = c.rho(x, z);
+                    if (rho < rhoPad && rho < bestRho) {
+                        bestRho = rho;
+                        best = c;
+                    }
+                }
+            }
+        }
+        return best;
     }
 
-    private static Cirque validate(long s, int gx, int gz, double cx, double cz, double r) {
+    private static Cirque[] getOrEvalTile(State st, int tx, int tz) {
+        long key = HashKeys.of(tx, tz);
+        Cirque[] cached = st.tiles.get(key);
+        if (cached != null) return cached;
+        double[][] heads = MountainFastScape.cirqueHeadsInTile(tx, tz);
+        Cirque[] built;
+        if (heads.length == 0) {
+            built = EMPTY_TILE;
+        } else {
+            Cirque[] buf = new Cirque[heads.length];
+            int cnt = 0;
+            int rk = rank(st, tx, tz);
+            for (int hi = 0; hi < heads.length; hi++) {
+                Cirque c = validateHead(st.seed, tx, tz, hi, heads[hi]);
+                if (c == null) continue;
+                if (overlapsHigherRankNeighbor(st, tx, tz, rk, c)) continue;
+                buf[cnt++] = c;
+            }
+            built = cnt == 0 ? EMPTY_TILE : java.util.Arrays.copyOf(buf, cnt);
+        }
+        if (st.tiles.size() > CACHE_MAX) st.tiles.clear();
+        Cirque[] prev = st.tiles.putIfAbsent(key, built);
+        return prev != null ? prev : built;
+    }
+
+    private static boolean overlapsHigherRankNeighbor(State st, int tx, int tz, int rk, Cirque c) {
+        double lx = c.cx - tx * (double) GRID;
+        double lz = c.cz - tz * (double) GRID;
+        int dxMin = lx < 96.0 ? -1 : 0;
+        int dxMax = lx > GRID - 96.0 ? 1 : 0;
+        int dzMin = lz < 96.0 ? -1 : 0;
+        int dzMax = lz > GRID - 96.0 ? 1 : 0;
+        for (int dz = dzMin; dz <= dzMax; dz++) {
+            for (int dx = dxMin; dx <= dxMax; dx++) {
+                if (dx == 0 && dz == 0) continue;
+                int nx = tx + dx, nz = tz + dz;
+                if (rank(st, nx, nz) <= rk) continue;
+                for (Cirque nb : getOrEvalTile(st, nx, nz)) {
+                    double minDist = (c.r + nb.r) * LOBE * 1.26 + 16.0;
+                    double ddx = c.cx - nb.cx, ddz = c.cz - nb.cz;
+                    if (ddx * ddx + ddz * ddz < minDist * minDist) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Cirque validateHead(long s, int tx, int tz, int hi, double[] head) {
+        double cx = head[0], cz = head[1];
+        double downX = head[2], downZ = head[3];
+        double lgmBal = head[4], qIce = head[5], aspectW = head[6];
+
         double hMacro = MacroTerrain.height(cx, cz);
-        if (hMacro < 145.0) return null;
-        double prec = MacroClimate.precipitation(cx, cz);
-        if (prec < 0.25 || MacroClimate.lgmGlacierMassBalance(cx, cz, hMacro) <= 0.0) return null;
+        if (hMacro < 135.0) return null;
+        double iceW = sstep(0.0, 650.0, lgmBal) * 0.60 + sstep(0.2, 6.0, qIce) * 0.40;
+        double r = R_MIN + (R_MAX - R_MIN) * (0.20 + 0.80 * iceW);
+
         for (double[] vo : MacroTerrain.volcanoCandidates(cx, cz)) {
             double dv = Math.hypot(cx - vo[0], cz - vo[1]);
             if (vo.length > 7 && vo[7] == 2) {
@@ -190,35 +316,15 @@ public final class GlacialCirques {
                 || Ponds.at(cx, cz) != null
                 || Oxbows.coastalFade(cx, cz) < 0.99) return null;
 
-        double hCenter = MacroErosion.postCoastHeight(cx, cz);
+        double hCenter = MacroErosion.baseFinal(cx, cz);
         if (hCenter < 145.0) return null;
         if (SaltPlayas.infoAtForBed(cx, cz, hCenter, false) != null) return null;
 
-        // 局部下坡方向（冰川倾泻口朝向）
-        double hxP = MacroErosion.postCoastHeight(cx + 22.0, cz);
-        double hxM = MacroErosion.postCoastHeight(cx - 22.0, cz);
-        double hzP = MacroErosion.postCoastHeight(cx, cz + 22.0);
-        double hzM = MacroErosion.postCoastHeight(cx, cz - 22.0);
-        double gxSlope = hxM - hxP;   // 下坡指向
-        double gzSlope = hzM - hzP;
-        double gLen = Math.hypot(gxSlope, gzSlope);
-        if (gLen < 1.8) return null;
-        double downX = gxSlope / gLen;
-        double downZ = gzSlope / gLen;
-
-        // 朝极阴坡（少日照融雪）+ 背风积雪（下风坡雪窝）物理定向：决定冰斗选址与深度
-        double poleSign = MacroClimate.poleSignZ(cz);
-        double shade = downZ * poleSign;
-        double[] windUp = MacroClimate.windUpwindPublic(cz);
-        double lee = -(downX * windUp[0] + downZ * windUp[1]);
-        double aspectW = 0.55 * sstep(-0.35, 0.65, shade) + 0.45 * sstep(-0.35, 0.65, lee);
-        if (aspectW < 0.18 || hash01(s, gx, gz, 12) >= 0.48 + 0.52 * aspectW) return null;
-
-        double ang = 2.0 * Math.PI * hash01(s, gx, gz, 4);
-        double a1 = 0.04 + 0.05 * hash01(s, gx, gz, 5);
-        double a2 = 0.02 + 0.04 * hash01(s, gx, gz, 6);
-        double p1 = 2.0 * Math.PI * hash01(s, gx, gz, 7);
-        double p2 = 2.0 * Math.PI * hash01(s, gx, gz, 8);
+        double ang = Math.atan2(downZ, downX) + (hash01(s, tx, tz, hi * 16 + 4) - 0.5) * 0.35;
+        double a1 = 0.04 + 0.05 * hash01(s, tx, tz, hi * 16 + 5);
+        double a2 = 0.02 + 0.04 * hash01(s, tx, tz, hi * 16 + 6);
+        double p1 = 2.0 * Math.PI * hash01(s, tx, tz, hi * 16 + 7);
+        double p2 = 2.0 * Math.PI * hash01(s, tx, tz, hi * 16 + 8);
 
         double rimMin = Double.POSITIVE_INFINITY, rimMax = Double.NEGATIVE_INFINITY;
         double downLipH = Double.POSITIVE_INFINITY;
@@ -234,7 +340,8 @@ public final class GlacialCirques {
             if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
                     || !Double.isNaN(GreatMarshes.rawWaterLevel(rx, rz))
                     || MacroHydro.nearestRiverEdgeWithin(rx, rz, 12.0, true) < 8.0
-                    || Creeks.edgeDistance(rx, rz, 12, false) < 5.0) {
+                    || Creeks.edgeDistance(rx, rz, 12, false) < 5.0
+                    || Oxbows.coastalFade(rx, rz) < 0.99) {
                 return null;
             }
             double[] rpn = Ponds.nearWithin(rx, rz, 1.05);
@@ -247,7 +354,7 @@ public final class GlacialCirques {
             } else {
                 if (MacroHydro.valleyNorm(rx, rz) < 0.45) return null;
             }
-            double rh = MacroErosion.postCoastHeight(rx, rz);
+            double rh = MacroErosion.baseFinal(rx, rz);
             if (rh < 130.0) return null;
             rimH[k] = rh;
             rimX[k] = rx;
@@ -262,10 +369,10 @@ public final class GlacialCirques {
         if (rimMax - rimMin > (atUValley ? 38.0 : 32.0)) return null;
         if (Double.isInfinite(downLipH)) downLipH = rimMin;
 
-        double bowlDepth = (10.0 + 5.5 * hash01(s, gx, gz, 9)) * (0.80 + 0.28 * aspectW);
+        double bowlDepth = (10.0 + 5.5 * (0.25 + 0.75 * iceW)) * (0.80 + 0.28 * aspectW);
         double bowlFloor = downLipH - bowlDepth;
         if (bowlFloor < 126.0) return null;
-        double moraineAmp = 3.5 + 2.3 * hash01(s, gx, gz, 10);
+        double moraineAmp = 3.5 + 2.3 * (0.20 + 0.80 * iceW);
 
         Cirque base = new Cirque(cx, cz, r, bowlFloor, moraineAmp, false, Double.NaN, downX, downZ, ang, a1, a2, p1, p2);
         // 叠加终碛坝后 24 点封闭圈闭重校，确定无悬空水的封闭冰斗湖上限水位
@@ -277,7 +384,7 @@ public final class GlacialCirques {
             double th = (2.0 * Math.PI * k) / RIM_N;
             double rr = 0.90 * r * base.shape(th);
             double mx = cx + rr * Math.cos(th + ang), mz = cz + rr * Math.sin(th + ang);
-            double pre = MacroErosion.postCoastHeight(mx, mz);
+            double pre = MacroErosion.baseFinal(mx, mz);
             double wBowl = sstep(1.05, 0.35, 0.90);
             double carvedM = pre + (Math.max(pre - 18.0, Math.min(pre, bowlFloor)) - pre) * wBowl
                 + base.moraineLiftAt(mx, mz, 0.90) * (1.0 - wBowl * 0.5);
@@ -285,18 +392,11 @@ public final class GlacialCirques {
         }
 
         double tarnLevel = Math.floor(Math.min(downLipH - 1.5, closedRimMin - 1.8)) + 0.5;
-        boolean hasTarn = hash01(s, gx, gz, 11) < 0.75 && tarnLevel >= bowlFloor + 2.5;
+        double[] wb = WB_SCRATCH.get();
+        MacroClimate.waterBalanceMmInto(cx, cz, Math.max(64.0, tarnLevel), wb);
+        boolean hasTarn = tarnLevel >= bowlFloor + 2.5 && wb[0] >= 0.45 * wb[1] && moraineAmp >= 3.6;
         if (!hasTarn) tarnLevel = Double.NaN;
         return new Cirque(cx, cz, r, bowlFloor, moraineAmp, hasTarn, tarnLevel, downX, downZ, ang, a1, a2, p1, p2);
-    }
-
-    private static long cellMix(long s, int gx, int gz) {
-        long h = s * 0x9E3779B97F4A7C15L ^ (gx * 0xBF58476D1CE4E5B9L) ^ (gz * 0x94D049BB133111EBL);
-        h ^= h >>> 30;
-        h *= 0xBF58476D1CE4E5B9L;
-        h ^= h >>> 27;
-        h *= 0x94D049BB133111EBL;
-        return h ^ (h >>> 31);
     }
 
     private static double hash01(long s, int gx, int gz, int salt) {

@@ -2,18 +2,19 @@ package com.wegener.erosion;
 
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Relief;
+import com.wegener.terrain.macro.MacroTerrain;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 牛轭湖（三阶段截弯取直演替 + 复合多代遗迹弧）：宽阔冲积平原缓弯主河段凸岸侧翼的顺流切向新月/U 形废弃河曲故道。
+ * 牛轭湖（截弯取直两阶段演替 + 复合多代遗迹弧）：宽阔冲积平原河曲截弯处凸岸侧翼的顺流切向新月/U 形废弃河曲故道。
  *
  * <ul>
- *   <li><b>尺度与选址</b>（384 格网格，由 {@link MacroHydro#oxbowBendAt} 驱动）：仅出现在泛滥平原大中河流旁（半宽 ≥ 6 格，避开汇流口），
- *       沿真实上游/下游 {@code Poly} 锚点以 C1 双三次贝塞尔构型切向平滑甩出（弧角 145°–195°），径向幅宽 24–68 格。</li>
- *   <li><b>三阶段与复合遗迹</b>：① ~25% 下游单口顺流同水位微连故道；② ~55% 典型两端泥沙栓封闭新月/U 形湖；
- *       ③ ~20% 老年半淤积牛轭沼泽；在超宽泛滥平原外侧叠加更老一代同心淤塞沼泽古河道弧（{@code outerPx/outerPz}）。</li>
+ *   <li><b>尺度与选址</b>（384 格网格，由世界坐标真实曲率 {@link MacroHydro#oxbowBendAt} 驱动）：仅出现在泛滥平原大中弯曲河流旁（半宽 ≥ 6 格、|κ|W ∈ [0.008, 0.18]，避开汇流口与活火山），
+ *       沿真实上游/下游 {@code Poly} 锚点以 C1 双三次贝塞尔构型沿外凸岸甩出，振幅随弯度与河宽标度（24–68 格）。</li>
+ *   <li><b>两阶段与复合遗迹</b>：① ~72% 两端泥沙栓封闭成熟新月/U 形湖；② ~28% 老年半淤积牛轭沼泽；
+ *       在超宽泛滥平原外侧叠加更老一代同心淤塞沼泽古河道弧（{@code outerPx/outerPz}）。</li>
  *   <li><b>断面与迹线</b>：外侧（原凹岸）水深坡陡、内侧（原凸岸点坝）缓斜变浅；
- *       封闭角端沿切向弯曲二次贝塞尔迹线平顺回归母河岸缘（无 90° 垂直盲支）。</li>
+ *       封闭角端沿切向弯曲二次贝塞尔迹线平顺回归母河岸缘。</li>
  * </ul>
  */
 final class Oxbows {
@@ -26,7 +27,7 @@ final class Oxbows {
     static final double LEVEE_W = 8.0;                         // 外缘平滑防溢低堤宽度
     static final double SLOPE_RATE = 0.36;                     // 高台外坡向水面平滑过渡斜率
 
-    static final int STAGE_CONNECTED = 0, STAGE_MATURE = 1, STAGE_MARSH = 2;
+    static final int STAGE_MATURE = 1, STAGE_MARSH = 2;
 
     /** 一个牛轭湖站点：含主故道中心折线、切向弯曲淤塞迹线及可选外侧老代沼泽弧。 */
     static final class Site {
@@ -41,7 +42,6 @@ final class Oxbows {
         final double hw0, chw, maxDepth, scarHW;
         final double minX, maxX, minZ, maxZ;
         volatile double level = Double.NaN;
-        volatile int effectiveStage;
         volatile boolean outerValid;
 
         Site(int stage, double[] px, double[] pz, double[] ps, double[] wArr,
@@ -49,7 +49,6 @@ final class Oxbows {
              double[] outerPx, double[] outerPz, double outerHW,
              double orient, double hw0, double chw, double maxDepth) {
             this.stage = stage;
-            this.effectiveStage = stage;
             this.px = px;
             this.pz = pz;
             this.ps = ps;
@@ -111,24 +110,34 @@ final class Oxbows {
 
     private static final class State {
         final long seed;
+        final long epoch;
         final int[] rank;
         final ConcurrentHashMap<Long, Site> sites = new ConcurrentHashMap<>();
-        State(long seed) {
+        State(long seed, long epoch) {
             this.seed = seed;
+            this.epoch = epoch;
             this.rank = rankPerm(seed);
         }
     }
 
     private static final Site NONE = new Site(1, new double[NP + 1], new double[NP + 1], new double[NP + 1],
         new double[NP + 1], null, null, null, null, null, null, 0, 1.0, 0, 0, 0);
-    private static volatile State STATE = new State(0L);
+    private static final Site[] NO_WIN = new Site[0];
+    private static volatile State STATE = new State(0L, 0L);
+
+    private static final class CellWindow {
+        long epoch = Long.MIN_VALUE;
+        int gx, gz;
+        Site[] sites = NO_WIN;
+    }
+    private static final ThreadLocal<CellWindow> WIN_CACHE = ThreadLocal.withInitial(CellWindow::new);
 
     static void bindSeed(long s) {
-        STATE = new State(s);
+        STATE = new State(s, com.wegener.util.SeedEpoch.nextErosion());
     }
 
     static void clearState() {
-        STATE = new State(0L);
+        STATE = new State(0L, com.wegener.util.SeedEpoch.nextErosion());
     }
 
     private static int rank(State st, int gx, int gz) {
@@ -150,94 +159,107 @@ final class Oxbows {
         return r;
     }
 
-    /** 叠加牛轭湖后的地面（h = 叠加前的最终面）。 */
+    private static Site[] winSites(State st, double x, double z) {
+        int gx = Math.floorDiv((int) Math.floor(x), GRID);
+        int gz = Math.floorDiv((int) Math.floor(z), GRID);
+        CellWindow cw = WIN_CACHE.get();
+        if (cw.epoch == st.epoch && cw.gx == gx && cw.gz == gz) return cw.sites;
+        int cnt = 0;
+        Site[] buf = new Site[9];
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                Site s = site(st, gx + dx, gz + dz);
+                if (s != NONE) buf[cnt++] = s;
+            }
+        }
+        Site[] out = cnt == 0 ? NO_WIN : java.util.Arrays.copyOf(buf, cnt);
+        cw.epoch = st.epoch;
+        cw.gx = gx;
+        cw.gz = gz;
+        cw.sites = out;
+        return out;
+    }
+
+    /** 叠加牛轭湖后的地面（h = 叠加前含小湖与山麓湖的终面，位于 withRelief 之前）。 */
     static double carve(double x, double z, double h) {
         double vn = MacroHydro.valleyNorm(x, z);
         if (vn >= 0.985) return h;
         State st = STATE;
+        Site[] win = winSites(st, x, z);
+        if (win.length == 0) return h;
         double out = h;
         double vnFade = 1.0 - sstep(0.90, 0.985, vn);
-        int gx = Math.floorDiv((int) Math.floor(x), GRID), gz = Math.floorDiv((int) Math.floor(z), GRID);
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                Site s = site(st, gx + dx, gz + dz);
-                if (s == NONE || !s.inBox(x, z)) continue;
-                double[] q = nearestOnLoop(s, x, z);
-                double d = q[0], sp = q[1], wHalf = q[2], sideVal = q[3];
-                double sideF = sstep(-0.25 * wHalf, 0.25 * wHalf, sideVal);
-                double wLat = wHalf * (1.15 - 0.25 * sideF);
-                double e = d - wLat;
-                boolean nearScar = e > 0 && scarDist(s, x, z) <= s.scarHW + 7.0;
-                double od = s.outerPx != null ? polyDist(s.outerPx, s.outerPz, x, z) : Double.POSITIVE_INFINITY;
-                boolean nearOuterRaw = od <= s.outerHW + 6.5;
-                if (e > 20.0 && !nearScar && !nearOuterRaw) continue;
-                double lv = s.level();
-                if (lv == Double.NEGATIVE_INFINITY) continue;
-                int stage = s.effectiveStage;
-                double cand = out;
-                if (e <= 20.0) {
-                    if (e < 0) {
-                        double qCut = Math.max(-1.0, Math.min(1.0, (2.0 * sideF - 1.0) * d / Math.max(0.5, wLat)));
-                        double thalweg = 0.35;
-                        double prof = qCut >= thalweg
-                            ? 1.0 - Math.pow((qCut - thalweg) / (1.0 - thalweg), 2.2)
-                            : 1.0 - Math.pow((thalweg - qCut) / (1.0 + thalweg), 1.35);
-                        prof = Math.max(0.0, prof);
-                        double depMul = depthFactor(stage, sp);
-                        double openBed = lv - Math.max(1.05, s.maxDepth * depMul * prof);
-                        if (stage == STAGE_MARSH) {
-                            double limb = sstep(0.36, 0.56, Math.abs(sp));
-                            if (limb > 0) {
-                                double nMarsh = Relief.fbmPublic(st.seed ^ 0x0B4A1L, x, z, 18, 2, 0.5);
-                                double edgeRise = 0.35 * (1.0 - prof);
-                                double marshBed = lv - 0.14 + 0.42 * sstep(-0.35, 0.45, nMarsh) + edgeRise;
-                                openBed = openBed + (marshBed - openBed) * limb;
-                            }
-                        }
-                        if (stage != STAGE_CONNECTED) {
-                            double rFade = Drainage.riverAvoidFade(x, z, 1.5, 9.0);
-                            if (rFade > 0.0 && openBed < cand) {
-                                cand = cand + (openBed - cand) * rFade;
-                            }
-                        } else {
-                            cand = Math.min(cand, openBed);
-                        }
-                    } else {
-                        double rFade = Drainage.riverAvoidFade(x, z, 1.5, 9.0);
-                        double throatW = (stage == STAGE_CONNECTED) ? sstep(0.84, 0.96, sp) : 0.0;
-                        if (cand > lv + 0.4 + SLOPE_RATE * e && e < 18.0) {
-                            double rimFade = sstep(18.0, 12.0, e) * Math.max(rFade, throatW);
-                            double slopeTarget = lv + 0.4 + SLOPE_RATE * e;
-                            cand = Math.min(cand, cand + (slopeTarget - cand) * rimFade);
-                        }
-                        // 防外溢余弦平滑低堤：连通咽喉平滑让位，其余全段按母河边缘渐隐保护湿槽
-                        if (e <= LEVEE_W && cand < lv + 0.25) {
-                            double fade = 0.5 * (1.0 + Math.cos(Math.PI * e / LEVEE_W));
-                            double lift = (lv + 0.25 - cand) * fade * (1.0 - throatW) * rFade;
-                            cand += Math.max(0.0, lift);
+        for (Site s : win) {
+            if (!s.inBox(x, z)) continue;
+            double[] q = nearestOnLoop(s, x, z);
+            double d = q[0], sp = q[1], wHalf = q[2], sideVal = q[3];
+            double sideF = sstep(-0.25 * wHalf, 0.25 * wHalf, sideVal);
+            double wLat = wHalf * (1.15 - 0.25 * sideF);
+            double e = d - wLat;
+            boolean nearScar = e > 0 && scarDist(s, x, z) <= s.scarHW + 7.0;
+            double od = s.outerPx != null ? polyDist(s.outerPx, s.outerPz, x, z) : Double.POSITIVE_INFINITY;
+            boolean nearOuterRaw = od <= s.outerHW + 6.5;
+            if (e > 20.0 && !nearScar && !nearOuterRaw) continue;
+            double lv = s.level();
+            if (lv == Double.NEGATIVE_INFINITY) continue;
+            int stage = s.stage;
+            double cand = out;
+            if (e <= 20.0) {
+                if (e < 0) {
+                    double qCut = Math.max(-1.0, Math.min(1.0, (2.0 * sideF - 1.0) * d / Math.max(0.5, wLat)));
+                    double thalweg = 0.35;
+                    double prof = qCut >= thalweg
+                        ? 1.0 - Math.pow((qCut - thalweg) / (1.0 - thalweg), 2.2)
+                        : 1.0 - Math.pow((thalweg - qCut) / (1.0 + thalweg), 1.35);
+                    prof = Math.max(0.0, prof);
+                    double depMul = depthFactor(sp);
+                    double openBed = lv - Math.max(1.05, s.maxDepth * depMul * prof);
+                    if (stage == STAGE_MARSH) {
+                        double limb = sstep(0.36, 0.56, Math.abs(sp));
+                        if (limb > 0) {
+                            double nMarsh = Relief.fbmPublic(st.seed ^ 0x0B4A1L, x, z, 18, 2, 0.5);
+                            double edgeRise = 0.35 * (1.0 - prof);
+                            double marshBed = lv - 0.14 + 0.42 * sstep(-0.35, 0.45, nMarsh) + edgeRise;
+                            openBed = openBed + (marshBed - openBed) * limb;
                         }
                     }
-                }
-                if (nearScar) {
-                    double sd = scarDist(s, x, z);
-                    if (sd <= s.scarHW + 6.5) {
-                        double sw = (1.0 - sstep(s.scarHW * 0.5, s.scarHW + 6.5, sd))
-                            * Drainage.riverAvoidFade(x, z, 1.5, 9.0);
-                        double u = Math.min(1.0, sd / s.scarHW);
-                        double scarFloor = lv + 0.52 + 0.48 * u * u;
-                        if (cand > scarFloor) cand = cand + (scarFloor - cand) * sw;
+                    double rFade = Drainage.riverAvoidFade(x, z, 1.5, 9.0);
+                    if (rFade > 0.0 && openBed < cand) {
+                        cand = cand + (openBed - cand) * rFade;
+                    }
+                } else {
+                    double rFade = Drainage.riverAvoidFade(x, z, 1.5, 9.0);
+                    if (cand > lv + 0.4 + SLOPE_RATE * e && e < 18.0) {
+                        double rimFade = sstep(18.0, 12.0, e) * rFade;
+                        double slopeTarget = lv + 0.4 + SLOPE_RATE * e;
+                        cand = Math.min(cand, cand + (slopeTarget - cand) * rimFade);
+                    }
+                    if (e <= LEVEE_W && cand < lv + 0.25) {
+                        double fade = 0.5 * (1.0 + Math.cos(Math.PI * e / LEVEE_W));
+                        double lift = (lv + 0.25 - cand) * fade * rFade;
+                        cand += Math.max(0.0, lift);
                     }
                 }
-                if (nearOuterRaw && s.outerValid && od <= s.outerHW + 6.0) {
-                    double ow = (1.0 - sstep(s.outerHW * 0.55, s.outerHW + 6.0, od))
-                        * Drainage.riverAvoidFade(x, z, 1.5, 9.0);
-                    double u = Math.min(1.0, od / Math.max(0.5, s.outerHW));
-                    double nOuter = Relief.fbmPublic(st.seed ^ 0x0B4A2L, x, z, 16, 2, 0.5);
-                    double outerFloor = lv + 0.12 + 0.24 * sstep(-0.4, 0.4, nOuter) + 0.48 * u * u;
-                    if (cand > outerFloor) cand = cand + (outerFloor - cand) * ow;
-                }
-                out = out + (cand - out) * vnFade;
             }
+            if (nearScar) {
+                double sd = scarDist(s, x, z);
+                if (sd <= s.scarHW + 6.5) {
+                    double sw = (1.0 - sstep(s.scarHW * 0.5, s.scarHW + 6.5, sd))
+                        * Drainage.riverAvoidFade(x, z, 1.5, 9.0);
+                    double u = Math.min(1.0, sd / s.scarHW);
+                    double scarFloor = lv + 0.52 + 0.48 * u * u;
+                    if (cand > scarFloor) cand = cand + (scarFloor - cand) * sw;
+                }
+            }
+            if (nearOuterRaw && s.outerValid && od <= s.outerHW + 6.0) {
+                double ow = (1.0 - sstep(s.outerHW * 0.55, s.outerHW + 6.0, od))
+                    * Drainage.riverAvoidFade(x, z, 1.5, 9.0);
+                double u = Math.min(1.0, od / Math.max(0.5, s.outerHW));
+                double nOuter = Relief.fbmPublic(st.seed ^ 0x0B4A2L, x, z, 16, 2, 0.5);
+                double outerFloor = lv + 0.12 + 0.24 * sstep(-0.4, 0.4, nOuter) + 0.48 * u * u;
+                if (cand > outerFloor) cand = cand + (outerFloor - cand) * ow;
+            }
+            out = out + (cand - out) * vnFade;
         }
         return out;
     }
@@ -246,22 +268,44 @@ final class Oxbows {
     static double water(double x, double z, double ground) {
         if (MacroHydro.valleyNorm(x, z) >= 0.985) return Double.NaN;
         State st = STATE;
-        int gx = Math.floorDiv((int) Math.floor(x), GRID), gz = Math.floorDiv((int) Math.floor(z), GRID);
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                Site s = site(st, gx + dx, gz + dz);
-                if (s == NONE || !s.inBox(x, z)) continue;
-                double[] q = nearestOnLoop(s, x, z);
-                double wLat = latWidth(q[2], q[3]);
-                if (q[0] >= wLat) continue;
-                double rawLv = s.level();
-                if (rawLv != Double.NEGATIVE_INFINITY) {
-                    double lv = MacroErosion.softTopCap(rawLv);
-                    if (ground < lv) return lv;
-                }
+        for (Site s : winSites(st, x, z)) {
+            if (!s.inBox(x, z)) continue;
+            double[] q = nearestOnLoop(s, x, z);
+            double wLat = latWidth(q[2], q[3]);
+            if (q[0] >= wLat) continue;
+            double rawLv = s.level();
+            if (rawLv != Double.NEGATIVE_INFINITY) {
+                double lv = MacroErosion.softTopCap(rawLv);
+                if (ground < lv) return lv;
             }
         }
         return Double.NaN;
+    }
+
+    /** 起伏层掩膜：保护牛轭湖水域与两岸低堤不被 withRelief 切漏或覆盖生硬噪声。 */
+    static double applyReliefMask(double x, double z, double h, double r) {
+        if (r == 0.0 || MacroHydro.valleyNorm(x, z) >= 0.985) return r;
+        State st = STATE;
+        Site[] win = winSites(st, x, z);
+        if (win.length == 0) return r;
+        double out = r;
+        for (Site s : win) {
+            if (!s.inBox(x, z)) continue;
+            double lv = s.level();
+            if (lv == Double.NEGATIVE_INFINITY) continue;
+            double[] q = nearestOnLoop(s, x, z);
+            double wLat = latWidth(q[2], q[3]);
+            double e = q[0] - wLat;
+            if (e < 16.0) {
+                out *= sstep(0.0, 16.0, e);
+                if (out == 0.0) return 0.0;
+                if (out < 0.0 && e >= 0.0 && e <= 12.0) {
+                    double lim = Math.min(0.0, lv + 0.35 - h);
+                    if (out < lim) out = lim;
+                }
+            }
+        }
+        return out;
     }
 
     /** 供海岸动力学让位牛轭湖的连续掩膜 ∈ [0, 1]：在有效牛轭湖外缘 14 格以内渐隐至 0。 */
@@ -269,53 +313,45 @@ final class Oxbows {
         if (MacroHydro.valleyNorm(x, z) >= 0.985) return 1.0;
         State st = STATE;
         double fade = 1.0;
-        int gx = Math.floorDiv((int) Math.floor(x), GRID), gz = Math.floorDiv((int) Math.floor(z), GRID);
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                Site s = site(st, gx + dx, gz + dz);
-                if (s == NONE || !s.inBox(x, z)) continue;
-                if (s.level() == Double.NEGATIVE_INFINITY) continue;
-                double[] q = nearestOnLoop(s, x, z);
-                double wLat = latWidth(q[2], q[3]);
-                fade *= sstep(0.0, 14.0, q[0] - wLat);
-                if (fade <= 0.0) return 0.0;
-            }
+        for (Site s : winSites(st, x, z)) {
+            if (!s.inBox(x, z)) continue;
+            if (s.level() == Double.NEGATIVE_INFINITY) continue;
+            double[] q = nearestOnLoop(s, x, z);
+            double wLat = latWidth(q[2], q[3]);
+            fade *= sstep(0.0, 14.0, q[0] - wLat);
+            if (fade <= 0.0) return 0.0;
         }
         return fade;
     }
 
     /**
-     * 生态与地表提示：0=无，1=牛轭湖水（含连通故道、成熟湖与老年残余弯月水塘），2=老年牛轭沼泽半淤浅滩或两端淤塞古河道凹槽。
+     * 生态与地表提示：0=无，1=牛轭湖水（含成熟湖与老年残余弯月水塘），2=老年牛轭沼泽半淤浅滩或两端淤塞古河道凹槽。
      * 先检查低谷与包围盒，确认命中后再按需读取 finalHeight（避免在无牛轭湖的列触发额外最终高程求值）。
      */
     static int biomeHint(double x, double z) {
         if (MacroHydro.valleyNorm(x, z) >= 0.985) return 0;
         State st = STATE;
-        int gx = Math.floorDiv((int) Math.floor(x), GRID), gz = Math.floorDiv((int) Math.floor(z), GRID);
         int hint = 0;
         double ground = Double.NaN;
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                Site s = site(st, gx + dx, gz + dz);
-                if (s == NONE || !s.inBox(x, z)) continue;
-                double[] q = nearestOnLoop(s, x, z);
-                double wLat = latWidth(q[2], q[3]);
-                boolean inLoop = q[0] < wLat + 2.5;
-                boolean inScar = scarDist(s, x, z) <= s.scarHW + 2.0;
-                double od = s.outerPx != null ? polyDist(s.outerPx, s.outerPz, x, z) : Double.POSITIVE_INFINITY;
-                boolean inOuterRaw = od <= s.outerHW + 2.0;
-                if (!inLoop && !inScar && !inOuterRaw) continue;
-                double rawLv = s.level();
-                if (rawLv == Double.NEGATIVE_INFINITY) continue;
-                double lv = MacroErosion.softTopCap(rawLv);
-                if (Double.isNaN(ground)) ground = MacroErosion.finalHeight(x, z);
-                if (q[0] < wLat && (int) Math.ceil(lv) - 1 >= (int) Math.ceil(ground)) {
-                    if (s.effectiveStage == STAGE_MARSH && Math.abs(q[1]) > 0.45) hint = 2;
-                    else return 1;
-                } else if (inScar || (s.effectiveStage == STAGE_MARSH && inLoop && ground <= lv + 1.1)
-                        || (inOuterRaw && s.outerValid && ground <= lv + 1.2)) {
-                    hint = 2;
-                }
+        for (Site s : winSites(st, x, z)) {
+            if (!s.inBox(x, z)) continue;
+            double[] q = nearestOnLoop(s, x, z);
+            double wLat = latWidth(q[2], q[3]);
+            boolean inLoop = q[0] < wLat + 2.5;
+            boolean inScar = scarDist(s, x, z) <= s.scarHW + 2.0;
+            double od = s.outerPx != null ? polyDist(s.outerPx, s.outerPz, x, z) : Double.POSITIVE_INFINITY;
+            boolean inOuterRaw = od <= s.outerHW + 2.0;
+            if (!inLoop && !inScar && !inOuterRaw) continue;
+            double rawLv = s.level();
+            if (rawLv == Double.NEGATIVE_INFINITY) continue;
+            double lv = MacroErosion.softTopCap(rawLv);
+            if (Double.isNaN(ground)) ground = MacroErosion.finalHeight(x, z);
+            if (q[0] < wLat && (int) Math.ceil(lv) - 1 >= (int) Math.ceil(ground)) {
+                if (s.stage == STAGE_MARSH && Math.abs(q[1]) > 0.45) hint = 2;
+                else return 1;
+            } else if (inScar || (s.stage == STAGE_MARSH && inLoop && ground <= lv + 1.1)
+                    || (inOuterRaw && s.outerValid && ground <= lv + 1.2)) {
+                hint = 2;
             }
         }
         return hint;
@@ -325,10 +361,7 @@ final class Oxbows {
         return wHalf * (1.15 - 0.25 * sstep(-0.25 * wHalf, 0.25 * wHalf, sideVal));
     }
 
-    private static double depthFactor(int stage, double sParam) {
-        if (stage == STAGE_CONNECTED) {
-            return 1.0 - 0.18 * Math.pow(Math.max(0.0, -sParam), 2.2);
-        }
+    private static double depthFactor(double sParam) {
         return Math.max(0.28, 1.0 - 0.62 * Math.pow(Math.abs(sParam), 3.0));
     }
 
@@ -393,6 +426,9 @@ final class Oxbows {
         double[] bend = MacroHydro.oxbowBendAt(gx, gz, GRID);
         if (bend == null) return NONE;
         double bx = bend[0], bz = bend[1], tx = bend[2], tz = bend[3], ox = bend[4], oz = bend[5], chw = bend[6];
+        if (MacroTerrain.inActiveVolcanoCore(bx, bz, 120.0) || MacroTerrain.calderaAt(bx, bz) != null) {
+            return NONE;
+        }
         double upX = bend.length >= 16 ? bend[8] : bx - 24.0 * tx;
         double upZ = bend.length >= 16 ? bend[9] : bz - 24.0 * tz;
         double upTx = bend.length >= 16 ? bend[10] : tx;
@@ -413,7 +449,9 @@ final class Oxbows {
         double phase = 6.28318 * hash01(st.seed, gx, gz, 7);
 
         double hw0 = chw * (0.76 + 0.18 * h6);
-        double D = Math.min(68.0, Math.max(24.0, chw * (3.5 + 2.0 * h1)));
+        double dotTurn = Math.max(-1.0, Math.min(1.0, upTx * dnTx + upTz * dnTz));
+        double bendTurn = Math.acos(dotTurn);
+        double D = Math.min(68.0, Math.max(24.0, chw * (3.4 + 2.4 * sstep(0.08, 0.65, bendTurn) + 0.45 * h1)));
         double skew = (0.10 + 0.14 * h3) * D;
         double pinch = 0.45 * h2;
         double gapUp = 9.0 + 9.0 * h4;
@@ -433,9 +471,8 @@ final class Oxbows {
             }
         }
 
-        double dnConnShift = stage == STAGE_CONNECTED ? 6.0 : 0.0;
         double pUpX = upX + ox * (chw + gapUp), pUpZ = upZ + oz * (chw + gapUp);
-        double pDnX = dnX + dnTx * dnConnShift + ox * (chw + gapDown), pDnZ = dnZ + dnTz * dnConnShift + oz * (chw + gapDown);
+        double pDnX = dnX + ox * (chw + gapDown), pDnZ = dnZ + oz * (chw + gapDown);
         double pApexX = midX + tx * skew + ox * apexV, pApexZ = midZ + tz * skew + oz * apexV;
 
         double chord = Math.hypot(dnX - upX, dnZ - upZ);
@@ -445,14 +482,8 @@ final class Oxbows {
         double duL = Math.max(1e-6, Math.hypot(duX, duZ));
         duX /= duL; duZ /= duL;
 
-        double ddX, ddZ;
-        if (stage == STAGE_CONNECTED) {
-            ddX = 0.78 * dnTx - 0.62 * ox;
-            ddZ = 0.78 * dnTz - 0.62 * oz;
-        } else {
-            ddX = tWeight * dnTx - 0.95 * ox;
-            ddZ = tWeight * dnTz - 0.95 * oz;
-        }
+        double ddX = tWeight * dnTx - 0.95 * ox;
+        double ddZ = tWeight * dnTz - 0.95 * oz;
         double ddL = Math.max(1e-6, Math.hypot(ddX, ddZ));
         ddX /= ddL; ddZ /= ddL;
 
@@ -481,10 +512,7 @@ final class Oxbows {
             pz[k] = cz + oz * jit;
             ps[k] = s;
             double taperEnd = Math.pow(Math.max(0.0, 1.0 - s * s * s * s), 0.45);
-            double wF = stage == STAGE_CONNECTED && s > 0.0
-                ? Math.max(0.62, 0.30 + 0.70 * taperEnd)
-                : 0.30 + 0.70 * taperEnd;
-            wArr[k] = hw0 * wF;
+            wArr[k] = hw0 * (0.30 + 0.70 * taperEnd);
         }
         double orient = (tx * oz - tz * ox) >= 0 ? 1.0 : -1.0;
 
@@ -499,19 +527,16 @@ final class Oxbows {
             scarAx[k] = omu * omu * sUp0X + 2.0 * omu * u * sUp1X + u * u * px[0];
             scarAz[k] = omu * omu * sUp0Z + 2.0 * omu * u * sUp1Z + u * u * pz[0];
         }
-        double[] scarBx = null, scarBz = null;
-        if (stage != STAGE_CONNECTED) {
-            scarBx = new double[SCAR_NP];
-            scarBz = new double[SCAR_NP];
-            double sDn1X = dnX - dnTx * (0.15 * gapDown) + ox * (chw + 0.35 * gapDown);
-            double sDn1Z = dnZ - dnTz * (0.15 * gapDown) + oz * (chw + 0.35 * gapDown);
-            double sDn2X = dnX + dnTx * (1.25 * gapDown + 6.0) + ox * (chw + 0.8);
-            double sDn2Z = dnZ + dnTz * (1.25 * gapDown + 6.0) + oz * (chw + 0.8);
-            for (int k = 0; k < SCAR_NP; k++) {
-                double u = (double) k / (SCAR_NP - 1), omu = 1.0 - u;
-                scarBx[k] = omu * omu * px[NP] + 2.0 * omu * u * sDn1X + u * u * sDn2X;
-                scarBz[k] = omu * omu * pz[NP] + 2.0 * omu * u * sDn1Z + u * u * sDn2Z;
-            }
+        double[] scarBx = new double[SCAR_NP];
+        double[] scarBz = new double[SCAR_NP];
+        double sDn1X = dnX - dnTx * (0.15 * gapDown) + ox * (chw + 0.35 * gapDown);
+        double sDn1Z = dnZ - dnTz * (0.15 * gapDown) + oz * (chw + 0.35 * gapDown);
+        double sDn2X = dnX + dnTx * (1.25 * gapDown + 6.0) + ox * (chw + 0.8);
+        double sDn2Z = dnZ + dnTz * (1.25 * gapDown + 6.0) + oz * (chw + 0.8);
+        for (int k = 0; k < SCAR_NP; k++) {
+            double u = (double) k / (SCAR_NP - 1), omu = 1.0 - u;
+            scarBx[k] = omu * omu * px[NP] + 2.0 * omu * u * sDn1X + u * u * sDn2X;
+            scarBz[k] = omu * omu * pz[NP] + 2.0 * omu * u * sDn1Z + u * u * sDn2Z;
         }
 
         // 超宽泛滥平原外侧叠加更老一代同心淤塞沼泽古河道弧
@@ -557,22 +582,16 @@ final class Oxbows {
         return cand;
     }
 
-    /** 沿 Ω 环线验证：先查廉价谷域与水体互斥，再取地面样本定水位，高差过大淘汰。 */
+    /** 沿 Ω 环线验证：先查廉价谷域与水体互斥，再读取已缓存 baseFinal 地面定水位，退出 Stage 5 未缓存级联。 */
     private static double validate(Site s) {
         for (int k = 0; k <= NP; k += 2) {
             if (MacroHydro.valleyNorm(s.px[k], s.pz[k]) >= 0.90) return Double.NEGATIVE_INFINITY;
         }
         for (int k = 0; k <= NP; k++) {
             double x = s.px[k], z = s.pz[k];
-            boolean connTail = s.stage == STAGE_CONNECTED && s.ps[k] > 0.74;
-            if (!connTail) {
-                double[] q = MacroHydro.channelProfile(x, z);
-                if (q != null && q[0] < q[1] + Math.max(6.0, 1.15 * s.hw0 + 3.5)) return Double.NEGATIVE_INFINITY;
-                if (!Double.isNaN(MacroHydro.waterLevelRaw(x, z))) return Double.NEGATIVE_INFINITY;
-            } else {
-                // 下游连通端不得撞湖，只允许接入流动河道
-                if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return Double.NEGATIVE_INFINITY;
-            }
+            double[] q = MacroHydro.channelProfile(x, z);
+            if (q != null && q[0] < q[1] + Math.max(6.0, 1.15 * s.hw0 + 3.5)) return Double.NEGATIVE_INFINITY;
+            if (!Double.isNaN(MacroHydro.waterLevelRaw(x, z))) return Double.NEGATIVE_INFINITY;
             double[] pn = Ponds.nearWithin(x, z, 1.35);
             if (pn != null && pn[0] < 1.35) return Double.NEGATIVE_INFINITY;
             if (GlacialPiedmontLakes.infoAt(x, z) != null) return Double.NEGATIVE_INFINITY;
@@ -590,7 +609,7 @@ final class Oxbows {
                         if (bpn != null && bpn[0] < 1.35) return Double.NEGATIVE_INFINITY;
                         if (!Double.isNaN(GreatMarshes.rawWaterLevel(bx, bz))) return Double.NEGATIVE_INFINITY;
                         if (!Double.isNaN(MacroHydro.lakeWaterLevel(bx, bz))) return Double.NEGATIVE_INFINITY;
-                        if (!connTail && MacroHydro.nearestRiverEdgeWithin(bx, bz, 12.0, true) < 6.0) {
+                        if (MacroHydro.nearestRiverEdgeWithin(bx, bz, 12.0, true) < 6.0) {
                             return Double.NEGATIVE_INFINITY;
                         }
                     }
@@ -601,13 +620,12 @@ final class Oxbows {
         double[] gs = new double[NP + 1];
         int gn = 0;
         for (int k = 0; k <= NP; k++) {
-            double g = MacroErosion.withCrater(s.px[k], s.pz[k], MacroErosion.finalNoCrater(s.px[k], s.pz[k]));
+            double g = MacroErosion.baseFinal(s.px[k], s.pz[k]);
             if (g < 64.2) return Double.NEGATIVE_INFINITY;
             gs[gn++] = g;
         }
         double outerRimMin = Double.POSITIVE_INFINITY;
         for (int k = 0; k <= NP; k += 2) {
-            if (s.stage == STAGE_CONNECTED && s.ps[k] > 0.74) continue;
             int k0 = Math.max(0, k - 1), k1 = Math.min(NP, k + 1);
             double tx = s.px[k1] - s.px[k0], tz = s.pz[k1] - s.pz[k0];
             double tl = Math.hypot(tx, tz);
@@ -617,7 +635,7 @@ final class Oxbows {
             for (int side = -1; side <= 1; side += 2) {
                 double rx = s.px[k] + side * nx * rimOff;
                 double rz = s.pz[k] + side * nz * rimOff;
-                double rh = MacroErosion.withCrater(rx, rz, MacroErosion.finalNoCrater(rx, rz));
+                double rh = MacroErosion.baseFinal(rx, rz);
                 if (rh < outerRimMin) outerRimMin = rh;
             }
         }
@@ -626,22 +644,7 @@ final class Oxbows {
         double[] sorted = java.util.Arrays.copyOf(gs, gn);
         java.util.Arrays.sort(sorted);
         double p25 = sorted[Math.max(0, (int) (0.25 * (gn - 1)))];
-        double level = p25 - 0.35;
-        if (s.stage == STAGE_CONNECTED) {
-            double[] joinCh = MacroHydro.channelProfile(s.px[NP], s.pz[NP]);
-            if (joinCh == null || joinCh[4] > 0.5 || Double.isNaN(joinCh[2])) {
-                return Double.NEGATIVE_INFINITY;
-            }
-            double rLv = joinCh[2];
-            // 交汇处母河水位需能与牛轭湖地面平顺衔接（防高水外溢或深挖悬坎）
-            if (rLv > sorted[0] + 1.2 || rLv > outerRimMin - 0.10 || sorted[gn - 1] - rLv > 7.5) {
-                return Double.NEGATIVE_INFINITY;
-            }
-            level = rLv;
-            s.effectiveStage = STAGE_CONNECTED;
-        } else {
-            level = Math.min(level, outerRimMin - 0.15);
-        }
+        double level = Math.min(p25 - 0.35, outerRimMin - 0.15);
         for (int k = 0; k < gn; k++) {
             if (gs[k] - level > 7.5) return Double.NEGATIVE_INFINITY;
         }
@@ -704,7 +707,7 @@ final class Oxbows {
                 if (MacroHydro.hasRiverConfluenceOrBranchNear(oxp, ozp, hostMidX, hostMidZ, 105.0)) { oOk = false; break; }
                 double[] pn = Ponds.nearWithin(oxp, ozp, 1.35);
                 if (pn != null && pn[0] < 1.35) { oOk = false; break; }
-                double g = MacroErosion.withCrater(oxp, ozp, MacroErosion.finalNoCrater(oxp, ozp));
+                double g = MacroErosion.baseFinal(oxp, ozp);
                 if (g < level - 1.5 || g > level + 5.5) { oOk = false; break; }
             }
         }

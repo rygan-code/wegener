@@ -783,18 +783,17 @@ public final class WegenerSurfaceFeatures {
                     continue;
                 }
 
-                // 山谷冰川与冰斗内干冰舌（冰碛雪裙 → 粒雪过渡带 → 蓝冰裂缝核心连续羽化）
+                // 山谷冰川与冰斗内干冰舌（由 FastScape 16m 守恒冰通量 Q_ice 与 LGM 热力共同驱动，替代单一剖切代理）
                 boolean inCirqueGlacier = ci != null && ci[0] < 0.90 && ci[1] <= 0.25 && slope < 1.15;
+                double qIce16 = com.wegener.erosion.MountainFastScape.glacialIceFluxAt(x, z);
                 double tW = sstep01((-4.4 - tLoc) / 2.2);
                 double pW = sstep01((pLoc - 0.23) / 0.11);
                 double hW = sstep01((y0 - 146.0) / 14.0);
                 double slpW = 1.0 - sstep01((slope - 0.85) / 0.30);
                 double vW = sstep01((MacroHydro.valleyNorm(x, z) - 0.95) / 0.25)
                     * sstep01((Drainage.creekSignedEdgeDistance(x, z) - 1.2) / 1.5);
-                double concW = Math.max(
-                    sstep01((Relief.dissectionIndex(x, z) - 2.2) / 3.2),
-                    sstep01((concave - 0.15) / 0.45)
-                );
+                double qIceW = sstep01((qIce16 - 1.5) / 8.5);
+                double concW = Math.max(qIceW, 0.65 * sstep01((concave - 0.15) / 0.45) * sstep01((qIce16 - 0.25) / 2.0));
                 double gW = tW * pW * hW * slpW * vW * concW;
                 double edgeNoise = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x61A3AL, x, z, 22.0, 2, 0.5);
                 double gEff = gW + 0.24 * (edgeNoise - 0.5);
@@ -830,7 +829,7 @@ public final class WegenerSurfaceFeatures {
                         }
                         continue;
                     }
-                    double iceCore = (inCirqueGlacier && ci[0] < 0.58) || concave >= 0.55 || Relief.dissectionIndex(x, z) >= 6.0 ? 1.0 : 0.4;
+                    double iceCore = (inCirqueGlacier && ci[0] < 0.58) || qIce16 >= 8.0 || concave >= 0.55 ? 1.0 : 0.4;
                     double wx = x + 9.0 * Relief.fbmPublic(seed ^ 0x61A35L, x, z, 28.0, 2, 0.5);
                     double wz = z + 9.0 * Relief.fbmPublic(seed ^ 0x61A37L, x, z, 28.0, 2, 0.5);
                     double crevRidge = 1.0 - Math.abs(Relief.fbmPublic(seed ^ 0x61A38L, wx * 0.7, wz * 1.1, 18.0, 2, 0.5));

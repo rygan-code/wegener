@@ -5,16 +5,18 @@ import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
 import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.util.HashKeys;
+import com.wegener.util.SeedEpoch;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 0.5.0 山前泉眼绿洲（Fan-Toe Oasis Springs）与岩溶陡崖接触泉（Karst Contact Springs）：
+ * 山前泉眼绿洲（Fan-Toe Oasis Springs）与岩溶陡崖接触泉（Karst Contact Springs）：
  * <ul>
- *   <li><b>干旱/半干旱扇缘泉眼绿洲</b>（{@link #KIND_FAN_TOE}）：位于山前冲积扇扇缘（u ∈ [0.45, 1.25]）或干旱山地渗失河/干河床下游扇裙脚，形成封闭泉池 + 短距严格下坡单调溢出细流与绿洲植被光晕；</li>
- *   <li><b>湿润岩溶接触泉</b>（{@link #KIND_KARST_CONTACT}）：碳酸盐岩（CARBONATE ≥ 0.36）陡崖坡脚接触带（36 格上坡崖差 ≥ 6.5 格），形成清冽灰岩泉池与短距泉流。</li>
+ *   <li><b>干旱/半干旱扇缘泉眼绿洲</b>（{@link #KIND_FAN_TOE}）：直接由 {@link MacroErosion#depCellsNear} Exner 冲积扇前缘浅潜水面出露带
+ *       （$H_{\text{wt}} \ge z_{\text{toe}}$）或干旱山地渗失干河床下游扇裙脚拓扑定址，尺度由水头落差与蒸发透水损失驱动；</li>
+ *   <li><b>湿润岩溶接触泉</b>（{@link #KIND_KARST_CONTACT}）：在碳酸盐岩（CARBONATE ≥ 0.36）地形晶格中检出陡崖坡脚接触带（36 格上坡崖差 ≥ 5.5 格），
+ *       形成清冽灰岩泉池与严格下坡单调短距泉流。</li>
  * </ul>
- * 每 {@code 256×256} 格单元至多生成 1 处，池体、泉流与植被光晕严格自包含于本单元内部（距单元边缘 ≥ 18 格），
- * 经过 24 点封闭圈闭校验与逐段银行高程单调约束，零悬水、零崖壁。
+ * 全部地形定址与 24 点封闭圈闭校验均已迁至已缓存 {@link MacroErosion#baseFinal} 并置入 {@code finalNoCrater} 之前，彻底退出 Stage 7 级联。
  */
 public final class PiedmontSprings {
     private PiedmontSprings() {}
@@ -24,7 +26,6 @@ public final class PiedmontSprings {
 
     static final int GRID = 256;
     private static final double PAD = 56.0;
-    private static final double P_KEEP = 0.65;
     private static final int RIM_N = 24;
     private static final double STEP_LEN = 5.0;
     private static final int MAX_STEPS = 7;
@@ -34,11 +35,20 @@ public final class PiedmontSprings {
 
     private static final class State {
         final long seed;
+        final long epoch;
         final ConcurrentHashMap<Long, Object> springs = new ConcurrentHashMap<>();
-        State(long seed) { this.seed = seed; }
+        State(long seed, long epoch) { this.seed = seed; this.epoch = epoch; }
     }
 
-    private static volatile State STATE = new State(0L);
+    private static volatile State STATE = new State(0L, 0L);
+
+    private static final class LastSpring {
+        long epoch = Long.MIN_VALUE;
+        int gx, gz;
+        SpringSite sp;
+    }
+    private static final ThreadLocal<LastSpring> LAST_MEMO = ThreadLocal.withInitial(LastSpring::new);
+    private static final ThreadLocal<double[]> WB_SCRATCH = ThreadLocal.withInitial(() -> new double[5]);
 
     static final class SpringSite {
         final int kind;
@@ -96,7 +106,7 @@ public final class PiedmontSprings {
             return d / (r * shape(th));
         }
 
-        /** 计算点到溢出泉流段的最优参数 {normU = dist/w, segWaterLv, distBlocks}，无泉流则返回 null 语义高值。 */
+        /** 计算点到溢出泉流段的最优参数 {normU = dist/w, segWaterLv, distBlocks}。 */
         void runnelSample(double x, double z, double[] out3) {
             double bestU = Double.POSITIVE_INFINITY;
             double bestLv = Double.NaN;
@@ -129,14 +139,14 @@ public final class PiedmontSprings {
     }
 
     static void bindSeed(long s) {
-        STATE = new State(s);
+        STATE = new State(s, SeedEpoch.nextErosion());
     }
 
     static void clearState() {
-        STATE = new State(0L);
+        STATE = new State(0L, SeedEpoch.nextErosion());
     }
 
-    /** 在连续高程 {@code h} 上刻出山前泉池与严格下坡单调短距溢出细流（零抬升、零悬崖）。 */
+    /** 在连续高程 {@code h} 上刻出山前泉池与严格下坡单调短距溢出细流（零抬升、零悬崖，位于 withRelief 之前）。 */
     static double carve(double x, double z, double h) {
         if (h <= 63.8 || h >= 184.0) return h;
         SpringSite sp = at(x, z);
@@ -186,6 +196,46 @@ public final class PiedmontSprings {
         return out;
     }
 
+    /** 起伏层掩膜：抹平山前泉池/细流内随机起伏并在岸晕 6 格内钳制负起伏防漏水。 */
+    static double applyReliefMask(double x, double z, double h, double r) {
+        if (r == 0.0 || h <= 63.5 || h >= 184.0) return r;
+        SpringSite sp = at(x, z);
+        if (sp == null) return r;
+        double out = r;
+        double rho = sp.poolRho(x, z);
+        double minLv = Double.POSITIVE_INFINITY;
+        if (rho < 1.32) {
+            out *= sstep(0.95, 1.32, rho);
+            if (rho >= 0.88) minLv = Math.min(minLv, sp.poolLevel);
+        }
+        if (out != 0.0 && sp.vx.length >= 2) {
+            double[] rs = new double[3];
+            sp.runnelSample(x, z, rs);
+            if (rs[0] < 1.65 && Double.isFinite(rs[1])) {
+                out *= sstep(0.92, 1.65, rs[0]);
+                if (rs[0] >= 0.84) minLv = Math.min(minLv, rs[1]);
+            }
+        }
+        if (out < 0.0 && Double.isFinite(minLv)) {
+            double lim = Math.min(0.0, minLv + 0.5 - h);
+            if (out < lim) out = lim;
+        }
+        return out;
+    }
+
+    /** 防止 liftShallowInlandSag 抬升并填平低海拔山前泉眼凹床。 */
+    static double sagProtectFade(double x, double z) {
+        SpringSite sp = at(x, z);
+        if (sp == null) return 1.0;
+        if (sp.poolRho(x, z) < 1.15) return 0.0;
+        if (sp.vx.length >= 2) {
+            double[] rs = new double[3];
+            sp.runnelSample(x, z, rs);
+            if (rs[0] < 1.25) return 0.0;
+        }
+        return 1.0;
+    }
+
     /** 山前泉池及溢出细流的水面高程；非水柱或床面未低于水面返回 {@code NaN}。 */
     static double water(double x, double z, double ground) {
         SpringSite sp = at(x, z);
@@ -226,14 +276,7 @@ public final class PiedmontSprings {
     /** 离线探针接口：查询单个 {@code 256×256} 单元的山前泉眼摘要 {@code {cx, cz, kind, r, poolLevel, poolDepth, segs, minLv, maxLv}}。 */
     public static double[] probeCell(int gx, int gz) {
         State st = STATE;
-        long s = st.seed;
-        long m = cellMix(s, gx, gz);
-        if ((m & 0xFFFFL) * (1.0 / 65536.0) >= P_KEEP) return null;
-        double uX = ((m >>> 16) & 0xFFFFL) * (1.0 / 65536.0);
-        double uZ = ((m >>> 32) & 0xFFFFL) * (1.0 / 65536.0);
-        double cx = gx * (double) GRID + PAD + (GRID - 2.0 * PAD) * uX;
-        double cz = gz * (double) GRID + PAD + (GRID - 2.0 * PAD) * uZ;
-        SpringSite sp = getOrEval(st, gx, gz, cx, cz);
+        SpringSite sp = getOrEval(st, gx, gz);
         if (sp == null) return null;
         double minLv = sp.poolLevel, maxLv = sp.poolLevel;
         for (double lv : sp.vl) {
@@ -248,27 +291,29 @@ public final class PiedmontSprings {
 
     private static SpringSite at(double x, double z) {
         State st = STATE;
-        long s = st.seed;
         int gx = Math.floorDiv((int) Math.floor(x), GRID);
         int gz = Math.floorDiv((int) Math.floor(z), GRID);
-        long m = cellMix(s, gx, gz);
-        if ((m & 0xFFFFL) * (1.0 / 65536.0) >= P_KEEP) return null;
-        double uX = ((m >>> 16) & 0xFFFFL) * (1.0 / 65536.0);
-        double uZ = ((m >>> 32) & 0xFFFFL) * (1.0 / 65536.0);
-        double cx = gx * (double) GRID + PAD + (GRID - 2.0 * PAD) * uX;
-        double cz = gz * (double) GRID + PAD + (GRID - 2.0 * PAD) * uZ;
-        if (Math.abs(x - cx) > 62.0 || Math.abs(z - cz) > 62.0) return null;
-        SpringSite sp = getOrEval(st, gx, gz, cx, cz);
+        SpringSite sp;
+        LastSpring lm = LAST_MEMO.get();
+        if (lm.epoch == st.epoch && lm.gx == gx && lm.gz == gz) {
+            sp = lm.sp;
+        } else {
+            sp = getOrEval(st, gx, gz);
+            lm.epoch = st.epoch;
+            lm.gx = gx;
+            lm.gz = gz;
+            lm.sp = sp;
+        }
         if (sp == null) return null;
         if (x < sp.minX || x > sp.maxX || z < sp.minZ || z > sp.maxZ) return null;
         return sp;
     }
 
-    private static SpringSite getOrEval(State st, int gx, int gz, double cx, double cz) {
+    private static SpringSite getOrEval(State st, int gx, int gz) {
         long key = HashKeys.of(gx, gz);
         Object cached = st.springs.get(key);
         if (cached == null) {
-            SpringSite computed = validate(st.seed, gx, gz, cx, cz);
+            SpringSite computed = validateCell(st.seed, gx, gz);
             cached = computed == null ? REJECT : computed;
             if (st.springs.size() > CACHE_MAX) st.springs.clear();
             Object prev = st.springs.putIfAbsent(key, cached);
@@ -277,74 +322,196 @@ public final class PiedmontSprings {
         return cached == REJECT ? null : (SpringSite) cached;
     }
 
-    private static SpringSite validate(long s, int gx, int gz, double cx, double cz) {
-        double hm = MacroTerrain.height(cx, cz);
-        if (hm < 64.5 || hm > 175.0) return null;
-        if (MacroTerrain.inActiveVolcanoCore(cx, cz, 80.0) || MacroTerrain.calderaAt(cx, cz) != null) return null;
+    private static SpringSite validateCell(long s, int gx, int gz) {
+        double xMin = gx * (double) GRID + PAD, xMax = (gx + 1) * (double) GRID - PAD;
+        double zMin = gz * (double) GRID + PAD, zMax = (gz + 1) * (double) GRID - PAD;
+        double cxMid = (gx + 0.5) * GRID, czMid = (gz + 0.5) * GRID;
+        double span = GRID - 2.0 * PAD;
 
-        double p = MacroClimate.precipitation(cx, cz);
-        double t = MacroClimate.temperature(cx, cz);
-        boolean fanCandidate = false;
-        if (p < 0.44 && t >= 4.0 && hm <= 155.0) {
-            double[] fi = MacroErosion.alluvialFanInfo(cx, cz);
-            if (fi != null && fi[0] >= 0.45 && fi[0] <= 1.25) {
-                fanCandidate = true;
-            } else {
-                double[] wh = MacroHydro.nearestAridWashCell(cx, cz);
-                if (wh != null) {
-                    double upMax = hm;
-                    for (double dist = 256.0; dist <= 512.0; dist += 128.0) {
-                        double uh = MacroTerrain.heightMacro(cx - wh[2] * dist, cz - wh[3] * dist);
-                        if (uh > upMax) upMax = uh;
-                    }
-                    if (upMax >= hm + 14.0) {
-                        fanCandidate = true;
+        double[] bestX = new double[3];
+        double[] bestZ = new double[3];
+        double[] bestScore = new double[3];
+        double[] bestHead = new double[3];
+        int[] bestKind = new int[3];
+        int nCand = 0;
+
+        // 途径 A：Exner 冲积扇前缘潜水面出露带 / 干旱干河床下游扇裙（H_wt >= z_toe）
+        double[][] deps = MacroErosion.depCellsNear(cxMid, czMid);
+        for (double[] dc : deps) {
+            if (!Double.isNaN(dc[5])) continue;
+            double ax = dc[0], az = dc[1], rFan = Math.max(1.0, dc[3]), apexLv = dc[4], fx = dc[8], fz = dc[9];
+            double lx = -fz, lz = fx;
+            double[] uFacs = {0.72, 0.90, 1.08};
+            double[] latFacs = {-0.50, -0.25, 0.0, 0.25, 0.50};
+            for (double uf : uFacs) {
+                for (double lf : latFacs) {
+                    double px = ax + (uf * rFan) * fx + (lf * uf * rFan) * lx;
+                    double pz = az + (uf * rFan) * fz + (lf * uf * rFan) * lz;
+                    if (px < xMin || px > xMax || pz < zMin || pz > zMax) continue;
+                    double p = MacroClimate.precipitation(px, pz);
+                    double t = MacroClimate.temperature(px, pz);
+                    double hm = MacroTerrain.height(px, pz);
+                    if (p >= 0.44 || t < 4.0 || hm < 64.5 || hm > 155.0) continue;
+                    if (apexLv - hm < 4.0) continue;
+                    if (MacroTerrain.inActiveVolcanoCore(px, pz, 80.0) || MacroTerrain.calderaAt(px, pz) != null) continue;
+                    double[] fi = MacroErosion.alluvialFanInfo(px, pz);
+                    if (fi == null || fi[0] < 0.45 || fi[0] > 1.25) continue;
+                    double hc = MacroErosion.baseFinal(px, pz);
+                    double headDrop = apexLv - hc;
+                    if (headDrop < 6.0 || hc < 64.5 || hc > 155.0) continue;
+                    nCand = insertTopCand(bestX, bestZ, bestScore, bestHead, bestKind, nCand,
+                        px, pz, headDrop, headDrop, KIND_FAN_TOE);
+                }
+            }
+        }
+        if (nCand == 0) {
+            double[][] probes = {
+                {cxMid, czMid}, {xMin, zMin}, {xMax, zMin}, {xMin, zMax}, {xMax, zMax}
+            };
+            for (double[] pr : probes) {
+                double px = pr[0], pz = pr[1];
+                double p = MacroClimate.precipitation(px, pz);
+                double t = MacroClimate.temperature(px, pz);
+                double hm = MacroTerrain.height(px, pz);
+                if (p >= 0.44 || t < 4.0 || hm < 64.5 || hm > 155.0) continue;
+                if (MacroTerrain.inActiveVolcanoCore(px, pz, 80.0) || MacroTerrain.calderaAt(px, pz) != null) continue;
+                double[] wh = MacroHydro.nearestAridWashCell(px, pz);
+                if (wh == null) continue;
+                double upMax = hm;
+                for (double dist = 256.0; dist <= 512.0; dist += 128.0) {
+                    double uh = MacroTerrain.heightMacro(px - wh[2] * dist, pz - wh[3] * dist);
+                    if (uh > upMax) upMax = uh;
+                }
+                if (upMax >= hm + 14.0) {
+                    double hc = MacroErosion.baseFinal(px, pz);
+                    if (hc >= 64.5 && hc <= 155.0 && upMax - hc >= 14.0) {
+                        double sc = upMax - hc;
+                        nCand = insertTopCand(bestX, bestZ, bestScore, bestHead, bestKind, nCand,
+                            px, pz, sc, Math.min(28.0, sc), KIND_FAN_TOE);
                     }
                 }
             }
         }
-        boolean karstCandidate = false;
-        if (!fanCandidate && p >= 0.30 && t >= 2.0 && hm >= 66.0 && hm <= 170.0) {
-            double[] geo = Geology.at(cx, cz);
-            karstCandidate = geo[Geology.CARBONATE] >= 0.36 && geo[Geology.VOLC] < 0.25;
-        }
-        if (!fanCandidate && !karstCandidate) return null;
 
+        // 途径 B：湿润碳酸盐岩陡崖接触带 5×5 晶格定位
+        if (nCand == 0) {
+            boolean anyCarb = false;
+            double[][] gProbes = {{cxMid, czMid}, {xMin, zMin}, {xMax, zMin}, {xMin, zMax}, {xMax, zMax}};
+            for (double[] gp : gProbes) {
+                if (MacroClimate.precipitation(gp[0], gp[1]) >= 0.28
+                        && MacroClimate.temperature(gp[0], gp[1]) >= 2.0
+                        && Geology.at(gp[0], gp[1])[Geology.CARBONATE] >= 0.30) {
+                    anyCarb = true;
+                    break;
+                }
+            }
+            if (anyCarb) {
+                double step = span / 4.0;
+                double[] mX = new double[3];
+                double[] mZ = new double[3];
+                double[] mSc = new double[3];
+                double[] mHead = new double[3];
+                int[] mKind = new int[3];
+                int nMacro = 0;
+                for (int j = 0; j < 5; j++) {
+                    double pz = zMin + j * step;
+                    for (int i = 0; i < 5; i++) {
+                        double px = xMin + i * step;
+                        double hm = MacroTerrain.height(px, pz);
+                        if (hm < 66.0 || hm > 170.0) continue;
+                        if (MacroTerrain.inActiveVolcanoCore(px, pz, 80.0) || MacroTerrain.calderaAt(px, pz) != null) continue;
+                        double p = MacroClimate.precipitation(px, pz);
+                        double t = MacroClimate.temperature(px, pz);
+                        if (p < 0.30 || t < 2.0) continue;
+                        double[] geo = Geology.at(px, pz);
+                        if (geo[Geology.CARBONATE] < 0.36 || geo[Geology.VOLC] >= 0.25) continue;
+                        double maxM36 = Double.NEGATIVE_INFINITY, minM36 = Double.POSITIVE_INFINITY;
+                        for (int k = 0; k < 8; k++) {
+                            double a = k * (Math.PI * 0.25);
+                            double h36m = MacroTerrain.height(px + 36.0 * Math.cos(a), pz + 36.0 * Math.sin(a));
+                            if (h36m > maxM36) maxM36 = h36m;
+                            if (h36m < minM36) minM36 = h36m;
+                        }
+                        double scarpM = maxM36 - hm;
+                        if (scarpM >= 3.5 && minM36 <= hm + 2.5) {
+                            double sc = scarpM - 0.5 * Math.max(0.0, hm - minM36);
+                            nMacro = insertTopCand(mX, mZ, mSc, mHead, mKind, nMacro,
+                                px, pz, sc, scarpM, KIND_KARST_CONTACT);
+                        }
+                    }
+                }
+                for (int mi = 0; mi < nMacro; mi++) {
+                    double px = mX[mi], pz = mZ[mi];
+                    double hc = MacroErosion.baseFinal(px, pz);
+                    if (hc < 64.5 || hc > 176.0) continue;
+                    double maxH36 = Double.NEGATIVE_INFINITY, minH36 = Double.POSITIVE_INFINITY;
+                    for (int k = 0; k < 8; k++) {
+                        double a = k * (Math.PI * 0.25);
+                        double h36 = MacroErosion.baseFinal(px + 36.0 * Math.cos(a), pz + 36.0 * Math.sin(a));
+                        if (h36 > maxH36) maxH36 = h36;
+                        if (h36 < minH36) minH36 = h36;
+                    }
+                    double scarpDrop = maxH36 - hc;
+                    if (scarpDrop >= 5.5 && minH36 <= hc + 1.5) {
+                        double sc = scarpDrop - 0.5 * Math.max(0.0, hc - minH36);
+                        nCand = insertTopCand(bestX, bestZ, bestScore, bestHead, bestKind, nCand,
+                            px, pz, sc, scarpDrop, KIND_KARST_CONTACT);
+                    }
+                }
+            }
+        }
+
+        for (int ci = 0; ci < nCand; ci++) {
+            SpringSite built = validateCandidate(s, gx, gz, bestX[ci], bestZ[ci], bestKind[ci], bestHead[ci]);
+            if (built != null) return built;
+        }
+        return null;
+    }
+
+    private static int insertTopCand(double[] xs, double[] zs, double[] scores, double[] heads, int[] kinds, int n,
+                                     double px, double pz, double sc, double head, int kind) {
+        int pos = -1;
+        int lim = Math.min(n, 3);
+        for (int i = 0; i < lim; i++) {
+            if (sc > scores[i]) { pos = i; break; }
+        }
+        if (pos < 0) {
+            if (n < 3) {
+                xs[n] = px; zs[n] = pz; scores[n] = sc; heads[n] = head; kinds[n] = kind;
+                return n + 1;
+            }
+            return n;
+        }
+        int newN = Math.min(3, n + 1);
+        for (int i = newN - 1; i > pos; i--) {
+            xs[i] = xs[i - 1]; zs[i] = zs[i - 1]; scores[i] = scores[i - 1];
+            heads[i] = heads[i - 1]; kinds[i] = kinds[i - 1];
+        }
+        xs[pos] = px; zs[pos] = pz; scores[pos] = sc; heads[pos] = head; kinds[pos] = kind;
+        return newN;
+    }
+
+    private static SpringSite validateCandidate(long s, int gx, int gz, double cx, double cz, int kind, double headDrop) {
         if (MacroHydro.openSeaFade(cx, cz) > 0.08 || !Double.isNaN(MacroHydro.lakeWaterLevel(cx, cz))
                 || !Double.isNaN(GreatMarshes.rawWaterLevel(cx, cz))) return null;
         if (MacroHydro.nearestRiverEdgeWithin(cx, cz, 32.0, true) < 28.0) return null;
         if (Creeks.edgeDistance(cx, cz, 22, false) < 18.0
                 || Ponds.anyWithin(cx, cz, 14.0)
                 || Oxbows.coastalFade(cx, cz) < 0.99) return null;
-        double hc = MacroErosion.postCoastHeight(cx, cz);
+        double hc = MacroErosion.baseFinal(cx, cz);
         if (hc < 64.5 || hc > 176.0) return null;
         if (SaltPlayas.infoAtForBed(cx, cz, hc, false) != null
                 || GlacialCirques.infoAt(cx, cz) != null
                 || GlacialPiedmontLakes.infoAt(cx, cz) != null
-                || KarstTarns.anyWithin(cx, cz, 32.0)
-                || KarstTarns.anySinkholeWithin(cx, cz, 48.0)) {
+                || Ponds.anyKarstWithin(cx, cz, 32.0)) {
             return null;
         }
 
-        int kind = fanCandidate ? KIND_FAN_TOE : 0;
-        if (kind == 0 && karstCandidate) {
-            double maxH36 = Double.NEGATIVE_INFINITY, minH36 = Double.POSITIVE_INFINITY;
-            for (int k = 0; k < 8; k++) {
-                double a = k * (Math.PI * 0.25);
-                double h36 = MacroErosion.postCoastHeight(cx + 36.0 * Math.cos(a), cz + 36.0 * Math.sin(a));
-                if (h36 > maxH36) maxH36 = h36;
-                if (h36 < minH36) minH36 = h36;
-            }
-            if (maxH36 >= hc + 5.5 && minH36 <= hc + 1.5) {
-                kind = KIND_KARST_CONTACT;
-            }
-        }
-        if (kind == 0) return null;
-
         double uR = hash01(s, gx, gz, 11);
         double uD = hash01(s, gx, gz, 12);
-        double r = kind == KIND_FAN_TOE ? (6.5 + 4.5 * uR) : (5.5 + 4.0 * uR);
-        double poolDepth = kind == KIND_FAN_TOE ? (2.2 + 1.6 * uD) : (3.2 + 2.2 * uD);
+        double headW = kind == KIND_FAN_TOE ? sstep(6.0, 26.0, headDrop) : sstep(5.5, 22.0, headDrop);
+        double r = kind == KIND_FAN_TOE ? (6.5 + 4.0 * headW + 0.5 * uR) : (5.5 + 3.5 * headW + 0.5 * uR);
+        double poolDepth = kind == KIND_FAN_TOE ? (2.2 + 1.4 * headW + 0.2 * uD) : (3.2 + 1.9 * headW + 0.3 * uD);
         double a1 = 0.04 + 0.05 * hash01(s, gx, gz, 13);
         double a2 = 0.02 + 0.04 * hash01(s, gx, gz, 14);
         double p1 = 2.0 * Math.PI * hash01(s, gx, gz, 15);
@@ -353,8 +520,6 @@ public final class PiedmontSprings {
 
         double rimMin = Double.POSITIVE_INFINITY, rimMax = Double.NEGATIVE_INFINITY;
         double lowX = 1.0, lowZ = 0.0, lowH = Double.POSITIVE_INFINITY;
-        double[] rHeights = new double[RIM_N];
-        double[] rThetas = new double[RIM_N];
         for (int k = 0; k < RIM_N; k++) {
             double th = (2.0 * Math.PI * k) / RIM_N;
             double shp = 1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2);
@@ -370,20 +535,17 @@ public final class PiedmontSprings {
                     || Oxbows.coastalFade(rx, rz) < 0.99) {
                 return null;
             }
-            double rh = MacroErosion.postCoastHeight(rx, rz);
+            double rh = MacroErosion.baseFinal(rx, rz);
             if (rh < 64.5) return null;
             if (SaltPlayas.infoAtForBed(rx, rz, rh, false) != null
                     || GlacialCirques.infoAt(rx, rz) != null
                     || GlacialPiedmontLakes.infoAt(rx, rz) != null
-                    || KarstTarns.anyWithin(rx, rz, 16.0)
-                    || KarstTarns.anySinkholeWithin(rx, rz, 16.0)) {
+                    || Ponds.anyKarstWithin(rx, rz, 16.0)) {
                 return null;
             }
-            rHeights[k] = rh;
-            rThetas[k] = th + ang;
             if (rh < rimMin) rimMin = rh;
             if (rh > rimMax) rimMax = rh;
-            double dh = MacroErosion.postCoastHeight(cx + (r * shp * 1.65) * ux, cz + (r * shp * 1.65) * uz);
+            double dh = MacroErosion.baseFinal(cx + (r * shp * 1.65) * ux, cz + (r * shp * 1.65) * uz);
             if (dh < lowH) {
                 lowH = dh;
                 lowX = ux;
@@ -395,7 +557,13 @@ public final class PiedmontSprings {
         double poolLevel = Math.floor(rimMin - 1.2) + 0.5;
         if (poolLevel < 64.0) return null;
 
-        // 沿最平缓下坡出口生成严格单调短距溢出细流（步长 5 格，至多 7 步，全段自包含于本单元内部）
+        // 沿最平缓下坡出口生成严格单调短距溢出细流（受潜在蒸散 PET 传输损失约束）
+        double[] wb = WB_SCRATCH.get();
+        MacroClimate.waterBalanceMmInto(cx, cz, poolLevel, wb);
+        int effMaxSteps = kind == KIND_FAN_TOE
+            ? Math.max(3, (int) Math.round(MAX_STEPS - 4.0 * sstep(600.0, 1800.0, wb[1])))
+            : MAX_STEPS;
+
         double safeMinX = gx * (double) GRID + CELL_SAFE_MARGIN;
         double safeMaxX = (gx + 1) * (double) GRID - CELL_SAFE_MARGIN;
         double safeMinZ = gz * (double) GRID + CELL_SAFE_MARGIN;
@@ -413,9 +581,10 @@ public final class PiedmontSprings {
         int pts = 1;
         double dirX = lowX, dirZ = lowZ;
         double[] steerAngs = {0.0, 0.38, -0.38, 0.78, -0.78};
-        for (int step = 1; step <= MAX_STEPS; step++) {
+        for (int step = 1; step <= effMaxSteps; step++) {
             double bestScore = Double.POSITIVE_INFINITY;
             double bestNx = 0.0, bestNz = 0.0, bestDx = dirX, bestDz = dirZ;
+            double bestH = Double.NaN;
             boolean foundCand = false;
             for (double da : steerAngs) {
                 double ca = Math.cos(da), sa = Math.sin(da);
@@ -424,7 +593,7 @@ public final class PiedmontSprings {
                 double nx = rawX[pts - 1] + STEP_LEN * cdx;
                 double nz = rawZ[pts - 1] + STEP_LEN * cdz;
                 if (nx < safeMinX || nx > safeMaxX || nz < safeMinZ || nz > safeMaxZ) continue;
-                double nh = MacroErosion.postCoastHeight(nx, nz);
+                double nh = MacroErosion.baseFinal(nx, nz);
                 double score = nh + 0.35 * Math.abs(da);
                 if (score < bestScore) {
                     bestScore = score;
@@ -432,6 +601,7 @@ public final class PiedmontSprings {
                     bestNz = nz;
                     bestDx = cdx;
                     bestDz = cdz;
+                    bestH = nh;
                     foundCand = true;
                 }
             }
@@ -447,19 +617,18 @@ public final class PiedmontSprings {
             }
             double wSeg = rawW[0] * (1.0 - 0.58 * (step / (double) MAX_STEPS));
             double px = -bestDz, pz = bestDx;
-            double hC = MacroErosion.postCoastHeight(bestNx, bestNz);
+            double hC = bestH;
             if (SaltPlayas.infoAtForBed(bestNx, bestNz, hC, false) != null
                     || GlacialCirques.infoAt(bestNx, bestNz) != null
                     || GlacialPiedmontLakes.infoAt(bestNx, bestNz) != null
-                    || KarstTarns.anyWithin(bestNx, bestNz, 16.0)
-                    || KarstTarns.anySinkholeWithin(bestNx, bestNz, 16.0)) {
+                    || Ponds.anyKarstWithin(bestNx, bestNz, 16.0)) {
                 break;
             }
-            double hL = MacroErosion.postCoastHeight(bestNx + (wSeg + 1.6) * px, bestNz + (wSeg + 1.6) * pz);
-            double hR = MacroErosion.postCoastHeight(bestNx - (wSeg + 1.6) * px, bestNz - (wSeg + 1.6) * pz);
+            double hL = MacroErosion.baseFinal(bestNx + (wSeg + 1.6) * px, bestNz + (wSeg + 1.6) * pz);
+            double hR = MacroErosion.baseFinal(bestNx - (wSeg + 1.6) * px, bestNz - (wSeg + 1.6) * pz);
             double bankMin = Math.min(hC, Math.min(hL, hR));
-            double hFwd1 = MacroErosion.postCoastHeight(bestNx + 3.5 * bestDx, bestNz + 3.5 * bestDz);
-            double hFwd2 = MacroErosion.postCoastHeight(bestNx + 6.0 * bestDx, bestNz + 6.0 * bestDz);
+            double hFwd1 = MacroErosion.baseFinal(bestNx + 3.5 * bestDx, bestNz + 3.5 * bestDz);
+            double hFwd2 = MacroErosion.baseFinal(bestNx + 6.0 * bestDx, bestNz + 6.0 * bestDz);
 
             double prevLv = rawLv[pts - 1];
             double lvNext = Math.min(prevLv - 0.18, bankMin - 0.95);
@@ -467,7 +636,6 @@ public final class PiedmontSprings {
             if (prevLv - lvNext > 2.2) break;
             if (bankMin > prevLv + 3.0) break;
             if (Math.max(hL, hR) > lvNext + 3.5) break;
-            // 保证即使在本步结束，前缘围岩也完全高于水面 >= 0.85 格（零末梢外溢悬水）
             if (hFwd1 < lvNext + 0.85 || hFwd2 < lvNext + 0.85) break;
 
             rawX[pts] = bestNx;
@@ -487,15 +655,6 @@ public final class PiedmontSprings {
 
         return new SpringSite(kind, cx, cz, r, poolLevel, poolDepth, a1, a2, p1, p2, ang,
             vx, vz, vl, vw, haloRadius);
-    }
-
-    private static long cellMix(long s, int gx, int gz) {
-        long h = (s ^ 0x5941A6L) * 0x9E3779B97F4A7C15L ^ (gx * 0xBF58476D1CE4E5B9L) ^ (gz * 0x94D049BB133111EBL);
-        h ^= h >>> 30;
-        h *= 0xBF58476D1CE4E5B9L;
-        h ^= h >>> 27;
-        h *= 0x94D049BB133111EBL;
-        return h ^ (h >>> 31);
     }
 
     private static double hash01(long s, int gx, int gz, int salt) {

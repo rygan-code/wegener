@@ -13,12 +13,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 0.5.0 地形真实淹没型大泽湿地（固定 73×73 局地窗口 + 确定性 Barnes Priority-Flood 圈闭求解）：
+ * 0.7.0 Wave 3C 自然泛滥平原潜水面 $H_{\text{wt}}$ 阶梯浅漫淹型大泽湿地：
  * <ul>
- *   <li>由 {@link MacroHydro#marshCellAt} 经 5×5 NMS 锚定并与单遍 Budyko 水量平衡耦合；</li>
- *   <li>在固定 {@code 512×512} 格网（{@code 73×73}，步长 14 格）采样含真实沙丘/缓丘与构造/A3 的基础地形，
- *       叠加域扭曲宽底泛滥平原浅沉降并按原地形高程保留窄缘浅滩、稀疏小洲、外缘微隆与近河天然堤，再做 O(N log N) 确定性 Priority-Flood；</li>
- *   <li>保留开阔明水圈闭主泽（横跨宽度 ≥3 倍河宽）与短曲港汊，杜绝窄长贴河水塘与无湖干沟大泽。</li>
+ *   <li>由 {@link MacroHydro#marshCellAt} 经 5×5 NMS 锚定并与单遍 Fu–Budyko 水量平衡耦合；</li>
+ *   <li>彻底废除 13m 人工深坑（{@code boosts}）与 22–104m 人工围堰（{@code rimBand}/{@code sillTarget}/{@code APRON_W}），
+ *       仅在真实低坡泛滥平原/内流终端盆地依顺河阶梯潜水面 $H_{\text{wt}}$（相邻阶梯 `<= 1` 格）做单遍 Barnes Priority-Flood 圈闭；</li>
+ *   <li>微地形改造严格守恒在真实冲积尺度：内部浅汊道/泥炭浅洼 `<= 2.2` 格、天然堤与自然岸边防漏微槛 `<= 1.2` 格。</li>
  * </ul>
  */
 public final class GreatMarshes {
@@ -29,9 +29,11 @@ public final class GreatMarshes {
     private static final int GNN = GN * GN;
     private static final double STEP = 14.0;
     private static final double HALF_SPAN = 504.0;
-    private static final double APRON_W = 24.0;
+    private static final double MAX_SLOUGH_CUT = 2.2;
+    private static final double MAX_LEVEE_LIFT = 1.2;
+    private static final double CHAN_BANK_MARGIN = 6.0;
     private static final double MAX_SEARCH_PAD = 680.0;
-    private static final double SPILL_MARGIN = 0.55;
+    private static final double SPILL_MARGIN = 0.28;
     private static final double SEA = 63.0;
     private static final int CACHE_MAX = 16_384;
     private static final Object NO_BASIN = new Object();
@@ -90,7 +92,7 @@ public final class GreatMarshes {
                 if (zs[i] > z1) z1 = zs[i];
                 if (hws[i] > maxHW) maxHW = hws[i];
             }
-            double pad = maxHW + APRON_W + 6.0;
+            double pad = maxHW + CHAN_BANK_MARGIN + 4.0;
             this.minX = x0 - pad;
             this.maxX = x1 + pad;
             this.minZ = z0 - pad;
@@ -101,22 +103,24 @@ public final class GreatMarshes {
     private static final class Basin {
         final int mode;
         final boolean straddle;
+        final boolean stepped;
         final double originX, originZ, gridMaxX, gridMaxZ;
         final double floodCx, floodCz, halfSpanX, halfSpanZ;
         final double effectiveWL, qIn, qOut, eMarsh, areaFrac;
         final double wetArea, meanCrossW, angleScore;
-        final float[] sag, allowDomain, distToWet, hDep;
+        final float[] sag, allowDomain, distToWet, hDep, hWt;
         final ChannelArc[] channels;
         final double minX, maxX, minZ, maxZ;
 
-        Basin(int mode, boolean straddle, double originX, double originZ,
+        Basin(int mode, boolean straddle, boolean stepped, double originX, double originZ,
               double floodCx, double floodCz, double halfSpanX, double halfSpanZ,
               double effectiveWL, double qIn, double qOut, double eMarsh, double areaFrac,
               double wetArea, double meanCrossW, double angleScore,
-              float[] sag, float[] allowDomain, float[] distToWet, float[] hDep,
+              float[] sag, float[] allowDomain, float[] distToWet, float[] hDep, float[] hWt,
               ChannelArc[] channels) {
             this.mode = mode;
             this.straddle = straddle;
+            this.stepped = stepped;
             this.originX = originX;
             this.originZ = originZ;
             this.gridMaxX = sag != null ? originX + (GN - 1) * STEP : originX - 1.0;
@@ -137,6 +141,7 @@ public final class GreatMarshes {
             this.allowDomain = allowDomain;
             this.distToWet = distToWet;
             this.hDep = hDep;
+            this.hWt = hWt;
             this.channels = channels;
 
             double x0 = sag != null ? this.originX - 8.0 : Double.POSITIVE_INFINITY;
@@ -162,7 +167,7 @@ public final class GreatMarshes {
         }
     }
 
-    /** 按地形凹陷与导流渠道平滑下挖大泽湿床，并在河畔低坡建缓堤、外缘微弱凹口保持最低防漏余量。 */
+    /** 依潜水面 $H_{\text{wt}}$ 对泛滥平原施加真实尺度浅汊道（<=2.2 格）与天然堤/岸微整（<=1.2 格）。 */
     static double carve(double x, double z, double h) {
         if (h < SEA - 6.0 || h > 118.0) return h;
         Basin b = at(x, z);
@@ -175,7 +180,9 @@ public final class GreatMarshes {
         double dChan = smp[3];
         double chanBed = smp[4];
         double chanLv = smp[5];
-        if (Math.abs(sagVal) <= 1e-6 && domVal <= 1e-6 && dChan > APRON_W) return h;
+        double hDepGrid = smp[6];
+        double localWL = smp[7];
+        if (Math.abs(sagVal) <= 1e-6 && domVal <= 1e-6 && dChan > CHAN_BANK_MARGIN) return h;
 
         double riverEdge = MacroHydro.riverEdgeDistance(x, z);
         double hostBedFade = sstep(-1.5, 4.5, riverEdge);
@@ -185,71 +192,67 @@ public final class GreatMarshes {
         double riverFade = sstep(0.0, 3.0, riverEdge);
         double out = h;
         if (sagVal > 1e-5) {
-            double dipped = out - sagVal * bedFade;
-            double bedFloor = Math.max(SEA - 3.2, b.effectiveWL - 4.6);
+            double clampedSag = Math.min(MAX_SLOUGH_CUT, sagVal * bedFade);
+            double dipped = out - clampedSag;
+            double bedFloor = Math.max(SEA - 2.6, localWL - MAX_SLOUGH_CUT - 0.6);
             if (dipped < bedFloor && out > bedFloor) dipped = bedFloor;
             out = Math.min(out, dipped);
         } else if (sagVal < -1e-5 && riverFade > 1e-4) {
             double chanClear = sstep(0.0, 2.5, dChan);
-            double lifted = Math.min(b.effectiveWL + 1.45, out - sagVal * bedFade * chanClear * riverFade);
-            if (lifted > out) out = lifted;
+            double maxLift = Math.min(MAX_LEVEE_LIFT, Math.max(0.0, (localWL + 1.25) - out));
+            double rawLift = Math.min(maxLift, -sagVal * bedFade * chanClear * riverFade);
+            if (rawLift > 0.0) out += rawLift;
         }
         if (b.straddle && distGrid < -6.0 && domVal > 0.5
-                && (Double.isNaN(riverWL) || Math.abs(riverWL - b.effectiveWL) <= 1.2)) {
+                && (Double.isNaN(riverWL) || Math.abs(riverWL - localWL) <= 1.2)) {
             double siltW = sstep(-6.0, -78.0, distGrid) * sstep(0.5, 0.95, domVal);
-            double thalwegHint = riverEdge < 0.0 ? 0.65 * sstep(0.0, -6.0, riverEdge) : 0.0;
-            double siltTarget = Math.max(SEA - 3.5, b.effectiveWL - 3.2) - thalwegHint;
+            double thalwegHint = riverEdge < 0.0 ? 0.55 * sstep(0.0, -6.0, riverEdge) : 0.0;
+            double siltTarget = Math.max(SEA - 3.0, localWL - MAX_SLOUGH_CUT) - thalwegHint;
             if (out < siltTarget) {
-                out = out + (siltTarget - out) * siltW;
+                out = out + Math.min(MAX_LEVEE_LIFT, (siltTarget - out) * siltW);
             }
         }
         if (dChan < 0.0 && Double.isFinite(chanBed) && chanBed < out) {
+            double cBed = Math.max(out - MAX_SLOUGH_CUT - 0.4, chanBed);
             if (Double.isFinite(riverWL) && Math.abs(chanLv - riverWL) > 1.2) {
-                out = Math.min(out, out + (chanBed - out) * hostBedFade);
+                out = Math.min(out, out + (cBed - out) * hostBedFade);
             } else {
-                out = chanBed;
+                out = cBed;
             }
-        } else if (dChan >= 0.0 && dChan <= 20.0 && Double.isFinite(chanLv)) {
+        } else if (dChan >= 0.0 && dChan <= 10.0 && Double.isFinite(chanLv)) {
             double cutBank = (containFloor(chanLv) + 0.15) + dChan * 0.40;
             if (cutBank < out) {
-                double wCut = (1.0 - sstep(12.0, 20.0, dChan)) * hostBedFade;
+                double wCut = (1.0 - sstep(4.0, 10.0, dChan)) * hostBedFade;
                 out = out + (cutBank - out) * wCut;
             }
         }
+
+        // 无围堰仅紧贴分汊水边/湿边 0..4 格微幅防子格噪点泄漏护槛（严格封顶 <= 1.2 格，且仅当 14m 粗网已闭合时生效）
         double dryHydroW = sstep(0.5, 4.5, riverEdge) * MacroHydro.lakeProtectFade(x, z, out, 2.5);
-        if (dryHydroW > 1e-4) {
-            if (dChan >= 0.0 && dChan <= APRON_W && Double.isFinite(chanLv)) {
-                double wGrid = domVal <= 0.05 ? 1.0 : sstep(1.0, 4.5, distGrid);
-                if (chanLv > b.effectiveWL + 0.05) {
-                    double lakeWaterCeil = Math.ceil(b.effectiveWL) - 1.0;
-                    double wElev = domVal <= 0.05 ? 1.0 : sstep(lakeWaterCeil - 1.2, lakeWaterCeil + 0.1, out);
-                    if (wElev > wGrid) wGrid = wElev;
-                }
-                if (wGrid > 1e-4) {
-                    double refRimLv = (domVal > 0.04) ? Math.max(chanLv, b.effectiveWL) : chanLv;
-                    double minContain = containFloor(refRimLv);
-                    double rimTarget = minContain + 0.25 * (1.0 - sstep01(dChan / APRON_W));
-                    if (out < rimTarget && out >= SEA - 8.0) {
-                        double wRim = (1.0 - sstep(2.0, APRON_W, dChan)) * wGrid * dryHydroW;
-                        out = Math.max(out, out + (rimTarget - out) * wRim);
-                    }
+        if (dryHydroW > 1e-4 && out >= SEA - 4.0) {
+            if (dChan >= 0.0 && dChan <= CHAN_BANK_MARGIN && Double.isFinite(chanLv)) {
+                double minContain = containFloor(Math.max(chanLv, domVal > 0.1 ? localWL : chanLv));
+                double gap = minContain - out;
+                if (gap > 0.0 && gap <= MAX_LEVEE_LIFT) {
+                    double wGrid = domVal <= 0.05 ? 1.0 : sstep(0.0, 3.0, distGrid);
+                    double wRim = (1.0 - sstep(1.5, CHAN_BANK_MARGIN, dChan)) * wGrid * dryHydroW;
+                    out += gap * wRim;
                 }
             }
-            if (distGrid > 0.0 && distGrid < 22.0 && dChan >= 0.0) {
-                double minContain = containFloor(b.effectiveWL);
-                if (out < minContain && out >= SEA - 8.0) {
-                    double wOuter = sstep(0.0, 4.0, distGrid) * (1.0 - sstep(6.0, 22.0, distGrid))
-                        * sstep(0.0, 2.5, dChan) * dryHydroW;
-                    if (wOuter > 1e-4) {
-                        out = Math.max(out, out + (minContain - out) * wOuter);
-                    }
+            if (distGrid > -1.0 && distGrid <= 4.5 && dChan >= 0.0 && hDepGrid >= containFloor(localWL) - 0.50) {
+                double minContain = containFloor(localWL);
+                double gap = minContain - out;
+                if (gap > 0.0 && gap <= MAX_LEVEE_LIFT) {
+                    double wRim = sstep(-1.2, 0.0, distGrid) * (1.0 - sstep(2.0, 4.5, distGrid))
+                        * sstep(0.0, 2.0, dChan) * dryHydroW;
+                    out += gap * wRim;
                 }
             }
         }
         return out;
     }
 
-    /** 大泽水面：处于真地形泛洪允许域或分汊水道内且真实最终地面低于水面 → 返回水位，否则 NaN。 */
+    /** 大泽水面：处于真地形泛洪允许域或分汊水道内且真实最终地面低于局部潜水面 $H_{\text{wt}}$ → 返回水位，否则 NaN。 */
     static double water(double x, double z, double finalBed) {
         if (finalBed > 118.0) return Double.NaN;
         Basin b = at(x, z);
@@ -260,14 +263,15 @@ public final class GreatMarshes {
         double distGrid = smp[2];
         double dChan = smp[3];
         double chanLv = smp[5];
+        double localWL = smp[7];
 
         double wl = Double.NaN;
         if (dChan < 0.0 && (domVal <= 0.05 || dChan <= distGrid)) {
             if (domVal > 0.05 || chanLv - finalBed <= 5.0) {
                 wl = chanLv;
             }
-        } else if (domVal > 0.05 && distGrid <= 4.0) {
-            wl = b.effectiveWL;
+        } else if (domVal > 0.05 && distGrid <= 3.5) {
+            wl = localWL;
         }
         if (Double.isNaN(wl) || finalBed >= wl - 1e-6) return Double.NaN;
         return wl;
@@ -281,17 +285,13 @@ public final class GreatMarshes {
         double[] smp = SAMPLE_OUT.get();
         sampleBasin(b, x, z, smp);
         if (smp[3] <= 1.5 && Double.isFinite(smp[5])) return smp[5];
-        if (smp[2] <= 2.0) return b.effectiveWL;
+        if (smp[2] <= 2.0) return smp[7];
         return Double.NaN;
     }
 
-    /**
-     * 起伏层大泽掩膜：保留湖周及洲岛正向沙丘/微丘起伏（让岸线与岛屿真随地形凹凸），
-     * 仅渐隐分汊窄槽内起伏并约束外圈微凹防负起伏砸穿外溢。
-     */
+    /** 起伏层大泽掩膜：保留外围自然沙丘起伏，仅渐隐水面与分汊槽附近噪点，防止负起伏穿孔引发泄水。 */
     static double applyReliefMask(double x, double z, double h, double r) {
-        if (r == 0.0) return 0.0;
-        if (h > 118.0) return r;
+        if (r == 0.0 || h > 118.0) return r;
         Basin b = at(x, z);
         if (b == null) return r;
         double[] smp = SAMPLE_OUT.get();
@@ -299,49 +299,41 @@ public final class GreatMarshes {
         double domVal = smp[1];
         double distGrid = smp[2];
         double dChan = smp[3];
+        double chanLv = smp[5];
+        double localWL = smp[7];
 
-        if (dChan <= 12.0) {
-            r *= sstep(2.0, 12.0, dChan);
+        if (dChan <= 10.0) {
+            r *= sstep(1.5, 10.0, dChan);
         }
         if (r > 0.0) {
-            double posSpan = Math.max(24.0, Math.min(48.0, r * 4.5));
+            double posSpan = Math.max(18.0, Math.min(40.0, r * 4.0));
             r *= sstep(0.0, posSpan, distGrid);
         } else if (r < 0.0) {
             double riverEdge = MacroHydro.riverEdgeDistance(x, z);
             double dryHydroW = sstep(0.5, 4.5, riverEdge) * MacroHydro.lakeProtectFade(x, z, h, 2.5);
-            if (dChan >= 2.0 && dChan <= APRON_W && Double.isFinite(smp[5])
+            if (dChan >= 1.5 && dChan <= CHAN_BANK_MARGIN + 4.0 && Double.isFinite(chanLv)
                     && dryHydroW > 1e-4 && h >= SEA - 8.0) {
-                double wGrid = domVal <= 0.05 ? 1.0 : sstep(1.0, 4.5, distGrid);
-                if (smp[5] > b.effectiveWL + 0.05) {
-                    double lakeWaterCeil = Math.ceil(b.effectiveWL) - 1.0;
-                    double wElev = domVal <= 0.05 ? 1.0 : sstep(lakeWaterCeil - 1.2, lakeWaterCeil + 0.1, h);
-                    if (wElev > wGrid) wGrid = wElev;
-                }
-                if (wGrid > 1e-4) {
-                    double refRimLv = (domVal > 0.04) ? Math.max(smp[5], b.effectiveWL) : smp[5];
-                    double minContain = containFloor(refRimLv);
-                    double lim = Math.min(0.0, minContain - h);
-                    if (r < lim) {
-                        double w = (1.0 - sstep(10.0, APRON_W, dChan)) * wGrid * dryHydroW;
-                        r = r + (lim - r) * w;
-                    }
+                double refRimLv = (domVal > 0.04) ? Math.max(chanLv, localWL) : chanLv;
+                double lim = Math.min(0.0, containFloor(refRimLv) - h);
+                if (r < lim) {
+                    double w = (1.0 - sstep(2.0, CHAN_BANK_MARGIN + 4.0, dChan)) * dryHydroW;
+                    r = r + (lim - r) * w;
                 }
             }
             if (distGrid < 8.0) {
-                double floorMin = Math.max(SEA - 3.2, b.effectiveWL - 5.0);
+                double floorMin = Math.max(SEA - 2.6, localWL - 3.2);
                 double lim = Math.min(0.0, floorMin - h);
                 if (r < lim) {
                     double wFloor = 1.0 - sstep(0.0, 8.0, distGrid);
                     r = r + (lim - r) * wFloor;
                 }
             }
-            if (distGrid > 0.0 && distGrid < 22.0 && dChan >= 0.0
+            if (distGrid > -2.0 && distGrid < 8.0 && dChan >= -1.0
                     && dryHydroW > 1e-4 && h >= SEA - 8.0) {
-                double minContain = containFloor(b.effectiveWL);
-                double lim = Math.min(0.0, minContain - h);
+                double lim = Math.min(0.0, containFloor(localWL) - h);
                 if (r < lim) {
-                    double w = sstep(0.0, 4.0, distGrid) * (1.0 - sstep(6.0, 22.0, distGrid))
-                        * sstep(0.0, 2.5, dChan) * dryHydroW;
+                    double w = sstep(-2.0, -0.2, distGrid) * (1.0 - sstep(3.5, 8.0, distGrid))
+                        * sstep(-1.0, 0.2, dChan) * dryHydroW;
                     if (w > 1e-4) {
                         r = r + (lim - r) * w;
                     }
@@ -351,21 +343,20 @@ public final class GreatMarshes {
         return r;
     }
 
-    /** 保护大泽湿地湿核心免受强构造断裂及陆内浅凹强抬破坏（水内 0，离湿边 2–18 格渐回 1）。 */
+    /** 保护大泽湿地湿核心免受强构造断裂及陆内浅凹强抬破坏（水内 0，离湿边 2–16 格渐回 1）。 */
     static double reliefFade(double x, double z) {
         if (MacroTerrain.height(x, z) > 150.0) return 1.0;
         Basin b = at(x, z);
         if (b == null) return 1.0;
         double[] smp = SAMPLE_OUT.get();
         sampleBasin(b, x, z, smp);
-        double cf = smp[3] <= 12.0 ? sstep(2.0, 12.0, smp[3]) : 1.0;
-        double gf = sstep(2.0, 18.0, smp[2]);
+        double cf = smp[3] <= 10.0 ? sstep(2.0, 10.0, smp[3]) : 1.0;
+        double gf = sstep(2.0, 16.0, smp[2]);
         return Math.min(cf, gf);
     }
 
     /**
-     * 公开透传大泽地貌信息：{wetlandWeight, waterDepth, distToWaterEdge, mode, marshWL}；不在大泽范围返回 null。
-     * {@code wetlandWeight} 按相对水位高差 {@code hDep - effectiveWL} 与域扭曲岸距联合计算，实现毛细润湿边缘而不画圆环。
+     * 公开透传大泽地貌信息：{wetlandWeight, waterDepth, distToWaterEdge, mode, marshWL, straddle}；不在大泽范围返回 null。
      */
     public static double[] infoAt(double x, double z) {
         if (MacroTerrain.height(x, z) > 150.0) return null;
@@ -377,18 +368,19 @@ public final class GreatMarshes {
         double dChan = smp[3];
         double chanLv = smp[5];
         double hDepGrid = smp[6];
-        if (distGrid > 36.0 && dChan > 8.0) return null;
+        double localWL = smp[7];
+        if (distGrid > 52.0 && dChan > 8.0) return null;
 
         long s = STATE.seed;
         double wetLake = 0.0;
         if (distGrid <= 0.0) {
             wetLake = 1.0;
-        } else if (distGrid <= 36.0 && b.sag != null) {
+        } else if (distGrid <= 52.0 && b.sag != null) {
             double dWarpLake = distGrid + 6.5 * Relief.fbmPublic(s ^ 0x6A31L, x, z, 28.0, 2, 0.5);
-            double latLake = 1.0 - sstep(0.0, 32.0, dWarpLake);
-            double aboveW = Math.max(0.0, hDepGrid - b.effectiveWL);
+            double latLake = 1.0 - sstep(0.0, 48.0, dWarpLake);
+            double aboveW = Math.max(0.0, hDepGrid - localWL);
             double aboveAdj = aboveW + 0.45 * Relief.fbmPublic(s ^ 0x6A32L, x, z, 22.0, 2, 0.5);
-            double capLake = 1.0 - sstep(0.55, 2.8, aboveAdj);
+            double capLake = 1.0 - sstep(0.65, 2.8, aboveAdj);
             wetLake = latLake * capLake;
             if (distGrid <= 2.2) {
                 wetLake = Math.max(wetLake, 1.0 - sstep(0.0, 2.2, distGrid));
@@ -411,7 +403,7 @@ public final class GreatMarshes {
         double wetW = Math.max(wetLake, wetChan);
         double dWater = Math.min(distGrid, dChan);
         boolean useChan = dChan < distGrid && Double.isFinite(chanLv);
-        double refWL = useChan ? chanLv : b.effectiveWL;
+        double refWL = useChan ? chanLv : localWL;
         double depth = (dWater <= 0.0)
             ? ((useChan && Double.isFinite(smp[4])) ? Math.max(0.25, refWL - smp[4]) : Math.max(0.15, refWL - hDepGrid))
             : 0.0;
@@ -520,7 +512,6 @@ public final class GreatMarshes {
         boolean terminal = mc.mode() == MacroHydro.MARSH_TERMINAL;
         double[] spX = host.spineX();
         double[] spZ = host.spineZ();
-        double[] spLv = host.spineLv();
         double[] spHW = host.spineHW();
 
         double axisX, axisZ;
@@ -538,12 +529,13 @@ public final class GreatMarshes {
             double baseX = spX[mid], baseZ = spZ[mid];
             double[] sides = {1.0, -1.0};
 
-            boolean canStraddle = (host.inLevel() - host.outLevel()) <= 0.60;
+            // 阶梯潜水面支持沿缓坡泛滥平原顺河跨河漫淹（放宽至 3.20 格总落差）
+            boolean canStraddle = (host.inLevel() - host.outLevel()) <= 3.20;
             if (canStraddle) {
                 double[][] straddleCands = {
                     {0.0, 0.0},
-                    {sides[0], 55.0},
-                    {sides[1], 55.0}
+                    {sides[0], 45.0},
+                    {sides[1], 45.0}
                 };
                 for (double[] sc : straddleCands) {
                     double nX = -sc[0] * axisZ, nZ = sc[0] * axisX;
@@ -567,8 +559,8 @@ public final class GreatMarshes {
 
             if (best == null) {
                 double[] latOffsets = {
-                    Math.max(270.0, spHW[mid] + 245.0) + 65.0 * areaFrac,
-                    Math.max(345.0, spHW[mid] + 315.0) + 85.0 * areaFrac
+                    Math.max(150.0, spHW[mid] + 135.0) + 45.0 * areaFrac,
+                    Math.max(225.0, spHW[mid] + 205.0) + 55.0 * areaFrac
                 };
                 for (double side : sides) {
                     double nX = -side * axisZ, nZ = side * axisX;
@@ -577,9 +569,9 @@ public final class GreatMarshes {
                         double gz = baseZ + nZ * off;
                         double dxC = gx - ccX, dzC = gz - ccZ;
                         double dC = Math.hypot(dxC, dzC);
-                        if (dC > 320.0) {
-                            gx = ccX + dxC * (320.0 / dC);
-                            gz = ccZ + dzC * (320.0 / dC);
+                        if (dC > 260.0) {
+                            gx = ccX + dxC * (260.0 / dC);
+                            gz = ccZ + dzC * (260.0 / dC);
                         }
                         Basin built = tryBuildAt(st, cx, cz, mc, host, false, false, axisX, axisZ, gx, gz, rivW);
                         if (built == null) continue;
@@ -606,7 +598,7 @@ public final class GreatMarshes {
                 }
             }
             boolean termEngulf = (minInLv - host.marshWL()) <= 0.60;
-            double fwd = termEngulf ? (110.0 + 45.0 * areaFrac) : (210.0 + 50.0 * areaFrac);
+            double fwd = termEngulf ? (110.0 + 45.0 * areaFrac) : (185.0 + 45.0 * areaFrac);
             double baseX = host.termInX() + axisX * fwd;
             double baseZ = host.termInZ() + axisZ * fwd;
             double[] shifts = {0.0, -60.0, 60.0, -110.0, 110.0};
@@ -657,7 +649,7 @@ public final class GreatMarshes {
         double centerGx = originX + HALF_SPAN;
         double centerGz = originZ + HALF_SPAN;
 
-        // Fast 5-point core precheck before evaluating the 73x73 grid
+        // 严格泛滥平原低坡预筛：淘汰需挖深坑的陡峭山坡候选
         double[][] probePts = {
             {centerGx, centerGz}, {centerGx - 84.0, centerGz}, {centerGx + 84.0, centerGz},
             {centerGx, centerGz - 84.0}, {centerGx, centerGz + 84.0}
@@ -669,7 +661,7 @@ public final class GreatMarshes {
             if (ph < SEA - 0.5 && MacroHydro.nearestRiverEdgeWithin(pp[0], pp[1], 24.0, true) > 6.0) seaCnt++;
             hSum += ph;
         }
-        if (seaCnt >= 4 || (hSum / probePts.length) > host.marshWL() + 14.0) return null;
+        if (seaCnt >= 4 || (hSum / probePts.length) > host.marshWL() + 5.8) return null;
 
         double[] spX = host.spineX();
         double[] spZ = host.spineZ();
@@ -754,7 +746,7 @@ public final class GreatMarshes {
         if (coreCnt < 16) return null;
         Arrays.sort(coreBuf, 0, coreCnt);
         double hRef = coreBuf[(int) Math.floor(0.35 * (coreCnt - 1))];
-        if (hRef > host.marshWL() + 11.5) return null;
+        if (hRef > host.marshWL() + 4.8) return null;
 
         if (straddle) {
             double wlLo = Math.max(SEA - 0.5, host.outLevel() - 1.5);
@@ -801,92 +793,6 @@ public final class GreatMarshes {
             foreignDist = new double[GNN];
             Arrays.fill(foreignDist, 1e6);
         }
-        double[] env = new double[GNN];
-        double[] boxFadeArr = new double[GNN];
-        double[] rawTex = new double[GNN];
-        double[] shoalMask = new double[GNN];
-        double[] isletMask = new double[GNN];
-        double[] rimBand = new double[GNN];
-        double[] forbNear = new double[GNN];
-        double[] rWarpedArr = new double[GNN];
-        Arrays.fill(rWarpedArr, 99.0);
-        double halfLen = terminal ? (230.0 + 70.0 * mc.areaFrac()) : (285.0 + 75.0 * mc.areaFrac());
-        double halfWid = terminal ? (200.0 + 70.0 * mc.areaFrac()) : ((straddle ? 255.0 : 235.0) + 85.0 * mc.areaFrac());
-        double openLake = terminal ? 0.15 : sstep(14.0, 36.0, mc.qIn());
-        double shelfEndLo = 0.45 - 0.15 * openLake;
-        double shelfEndHi = 0.72 - 0.26 * openLake;
-        double shoalGain = 0.78 - 0.33 * openLake;
-        double isletLo = 0.44 + 0.20 * openLake;
-        double isletHi = 0.68 + 0.16 * openLake;
-        long s = st.seed;
-
-        for (int j = 0; j < GN; j++) {
-            double wz = originZ + j * STEP;
-            for (int i = 0; i < GN; i++) {
-                int idx = j * GN + i;
-                double wx = originX + i * STEP;
-                double rCenter = Math.hypot(wx - centerGx, wz - centerGz);
-                double boxFade = 1.0 - sstep(462.0, 494.0, rCenter);
-                boxFadeArr[idx] = boxFade;
-                if (boxFade <= 1e-4) {
-                    env[idx] = 0.0;
-                    continue;
-                }
-                forbNear[idx] = forbidden[idx] ? 0.0 : sstep(4.0, 16.0, forbDist[idx]);
-                if (forbNear[idx] <= 1e-4) {
-                    env[idx] = 0.0;
-                    continue;
-                }
-
-                double qx = wx + 56.0 * Relief.fbmPublic(s ^ 0x6A11L, wx, wz, 175.0, 2, 0.5)
-                    + 18.0 * Relief.fbmPublic(s ^ 0x6A13L, wx, wz, 72.0, 2, 0.5);
-                double qz = wz + 56.0 * Relief.fbmPublic(s ^ 0x6A12L, wx, wz, 175.0, 2, 0.5)
-                    + 18.0 * Relief.fbmPublic(s ^ 0x6A14L, wx, wz, 72.0, 2, 0.5);
-                double dx = qx - centerGx, dz = qz - centerGz;
-                double uA = (dx * axisX + dz * axisZ) / halfLen;
-                double uC = (-dx * axisZ + dz * axisX) / halfWid;
-                double shapeN = Relief.fbmPublic(s ^ 0x6A17L, qx, qz, 132.0, 2, 0.5);
-                double rWarped = Math.hypot(uA, uC) * (0.88 + 0.34 * shapeN);
-                double rBox = Math.max(0.0, (rCenter - 275.0) / 145.0);
-                double rForb = Math.max(0.0, (148.0 - forbDist[idx]) / 104.0);
-                double rForeign = Math.max(0.0, (96.0 - foreignDist[idx]) / 68.0);
-                double rEff = Math.max(rWarped, Math.max(rBox, Math.max(rForb, rForeign)));
-                rWarpedArr[idx] = rEff;
-
-                double wBlob = sstep01((0.92 - rEff) / 0.48);
-                double wHill = 1.0 - sstep(host.marshWL() + 6.5, host.marshWL() + 14.0, hMacroArr[idx]);
-                double wRiv = engulf ? 1.0 : (lateralThru ? sstep(78.0, 136.0, rEdge[idx]) : sstep(2.0, 14.0, rEdge[idx]));
-                double rimRiv = engulf ? sstep(0.0, 2.5, rEdge[idx]) : (lateralThru ? sstep(4.0, 18.0, rEdge[idx]) : wRiv);
-                double ridgeKeep = 1.0 - 0.50 * sstep(hRef + 2.5, hRef + 8.5, h0[idx]);
-                double foreignKeep = sstep(14.0, 38.0, foreignDist[idx]);
-                env[idx] = wBlob * boxFade * forbNear[idx] * wHill * wRiv * ridgeKeep * foreignKeep;
-
-                double sloughN = Relief.fbmPublic(s ^ 0x6A15L, qx, qz, 92.0, 2, 0.5);
-                double braid = 0.55 - Math.abs(Relief.fbmPublic(s ^ 0x6A16L, qx, qz, 118.0, 2, 0.5));
-                rawTex[idx] = 1.30 * sloughN + 1.10 * braid;
-
-                rimBand[idx] = sstep(0.86, 0.95, rEff) * (1.0 - sstep(1.22, 1.38, rEff))
-                    * boxFade * forbNear[idx] * rimRiv * foreignKeep;
-
-                double chanOpen = engulf ? sstep(4.0, 18.0, rEdge[idx]) : wRiv;
-                double barN = 0.5 + 0.5 * Relief.fbmPublic(s ^ 0x6A21L, qx, qz, 84.0, 2, 0.5);
-                double shelfEnv = sstep(0.06, 0.22, wBlob) * (1.0 - sstep(shelfEndLo, shelfEndHi, wBlob));
-                double isletN = Relief.fbmPublic(s ^ 0x6A22L, qx, qz, 68.0, 2, 0.5);
-                double sMask = shoalGain * Math.max(shelfEnv * sstep(0.40, 0.75, barN),
-                    sstep(0.36, 0.70, isletN) * shelfEnv);
-                shoalMask[idx] = sMask * boxFade * forbNear[idx] * chanOpen * foreignKeep;
-                isletMask[idx] = sstep(isletLo, isletHi, isletN) * sstep(0.20, 0.46, rEff)
-                    * sstep(0.22, 0.52, wBlob) * boxFade * forbNear[idx] * chanOpen * foreignKeep;
-            }
-        }
-
-        boolean[] riverDrain = new boolean[GNN];
-        boolean[] riverPortal = new boolean[GNN];
-
-        double[] sag = new double[GNN];
-        double[] hDep = new double[GNN];
-        double[] spill = new double[GNN];
-        boolean[] floodMask = new boolean[GNN];
 
         double effectiveWL;
         double minWL;
@@ -906,68 +812,140 @@ public final class GreatMarshes {
         } else if (terminal) {
             double wlCap = Double.isFinite(minNearRivWL) ? Math.min(minInLv, minNearRivWL) : minInLv;
             effectiveWL = Math.max(SEA + 0.55, Math.min(host.marshWL(), wlCap - 0.10));
-            minWL = Math.max(SEA + 0.55, Math.min(effectiveWL, effectiveWL - 1.45));
+            minWL = Math.max(SEA + 0.55, Math.min(effectiveWL, Math.min(effectiveWL - 1.25, hRef + 0.85)));
         } else {
             effectiveWL = host.marshWL();
             minWL = Math.max(SEA + 0.55, Math.min(host.marshWL(), host.outLevel() + 0.05));
         }
 
-        double[] boosts = {0.0, 1.8, 3.6, 5.4};
-        int minTargetAcc = terminal
-            ? Math.max(85, (int) Math.round(75 + 140 * mc.areaFrac() + 1.2 * rivW))
-            : Math.max(150, (int) Math.round(130 + 170 * mc.areaFrac() + 1.4 * rivW));
-        int minAcc = terminal ? 45 : 80;
-        int chosenCount = 0;
+        boolean stepped = !terminal && spX != null && spX.length >= 13 && (host.inLevel() - host.outLevel()) > 0.85;
+        double[] hWtArr = new double[GNN];
+        buildWaterTableGrid(originX, originZ, stepped, effectiveWL, host, spX, spZ, spLv, hWtArr);
 
-        for (double boost : boosts) {
-            buildDepSurface(h0, hMacroArr, rEdge, env, boxFadeArr, rawTex, shoalMask, isletMask, rimBand, forbidden, foreignDist, engulf, lateralThru, effectiveWL, hRef, mc.areaFrac(), boost, sag, hDep);
-            classifyRiverBlocks(onRiver, onHostRiver, nearRivWL, rWarpedArr, engulf, effectiveWL, riverDrain, riverPortal);
-            runPriorityFlood(hDep, h0, forbFloor, forbidden, riverDrain, riverPortal, effectiveWL, spill);
+        double[] env = new double[GNN];
+        double[] boxFadeArr = new double[GNN];
+        double[] rawTex = new double[GNN];
+        double[] shoalMask = new double[GNN];
+        double[] isletMask = new double[GNN];
+        double[] sillW = new double[GNN];
+        double[] rWarpedArr = new double[GNN];
+        Arrays.fill(rWarpedArr, 99.0);
+        double halfLen = terminal ? (220.0 + 65.0 * mc.areaFrac()) : (265.0 + 70.0 * mc.areaFrac());
+        double halfWid = terminal ? (195.0 + 65.0 * mc.areaFrac()) : ((straddle ? 235.0 : 215.0) + 75.0 * mc.areaFrac());
+        double openLake = terminal ? 0.15 : sstep(14.0, 36.0, mc.qIn());
+        double shelfEndLo = 0.45 - 0.15 * openLake;
+        double shelfEndHi = 0.72 - 0.26 * openLake;
+        double shoalGain = 0.78 - 0.33 * openLake;
+        double isletLo = 0.44 + 0.20 * openLake;
+        double isletHi = 0.68 + 0.16 * openLake;
+        long s = st.seed;
 
-            int cnt = countEnclosed(hDep, spill, forbidden, riverDrain, riverPortal, effectiveWL);
-            double builtWL = effectiveWL;
-            if (cnt < minTargetAcc && minWL < effectiveWL - 0.05) {
-                double tryWL = Math.max(minWL, effectiveWL - 0.75);
-                buildDepSurface(h0, hMacroArr, rEdge, env, boxFadeArr, rawTex, shoalMask, isletMask, rimBand, forbidden, foreignDist, engulf, lateralThru, tryWL, hRef, mc.areaFrac(), boost, sag, hDep);
-                classifyRiverBlocks(onRiver, onHostRiver, nearRivWL, rWarpedArr, engulf, tryWL, riverDrain, riverPortal);
-                runPriorityFlood(hDep, h0, forbFloor, forbidden, riverDrain, riverPortal, tryWL, spill);
-                builtWL = tryWL;
-                int cntLow = countEnclosed(hDep, spill, forbidden, riverDrain, riverPortal, tryWL);
-                if (cntLow > cnt) {
+        for (int j = 0; j < GN; j++) {
+            double wz = originZ + j * STEP;
+            for (int i = 0; i < GN; i++) {
+                int idx = j * GN + i;
+                double wx = originX + i * STEP;
+                double rCenter = Math.hypot(wx - centerGx, wz - centerGz);
+                double boxFade = 1.0 - sstep(462.0, 494.0, rCenter);
+                boxFadeArr[idx] = boxFade;
+                double forbNear = forbidden[idx] ? 0.0 : sstep(4.0, 16.0, forbDist[idx]);
+                if (boxFade <= 1e-4 || forbNear <= 1e-4) {
+                    env[idx] = 0.0;
+                    continue;
+                }
+
+                double qx = wx + 56.0 * Relief.fbmPublic(s ^ 0x6A11L, wx, wz, 175.0, 2, 0.5)
+                    + 18.0 * Relief.fbmPublic(s ^ 0x6A13L, wx, wz, 72.0, 2, 0.5);
+                double qz = wz + 56.0 * Relief.fbmPublic(s ^ 0x6A12L, wx, wz, 175.0, 2, 0.5)
+                    + 18.0 * Relief.fbmPublic(s ^ 0x6A14L, wx, wz, 72.0, 2, 0.5);
+                double dx = qx - centerGx, dz = qz - centerGz;
+                double uA = (dx * axisX + dz * axisZ) / halfLen;
+                double uC = (-dx * axisZ + dz * axisX) / halfWid;
+                double shapeN = Relief.fbmPublic(s ^ 0x6A17L, qx, qz, 132.0, 2, 0.5);
+                double rWarped = Math.hypot(uA, uC) * (0.88 + 0.34 * shapeN);
+                double rBox = Math.max(0.0, (rCenter - 275.0) / 145.0);
+                double rForb = Math.max(0.0, (148.0 - forbDist[idx]) / 104.0);
+                double rForeign = Math.max(0.0, (96.0 - foreignDist[idx]) / 68.0);
+                double rEff = Math.max(rWarped, Math.max(rBox, Math.max(rForb, rForeign)));
+                rWarpedArr[idx] = rEff;
+
+                double wBlob = sstep01((0.94 - rEff) / 0.46);
+                double wHill = 1.0 - sstep(hWtArr[idx] + 1.8, hWtArr[idx] + 3.4, h0[idx]);
+                double wRiv = engulf ? 1.0 : (lateralThru ? sstep(42.0, 96.0, rEdge[idx]) : sstep(2.0, 14.0, rEdge[idx]));
+                double sillRiv = engulf ? sstep(0.0, 2.5, rEdge[idx])
+                    : (lateralThru ? sstep(4.0, 18.0, rEdge[idx]) : sstep(2.0, 14.0, rEdge[idx]));
+                double foreignKeep = sstep(14.0, 38.0, foreignDist[idx]);
+                env[idx] = wBlob * boxFade * forbNear * wHill * wRiv * foreignKeep;
+
+                double sloughN = 0.5 + 0.5 * Relief.fbmPublic(s ^ 0x6A15L, qx, qz, 92.0, 2, 0.5);
+                double braid = 1.0 - Math.abs(Relief.fbmPublic(s ^ 0x6A16L, qx, qz, 118.0, 2, 0.5));
+                rawTex[idx] = 0.55 * sloughN + 0.45 * sstep(0.55, 0.92, braid);
+                sillW[idx] = sstep(0.84, 0.94, rEff) * (1.0 - sstep(1.16, 1.32, rEff))
+                    * boxFade * forbNear * sillRiv * foreignKeep;
+
+                double chanOpen = engulf ? sstep(4.0, 18.0, rEdge[idx]) : wRiv;
+                double barN = 0.5 + 0.5 * Relief.fbmPublic(s ^ 0x6A21L, qx, qz, 84.0, 2, 0.5);
+                double shelfEnv = sstep(0.06, 0.22, wBlob) * (1.0 - sstep(shelfEndLo, shelfEndHi, wBlob));
+                double isletN = Relief.fbmPublic(s ^ 0x6A22L, qx, qz, 68.0, 2, 0.5);
+                double sMask = shoalGain * Math.max(shelfEnv * sstep(0.40, 0.75, barN),
+                    sstep(0.36, 0.70, isletN) * shelfEnv);
+                shoalMask[idx] = sMask * boxFade * forbNear * chanOpen * foreignKeep;
+                isletMask[idx] = sstep(isletLo, isletHi, isletN) * sstep(0.20, 0.46, rEff)
+                    * sstep(0.22, 0.52, wBlob) * boxFade * forbNear * chanOpen * foreignKeep;
+            }
+        }
+
+        boolean[] riverDrain = new boolean[GNN];
+        boolean[] riverPortal = new boolean[GNN];
+        double[] sag = new double[GNN];
+        double[] hDep = new double[GNN];
+        double[] spillRel = new double[GNN];
+        boolean[] floodMask = new boolean[GNN];
+
+        int minTargetAcc = terminal ? 48 : 80;
+        int minAcc = terminal ? 24 : 36;
+
+        // 单遍真实潜水面浅漫淹求解（终流干盆最多向下微调 1 步至真实盆底平衡水位）
+        buildDepSurface(h0, hMacroArr, rEdge, env, rawTex, shoalMask, isletMask, sillW, forbidden, foreignDist,
+            engulf, lateralThru, hWtArr, sag, hDep);
+        classifyRiverBlocks(onRiver, onHostRiver, nearRivWL, rWarpedArr, engulf, hWtArr, riverDrain, riverPortal);
+        runRelativePriorityFlood(hDep, h0, forbFloor, hWtArr, forbidden, riverDrain, riverPortal, spillRel);
+        int chosenCount = countRelativeEnclosed(hDep, hWtArr, spillRel, forbidden, riverDrain, riverPortal);
+
+        if (!stepped && chosenCount < minTargetAcc && minWL < effectiveWL - 0.15) {
+            double[] candWLs = {Math.max(minWL, effectiveWL - 0.75), minWL};
+            double prevTryWL = effectiveWL;
+            for (double tryWL : candWLs) {
+                if (chosenCount >= minTargetAcc) break;
+                if (tryWL >= prevTryWL - 0.15) continue;
+                prevTryWL = tryWL;
+                double[] tryWt = new double[GNN];
+                Arrays.fill(tryWt, tryWL);
+                double[] trySag = new double[GNN];
+                double[] tryDep = new double[GNN];
+                double[] trySpill = new double[GNN];
+                buildDepSurface(h0, hMacroArr, rEdge, env, rawTex, shoalMask, isletMask, sillW, forbidden, foreignDist,
+                    engulf, lateralThru, tryWt, trySag, tryDep);
+                classifyRiverBlocks(onRiver, onHostRiver, nearRivWL, rWarpedArr, engulf, tryWt, riverDrain, riverPortal);
+                runRelativePriorityFlood(tryDep, h0, forbFloor, tryWt, forbidden, riverDrain, riverPortal, trySpill);
+                int tryCnt = countRelativeEnclosed(tryDep, tryWt, trySpill, forbidden, riverDrain, riverPortal);
+                if (tryCnt > chosenCount) {
                     effectiveWL = tryWL;
-                    cnt = cntLow;
-                }
-                if (cnt < minTargetAcc && minWL < effectiveWL - 0.05) {
-                    buildDepSurface(h0, hMacroArr, rEdge, env, boxFadeArr, rawTex, shoalMask, isletMask, rimBand, forbidden, foreignDist, engulf, lateralThru, minWL, hRef, mc.areaFrac(), boost, sag, hDep);
-                    classifyRiverBlocks(onRiver, onHostRiver, nearRivWL, rWarpedArr, engulf, minWL, riverDrain, riverPortal);
-                    runPriorityFlood(hDep, h0, forbFloor, forbidden, riverDrain, riverPortal, minWL, spill);
-                    builtWL = minWL;
-                    int cntMin = countEnclosed(hDep, spill, forbidden, riverDrain, riverPortal, minWL);
-                    if (cntMin > cnt) {
-                        effectiveWL = minWL;
-                        cnt = cntMin;
-                    }
-                }
-                if (Math.abs(builtWL - effectiveWL) > 1e-6) {
-                    buildDepSurface(h0, hMacroArr, rEdge, env, boxFadeArr, rawTex, shoalMask, isletMask, rimBand, forbidden, foreignDist, engulf, lateralThru, effectiveWL, hRef, mc.areaFrac(), boost, sag, hDep);
-                    classifyRiverBlocks(onRiver, onHostRiver, nearRivWL, rWarpedArr, engulf, effectiveWL, riverDrain, riverPortal);
-                    runPriorityFlood(hDep, h0, forbFloor, forbidden, riverDrain, riverPortal, effectiveWL, spill);
+                    hWtArr = tryWt;
+                    sag = trySag;
+                    hDep = tryDep;
+                    spillRel = trySpill;
+                    chosenCount = tryCnt;
                 }
             }
-            if (cnt >= minTargetAcc) {
-                chosenCount = cnt;
-                break;
-            }
-            if (boost == boosts[boosts.length - 1]) {
-                chosenCount = cnt;
-            }
+            classifyRiverBlocks(onRiver, onHostRiver, nearRivWL, rWarpedArr, engulf, hWtArr, riverDrain, riverPortal);
         }
         if (chosenCount < minAcc) return null;
 
         for (int idx = 0; idx < GNN; idx++) {
             floodMask[idx] = !forbidden[idx] && !riverDrain[idx] && !riverPortal[idx]
-                && hDep[idx] < effectiveWL - 0.05
-                && spill[idx] >= effectiveWL + SPILL_MARGIN;
+                && (hDep[idx] - hWtArr[idx]) < -0.05
+                && spillRel[idx] >= SPILL_MARGIN;
         }
 
         int[] compId = new int[GNN];
@@ -1074,9 +1052,9 @@ public final class GreatMarshes {
                 }
             }
             if (satNode >= 0 && minD <= 112.0) {
-                ChannelArc satChan = buildSaddleChannel(st.seed, satNode, primaryComp, compId, hDep,
-                    forbidden, onRiver, originX, originZ, effectiveWL, 5.5 + 2.2 * mc.areaFrac(), 1.9);
-                if (satChan != null && validChannelArc(satChan, 6.5, null, null, null, chanList, false, false)) {
+                ChannelArc satChan = buildSaddleChannel(st.seed, satNode, primaryComp, compId, hDep, hWtArr,
+                    forbidden, onRiver, originX, originZ, 5.5 + 2.2 * mc.areaFrac(), 1.9);
+                if (satChan != null && validChannelArc(satChan, 3.4, null, null, null, chanList, accepted, originX, originZ, false, false)) {
                     chanList.add(satChan);
                     for (int idx = 0; idx < GNN; idx++) {
                         if (compId[idx] == c) accepted[idx] = true;
@@ -1086,7 +1064,53 @@ public final class GreatMarshes {
             }
         }
 
-        // Cross-river width quality gate: reject narrow parallel strips
+        // 单调阶梯闭合修正：仅对阶梯潜水面执行，确保任意 K 级湿格 8 邻域不存在低于 K 的干格或 >1 格跃迁
+        if (stepped) {
+            double floorWL = Math.max(SEA + 0.55, host.outLevel());
+            for (int pass = 0; pass < 8; pass++) {
+                boolean changed = false;
+                for (int j = 0; j < GN; j++) {
+                    for (int i = 0; i < GN; i++) {
+                        int u = j * GN + i;
+                        if (!accepted[u]) continue;
+                        double wU = hWtArr[u];
+                        double topU = Math.ceil(wU) - 1.0;
+                        boolean mustDrop = false;
+                        for (int k = 0; k < 8; k++) {
+                            int vi = i + NB8_DX[k], vj = j + NB8_DZ[k];
+                            if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) {
+                                mustDrop = true;
+                                break;
+                            }
+                            int v = vj * GN + vi;
+                            if (accepted[v]) {
+                                if (hWtArr[v] < wU - 1.5) {
+                                    mustDrop = true;
+                                    break;
+                                }
+                            } else if (!riverDrain[v] && !riverPortal[v]) {
+                                if ((forbidden[v] && forbFloor[v] < topU + 0.10)
+                                        || (!forbidden[v] && hDep[v] < topU - 0.55)) {
+                                    mustDrop = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (mustDrop) {
+                            if (wU - 1.0 >= floorWL && hDep[u] < (wU - 1.0) - 0.05) {
+                                hWtArr[u] = wU - 1.0;
+                            } else {
+                                accepted[u] = false;
+                            }
+                            changed = true;
+                        }
+                    }
+                }
+                if (!changed) break;
+            }
+        }
+
+        // 跨河宽度门禁：拒绝贴河狭长边槽
         final int nBins = 45;
         final double binShift = nBins * 0.5;
         double[] binMinV = new double[nBins];
@@ -1120,26 +1144,27 @@ public final class GreatMarshes {
             }
         }
         double meanCrossW = nB2 > 0 ? (sumW2 / nB2) : (nBAll > 0 ? (sumWAll / nBAll) : 0.0);
+        double effRivW = Math.min(36.0, rivW);
         if (terminal) {
-            if (meanCrossW < Math.max(72.0, rivW * 3.0) || maxCrossW < Math.max(105.0, rivW * 4.0)) {
+            if (meanCrossW < Math.max(58.0, effRivW * 2.2) || maxCrossW < Math.max(82.0, effRivW * 2.8)) {
                 return null;
             }
         } else {
-            if (meanCrossW < Math.max(95.0, rivW * 3.0) || maxCrossW < Math.max(135.0, rivW * 3.8)) {
+            if (meanCrossW < Math.max(66.0, effRivW * 2.2) || maxCrossW < Math.max(96.0, effRivW * 2.8)) {
                 return null;
             }
         }
 
-        // Chamfer distance from accepted wet boundary (sub-grid contour offset)
-        double[] distToWet = computeContourSignedDistance(accepted, hDep, effectiveWL);
+        // 等值面有符号距（按局部潜水面 hDep - hWt 算）
+        double[] distToWet = computeContourSignedDistanceRelative(accepted, hDep, hWtArr);
 
-        // Trim unused sag outside accepted flooded zone (keep natural riverbank levee intact along marsh shore)
+        // 裁剪非湿域残留形变并 8 邻平滑（保证 <= 1.2 格天然堤 / <= 2.2 格浅槽）
         for (int idx = 0; idx < GNN; idx++) {
             if (!accepted[idx]) {
                 if (sag[idx] > 0.0) {
-                    sag[idx] *= 1.0 - sstep(2.0, 14.0, distToWet[idx]);
+                    sag[idx] *= 1.0 - sstep(2.0, 12.0, distToWet[idx]);
                 } else if (sag[idx] < 0.0) {
-                    sag[idx] *= 1.0 - sstep(24.0, 64.0, distToWet[idx]);
+                    sag[idx] *= 1.0 - sstep(14.0, 28.0, distToWet[idx]);
                 }
                 hDep[idx] = h0[idx] - sag[idx];
             }
@@ -1161,11 +1186,11 @@ public final class GreatMarshes {
                 }
                 if (cnt > 0) {
                     double blended = 0.50 * sag[idx] + 0.50 * (sum / cnt);
-                    if (h0[idx] - sag[idx] >= effectiveWL - 0.05 && blended > 0.0
-                            && h0[idx] - blended < effectiveWL + 0.05) {
-                        blended = Math.max(0.0, h0[idx] - (effectiveWL + 0.05));
+                    if (h0[idx] - sag[idx] >= hWtArr[idx] - 0.05 && blended > 0.0
+                            && h0[idx] - blended < hWtArr[idx] + 0.05) {
+                        blended = Math.max(0.0, h0[idx] - (hWtArr[idx] + 0.05));
                     }
-                    sagSm[idx] = blended;
+                    sagSm[idx] = Math.max(-MAX_LEVEE_LIFT, Math.min(MAX_SLOUGH_CUT, blended));
                 }
             }
         }
@@ -1176,7 +1201,7 @@ public final class GreatMarshes {
             }
         }
 
-        // Build meandering river-to-marsh inlet & outlet channels with acute downstream angles (or validate straddling river engulfment)
+        // 建立自然进/出水汊道（严禁强切 >2.5 格高坎）或校验跨河漫淹
         double angleScore = 1.0;
         if (straddle) {
             int rivInAcc = 0;
@@ -1230,16 +1255,17 @@ public final class GreatMarshes {
                 int hitIn1 = (int) cand[1];
                 double utx = cand[5], utz = cand[6];
                 int deep = deepenIntoAccepted(accepted, distToWet, hitIn1);
+                double wlInEnd = hWtArr[deep];
                 double hwIn1 = Math.max(4.5, Math.min(10.5, spHW[k] * 0.56));
                 ChannelArc in1 = buildRiverToMarshChannelToNode(st.seed, spX[k], spZ[k], utx, utz,
-                    spLv[k], effectiveWL, hwIn1, true, originX, originZ, deep);
-                boolean okIn1 = validChannelArc(in1, 6.5, spX, spZ, spHW, chanList, true, false);
+                    spLv[k], wlInEnd, hwIn1, true, originX, originZ, deep);
+                boolean okIn1 = validChannelArc(in1, 3.5, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
                 if (!okIn1) {
                     double lxIn1 = originX + (deep % GN) * STEP, lzIn1 = originZ + (deep / GN) * STEP;
                     in1 = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deep,
                         spX[k], spZ[k], lxIn1, lzIn1, utx, utz, true, true,
-                        spLv[k], effectiveWL, hwIn1, hwIn1 * 1.25, 2.2, 7.5, chanList);
-                    okIn1 = validChannelArc(in1, 7.5, spX, spZ, spHW, chanList, true, false);
+                        spLv[k], wlInEnd, hwIn1, hwIn1 * 1.25, 2.0, 4.8, chanList);
+                    okIn1 = validChannelArc(in1, 4.8, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
                 }
                 if (!okIn1) continue;
 
@@ -1265,16 +1291,17 @@ public final class GreatMarshes {
                     int hitOut1 = (int) oc[1];
                     double outUtx = oc[5], outUtz = oc[6];
                     int deepOut1 = deepenIntoAccepted(accepted, distToWet, hitOut1);
+                    double wlOutStart = hWtArr[deepOut1];
                     double hwOut1 = Math.max(5.5, Math.min(13.5, spHW[ok] * outMult));
                     ChannelArc out1 = buildRiverToMarshChannelToNode(st.seed, spX[ok], spZ[ok], outUtx, outUtz,
-                        effectiveWL, spLv[ok], hwOut1, false, originX, originZ, deepOut1);
-                    boolean okOut1 = validChannelArc(out1, 6.5, spX, spZ, spHW, chanList, false, true);
+                        wlOutStart, spLv[ok], hwOut1, false, originX, originZ, deepOut1);
+                    boolean okOut1 = validChannelArc(out1, 3.5, spX, spZ, spHW, chanList, accepted, originX, originZ, false, true);
                     if (!okOut1) {
                         double lxOut1 = originX + (deepOut1 % GN) * STEP, lzOut1 = originZ + (deepOut1 / GN) * STEP;
                         out1 = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deepOut1,
                             spX[ok], spZ[ok], lxOut1, lzOut1, outUtx, outUtz, true, false,
-                            effectiveWL, spLv[ok], hwOut1 * 1.15, hwOut1, 2.4, 7.5, chanList);
-                        okOut1 = validChannelArc(out1, 7.5, spX, spZ, spHW, chanList, false, true);
+                            wlOutStart, spLv[ok], hwOut1 * 1.15, hwOut1, 2.0, 4.8, chanList);
+                        okOut1 = validChannelArc(out1, 4.8, spX, spZ, spHW, chanList, accepted, originX, originZ, false, true);
                     }
                     if (okOut1) {
                         candCosOut = oc[3];
@@ -1320,16 +1347,17 @@ public final class GreatMarshes {
                     double utx = cand[5], utz = cand[6];
                     int deepIn2 = deepenIntoAccepted(accepted, distToWet, hitIn2);
                     if (Math.hypot((deepIn2 % GN - deepIn1 % GN) * STEP, (deepIn2 / GN - deepIn1 / GN) * STEP) < 55.0) continue;
+                    double wlIn2End = hWtArr[deepIn2];
                     double hwIn2 = Math.max(3.6, Math.min(8.5, spHW[k] * 0.44));
                     ChannelArc in2 = buildRiverToMarshChannelToNode(st.seed, spX[k], spZ[k], utx, utz,
-                        spLv[k], effectiveWL, hwIn2, true, originX, originZ, deepIn2);
-                    boolean okIn2 = validChannelArc(in2, 6.5, spX, spZ, spHW, chanList, true, false);
+                        spLv[k], wlIn2End, hwIn2, true, originX, originZ, deepIn2);
+                    boolean okIn2 = validChannelArc(in2, 3.5, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
                     if (!okIn2) {
                         double lxIn2 = originX + (deepIn2 % GN) * STEP, lzIn2 = originZ + (deepIn2 / GN) * STEP;
                         in2 = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deepIn2,
                             spX[k], spZ[k], lxIn2, lzIn2, utx, utz, true, true,
-                            spLv[k], effectiveWL, hwIn2, hwIn2 * 1.25, 2.2, 7.5, chanList);
-                        okIn2 = validChannelArc(in2, 7.5, spX, spZ, spHW, chanList, true, false);
+                            spLv[k], wlIn2End, hwIn2, hwIn2 * 1.25, 2.0, 4.8, chanList);
+                        okIn2 = validChannelArc(in2, 4.8, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
                     }
                     if (okIn2) {
                         chanList.add(in2);
@@ -1391,30 +1419,30 @@ public final class GreatMarshes {
                 }
                 double hwStart = Math.max(3.5, Math.min(16.0, inf.hw()));
                 double hwEnd = Math.max(hwStart * 1.35, 11.0);
-                double dep = Math.max(2.2, 2.0 + 1.5 * mc.areaFrac());
-                double maxCut = (k == 0) ? 6.5 : 10.5;
+                double dep = MAX_SLOUGH_CUT;
+                double maxCut = (k == 0) ? 3.5 : 5.5;
                 long chanSeed = st.seed ^ ((long) (k + 1) * 0x9E3779B97F4A7C15L);
                 ChannelArc tIn = buildArcCubic(chanSeed, inf.x(), inf.z(), p1x, p1z, p2x, p2z, lx, lz,
                     lvStart, effectiveWL, hwStart, hwEnd, dep, dep);
                 fitDescendingInflowLevels(tIn, lvStart, effectiveWL);
-                if (!validChannelArc(tIn, maxCut, null, null, null, chanList, true, false)) {
+                if (!validChannelArc(tIn, maxCut, null, null, null, chanList, accepted, originX, originZ, true, false)) {
                     tIn = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deepEntry,
                         inf.x(), inf.z(), lx, lz, utx, utz, false, true,
                         lvStart, effectiveWL, hwStart, hwEnd, dep, maxCut, chanList);
                     fitDescendingInflowLevels(tIn, lvStart, effectiveWL);
-                    if (!validChannelArc(tIn, maxCut, null, null, null, chanList, true, false)) return null;
+                    if (!validChannelArc(tIn, maxCut, null, null, null, chanList, accepted, originX, originZ, true, false)) return null;
                 }
                 chanList.add(tIn);
                 angleScore = Math.min(angleScore, 0.55 + 0.45 * Math.max(0.35, cosTerm));
             }
         }
-        gradeChannelsToBasinShore(chanList, distToWet, originX, originZ, effectiveWL);
+        gradeChannelsToBasinShore(chanList, distToWet, hWtArr, originX, originZ, effectiveWL);
 
-        // allowDomain: 1.0 across flooded body & adjacent rising shoreline (<=8m), fading 1->0 over 8..20m
         float[] sagF = new float[GNN];
         float[] domF = new float[GNN];
         float[] distF = new float[GNN];
         float[] hDepF = new float[GNN];
+        float[] hWtF = new float[GNN];
 
         double sumX = 0.0, sumZ = 0.0;
         double minWx = Double.POSITIVE_INFINITY, maxWx = Double.NEGATIVE_INFINITY;
@@ -1428,9 +1456,11 @@ public final class GreatMarshes {
                 sagF[idx] = (float) sag[idx];
                 hDepF[idx] = (float) hDep[idx];
                 distF[idx] = (float) distToWet[idx];
+                hWtF[idx] = (float) hWtArr[idx];
 
                 double dW = distToWet[idx];
                 double dom;
+                double localWt = hWtArr[idx];
                 if (accepted[idx]) {
                     dom = 1.0;
                     sumX += wx;
@@ -1440,10 +1470,11 @@ public final class GreatMarshes {
                     if (wx > maxWx) maxWx = wx;
                     if (wz < minWz) minWz = wz;
                     if (wz > maxWz) maxWz = wz;
-                } else if (!forbidden[idx] && !riverDrain[idx] && !riverPortal[idx] && dW <= 24.0
-                        && hDep[idx] >= effectiveWL - 0.05
-                        && spill[idx] >= effectiveWL + SPILL_MARGIN) {
+                } else if (!forbidden[idx] && !riverDrain[idx] && !riverPortal[idx] && dW <= 16.0
+                        && hDep[idx] >= localWt - 0.05
+                        && spillRel[idx] >= SPILL_MARGIN) {
                     boolean safeRim = true;
+                    double minAllowNb = Math.ceil(localWt) - 0.85;
                     for (int k = 0; k < 8; k++) {
                         int vi = i + NB8_DX[k], vj = j + NB8_DZ[k];
                         if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) {
@@ -1452,13 +1483,13 @@ public final class GreatMarshes {
                         }
                         int nb = vj * GN + vi;
                         if (forbidden[nb] || riverDrain[nb] || riverPortal[nb]
-                                || spill[nb] < effectiveWL + SPILL_MARGIN
-                                || (!accepted[nb] && hDep[nb] < effectiveWL - 0.05)) {
+                                || spillRel[nb] < SPILL_MARGIN
+                                || (!accepted[nb] && hDep[nb] < minAllowNb)) {
                             safeRim = false;
                             break;
                         }
                     }
-                    dom = safeRim ? (1.0 - sstep(10.0, 24.0, dW)) : 0.0;
+                    dom = safeRim ? (1.0 - sstep(6.0, 16.0, dW)) : 0.0;
                 } else {
                     dom = 0.0;
                 }
@@ -1474,11 +1505,44 @@ public final class GreatMarshes {
         double halfZ = Math.max(28.0, 0.5 * (maxWz - minWz) + 14.0);
 
         return new Basin(
-            mc.mode(), engulf, originX, originZ, floodCx, floodCz, halfX, halfZ,
+            mc.mode(), engulf, stepped, originX, originZ, floodCx, floodCz, halfX, halfZ,
             effectiveWL, mc.qIn(), mc.qOut(), mc.eMarsh(), mc.areaFrac(),
             wetArea, meanCrossW, angleScore,
-            sagF, domF, distF, hDepF, chanList.toArray(new ChannelArc[0])
+            sagF, domF, distF, hDepF, hWtF, chanList.toArray(new ChannelArc[0])
         );
+    }
+
+    /** 构造顺缓坡泛滥平原潜水面 $H_{\text{wt}}$（平缓/终流盆取恒定水位，坡降泛滥平原顺河脊线性投影并量化至 ≤1 格台阶）。 */
+    private static void buildWaterTableGrid(double originX, double originZ, boolean stepped, double effectiveWL,
+                                            MacroHydro.MarshHostInfo host, double[] spX, double[] spZ, double[] spLv,
+                                            double[] hWtOut) {
+        if (!stepped || spX == null || spX.length < 2) {
+            Arrays.fill(hWtOut, effectiveWL);
+            return;
+        }
+        double minLv = host.outLevel(), maxLv = host.inLevel();
+        for (int j = 0; j < GN; j++) {
+            double wz = originZ + j * STEP;
+            for (int i = 0; i < GN; i++) {
+                double wx = originX + i * STEP;
+                double bestD2 = Double.POSITIVE_INFINITY;
+                double projLv = effectiveWL;
+                for (int k = 0; k + 1 < spX.length; k++) {
+                    double ax = spX[k], az = spZ[k];
+                    double vx = spX[k + 1] - ax, vz = spZ[k + 1] - az;
+                    double l2 = vx * vx + vz * vz;
+                    double t = l2 > 1e-9 ? Math.max(0.0, Math.min(1.0, ((wx - ax) * vx + (wz - az) * vz) / l2)) : 0.0;
+                    double px = ax + vx * t, pz = az + vz * t;
+                    double d2 = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
+                    if (d2 < bestD2) {
+                        bestD2 = d2;
+                        projLv = host.spineLv()[k] + (host.spineLv()[k + 1] - host.spineLv()[k]) * t;
+                    }
+                }
+                double clamped = Math.max(Math.max(SEA + 0.55, minLv), Math.min(maxLv, projLv));
+                hWtOut[j * GN + i] = Math.floor(clamped) + 0.5;
+            }
+        }
     }
 
     private static double[] computeForbiddenDistance(boolean[] forbidden) {
@@ -1519,7 +1583,6 @@ public final class GreatMarshes {
         return d;
     }
 
-    /** Expands seeded host-river pixels across the 73x73 grid via 8-connected BFS and marks remaining river pixels as foreign. */
     private static boolean expandHostRiverAndMarkForeign(double[] rEdge, double[] nearRivWL,
                                                          boolean[] onHostRiver, boolean[] foreignRiver,
                                                          boolean checkWL, double wlLo, double wlHi) {
@@ -1555,9 +1618,10 @@ public final class GreatMarshes {
     }
 
     private static void classifyRiverBlocks(boolean[] onRiver, boolean[] onHostRiver, double[] nearRivWL, double[] rEffArr,
-                                            boolean engulf, double wl,
+                                            boolean engulf, double[] hWtArr,
                                             boolean[] riverDrainOut, boolean[] riverPortalOut) {
         for (int idx = 0; idx < GNN; idx++) {
+            double wl = hWtArr[idx];
             if (!onRiver[idx]) {
                 riverDrainOut[idx] = false;
                 riverPortalOut[idx] = false;
@@ -1579,72 +1643,77 @@ public final class GreatMarshes {
         }
     }
 
-    private static void buildDepSurface(double[] h0, double[] hMacro, double[] rEdge, double[] env, double[] boxFade,
-                                        double[] rawTex, double[] shoalMask, double[] isletMask, double[] rimBand,
+    /** 严格冲积尺度微地形表面构建：浅汊道微下挖 <= 2.2 格、近河天然沙堤 <= 1.2 格（彻底废除人工深坑与百米围堰）。 */
+    private static void buildDepSurface(double[] h0, double[] hMacro, double[] rEdge, double[] env,
+                                        double[] rawTex, double[] shoalMask, double[] isletMask, double[] sillW,
                                         boolean[] forbidden, double[] foreignDist,
-                                        boolean engulf, boolean lateralThru, double wl, double hRef, double areaFrac, double extraBoost,
+                                        boolean engulf, boolean lateralThru, double[] hWtArr,
                                         double[] sagOut, double[] hDepOut) {
-        double baseSag = Math.max(2.8, Math.min(7.8, (hRef - wl) + 2.8 + 1.6 * areaFrac)) + extraBoost;
-        double bedMin = Math.max(SEA - 3.2, wl - 4.4);
-        double wTop = Math.ceil(wl) - 1.0;
-        double shoalFloor = Math.min(wTop - 0.18, Math.max(wTop - 0.55, wl - 1.05));
         for (int idx = 0; idx < GNN; idx++) {
             if (forbidden[idx]) {
                 sagOut[idx] = 0.0;
                 hDepOut[idx] = h0[idx];
                 continue;
             }
+            double wl = hWtArr[idx];
+            double bedMin = Math.max(SEA - 2.6, wl - MAX_SLOUGH_CUT - 0.6);
+            double wTop = Math.ceil(wl) - 1.0;
+            double shoalFloor = Math.min(wTop - 0.18, Math.max(wTop - 0.55, wl - 0.95));
+
             double e = env[idx];
             double sag = 0.0;
             if (e > 1e-5) {
-                double raw = e * Math.max(0.0, baseSag + rawTex[idx]);
+                double wantCut = e * Math.min(MAX_SLOUGH_CUT, 1.35 + 0.85 * rawTex[idx]);
                 double maxAllowed = Math.max(0.0, h0[idx] - bedMin);
-                sag = Math.min(raw, maxAllowed);
+                sag = Math.min(wantCut, maxAllowed);
             }
             double target = h0[idx] - sag;
             double sm = shoalMask[idx];
             if (sm > 1e-4 && target < shoalFloor && h0[idx] > shoalFloor) {
-                target = target + (shoalFloor - target) * (0.88 * sm);
+                target = target + (shoalFloor - target) * (0.85 * sm);
             }
             double im = isletMask[idx];
-            if (im > 1e-4 && h0[idx] > wTop + 0.25) {
-                double isletTop = Math.min(h0[idx], wTop + 0.45 + 0.75 * im);
+            if (im > 1e-4 && h0[idx] > wTop + 0.20) {
+                double isletTop = Math.min(h0[idx], wTop + 0.35 + 0.65 * im);
                 if (isletTop > target) {
                     target = target + (isletTop - target) * im;
                 }
             }
-            double rb = rimBand[idx];
-            if (rb > 1e-4 && hMacro[idx] >= SEA - 0.45 && h0[idx] >= wl - 2.6) {
-                double rimTarget = wl + 1.05 + 0.25 * (0.5 + 0.5 * rawTex[idx]);
-                if (target < rimTarget) {
-                    target = target + (rimTarget - target) * rb;
+            // 仅在非跨河泛滥平原自然岸脊叠加 <= 1.2 格天然冲积砂堤（严格门控原地面已贴近潜水面，杜绝高围堰）
+            double foreignClear = sstep(12.0, 28.0, foreignDist[idx]);
+            if (lateralThru && rEdge[idx] >= 2.0 && rEdge[idx] <= 52.0 && foreignClear > 1e-4
+                    && h0[idx] >= containFloor(wl) - MAX_LEVEE_LIFT) {
+                double leveeTop = Math.min(h0[idx] + MAX_LEVEE_LIFT, wl + 1.05);
+                if (target < leveeTop && hMacro[idx] >= wl - 2.5) {
+                    double wLev = sstep(2.0, 8.0, rEdge[idx]) * (1.0 - sstep(34.0, 52.0, rEdge[idx])) * foreignClear;
+                    target = target + (leveeTop - target) * wLev;
+                }
+            } else if (!engulf && !lateralThru && rEdge[idx] >= 2.0 && rEdge[idx] <= 30.0 && foreignClear > 1e-4
+                    && h0[idx] >= containFloor(wl) - MAX_LEVEE_LIFT) {
+                double leveeTop = Math.min(h0[idx] + MAX_LEVEE_LIFT, wl + 1.05);
+                if (target < leveeTop && hMacro[idx] >= wl - 2.5) {
+                    double wLev = sstep(2.0, 6.0, rEdge[idx]) * (1.0 - sstep(20.0, 30.0, rEdge[idx])) * foreignClear;
+                    target = target + (leveeTop - target) * wLev;
                 }
             }
-            // Natural floodplain riverbank terrace/levee for non-engulfing basins (wide terrace for lateral throughput marshes, skipped when engulfing or near foreign rivers)
-            double foreignClear = sstep(12.0, 32.0, foreignDist[idx]);
-            if (lateralThru && rEdge[idx] >= 2.0 && rEdge[idx] <= 104.0 && foreignClear > 1e-4) {
-                double sillTarget = wl + 1.25;
-                if (target < sillTarget && hMacro[idx] >= wl - 3.5) {
-                    double wSill = sstep(2.0, 12.0, rEdge[idx]) * (1.0 - sstep(76.0, 104.0, rEdge[idx])) * foreignClear;
-                    target = target + (sillTarget - target) * wSill;
-                }
-            } else if (!engulf && !lateralThru && rEdge[idx] >= 2.0 && rEdge[idx] <= 34.0 && foreignClear > 1e-4) {
-                double sillTarget = wl + 1.25;
-                if (target < sillTarget && hMacro[idx] >= wl - 3.5) {
-                    double wSill = sstep(2.0, 6.0, rEdge[idx]) * (1.0 - sstep(26.0, 34.0, rEdge[idx])) * foreignClear;
-                    target = target + (sillTarget - target) * wSill;
+            // 自然冲积滨岸微槛：仅在原地面已贴近潜水面且紧靠湿地外缘时封顶 <= 1.2 格补平微洼（杜绝高围堰）
+            double sw = sillW[idx];
+            if (sw > 1e-4 && hMacro[idx] >= SEA - 0.35 && h0[idx] >= containFloor(wl) - MAX_LEVEE_LIFT) {
+                double sillTop = Math.min(h0[idx] + MAX_LEVEE_LIFT, wl + 0.78 + 0.24 * rawTex[idx]);
+                if (target < sillTop) {
+                    target = target + (sillTop - target) * sw;
                 }
             }
-            sagOut[idx] = h0[idx] - target;
-            hDepOut[idx] = target;
+            sagOut[idx] = Math.max(-MAX_LEVEE_LIFT, Math.min(MAX_SLOUGH_CUT, h0[idx] - target));
+            hDepOut[idx] = h0[idx] - sagOut[idx];
         }
     }
 
-    /** Barnes Priority-Flood on fixed 73x73 array using primitive binary min-heap (deterministic tie-break on idx). */
-    private static void runPriorityFlood(double[] hDep, double[] h0, double[] forbFloor,
-                                         boolean[] forbidden, boolean[] riverDrain, boolean[] riverPortal,
-                                         double wl, double[] spillOut) {
-        Arrays.fill(spillOut, Double.POSITIVE_INFINITY);
+    /** 基于相对潜水面水深 {@code hDep - hWt} 的单遍确定性 Barnes Priority-Flood 圈闭求解。 */
+    private static void runRelativePriorityFlood(double[] hDep, double[] h0, double[] forbFloor, double[] hWtArr,
+                                                 boolean[] forbidden, boolean[] riverDrain, boolean[] riverPortal,
+                                                 double[] spillRelOut) {
+        Arrays.fill(spillRelOut, Double.POSITIVE_INFINITY);
         boolean[] closed = new boolean[GNN];
         double[] heapV = new double[GNN * 2];
         int[] heapI = new int[GNN * 2];
@@ -1655,25 +1724,27 @@ public final class GreatMarshes {
                 int idx = j * GN + i;
                 boolean border = (i == 0 || i == GN - 1 || j == 0 || j == GN - 1);
                 if (forbidden[idx]) {
-                    double v = forbFloor[idx];
-                    spillOut[idx] = v;
+                    double vRel = forbFloor[idx] - hWtArr[idx];
+                    spillRelOut[idx] = vRel;
                     closed[idx] = true;
-                    heapPush(heapV, heapI, heapLen, v, idx);
+                    heapPush(heapV, heapI, heapLen, vRel, idx);
                 } else if (riverPortal[idx]) {
-                    spillOut[idx] = wl + SPILL_MARGIN + 0.5;
+                    spillRelOut[idx] = SPILL_MARGIN + 0.5;
                     closed[idx] = true;
                 } else if (riverDrain[idx] || border) {
-                    double v = border ? Math.max(h0[idx], hDep[idx]) : Math.min(hDep[idx], wl - 0.1);
-                    spillOut[idx] = v;
+                    double vRel = border
+                        ? (Math.max(h0[idx], hDep[idx]) - hWtArr[idx])
+                        : Math.min(hDep[idx] - hWtArr[idx], -0.1);
+                    spillRelOut[idx] = vRel;
                     closed[idx] = true;
-                    heapPush(heapV, heapI, heapLen, v, idx);
+                    heapPush(heapV, heapI, heapLen, vRel, idx);
                 }
             }
         }
 
         while (heapLen[0] > 0) {
             int topIdx = heapI[0];
-            double topSpill = heapV[0];
+            double topSpillRel = heapV[0];
             heapPop(heapV, heapI, heapLen);
             int ui = topIdx % GN, uj = topIdx / GN;
             for (int k = 0; k < 8; k++) {
@@ -1681,21 +1752,21 @@ public final class GreatMarshes {
                 if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
                 int v = vj * GN + vi;
                 if (closed[v]) continue;
-                double cand = Math.max(topSpill, hDep[v]);
-                spillOut[v] = cand;
+                double cand = Math.max(topSpillRel, hDep[v] - hWtArr[v]);
+                spillRelOut[v] = cand;
                 closed[v] = true;
                 heapPush(heapV, heapI, heapLen, cand, v);
             }
         }
     }
 
-    private static int countEnclosed(double[] hDep, double[] spill, boolean[] forbidden,
-                                     boolean[] riverDrain, boolean[] riverPortal, double wl) {
+    private static int countRelativeEnclosed(double[] hDep, double[] hWtArr, double[] spillRel,
+                                             boolean[] forbidden, boolean[] riverDrain, boolean[] riverPortal) {
         int c = 0;
         for (int idx = 0; idx < GNN; idx++) {
             if (!forbidden[idx] && !riverDrain[idx] && !riverPortal[idx]
-                    && hDep[idx] < wl - 0.05
-                    && spill[idx] >= wl + SPILL_MARGIN) {
+                    && (hDep[idx] - hWtArr[idx]) < -0.05
+                    && spillRel[idx] >= SPILL_MARGIN) {
                 c++;
             }
         }
@@ -1735,9 +1806,9 @@ public final class GreatMarshes {
     }
 
     private static ChannelArc buildSaddleChannel(long seed, int satStart, int primaryComp, int[] compId,
-                                                 double[] hDep, boolean[] forbidden, boolean[] onRiver,
+                                                 double[] hDep, double[] hWtArr, boolean[] forbidden, boolean[] onRiver,
                                                  double originX, double originZ,
-                                                 double effectiveWL, double hw, double depth) {
+                                                 double hw, double depth) {
         double[] cost = new double[GNN];
         int[] parent = new int[GNN];
         Arrays.fill(cost, Double.POSITIVE_INFINITY);
@@ -1765,8 +1836,8 @@ public final class GreatMarshes {
                 if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
                 int v = vj * GN + vi;
                 if (forbidden[v] || onRiver[v]) continue;
-                double excess = Math.max(0.0, hDep[v] - effectiveWL);
-                if (excess > 6.5) continue;
+                double excess = Math.max(0.0, hDep[v] - hWtArr[v]);
+                if (excess > 2.8) continue;
                 double vx = originX + vi * STEP, vz = originZ + vj * STEP;
                 double tex = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x6A43L, vx, vz, 56.0, 2, 0.5);
                 double stepCost = NB8_DIST[k] * (1.0 + 3.0 * excess + 0.45 * tex);
@@ -1795,7 +1866,6 @@ public final class GreatMarshes {
             xs[k] = originX + (idx % GN) * STEP;
             zs[k] = originZ + (idx / GN) * STEP;
         }
-        // Two passes of endpoint-preserving Chaikin smoothing so saddle channels curve smoothly rather than zig-zagging on 8m grid
         for (int pass = 0; pass < 2 && xs.length >= 3; pass++) {
             int m = (xs.length - 1) * 2;
             double[] nxs = new double[m], nzs = new double[m];
@@ -1825,20 +1895,21 @@ public final class GreatMarshes {
         double dC = Math.hypot(dxC, dzC);
         double nx = dC > 1e-6 ? -dzC / dC : 0.0;
         double nz = dC > 1e-6 ? dxC / dC : 0.0;
+        double lv0 = hWtArr[satStart], lv1 = hWtArr[goal];
         for (int k = 0; k < fn; k++) {
             double t = k / (double) (fn - 1);
             double sinEnv = Math.sin(Math.PI * t);
             double lat = Math.min(8.5, 0.14 * dC) * sinEnv * Relief.fbmPublic(seed ^ 0x6A44L, xs[k], zs[k], 44.0, 2, 0.5);
             xs[k] += nx * lat;
             zs[k] += nz * lat;
-            lvs[k] = effectiveWL;
+            lvs[k] = lv0 + (lv1 - lv0) * sstep01(t);
             hws[k] = hw * (0.85 + 0.35 * sinEnv * Relief.fbmPublic(seed ^ 0x6A45L, xs[k], zs[k], 40.0, 2, 0.5));
             deps[k] = depth;
         }
         return new ChannelArc(xs, zs, lvs, hws, deps);
     }
 
-    private static double[] computeContourSignedDistance(boolean[] accepted, double[] hDep, double wl) {
+    private static double[] computeContourSignedDistanceRelative(boolean[] accepted, double[] hDep, double[] hWtArr) {
         double[] dOut = new double[GNN];
         double[] dIn = new double[GNN];
         Arrays.fill(dOut, 1e6);
@@ -1852,15 +1923,15 @@ public final class GreatMarshes {
                     if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
                     int v = vj * GN + vi;
                     if (accepted[u] && !accepted[v]) {
-                        double denom = hDep[v] - hDep[u];
-                        double f = denom > 1e-4 ? Math.max(0.05, Math.min(0.95, (wl - hDep[u]) / denom)) : 0.5;
+                        double relU = hDep[u] - hWtArr[u], relV = hDep[v] - hWtArr[v];
+                        double denom = relV - relU;
+                        double f = denom > 1e-4 ? Math.max(0.05, Math.min(0.95, (-relU) / denom)) : 0.5;
                         dIn[u] = Math.min(dIn[u], f * NB8_DIST[k]);
                         dOut[v] = Math.min(dOut[v], (1.0 - f) * NB8_DIST[k]);
                     }
                 }
             }
         }
-        // Two-pass 2D chamfer sweep forward + backward
         for (int pass = 0; pass < 2; pass++) {
             for (int j = 0; j < GN; j++) {
                 for (int i = 0; i < GN; i++) {
@@ -2047,20 +2118,39 @@ public final class GreatMarshes {
             double s1 = Math.min(48.0, 0.34 * dist);
             double p1x = rx + s1 * depX, p1z = rz + s1 * depZ;
             double p2x = lx - 0.30 * dxC, p2z = lz - 0.30 * dzC;
-            return buildArcCubic(seed, rx, rz, p1x, p1z, p2x, p2z, lx, lz, lvStart, lvEnd, hw, hw * 1.25, 2.2, 2.2);
+            return buildArcCubic(seed, rx, rz, p1x, p1z, p2x, p2z, lx, lz, lvStart, lvEnd, hw, hw * 1.25, MAX_SLOUGH_CUT, MAX_SLOUGH_CUT);
         } else {
             double appX = cos24 * utx - sin24 * latX;
             double appZ = cos24 * utz - sin24 * latZ;
             double s2 = Math.min(48.0, 0.34 * dist);
             double p1x = lx + 0.30 * (rx - lx), p1z = lz + 0.30 * (rz - lz);
             double p2x = rx - s2 * appX, p2z = rz - s2 * appZ;
-            return buildArcCubic(seed, lx, lz, p1x, p1z, p2x, p2z, rx, rz, lvStart, lvEnd, hw * 1.15, hw, 2.4, 2.4);
+            return buildArcCubic(seed, lx, lz, p1x, p1z, p2x, p2z, rx, rz, lvStart, lvEnd, hw * 1.15, hw, MAX_SLOUGH_CUT, MAX_SLOUGH_CUT);
         }
+    }
+
+    private static boolean isInOrNearAccepted(boolean[] accepted, double originX, double originZ, double x, double z) {
+        if (accepted == null) return false;
+        int i0 = (int) Math.round((x - originX) / STEP);
+        int j0 = (int) Math.round((z - originZ) / STEP);
+        for (int dj = -1; dj <= 1; dj++) {
+            int j = j0 + dj;
+            if (j < 0 || j >= GN) continue;
+            for (int di = -1; di <= 1; di++) {
+                int i = i0 + di;
+                if (i >= 0 && i < GN && accepted[j * GN + i]) {
+                    double gx = originX + i * STEP, gz = originZ + j * STEP;
+                    if (Math.hypot(x - gx, z - gz) <= STEP * 1.1) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean validChannelArc(ChannelArc arc, double maxCutHill,
                                            double[] spX, double[] spZ, double[] spHW,
                                            List<ChannelArc> existingChans,
+                                           boolean[] accepted, double originX, double originZ,
                                            boolean riverAtStart, boolean riverAtEnd) {
         if (arc == null || arc.xs.length < 2) return false;
         double[] cumS = new double[arc.xs.length];
@@ -2076,6 +2166,7 @@ public final class GreatMarshes {
                 double px = sub == 0 ? arc.xs[i] : 0.5 * (arc.xs[i] + arc.xs[i + 1]);
                 double pz = sub == 0 ? arc.zs[i] : 0.5 * (arc.zs[i] + arc.zs[i + 1]);
                 double lv = sub == 0 ? arc.lvs[i] : 0.5 * (arc.lvs[i] + arc.lvs[i + 1]);
+                double hw = sub == 0 ? arc.hws[i] : 0.5 * (arc.hws[i] + arc.hws[i + 1]);
                 double sStart = sub == 0 ? cumS[i] : 0.5 * (cumS[i] + cumS[i + 1]);
                 double sEnd = totalLen - sStart;
                 double dRiverEnd = Math.min(riverAtStart ? sStart : 1e9, riverAtEnd ? sEnd : 1e9);
@@ -2109,7 +2200,27 @@ public final class GreatMarshes {
                 }
                 if (!inHostMouth) {
                     double rLim = (!riverAtStart && !riverAtEnd) ? 6.0 : 4.0;
-                    if (re <= rLim || hPre < lv - 4.5) return false;
+                    boolean centerInMarsh = isInOrNearAccepted(accepted, originX, originZ, px, pz);
+                    if (re <= rLim || (!centerInMarsh && hPre < lv - 3.5)) return false;
+                    // 自然岸堤高度自洽检查：禁止在低矮无岸处强筑高堤，要求湿域外的两岸自然地形距水面余量在 1.2 格内
+                    if (i + 1 < arc.xs.length) {
+                        double sx = arc.xs[i + 1] - arc.xs[i], sz = arc.zs[i + 1] - arc.zs[i];
+                        double sl = Math.hypot(sx, sz);
+                        if (sl > 1e-6) {
+                            double nx = -sz / sl, nz = sx / sl;
+                            double bankOff = hw + 3.0;
+                            double lx = px + nx * bankOff, lz = pz + nz * bankOff;
+                            double rx = px - nx * bankOff, rz = pz - nz * bankOff;
+                            if (!isInOrNearAccepted(accepted, originX, originZ, lx, lz)) {
+                                double hL = MacroErosion.preTalusForMarsh(lx, lz, MacroHydro.finalHeight(lx, lz));
+                                if (hL < containFloor(lv) - MAX_LEVEE_LIFT) return false;
+                            }
+                            if (!isInOrNearAccepted(accepted, originX, originZ, rx, rz)) {
+                                double hR = MacroErosion.preTalusForMarsh(rx, rz, MacroHydro.finalHeight(rx, rz));
+                                if (hR < containFloor(lv) - MAX_LEVEE_LIFT) return false;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2210,9 +2321,9 @@ public final class GreatMarshes {
                 double lvLo = Math.min(lvStart, lvEnd);
                 double lvHi = Math.max(lvStart, lvEnd);
                 double excessStart = Math.max(0.0, h0[v] - lvHi);
-                if (v != goalIdx && excessStart > maxCutHill + 4.0) continue;
+                if (v != goalIdx && excessStart > maxCutHill + 2.0) continue;
                 double excessEnd = Math.max(0.0, h0[v] - lvLo);
-                double belowBed = h0[v] < lvLo - 4.5 ? 25.0 : 0.0;
+                double belowBed = h0[v] < lvLo - 2.5 ? 40.0 : 0.0;
                 double stepCost = NB8_DIST[k] * (1.0 + 3.5 * excessStart + 0.6 * excessEnd + belowBed) + chanPen;
                 double nc = cu + stepCost;
                 if (nc < cost[v]) {
@@ -2352,6 +2463,7 @@ public final class GreatMarshes {
         double domVal = 0.0;
         double distGrid = 180.0;
         double hDepGrid = b.effectiveWL + 6.0;
+        double localWL = b.effectiveWL;
 
         if (b.sag != null && x >= b.originX && x <= b.gridMaxX && z >= b.originZ && z <= b.gridMaxZ) {
             double gx = (x - b.originX) / STEP;
@@ -2369,6 +2481,10 @@ public final class GreatMarshes {
             domVal = w00 * b.allowDomain[i00] + w10 * b.allowDomain[i10] + w01 * b.allowDomain[i01] + w11 * b.allowDomain[i11];
             distGrid = w00 * b.distToWet[i00] + w10 * b.distToWet[i10] + w01 * b.distToWet[i01] + w11 * b.distToWet[i11];
             hDepGrid = w00 * b.hDep[i00] + w10 * b.hDep[i10] + w01 * b.hDep[i01] + w11 * b.hDep[i11];
+            if (b.stepped && b.hWt != null) {
+                double wtRaw = w00 * b.hWt[i00] + w10 * b.hWt[i10] + w01 * b.hWt[i01] + w11 * b.hWt[i11];
+                localWL = Math.floor(wtRaw) + 0.99;
+            }
         }
 
         double bestDChan = Double.POSITIVE_INFINITY;
@@ -2377,7 +2493,7 @@ public final class GreatMarshes {
         for (ChannelArc arc : b.channels) {
             if (x < arc.minX || x > arc.maxX || z < arc.minZ || z > arc.maxZ) continue;
             double bestD2 = Double.POSITIVE_INFINITY;
-            double lv = b.effectiveWL, hw = 5.0, dep = 2.0;
+            double lv = localWL, hw = 5.0, dep = 2.0;
             for (int i = 0; i + 1 < arc.xs.length; i++) {
                 double ax = arc.xs[i], az = arc.zs[i];
                 double vx = arc.xs[i + 1] - ax, vz = arc.zs[i + 1] - az;
@@ -2412,6 +2528,7 @@ public final class GreatMarshes {
         out[4] = bestChanBed;
         out[5] = bestChanLv;
         out[6] = hDepGrid;
+        out[7] = localWL;
     }
 
     private static double sampleGridBilinear(double[] grid, double originX, double originZ, double wx, double wz) {
@@ -2455,40 +2572,45 @@ public final class GreatMarshes {
         }
     }
 
-    /** 将入泽/出泽分汊水道水面沿真实湿地岸线边界平齐至 effectiveWL，杜绝泽内悬空水位跃迁与侧漏。 */
-    private static void gradeChannelsToBasinShore(List<ChannelArc> chanList, double[] distToWet,
+    /** 将入泽/出泽分汊水道水面沿真实湿地岸线边界平齐至局部潜水面 $H_{\text{wt}}$。 */
+    private static void gradeChannelsToBasinShore(List<ChannelArc> chanList, double[] distToWet, double[] hWtArr,
                                                   double originX, double originZ, double effectiveWL) {
         for (ChannelArc arc : chanList) {
             int n = arc.xs.length;
             if (n < 2) continue;
             double[] cumS = new double[n];
             double[] dWet = new double[n];
+            double[] locWt = new double[n];
             for (int i = 0; i < n; i++) {
                 if (i > 0) cumS[i] = cumS[i - 1] + Math.hypot(arc.xs[i] - arc.xs[i - 1], arc.zs[i] - arc.zs[i - 1]);
                 dWet[i] = sampleGridBilinear(distToWet, originX, originZ, arc.xs[i], arc.zs[i]);
+                double w = sampleGridBilinear(hWtArr, originX, originZ, arc.xs[i], arc.zs[i]);
+                locWt[i] = w < 150.0 ? (Math.floor(w) + 0.5) : effectiveWL;
             }
             double lv0 = arc.lvs[0], lv1 = arc.lvs[n - 1];
-            if (lv0 > effectiveWL + 0.05 && Math.abs(lv1 - effectiveWL) <= 0.05) {
+            double shoreTargetIn = locWt[n - 1];
+            double shoreTargetOut = locWt[0];
+            if (lv0 > shoreTargetIn + 0.05 && Math.abs(lv1 - shoreTargetIn) <= 1.2) {
                 int iShore = n - 1;
                 for (int i = 0; i < n; i++) {
                     if (dWet[i] <= Math.max(6.0, arc.hws[i] + 4.5)) { iShore = i; break; }
                 }
                 if (iShore < n - 1) {
                     if (iShore == 0) {
-                        arc.lvs[0] = dWet[0] > 4.5 ? Math.min(lv0, effectiveWL + 1.5) : effectiveWL;
-                        for (int i = 1; i < n; i++) arc.lvs[i] = effectiveWL;
+                        arc.lvs[0] = dWet[0] > 4.5 ? Math.min(lv0, shoreTargetIn + 1.5) : shoreTargetIn;
+                        for (int i = 1; i < n; i++) arc.lvs[i] = shoreTargetIn;
                     } else {
                         double sShore = Math.max(1e-6, cumS[iShore]);
                         arc.lvs[0] = lv0;
                         for (int i = 1; i < iShore; i++) {
-                            double sstepLv = lv0 + (effectiveWL - lv0) * sstep01(cumS[i] / sShore);
+                            double sstepLv = lv0 + (shoreTargetIn - lv0) * sstep01(cumS[i] / sShore);
                             arc.lvs[i] = Math.min(arc.lvs[i], sstepLv);
                         }
-                        for (int i = iShore; i < n; i++) arc.lvs[i] = effectiveWL;
+                        for (int i = iShore; i < n; i++) arc.lvs[i] = shoreTargetIn;
                         for (int i = 1; i < iShore; i++) {
                             double segLen = Math.max(1e-6, cumS[i] - cumS[i - 1]);
                             arc.lvs[i] = Math.min(arc.lvs[i - 1],
-                                Math.max(effectiveWL, Math.max(arc.lvs[i - 1] - 0.65 * segLen, arc.lvs[i])));
+                                Math.max(shoreTargetIn, Math.max(arc.lvs[i - 1] - 0.65 * segLen, arc.lvs[i])));
                         }
                         for (int i = iShore - 1; i >= 1; i--) {
                             double segLen = Math.max(1e-6, cumS[i + 1] - cumS[i]);
@@ -2497,20 +2619,20 @@ public final class GreatMarshes {
                         }
                     }
                 }
-            } else if (Math.abs(lv0 - effectiveWL) <= 0.05 && lv1 < effectiveWL - 0.05) {
+            } else if (Math.abs(lv0 - shoreTargetOut) <= 1.2 && lv1 < shoreTargetOut - 0.05) {
                 int iShore = 0;
                 for (int i = n - 1; i >= 0; i--) {
                     if (dWet[i] <= Math.max(6.0, arc.hws[i] + 4.5)) { iShore = i; break; }
                 }
                 if (iShore > 0) {
                     if (iShore >= n - 1) {
-                        for (int i = 0; i < n - 1; i++) arc.lvs[i] = effectiveWL;
-                        arc.lvs[n - 1] = dWet[n - 1] > 4.5 ? Math.max(lv1, effectiveWL - 1.5) : effectiveWL;
+                        for (int i = 0; i < n - 1; i++) arc.lvs[i] = shoreTargetOut;
+                        arc.lvs[n - 1] = dWet[n - 1] > 4.5 ? Math.max(lv1, shoreTargetOut - 1.5) : shoreTargetOut;
                     } else {
-                        for (int i = 0; i <= iShore; i++) arc.lvs[i] = effectiveWL;
+                        for (int i = 0; i <= iShore; i++) arc.lvs[i] = shoreTargetOut;
                         double sSpan = Math.max(1e-6, cumS[n - 1] - cumS[iShore]);
                         for (int i = iShore + 1; i < n; i++) {
-                            arc.lvs[i] = effectiveWL + (lv1 - effectiveWL) * sstep01((cumS[i] - cumS[iShore]) / sSpan);
+                            arc.lvs[i] = shoreTargetOut + (lv1 - shoreTargetOut) * sstep01((cumS[i] - cumS[iShore]) / sSpan);
                         }
                     }
                 }
@@ -2523,12 +2645,11 @@ public final class GreatMarshes {
     }
 
     private static double sstep(double a, double b, double x) {
-        return sstep01((x - a) / (b - a));
+        double t = (x - a) / (b - a);
+        return t <= 0.0 ? 0.0 : t >= 1.0 ? 1.0 : t * t * (3.0 - 2.0 * t);
     }
 
     private static double sstep01(double t) {
-        if (t <= 0.0) return 0.0;
-        if (t >= 1.0) return 1.0;
-        return t * t * (3.0 - 2.0 * t);
+        return t <= 0.0 ? 0.0 : t >= 1.0 ? 1.0 : t * t * (3.0 - 2.0 * t);
     }
 }

@@ -692,7 +692,8 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                     return (tMor < 0.30 ? Blocks.STONE : tMor < 0.60 ? Blocks.ANDESITE : tMor < 0.82 ? Blocks.TUFF : Blocks.GRAVEL).defaultBlockState();
                 }
                 boolean inCirqueGlacier = ci != null && ci[0] < 0.90 && ci[1] <= 0.25 && slope < 1.15;
-                boolean inValleyGlacier = ci == null && tempLoc < -5.5 && pLoc >= 0.28 && slope < 0.85 && ridgeNorm < -0.25;
+                boolean inValleyGlacier = ci == null && tempLoc < -4.0 && pLoc >= 0.23 && slope < 0.90
+                    && ridgeNorm < 0.05 && com.wegener.erosion.MountainFastScape.macroIceFluxAt(x, z) >= 16.0;
                 if (inCirqueGlacier || inValleyGlacier) {
                     double firn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x61A36L, x, z, 26.0, 2, 0.5);
                     if (inCirqueGlacier && ci[0] < 0.58 && firn < 0.36) return Blocks.BLUE_ICE.defaultBlockState();

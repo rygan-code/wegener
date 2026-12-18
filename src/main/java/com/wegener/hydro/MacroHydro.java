@@ -2301,7 +2301,7 @@ public final class MacroHydro {
         final double qMinX, qMaxX, qMinZ, qMaxZ;
         final double seaSnapFloor;
         final double fallDrop, fallT, fallHw, fallHwV, fallPoolT, poolDepthMax, poolWidthMax, segSlope, backwaterT;
-        final double rockHard, sedFlux, mouthEstScale, seaCliffW;
+        final double rockHard, sedFlux, qIce, mouthEstScale, seaCliffW;
         final double s0, s1, s2, rh0, rh1, rh2, sf0, sf1, sf2, veg0, veg1, veg2, wet0, wet1, wet2;
         final boolean canFjord;
         final boolean fjordBackFade;
@@ -2479,6 +2479,9 @@ public final class MacroHydro {
             this.sf0 = (!wash && hasInCell) ? cellSedFlux(inCx, inCz) : this.sf2;
             this.sf1 = 0.5 * (this.sf0 + this.sf2);
             this.sedFlux = this.sf2;
+            double qI2 = !wash ? cellIceFlux(ownerCx, ownerCz) : 0.0;
+            double qI0 = (!wash && hasInCell) ? cellIceFlux(inCx, inCz) : qI2;
+            this.qIce = Math.max(qI0, qI2);
             boolean lowAny = !(l0 >= SEA + 75 && l1 >= SEA + 75 && l2 >= SEA + 75);
             double t0 = 0.0, p0c = 0.0, t1 = 0.0, p1c = 0.0, t2 = 0.0, p2c = 0.0;
             boolean coldWet = false;
@@ -5137,6 +5140,7 @@ public final class MacroHydro {
         }
         double pFj = MacroClimate.precipitation(x, z);
         double lgmBal = MacroClimate.lgmGlacierMassBalance(x, z, smFj);
+        double qIceFlow = Math.max(iceFluxAt(x, z), pc.qIce);
         double coastHGate = sstep01((smFj - 66.0) / 14.0);
         double coastalFj = 0.0;
         if (needCoastal && pFj > 0.14 && coastHGate > 1e-5) {
@@ -5151,23 +5155,7 @@ public final class MacroHydro {
             }
             double reliefGate = Math.max(mtnGate, plateauGate);
             if (reliefGate > 1e-5) {
-                double iceAccumGate = sstep01((lgmBal + 220.0) / 520.0);
-                if (iceAccumGate < 0.999) {
-                    double hRing = smFj;
-                    for (int k = 0; k < FJORD_SRC_OFFSETS.length; k++) {
-                        double hr = MacroClimate.smoothedHeight(x + FJORD_SRC_OFFSETS[k][0], z + FJORD_SRC_OFFSETS[k][1]);
-                        if (hr > hRing) hRing = hr;
-                    }
-                    double hCatchment = Math.max(smFj, Math.max(hRing, SEA + mtn));
-                    if (hCatchment > smFj + 1.0) {
-                        double lgmBalSrc = MacroClimate.lgmGlacierMassBalance(x, z, hCatchment);
-                        if (lgmBalSrc > 0.0) {
-                            double outletBal = 0.25 * lgmBal + 0.75 * lgmBalSrc;
-                            double outletGate = sstep01(lgmBalSrc / 350.0) * sstep01((outletBal + 220.0) / 520.0);
-                            if (outletGate > iceAccumGate) iceAccumGate = outletGate;
-                        }
-                    }
-                }
+                double iceAccumGate = Math.max(sstep01(qIceFlow / 3.2), sstep01((lgmBal + 120.0) / 480.0));
                 if (iceAccumGate > 1e-5) {
                     coastalFj = sstep01((SEA + 75.0 - vlvRaw) / 33.0) * iceAccumGate
                         * sstep01((pFj - 0.14) / 0.10) * coastHGate * reliefGate;
@@ -5175,19 +5163,10 @@ public final class MacroHydro {
             }
         }
         double alpineGlac = !needAlpine ? 0.0
-            : 0.85 * sstep01((vlvRaw - (SEA + 26)) / 18) * sstep01((lgmBal + 380.0) / 620.0)
+            : 0.85 * sstep01((vlvRaw - (SEA + 26)) / 18) * Math.max(sstep01(qIceFlow / 2.2), sstep01((lgmBal + 220.0) / 540.0))
               * sstep01((pFj - 0.16) / 0.14) * sstep01((smFj - 108.0) / 42.0);
         return Math.max(coastalFj, alpineGlac);
     }
-
-    private static final double[][] FJORD_SRC_OFFSETS = {
-        {1024.0, 0.0}, {-1024.0, 0.0}, {0.0, 1024.0}, {0.0, -1024.0},
-        {724.0773439350247, 724.0773439350247}, {-724.0773439350247, 724.0773439350247},
-        {724.0773439350247, -724.0773439350247}, {-724.0773439350247, -724.0773439350247},
-        {2048.0, 0.0}, {-2048.0, 0.0}, {0.0, 2048.0}, {0.0, -2048.0},
-        {1448.1546878700494, 1448.1546878700494}, {-1448.1546878700494, 1448.1546878700494},
-        {1448.1546878700494, -1448.1546878700494}, {-1448.1546878700494, -1448.1546878700494}
-    };
 
     /**
      * 0080n 蜿蜒河道折线（扭曲空间；按段缓存）：二次贝塞尔中线沿法向偏移 m 后的折线，到它求真实距离。
@@ -7487,9 +7466,9 @@ public final class MacroHydro {
                 double w = hydOx[0];
                 if (w < 6.0) continue;
                 double kw = Math.abs(pl.kap[i]) * w;
-                if (kw > 0.18) continue;
+                if (kw < 0.008 || kw > 0.18) continue;
                 double jit = ((com.wegener.util.HashKeys.mix(hCell ^ (i * 0x9E3779B97F4A7C15L)) >>> 11) * (1.0 / (1L << 53))) * 0.25;
-                double bendPref = 0.65 + 0.55 * sstep01((kw - 0.008) / 0.025) * (1.0 - sstep01((kw - 0.10) / 0.08));
+                double bendPref = 0.40 + 0.80 * sstep01((kw - 0.008) / 0.025) * (1.0 - sstep01((kw - 0.10) / 0.08));
                 double score = lw * bendPref + jit;
                 if (score <= bestScore) continue;
                 boolean nearOther = false;
@@ -7533,18 +7512,7 @@ public final class MacroHydro {
         tx /= tl; tz /= tl;
 
         double kapBest = pl.kap[bestI];
-        double sideSgn;
-        if (Math.abs(kapBest) * bestW >= 0.015) {
-            sideSgn = kapBest > 0.0 ? -1.0 : 1.0;   // 优先偏向曲线凸岸（外弯甩出自然截弯）
-        } else {
-            double vPlus = valleyNorm(bestRx - tz * 48.0, bestRz + tx * 48.0);
-            double vMinus = valleyNorm(bestRx + tz * 48.0, bestRz - tx * 48.0);
-            if (Math.abs(vPlus - vMinus) > 0.02) {
-                sideSgn = vPlus < vMinus ? 1.0 : -1.0;
-            } else {
-                sideSgn = (hCell & 1L) == 0 ? 1.0 : -1.0;
-            }
-        }
+        double sideSgn = kapBest > 0.0 ? -1.0 : 1.0;   // 严格沿世界坐标曲流外凸岸甩出截弯
         double ox = -tz * sideSgn, oz = tx * sideSgn;
 
         double span = Math.min(72.0, Math.max(26.0, 3.6 * bestW));
@@ -7563,21 +7531,19 @@ public final class MacroHydro {
             accDn += Math.sqrt(dxD * dxD + dzD * dzD);
             iDn++;
         }
-        double[] rUp = unwarp(st, pl.xs[iUp], pl.zs[iUp]);
-        double[] rUpP = unwarp(st, pl.xs[iUp - 1], pl.zs[iUp - 1]);
-        double[] rUpN = unwarp(st, pl.xs[iUp + 1], pl.zs[iUp + 1]);
-        double upTx = rUpN[0] - rUpP[0], upTz = rUpN[1] - rUpP[1], upTl = Math.sqrt(upTx * upTx + upTz * upTz);
+        double upX = pl.xs[iUp], upZ = pl.zs[iUp];
+        double upTx = pl.xs[iUp + 1] - pl.xs[iUp - 1], upTz = pl.zs[iUp + 1] - pl.zs[iUp - 1];
+        double upTl = Math.sqrt(upTx * upTx + upTz * upTz);
         if (upTl < 1e-6) { upTx = tx; upTz = tz; } else { upTx /= upTl; upTz /= upTl; }
 
-        double[] rDn = unwarp(st, pl.xs[iDn], pl.zs[iDn]);
-        double[] rDnP = unwarp(st, pl.xs[iDn - 1], pl.zs[iDn - 1]);
-        double[] rDnN = unwarp(st, pl.xs[iDn + 1], pl.zs[iDn + 1]);
-        double dnTx = rDnN[0] - rDnP[0], dnTz = rDnN[1] - rDnP[1], dnTl = Math.sqrt(dnTx * dnTx + dnTz * dnTz);
+        double dnX = pl.xs[iDn], dnZ = pl.zs[iDn];
+        double dnTx = pl.xs[iDn + 1] - pl.xs[iDn - 1], dnTz = pl.zs[iDn + 1] - pl.zs[iDn - 1];
+        double dnTl = Math.sqrt(dnTx * dnTx + dnTz * dnTz);
         if (dnTl < 1e-6) { dnTx = tx; dnTz = tz; } else { dnTx /= dnTl; dnTz /= dnTl; }
 
         return new double[]{
             bestRx, bestRz, tx, tz, ox, oz, bestW, bestLv,
-            rUp[0], rUp[1], upTx, upTz, rDn[0], rDn[1], dnTx, dnTz
+            upX, upZ, upTx, upTz, dnX, dnZ, dnTx, dnTz
         };
     }
 

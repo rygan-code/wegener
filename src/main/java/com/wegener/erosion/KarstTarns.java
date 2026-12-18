@@ -153,7 +153,8 @@ final class KarstTarns {
                 || MacroHydro.nearestRiverEdgeWithin(cx, cz, r + 18.0, true) < r + 10.0
                 || Oxbows.coastalFade(cx, cz) < 0.99
                 || GlacialCirques.infoAt(cx, cz) != null
-                || GlacialPiedmontLakes.infoAt(cx, cz) != null) return null;
+                || GlacialPiedmontLakes.infoAt(cx, cz) != null
+                || PiedmontSprings.infoAt(cx, cz) != null) return null;
         if (Creeks.edgeDistance(cx, cz, 12, false) < 12.0 || Ponds.at(cx, cz) != null) return null;
         if (anyWithin(cx, cz, r * SINK_LOBE + 4.0)) return null;
         double hCenter = MacroErosion.postCoastHeight(cx, cz);
@@ -177,7 +178,8 @@ final class KarstTarns {
                     || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
                     || !Double.isNaN(GreatMarshes.rawWaterLevel(rx, rz))
                     || (rpn != null && rpn[0] < 1.05)
-                    || Ponds.at(mx, mz) != null) {
+                    || Ponds.at(mx, mz) != null
+                    || PiedmontSprings.infoAt(rx, rz) != null) {
                 return null;
             }
             double rh = MacroErosion.postCoastHeight(rx, rz);

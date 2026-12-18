@@ -167,10 +167,9 @@ public final class MacroErosion {
         return OceanLandforms.apply(x, z, result);
     }
 
-    /** 喀斯特溶潭刻凹前的连续高程面（供牛轭湖与火山口组合）。 */
+    /** 喀斯特溶潭刻凹前的连续高程面（火山口叠加；牛轭湖已迁至起伏层前 baseFinal 段）。 */
     static double preTarnHeight(double x, double z) {
-        double result = withCrater(x, z, finalNoCrater(x, z));   // 0082：火山口（液面以下的口内、液面以上的口沿）
-        return Oxbows.carve(x, z, result);                       // 0106 牛轭湖（最后叠加；水位按叠加前的面定）
+        return withCrater(x, z, finalNoCrater(x, z));
     }
 
     /** 陆内偶发浅凹（非裂谷盆地、与开阔海连续分离且平滑远离湿湖/河/溪/小湖处轻微低于 y=63 的构造残洼）平滑微抬至 y=63.3–64.1，避免干燥内陆因局地小凹被灌为海水。 */
@@ -212,6 +211,11 @@ public final class MacroErosion {
             crkW = sstep(2.0, 12.0, Drainage.creekSignedEdgeDistance(x, z));
             if (crkW <= 1e-4) return h;
             oxW = Oxbows.coastalFade(x, z);
+            if (oxW <= 1e-4) return h;
+            oxW *= SaltPlayas.sagProtectFade(x, z) * PiedmontSprings.sagProtectFade(x, z);
+            if (oxW <= 1e-4) return h;
+        } else {
+            oxW = SaltPlayas.sagProtectFadeCoarse(x, z);
             if (oxW <= 1e-4) return h;
         }
         double rivW = sstep(2.0, 18.0, MacroHydro.riverEdgeDistance(x, z));
@@ -273,10 +277,7 @@ public final class MacroErosion {
                 double sx = intCol ? (double) (int) lbx : qx * 0.25;
                 double sz = intCol ? (double) (int) lbz : qz * 0.25;
             result = postCoastHeight(sx, sz);
-            result = SaltPlayas.carve(sx, sz, result);
-            result = GlacialCirques.carve(sx, sz, result);
             result = KarstTarns.carve(sx, sz, result);
-            result = PiedmontSprings.carve(sx, sz, result);
             // 0087 最终地形软上限 450（用户指示）：广域 C2 代数收尖代替窄 tanh，防止极高峰顶变成平顶台地
             result = softTopCap(result);
                 if (intCol) {
@@ -478,12 +479,16 @@ public final class MacroErosion {
 
     // ===== 0082 火山口 =====
 
-    /** 火山口约束之前的最终面（溪/小湖/起伏，经各层源头连续参数控制保证非崖壁斜率 < 1.5 格/格）。 */
+    /** 起伏层前统一刻槽阶段：小溪 -> 小湖 -> 山麓湖 -> 牛轭湖 -> 干盐盘 -> 冰斗 -> 山前泉，后接 withRelief。 */
     static double finalNoCrater(double x, double z) {
-        double result = Drainage.carve(x, z, baseFinal(x, z));   // 0130：统一水道刻槽阶段
-        result = Ponds.carve(x, z, result);                      // 0080p：小湖层在小溪之后（选址用 baseFinal）
-        result = GlacialPiedmontLakes.carve(x, z, result);       // 0.6.0：冰川山麓湖移至起伏之前、小溪之后
-        return withRelief(x, z, result);                         // 0081a：起伏层最后叠（水体全按无起伏面算）
+        double result = Drainage.carve(x, z, baseFinal(x, z));
+        result = Ponds.carve(x, z, result);
+        result = GlacialPiedmontLakes.carve(x, z, result);
+        result = Oxbows.carve(x, z, result);
+        result = SaltPlayas.carve(x, z, result);
+        result = GlacialCirques.carve(x, z, result);
+        result = PiedmontSprings.carve(x, z, result);
+        return withRelief(x, z, result);
     }
 
     private static CraterState craterStateObj() {
@@ -1714,6 +1719,11 @@ public final class MacroErosion {
             }
         }
         return false;
+    }
+
+    /** 供山前泉眼快速查询 {@code (x, z)} 所在 512 格邻域的 Exner 沉积单元列表。 */
+    static double[][] depCellsNear(double x, double z) {
+        return depCellsNear(STATE, (int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0));
     }
 
     private static final double[][] NO_DEP_CELLS = new double[0][];

@@ -4,23 +4,23 @@ import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.macro.MacroTerrain;
 
 /**
- * 0115 近水掩膜：各层"离水多远、要不要渐隐/保护"的规则集中在这里（原散在 MacroErosion.withRelief、A3Dissection、Relief.parts）。
- * 本步只搬家、行为逐位不变；以后改近水规则只改这里，各层共用一套口径。
+ * 0115 近水掩膜：各层"离水多远、要不要渐隐/保护"的规则集中在这里（原散在 MacroErosion.withRelief、Relief.parts）。
+ * 本步统一收口全水体近水保护并合并单次查表入口，各层共用一套口径。
  *
- * <p>水体类别与规则一览（数值为 0115 时的取值）：</p>
+ * <p>水体类别与规则一览：</p>
  * <table>
- *   <tr><th>水体</th><th>起伏层（withRelief）</th><th>A3 解剖</th></tr>
- *   <tr><td>大河</td><td>谷内归一距离 0.55–1 渐起，或离槽边 12–70 格渐起（取大者；峡湾谷底不用后者）</td><td>河槽列不刻 + 湿节点渐隐</td></tr>
- *   <tr><td>大湖</td><td>湖面上正起伏 0；负起伏按高出湖面 0.5–12 格渐起</td><td>高出湖面 0.5–64 格余量渐隐（湖内 ≤ 湖面+0.5 不刻）</td></tr>
- *   <tr><td>小溪</td><td>离水边 2–12 格渐起；负起伏不把岸压到溪面 +1 以下（槽边 25 格内全保护、25–40 渐弱）</td><td>—</td></tr>
- *   <tr><td>小湖</td><td>湖内 0；正起伏离湖边 0–32 格渐起；负起伏按高出湖面 0.5–12 格或离湖边 18–36 格渐起</td><td>—</td></tr>
- *   <tr><td>破火山口底</td><td>口径 1.0–1.3 倍内降到 30%（与 A3 共用 CAL_LO/CAL_HI）</td><td>口径 1.0–1.3 倍内不刻（共用 CAL_LO/CAL_HI）</td></tr>
- *   <tr><td>海</td><td>海岸低地 64–72 渐隐（大断崖 63.5–66）；原在海面上的地面不压到 64 以下</td><td>海面下不刻、离海余量渐隐</td></tr>
+ *   <tr><th>水体</th><th>起伏层（withRelief）</th><th>FastScape / 陡坎保护</th></tr>
+ *   <tr><td>大河</td><td>谷内归一距离 0.55–1 渐起，或离槽边渐起（峡湾谷底不用后者）</td><td>河槽列不刻 + 岸壁抬升兜底</td></tr>
+ *   <tr><td>大湖</td><td>湖面上正起伏 0；负起伏按高出湖面 0.5–12 格渐起</td><td>高出湖面 0.5–16 格余量渐隐（湖内 ≤ 湖面+0.5 不刻）</td></tr>
+ *   <tr><td>小溪</td><td>离水边渐起；负起伏不把岸压到溪面 +0.3..+1.2 以下</td><td>—</td></tr>
+ *   <tr><td>小湖 / 山麓湖 / 牛轭湖 / 盐盘 / 冰斗 / 泉眼</td><td>单次查表合并渐隐与负起伏岸线钳位，消除重复 5×5 扫描与漏水</td><td>—</td></tr>
+ *   <tr><td>破火山口底</td><td>口径 1.0–1.3 倍内降到 30%（共用 CAL_LO/CAL_HI）</td><td>口径 1.0–1.3 倍内降到 30%</td></tr>
+ *   <tr><td>海</td><td>海岸低地 64–80 渐隐（大断崖 63.5–77）；原在海面上的地面不压到 64 以下</td><td>海面下不刻、离海余量渐隐</td></tr>
  * </table>
- * <p><b>刻槽/装饰阶段局部护堤契约（明确留在各自模块与装饰阶段，不迁入本掩膜）</b>：
- * ① {@code Creeks.carve} 天然堤（{@code LEVEE_W=2.5, LEVEE_H=0.6}，仅在陆上非 Cliff/Water 处依溪水位抬升）；
- * ② {@code Oxbows.carve} 牛轭湖外缘余弦平滑低堤（{@code LEVEE_W=8.0} 格内垫至 {@code lv+0.65}，依赖叠加前最终面与自身弧带水位）；
- * ③ {@code WegenerChunkGenerator.raiseBanks} 区块级托底 / 跌水坎 / 垫岸（读四邻实际含水与实心方块）。三者均强依赖自身局地水位或终稿方块邻接，留在原处为既定统一规范。</p>
+ * <p><b>刻槽/装饰阶段局部护堤契约</b>：
+ * ① {@code Creeks.carve} 天然堤（{@code LEVEE_W=1.5, LEVEE_H=0.0}）；
+ * ② {@code Oxbows.carve} 牛轭湖外缘余弦平滑低堤（{@code LEVEE_W=8.0} 格内垫至 {@code lv+0.25}）；
+ * ③ {@code WegenerChunkGenerator.raiseBanks} 区块级托底 / 跌水坎 / 垫岸（读四邻实际含水与实心方块）。</p>
  */
 public final class WaterMask {
     private WaterMask() {}
@@ -139,29 +139,17 @@ public final class WaterMask {
         if (r != 0) r *= calderaFloor(x, z, 0.3);
         if (r != 0) r *= youngVolcanoReliefFade(x, z);
         if (r != 0) r = GreatMarshes.applyReliefMask(x, z, h, r);
-        if (r == 0) return 0;
-        r *= Ponds.reliefFactor(x, z, h, r > 0);
-        if (r == 0) return 0;
-        r *= GlacialPiedmontLakes.reliefFactor(x, z, h, r > 0);
+        if (r != 0) r = Oxbows.applyReliefMask(x, z, h, r);
+        if (r != 0) r = SaltPlayas.applyReliefMask(x, z, h, r);
+        if (r != 0) r = GlacialCirques.applyReliefMask(x, z, h, r);
+        if (r != 0) r = PiedmontSprings.applyReliefMask(x, z, h, r);
         if (r == 0) return 0;
         if (r < 0) {
             double lp12 = MacroHydro.lakeProtectFade(x, z, h, 12.0);
             double ls12 = MacroHydro.lakeShoreFade(x, z, h, 12.0);
             r *= lp12 * ls12;
-            double[] pn = Ponds.nearWithin(x, z, 13.0);
-            if (pn != null) {
-                double de = (pn[0] - 1.0) * pn[2];
-                if (de < 36.0) {
-                    double wP = 1.0 - MacroErosion.sstep(18.0, 36.0, de);
-                    double limP = Math.min(0.0, pn[1] + 0.5 - h);
-                    if (r < limP) r = r + (limP - r) * wP;
-                }
-            }
-            double gpLv = GlacialPiedmontLakes.rimLevelAt(x, z);
-            if (!Double.isNaN(gpLv)) {
-                double limGp = Math.min(0.0, gpLv + 0.5 - h);
-                if (r < limGp) r = limGp;
-            }
+            r = Ponds.applyReliefMask(x, z, h, r);
+            r = GlacialPiedmontLakes.applyReliefMask(x, z, h, r);
             double nwl = MacroHydro.nearWetLakeLevel(x, z);
             if (!Double.isNaN(nwl)) {
                 double wL = 1.0 - Math.min(lp12, ls12);
@@ -182,6 +170,8 @@ public final class WaterMask {
                 }
             }
         } else {
+            r = Ponds.applyReliefMask(x, z, h, r);
+            r = GlacialPiedmontLakes.applyReliefMask(x, z, h, r);
             r *= lakeReliefFade(x, z, h);
         }
         return r;

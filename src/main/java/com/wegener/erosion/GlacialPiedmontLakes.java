@@ -170,6 +170,23 @@ public final class GlacialPiedmontLakes {
         return (rho >= 0.94 && rho <= 1.30) ? c.lakeLevel : Double.NaN;
     }
 
+    /** 合并槽内平滑渐隐与终碛岸晕负起伏限切的单次查表入口，消除 WaterMask 重复扫描。 */
+    static double applyReliefMask(double x, double z, double h, double r) {
+        if (r == 0.0) return 0.0;
+        Piedmont c = atBox(x, z, 1.38);
+        if (c == null) return r;
+        double rho = c.rho(x, z);
+        if (rho <= 1.0) return 0.0;
+        if (rho < 1.35) {
+            r *= sstep(1.0, 1.35, rho);
+        }
+        if (r < 0.0 && rho <= 1.30) {
+            double limGp = Math.min(0.0, c.lakeLevel + 0.5 - h);
+            if (r < limGp) r = limGp;
+        }
+        return r;
+    }
+
     /** 供 Creeks 追踪判断溪流是否顺坡汇入冰川山麓湖内盆（ρ < 0.90）；src 跳过自身溢出口源湖。 */
     static double joinLevel(double x, double z, double[] src) {
         Piedmont c = atBox(x, z, 0.92);
@@ -187,9 +204,8 @@ public final class GlacialPiedmontLakes {
         double uL = ((m >>> 48) & 0xFFFFL) * (1.0 / 65536.0);
         double cx0 = gx * (double) GRID + PAD + (qx + uX) * halfSpan;
         double cz0 = gz * (double) GRID + PAD + (qz + uZ) * halfSpan;
-        double halfLen = LEN_MIN + (LEN_MAX - LEN_MIN) * uL;
-        double halfWid = WID_MIN + (WID_MAX - WID_MIN) * hash01(s, gx, gz, slot * 16 + 1);
-        return new double[] {cx0, cz0, halfLen, halfWid};
+        double uW = hash01(s, gx, gz, slot * 16 + 1);
+        return new double[] {cx0, cz0, uL, uW};
     }
 
     private static boolean slotMacroOk(double cx0, double cz0) {
@@ -236,9 +252,9 @@ public final class GlacialPiedmontLakes {
     }
 
     private static boolean nearAnyMacroSlot(long s, int gx, int gz, double x, double z, double rhoPad) {
+        double rBound = LEN_MAX * LOBE * rhoPad + SHIFT_MAX;
         for (int slot = 0; slot < SLOTS; slot++) {
             double[] sp = slotParams(s, gx, gz, slot);
-            double rBound = sp[2] * LOBE * rhoPad + SHIFT_MAX;
             if (Math.abs(x - sp[0]) <= rBound && Math.abs(z - sp[1]) <= rBound && slotMacroOk(sp[0], sp[1])) {
                 return true;
             }
@@ -283,14 +299,13 @@ public final class GlacialPiedmontLakes {
         return cached == REJECT ? null : (Piedmont) cached;
     }
 
-    private static Piedmont validate(long s, int gx, int gz, int slot, double cx0, double cz0, double halfLen, double halfWid) {
+    private static Piedmont validate(long s, int gx, int gz, int slot, double cx0, double cz0, double uL, double uW) {
         double hMacro0 = MacroTerrain.height(cx0, cz0);
         if (hMacro0 < 68.0 || hMacro0 > 172.0) return null;
         double prec = MacroClimate.precipitation(cx0, cz0);
         if (prec < 0.22 || MacroClimate.lgmGlacierMassBalance(cx0, cz0, hMacro0) <= -1800.0) return null;
 
-        // 严禁在无山平坦平原生成"山麓湖"：本点须位于山地包络前沿且上游 250–1500 格须存在 LGM 高山冰川累积区
-        double[] tg0 = MacroTerrain.geology(cx0, cz0);
+        // 严禁在无山平坦平原生成"山麓湖"：先核验无火山、下坡坡度、600m 上游山地落差与大水体互斥，再读取 FastScape/MacroHydro 统一守恒冰通量 Q_ice 消融末端
         if (MacroTerrain.inActiveVolcanoCore(cx0, cz0, 90.0)) return null;
 
         double mgx = MacroTerrain.heightMacro(cx0 - 56.0, cz0) - MacroTerrain.heightMacro(cx0 + 56.0, cz0);
@@ -299,33 +314,28 @@ public final class GlacialPiedmontLakes {
         if (mgLen < 0.8) return null;
         double uDownX = mgx / mgLen, uDownZ = mgz / mgLen;
 
-        boolean hasAlpineGlacier = false;
-        double[] upDists = {250.0, 500.0, 800.0, 1150.0, 1500.0};
-        double[] upAngs = {0.0, -0.24, 0.24, -0.44, 0.44};
-        for (double dist : upDists) {
-            for (double da : upAngs) {
-                double cd = Math.cos(da), sd = Math.sin(da);
-                double dirX = -(uDownX * cd - uDownZ * sd);
-                double dirZ = -(uDownX * sd + uDownZ * cd);
-                double ux = cx0 + dirX * dist, uz = cz0 + dirZ * dist;
-                double upH = MacroTerrain.heightMacro(ux, uz);
-                if (upH < Math.max(145.0, hMacro0 + 34.0)) continue;
-                double[] utg = MacroTerrain.geology(ux, uz);
-                if (utg[0] < 28.0) continue;
-                double upPrec = MacroClimate.precipitation(ux, uz);
-                if (upPrec < 0.22) continue;
-                if (MacroClimate.lgmGlacierMassBalance(ux, uz, upH) > 0.0) {
-                    hasAlpineGlacier = true;
-                    break;
-                }
-            }
-            if (hasAlpineGlacier) break;
-        }
-        if (!hasAlpineGlacier) return null;
+        double upHX = cx0 - 600.0 * uDownX, upHZ = cz0 - 600.0 * uDownZ;
+        double upH600 = MacroTerrain.heightMacro(upHX, upHZ);
+        double upMtn = MacroTerrain.geology(upHX, upHZ)[0];
+        if (upH600 < Math.max(125.0, hMacro0 + 24.0) && upMtn < 24.0) return null;
 
         if (!Double.isNaN(MacroHydro.lakeWaterLevel(cx0, cz0))
-                || !Double.isNaN(GreatMarshes.rawWaterLevel(cx0, cz0))
-                || MacroHydro.nearestRiverEdgeWithin(cx0, cz0, halfWid + 18.0, true) < halfWid + 12.0
+                || !Double.isNaN(GreatMarshes.rawWaterLevel(cx0, cz0))) {
+            return null;
+        }
+
+        double[] ice4 = new double[4];
+        if (!MountainFastScape.macroIceTerminusAt(cx0, cz0, ice4)) return null;
+        double qIceEff = Math.max(ice4[0], 0.75 * ice4[1]) + 16.0 * MacroHydro.iceFluxAt(cx0, cz0);
+        if (qIceEff < 18.0) return null;
+
+        double iceScale = sstep(18.0, 260.0, qIceEff);
+        double lenFrac = Math.max(0.0, Math.min(1.0, 0.15 + 0.75 * iceScale + 0.12 * (uL - 0.5)));
+        double widFrac = Math.max(0.0, Math.min(1.0, 0.15 + 0.75 * iceScale + 0.12 * (uW - 0.5)));
+        double halfLen = LEN_MIN + (LEN_MAX - LEN_MIN) * lenFrac;
+        double halfWid = WID_MIN + (WID_MAX - WID_MIN) * widFrac;
+
+        if (MacroHydro.nearestRiverEdgeWithin(cx0, cz0, halfWid + 18.0, true) < halfWid + 12.0
                 || Ponds.acceptedNear(cx0, cz0, halfWid + 16.0)) {
             return null;
         }
@@ -382,8 +392,10 @@ public final class GlacialPiedmontLakes {
         double p1 = 2.0 * Math.PI * hash01(s, gx, gz, saltBase + 7);
         double p2 = 2.0 * Math.PI * hash01(s, gx, gz, saltBase + 8);
 
-        double troughDepth = 12.0 + 10.0 * hash01(s, gx, gz, saltBase + 9);
-        double moraineAmp = 3.2 + 2.8 * hash01(s, gx, gz, saltBase + 10);
+        double depthFrac = Math.max(0.0, Math.min(1.0, 0.15 + 0.75 * iceScale + 0.12 * (hash01(s, gx, gz, saltBase + 9) - 0.5)));
+        double morFrac = Math.max(0.0, Math.min(1.0, 0.15 + 0.75 * iceScale + 0.12 * (hash01(s, gx, gz, saltBase + 10) - 0.5)));
+        double troughDepth = 11.0 + 11.0 * depthFrac;
+        double moraineAmp = 3.0 + 3.0 * morFrac;
         Piedmont probe = new Piedmont(cx, cz, halfLen, halfWid, 64.0, moraineAmp, Double.NaN, troughDepth,
             axisX, axisZ, downX, downZ, downX, downZ, 0.0, 0.0, 0.0, 0.0, a1, a2, p1, p2);
 
