@@ -606,6 +606,76 @@ public final class MacroClimate {
         return Math.max(60.0, 1.05 * (0.55 * radTerm + 0.45 * pddTerm));
     }
 
+    /** 冻结季雪被/休眠修正的生长季活跃比例（无霜区返回 1.0，全冻期保留 0.15 升华下限）。 */
+    private static double thawedSeasonFraction(double tMean, double amp) {
+        double a = Math.max(0.0, amp);
+        if (tMean - a >= 0.0) return 1.0;
+        if (tMean + a <= 0.0) return 0.15;
+        double cosTheta = Math.max(-1.0, Math.min(1.0, -tMean / a));
+        return Math.max(0.15, Math.acos(cosTheta) / Math.PI);
+    }
+
+    /** 水文有效潜在蒸散发 PET_hydro（mm/yr）：冻结季雪被/休眠关闭辐射项，无霜区与 potentialEvapMm 完全一致。 */
+    public static double hydroPotentialEvapMm(double tMean, double amp, double g) {
+        double fThaw = thawedSeasonFraction(tMean, amp);
+        double radTerm = 0.012 * ebmSabs(g) * (35.0 + 365.0 * smooth01((tMean + amp + 4.0) / 34.0));
+        double pddTerm = 0.15 * annualPdd(tMean, amp);
+        return Math.max(40.0, 1.05 * (0.55 * fThaw * radTerm + 0.45 * pddTerm));
+    }
+
+    /** 流域地貌/热力 Fu 参数 ω ∈ [1.65, 2.60]（温润深土低地 2.60，寒冷/山地薄土陡坡 1.65，严格保持 Q/P ∈ [0, 1]）。 */
+    public static double fuBudykoOmega(double tMean, double h) {
+        double coldW = smooth01((8.0 - tMean) / 12.0);
+        double mtnW = smooth01((h - 95.0) / 60.0);
+        return FU_OMEGA - 0.95 * Math.max(coldW, mtnW);
+    }
+
+    /** Fu–Budyko 流域蒸散发形态参数（与 ClimateZone 唯一同源）。 */
+    public static final double FU_OMEGA = 2.6;
+    /** 物理年径流深度（mm/yr）与 MacroHydro 无量纲单位 Q（每 256m×256m）换算基准：温带湿润基准 R≈330 mm/yr => q_512≈2.20。 */
+    public static final double HYDRO_MM_UNIT = 600.0;
+    /** 统一开阔水面蒸发系数 E_open = PAN_EVAP_K * PET（消除 0.40 vs 2.0 断裂）。 */
+    public static final double PAN_EVAP_K = 1.10;
+
+    /** Fu–Budyko 物理产流比 Q_ann / P ∈ [0, 1]（严格 Q/P <= 1，无人工上下限截断）。 */
+    public static double fuBudykoRunoffRatio(double pMm, double petMm) {
+        return fuBudykoRunoffRatio(pMm, petMm, FU_OMEGA);
+    }
+
+    /** 带流域地貌/热力形态参数 ω 的 Fu–Budyko 物理产流比 Q_ann / P ∈ [0, 1]。 */
+    public static double fuBudykoRunoffRatio(double pMm, double petMm, double omega) {
+        if (pMm <= 1e-6) return 0.0;
+        double phi = Math.max(0.0, petMm) / pMm;
+        if (phi > 1e4) return 0.0;
+        double w = Math.max(1.05, omega);
+        double c;
+        if (phi <= 1.0) {
+            c = Math.pow(1.0 + Math.pow(phi, w), 1.0 / w) - phi;
+        } else {
+            double invW = Math.pow(phi, -w);
+            c = phi * Math.expm1(Math.log1p(invW) / w);
+        }
+        return Math.max(0.0, Math.min(1.0, c));
+    }
+
+    /** 零分配同步求解物理水量平衡 {P_mm, PET_mm, R_mm, T_mean, amp}（R_mm = P_mm * fuBudykoRunoffRatio <= P_mm）。 */
+    public static void waterBalanceMmInto(double x, double z, double h, double[] out5) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        cellFullBilinearInto(st, m, x, z, m.cell5);
+        double g = geoLat01(latitude01(z));
+        double t = temperatureAtHeight(x, z, h);
+        double amp = seasonalAmplitude(x, z);
+        double pAnnMm = 0.5 * (m.cell5[2] + m.cell5[3]);
+        double petMm = hydroPotentialEvapMm(t, amp, g);
+        double runoffMm = pAnnMm * fuBudykoRunoffRatio(pAnnMm, petMm, fuBudykoOmega(t, h));
+        out5[0] = pAnnMm;
+        out5[1] = petMm;
+        out5[2] = runoffMm;
+        out5[3] = t;
+        out5[4] = amp;
+    }
+
     /** 局部 Fu–Budyko 干燥度指数 Φ = PET / P（>1 干旱受水分限制，<1 湿润受能量限制）。 */
     public static double fuBudykoAridity(double x, double z, double h) {
         State st = requireState();

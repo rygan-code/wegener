@@ -1532,17 +1532,15 @@ public final class MacroErosion {
 
     static final double MAX_SED_SCALE = 1.40;
 
-    /** 上游构造 + 全流域累积产沙供源系数 ∈ [0.65, 1.40]。 */
-    private static double sedimentSupplyScale(double x, double z, double upX, double upZ, double sedFlux) {
-        double[] gl = com.wegener.terrain.Relief.geology(x, z);
-        double locSup = Math.max(0.0, gl[10] - 10.0) * gl[11];
-        if (!Double.isNaN(upX)) {
-            double[] gu = com.wegener.terrain.Relief.geology(upX, upZ);
-            locSup = Math.max(locSup, 0.9 * Math.max(0.0, gu[10] - 10.0) * gu[11]);
-        }
-        double wsSup = 42.0 * sstep(8.0, 95.0, sedFlux);
-        double sup = Math.max(locSup, 0.35 * locSup + 0.80 * wsSup);
-        return 0.65 + 0.75 * sstep(4.0, 42.0, sup);
+    /** Exner 冲积扇尺度系数：按出山口通量散度 ΔQs = Qs_in · (1 - S_down / S_up) 单调标度。 */
+    private static double exnerFanScale(double dQsFan) {
+        return 0.40 + 1.00 * Math.pow(dQsFan / (dQsFan + 18.0), 0.45);
+    }
+
+    /** Exner 河口三角洲尺度系数：按入海/入湖输沙通量 ΔQs = Qs_mouth 单调标度（∈ [0.38, 1.40]）。 */
+    private static double exnerDeltaScale(double dQsMouth) {
+        if (dQsMouth <= 1e-6) return 0.38;
+        return 0.38 + 1.02 * Math.pow(dQsMouth / (dQsMouth + 24.0), 0.45);
     }
 
     private static double fanRadius(double q, double scale) {
@@ -1571,8 +1569,8 @@ public final class MacroErosion {
                     double waveE = CoastalDynamics.mouthWaveEnergy(mo[0], mo[1], mo[2], mo[3]);
                     double sedNorm = sstep(12.0, 95.0, sedFlux);
                     double estuaryW = sstep(0.32, 0.72, waveE) * (1.0 - 0.65 * sedNorm);
-                    double baseScale = sedimentSupplyScale(mo[0], mo[1], mo[0] - mo[2] * 512.0, mo[1] - mo[3] * 512.0, sedFlux);
-                    double scale = Math.max(0.42 * cliffScale, Math.min(MAX_SED_SCALE, baseScale * (1.12 - 0.56 * estuaryW)) * cliffScale);
+                    double baseScale = exnerDeltaScale(sedFlux);
+                    double scale = Math.max(0.32 * cliffScale, Math.min(MAX_SED_SCALE, baseScale * (1.12 - 0.56 * estuaryW)) * cliffScale);
                     double exactReach = 1.8 * 1.25 * 1.15 * fanRadius(mo[4], scale);
                     if (d2m < exactReach * exactReach) {
                         v.add(new double[]{mo[0], mo[1], mo[2], mo[3], mo[4], scale, estuaryW});
@@ -1761,10 +1759,12 @@ public final class MacroErosion {
                     if (maxEffR <= 1024.0 || boxD >= maxEffR) continue;
                 }
                 double dUp = Double.NaN, bestUpX = Double.NaN, bestUpZ = Double.NaN;
+                double sedIn = 0.0;
                 for (int u = 0; u < 8; u++) {
                     int ux = ax + NB8[u][0], uz = az + NB8[u][1];
                     int ud = MacroHydro.cellDir(ux * 512 + 256, uz * 512 + 256);
                     if (ud < 0 || ux + NB8[ud][0] != ax || uz + NB8[ud][1] != az) continue;
+                    sedIn += MacroHydro.cellSedFlux(ux, uz);
                     double uxp = ux * 512.0 + 256.0, uzp = uz * 512.0 + 256.0;
                     double[] up = MacroHydro.cellInfo(uxp, uzp);
                     if (up[3] > 0.5 && !Double.isNaN(up[2])) {
@@ -1777,17 +1777,18 @@ public final class MacroErosion {
                     }
                 }
                 double slope = Double.NaN;
+                double lvlN = Double.NaN;
                 if (Double.isNaN(deltaW)) {
-                    double lvlN = dn[3] > 0.5 && !Double.isNaN(dn[2]) ? dn[2] : Double.NaN;
+                    lvlN = dn[3] > 0.5 && !Double.isNaN(dn[2]) ? dn[2] : Double.NaN;
                     if (Double.isNaN(lvlN) || lvlC - lvlN < -1.0) continue;
                     if (Double.isNaN(dUp) || dUp < FAN_STEEP) continue;
                     if (lvlC - lvlN > Math.max(2.0, dUp / 5.0)) continue;
                     slope = Math.min(FAN_SLOPE_MAX, Math.max(FAN_SLOPE_MIN, dUp / 512.0 * FAN_SLOPE_FRAC));
                 }
                 double sedFlux = MacroHydro.cellSedFlux(ax, az);
-                double sedScale = sedimentSupplyScale(cxp, czp, bestUpX, bestUpZ, sedFlux);
                 double estuaryW = 0.0;
                 double seaCliffW = 0.0;
+                double fanLipEff = FAN_LIP;
                 if (!Double.isNaN(deltaW)) {
                     double nxp = nx * 512.0 + 256.0, nzp = nz * 512.0 + 256.0;
                     double[] mo = MacroHydro.mouthAt(ax, az);
@@ -1803,10 +1804,17 @@ public final class MacroErosion {
                         NB8[(int) c[0]][0], NB8[(int) c[0]][1]);
                     double sedNorm = sstep(12.0, 95.0, sedFlux);
                     estuaryW = sstep(0.32, 0.72, waveE) * (1.0 - 0.65 * sedNorm);
+                    double cliffScale = 1.0 - sstep(0.12, 0.35, seaCliffW);
+                    double deltaScale = exnerDeltaScale(sedFlux);
+                    rDelta = Math.min(1480.0, rDelta * deltaScale * (1.0 - 0.35 * estuaryW) * cliffScale);
+                } else {
+                    double sDrop = Math.max(0.0, Math.min(1.0, 1.0 - Math.max(0.0, lvlC - lvlN) / Math.max(1.0, dUp)));
+                    double dQsFan = Math.max(0.0, Math.max(sedIn, sedFlux) * sDrop);
+                    if (dQsFan <= 0.05) continue;
+                    double fanScale = exnerFanScale(dQsFan);
+                    rFan = Math.min(1480.0, rFan * fanScale);
+                    fanLipEff = FAN_LIP * (0.45 + 0.65 * Math.pow(dQsFan / (dQsFan + 22.0), 0.40)) * sstep(0.05, 1.2, dQsFan);
                 }
-                double cliffScale = 1.0 - sstep(0.12, 0.35, seaCliffW);
-                rDelta = Math.min(1480.0, rDelta * sedScale * (1.0 - 0.35 * estuaryW) * cliffScale);
-                rFan = Math.min(1480.0, rFan * sedScale);
                 if (outer) {
                     double effR = !Double.isNaN(deltaW) ? rDelta : rFan;
                     if (effR <= 1024.0 || boxD >= effR) continue;
@@ -1828,7 +1836,6 @@ public final class MacroErosion {
                         }
                     }
                 }
-                double fanLipEff = FAN_LIP * (0.75 + 0.35 * ((sedScale - 0.65) / 0.75));
                 if (list == null) list = new java.util.ArrayList<>(2);
                 list.add(new double[]{cxp, czp, rDelta, rFan, lvlC, deltaW, slope, fanLipEff, fxDir, fzDir});
             }

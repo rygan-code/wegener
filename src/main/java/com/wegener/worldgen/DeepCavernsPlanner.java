@@ -3567,9 +3567,8 @@ public final class DeepCavernsPlanner {
                         boolean isPillar = s >= sPortal + 10.0 && s <= sMax - 10.0 && dLat >= 0.48 * hw && dLat <= 0.86 * hw
                             && grad2(colSeed ^ 0xC010L, wx / 10.5, wz / 10.5) > 0.56;
                         if (isPillar && sTop >= waterY + 7) {
-                            for (int y = Math.max(hardMin, poolFloor + 1); y <= Math.min(hardMax, Math.min(sTop - 1, archTop + 1)); y++) {
-                                plan.actions[baseOff + (y - hardMin)] = ACT_KARST_WALL;
-                            }
+                            stampCarveRange(plan, baseOff, hardMin, Math.max(hardMin, poolFloor + 1),
+                                Math.min(hardMax, Math.min(sTop - 1, archTop + 1)), ACT_KARST_WALL);
                         } else {
                             if (s >= 0.0) {
                                 int wTop = Math.min(hardMax, waterY);
@@ -3591,13 +3590,10 @@ public final class DeepCavernsPlanner {
                                     plan.actions[baseOff + (y - hardMin)] = (y <= wTop) ? ACT_WATER : ACT_KARST_SEAL;
                                 }
                             }
-                            for (int y = Math.max(hardMin, waterY + 1); y <= archTop; y++) {
-                                plan.actions[baseOff + (y - hardMin)] = ACT_AIR;
-                            }
+                            stampCarveRange(plan, baseOff, hardMin, Math.max(hardMin, waterY + 1), archTop, ACT_AIR);
                             if (s >= sPortal) {
-                                for (int y = Math.max(hardMin, archTop + 1); y <= Math.min(hardMax, Math.min(sTop - 1, archTop + 2)); y++) {
-                                    plan.actions[baseOff + (y - hardMin)] = ACT_KARST_WALL;
-                                }
+                                stampCarveRange(plan, baseOff, hardMin, Math.max(hardMin, archTop + 1),
+                                    Math.min(hardMax, Math.min(sTop - 1, archTop + 2)), ACT_KARST_WALL);
                             }
                         }
                         lockedSealOrWater = true;
@@ -3608,13 +3604,10 @@ public final class DeepCavernsPlanner {
                         for (int y = sealBot; y <= Math.min(sTop - 1, shelfFloor); y++) {
                             plan.actions[baseOff + (y - hardMin)] = ACT_KARST_SEAL;
                         }
-                        for (int y = Math.max(hardMin, shelfFloor + 1); y <= shelfAirTop; y++) {
-                            plan.actions[baseOff + (y - hardMin)] = ACT_AIR;
-                        }
+                        stampCarveRange(plan, baseOff, hardMin, Math.max(hardMin, shelfFloor + 1), shelfAirTop, ACT_AIR);
                         if (s >= sPortal) {
-                            for (int y = Math.max(hardMin, shelfAirTop + 1); y <= Math.min(hardMax, Math.min(sTop - 1, shelfAirTop + 2)); y++) {
-                                plan.actions[baseOff + (y - hardMin)] = ACT_KARST_WALL;
-                            }
+                            stampCarveRange(plan, baseOff, hardMin, Math.max(hardMin, shelfAirTop + 1),
+                                Math.min(hardMax, Math.min(sTop - 1, shelfAirTop + 2)), ACT_KARST_WALL);
                         }
                         lockedSealOrWater = (dLat <= hw + 1.4);
                     } else if (s >= -1.0 && s <= sMax + 4.0 && dLat <= casingLat) {
@@ -3625,9 +3618,7 @@ public final class DeepCavernsPlanner {
                         }
                         if (s >= sPortal) {
                             int wallTop = Math.min(hardMax, Math.min(sTop - 1, archPeak + 2));
-                            for (int y = Math.max(hardMin, sealTop + 1); y <= wallTop; y++) {
-                                plan.actions[baseOff + (y - hardMin)] = ACT_KARST_WALL;
-                            }
+                            stampCarveRange(plan, baseOff, hardMin, Math.max(hardMin, sealTop + 1), wallTop, ACT_KARST_WALL);
                         }
                         lockedSealOrWater = (dLat <= (s > sTaper0 ? sp.hwHall : hw) + 1.4);
                     }
@@ -3693,9 +3684,7 @@ public final class DeepCavernsPlanner {
                                 for (int y = Math.max(hardMin, floorY - 2); y <= Math.min(sTop, floorY); y++) {
                                     plan.actions[baseOff + (y - hardMin)] = ACT_KARST_SEAL;
                                 }
-                                for (int y = Math.max(hardMin, floorY + 1); y <= archTop; y++) {
-                                    plan.actions[baseOff + (y - hardMin)] = ACT_AIR;
-                                }
+                                stampCarveRange(plan, baseOff, hardMin, Math.max(hardMin, floorY + 1), archTop, ACT_AIR);
                                 lockedFloor = true;
                             }
                         } else if (archTop > floorY + 1) {
@@ -3705,25 +3694,22 @@ public final class DeepCavernsPlanner {
                             boolean isPillar = s >= sPortal + 9.0 && s <= sMax - 7.0 && dLat >= 0.48 * hw && dLat <= 0.85 * hw
                                 && grad2(colSeed ^ 0xD4710L, wx / 10.5, wz / 10.5) > 0.56;
                             if (isPillar && sTop >= floorY + 6) {
-                                for (int y = Math.max(hardMin, floorY + 1); y <= Math.min(hardMax, Math.min(sTop - 1, archTop + 1)); y++) {
-                                    plan.actions[baseOff + (y - hardMin)] = ACT_KARST_WALL;
-                                }
+                                stampCarveRange(plan, baseOff, hardMin, Math.max(hardMin, floorY + 1),
+                                    Math.min(hardMax, Math.min(sTop - 1, archTop + 1)), ACT_KARST_WALL);
                             } else {
-                                for (int y = Math.max(hardMin, floorY + 1); y <= archTop; y++) {
-                                    plan.actions[baseOff + (y - hardMin)] = ACT_AIR;
-                                }
-                                for (int y = Math.max(hardMin, archTop + 1); y <= Math.min(hardMax, Math.min(sTop - 1, archTop + 2)); y++) {
-                                    plan.actions[baseOff + (y - hardMin)] = ACT_KARST_WALL;
-                                }
+                                stampCarveRange(plan, baseOff, hardMin, Math.max(hardMin, floorY + 1), archTop, ACT_AIR);
+                                stampCarveRange(plan, baseOff, hardMin, Math.max(hardMin, archTop + 1),
+                                    Math.min(hardMax, Math.min(sTop - 1, archTop + 2)), ACT_KARST_WALL);
                             }
                             lockedFloor = true;
                         }
                     } else if (s >= sPortal && s <= sMax + 4.0 && dLat <= casingLat) {
                         int sealBot = Math.max(hardMin, floorY - 2);
                         int wallTop = Math.min(hardMax, Math.min(sTop - 1, archPeak + 2));
-                        for (int y = sealBot; y <= wallTop; y++) {
-                            plan.actions[baseOff + (y - hardMin)] = (y <= floorY) ? ACT_KARST_SEAL : ACT_KARST_WALL;
+                        for (int y = sealBot; y <= Math.min(floorY, wallTop); y++) {
+                            plan.actions[baseOff + (y - hardMin)] = ACT_KARST_SEAL;
                         }
+                        stampCarveRange(plan, baseOff, hardMin, Math.max(sealBot, floorY + 1), wallTop, ACT_KARST_WALL);
                     }
                 }
 
@@ -3850,10 +3836,20 @@ public final class DeepCavernsPlanner {
             for (int y = airLo; y <= airHi; y++) {
                 int off = baseOff + (y - hardMin);
                 byte curAct = plan.actions[off];
-                if (lockMask && (curAct == ACT_WATER || curAct == ACT_KARST_SEAL)) continue;
+                if (curAct == ACT_WATER || curAct == ACT_KARST_SEAL) continue;
                 if (lockMask && y >= lockLoY && y <= lockHiY) continue;
                 plan.actions[off] = ACT_AIR;
             }
+        }
+    }
+
+    /** 跨叠加溶洞/暗河雕刻空腔或石壁时，统一保留先写水体与隔水石封包壳（避免后写 Spec 击穿前序暗河潭封层）。 */
+    private static void stampCarveRange(ChunkPlan plan, int baseOff, int hardMin, int yLo, int yHi, byte action) {
+        for (int y = yLo; y <= yHi; y++) {
+            int off = baseOff + (y - hardMin);
+            byte curAct = plan.actions[off];
+            if (curAct == ACT_WATER || curAct == ACT_KARST_SEAL) continue;
+            plan.actions[off] = action;
         }
     }
 

@@ -1127,6 +1127,11 @@ public final class WegenerBiomeLocator {
         double probeMaxDSq = (double) searchRadius * searchRadius;
         double minSubH = bounds.minH() >= 120.0 ? 95.0 : 70.0;
         int[] subOffsets = {0, 64, 128, 192, 256, 320, 384, 448};
+        double[][] localOffsets = {
+            {16.0, 0.0}, {-16.0, 0.0}, {0.0, 16.0}, {0.0, -16.0},
+            {16.0, 16.0}, {-16.0, 16.0}, {16.0, -16.0}, {-16.0, -16.0},
+            {32.0, 0.0}, {-32.0, 0.0}, {0.0, 32.0}, {0.0, -32.0}
+        };
         visitCellsExpanding(ox, oz, searchRadius, 512, deadlineNs, probeBudget, best, (cx, cz) -> {
             double baseX = cx * 512.0;
             double baseZ = cz * 512.0;
@@ -1172,10 +1177,19 @@ public final class WegenerBiomeLocator {
                             && tSea - lapseCell * Math.max(0.0, hSub + 55.0 - 63.0) - 7.5 > bounds.maxT()) {
                         continue;
                     }
-                    if (MacroClimate.landCandidateTierNoHydro(px, pz, spec.targetZones()) > 0
-                            && tryProbePoint(px, pz, ox, oy, oz, probeMaxDSq, spec,
+                    if (MacroClimate.landCandidateTierNoHydro(px, pz, spec.targetZones()) > 0) {
+                        if (tryProbePoint(px, pz, ox, oy, oz, probeMaxDSq, spec,
+                                minYBlock, maxYBlock, deadlineNs, probeBudget, best)) {
+                            return;
+                        }
+                        for (double[] off : localOffsets) {
+                            double qx = px + off[0], qz = pz + off[1];
+                            if (Math.abs(qx - ox) > effRadius || Math.abs(qz - oz) > effRadius) continue;
+                            if (tryProbePoint(qx, qz, ox, oy, oz, probeMaxDSq, spec,
                                     minYBlock, maxYBlock, deadlineNs, probeBudget, best)) {
-                        return;
+                                return;
+                            }
+                        }
                     }
                 }
             }

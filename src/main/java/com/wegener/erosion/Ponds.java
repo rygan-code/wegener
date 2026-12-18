@@ -1101,16 +1101,18 @@ final class Ponds {
         return new double[]{cx, cz};
     }
 
+    private static final ThreadLocal<double[]> WB_SCRATCH = ThreadLocal.withInitial(() -> new double[5]);
+
     /**
-     * Budyko 区域水分盈余比（降水实径流补给 / 潜在蒸发）。
+     * Fu–Budyko 区域水分盈余比（降水+汇流净补给 / 开阔水面蒸发）。
      */
     static double budykoSurplusRatio(double cx, double cz, double r) {
-        double p = MacroClimate.precipitation(cx, cz);
-        double t = MacroClimate.temperature(cx, cz);
-        double runoff = Math.min(1.0, MacroHydro.budykoRunoff(p, t));
-        double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, p));
-        double catchF = 1.0 + 0.35 * sstep((r - 8.0) / 16.0);
-        return (p * (0.60 + 0.60 * runoff) * catchF) / pet;
+        double[] wb = WB_SCRATCH.get();
+        MacroClimate.waterBalanceMmInto(cx, cz, MacroTerrain.height(cx, cz), wb);
+        double catchExtra = 0.35 + 0.55 * sstep((r - 8.0) / 16.0);
+        double qDirectMm = wb[0] + catchExtra * wb[2];
+        double eOpenMm = Math.max(60.0, MacroClimate.PAN_EVAP_K * wb[1]);
+        return qDirectMm / eOpenMm;
     }
 
     /** 有出流溪的概率：按成因区分地表开放出流与地下伏流/渗流门槛，并由 Budyko 盈余与最低降水双门控。 */
@@ -1271,9 +1273,11 @@ final class Ponds {
         double p = MacroClimate.precipitation(x, z);
         if (p < 0.08) return;
         double hClim = Math.max(SEA, hM);
-        double t = MacroClimate.temperatureAtHeight(x, z, hClim);
-        double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, p));
-        double wet = sstep((p / pet - 0.35) / 0.85) * sstep((p - 0.08) / 0.12);
+        double[] wb = WB_SCRATCH.get();
+        MacroClimate.waterBalanceMmInto(x, z, hClim, wb);
+        double t = wb[3];
+        double eOpenMm = Math.max(60.0, MacroClimate.PAN_EVAP_K * wb[1]);
+        double wet = sstep((wb[0] / eOpenMm - 0.35) / 0.85) * sstep((p - 0.08) / 0.12);
         if (wet <= 1e-4) return;
 
         double tSum = MacroClimate.summerTemp(x, z, hClim);
@@ -1656,14 +1660,14 @@ final class Ponds {
 
     /** 单湖实时水量平衡 {qIn, eLake, qOut, surplusRatio}（非递归汇总 3×3 单元终端入流小溪）。 */
     static double[] pondWaterBudget(Pond p) {
-        double pClim = MacroClimate.precipitation(p.cx, p.cz);
-        double t = MacroClimate.temperature(p.cx, p.cz);
-        double runoff = Math.min(1.0, MacroHydro.budykoRunoff(pClim, t));
-        double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, pClim));
-        double catchF = 1.0 + 0.35 * sstep((p.r - 8.0) / 16.0);
+        double[] wb = WB_SCRATCH.get();
+        MacroClimate.waterBalanceMmInto(p.cx, p.cz, MacroTerrain.height(p.cx, p.cz), wb);
+        double catchExtra = 0.35 + 0.55 * sstep((p.r - 8.0) / 16.0);
+        double qDirectMm = wb[0] + catchExtra * wb[2];
+        double eOpenMm = Math.max(60.0, MacroClimate.PAN_EVAP_K * wb[1]);
         double area = Math.PI * p.r * p.r;
-        double qDirect = area * pClim * (0.60 + 0.60 * runoff) * catchF * 0.004;
-        double eLake = area * pet * 0.004;
+        double qDirect = area * (qDirectMm / MacroClimate.HYDRO_MM_UNIT) * 0.004;
+        double eLake = area * (eOpenMm / MacroClimate.HYDRO_MM_UNIT) * 0.004;
         double qInflow = 0.0;
         int c0x = Math.floorDiv((int) Math.floor(p.cx), Creeks.CELL);
         int c0z = Math.floorDiv((int) Math.floor(p.cz), Creeks.CELL);

@@ -721,9 +721,11 @@ public final class GreatMarshes {
                     boolean onHost = (spX != null && spX.length >= 2)
                         && minEdgeDistToSpine(wx, wz, spX, spZ, spHW) <= 14.0;
                     onHostRiver[idx] = onHost;
-                    boolean isForeign = (re <= 6.0) && !onHost;
-                    foreignRiver[idx] = isForeign;
-                    if (isForeign) anyForeign = true;
+                    if (!straddle) {
+                        boolean isForeign = (re <= 6.0) && !onHost;
+                        foreignRiver[idx] = isForeign;
+                        if (isForeign) anyForeign = true;
+                    }
                 }
 
                 double lkWL = MacroHydro.lakeWaterLevel(wx, wz);
@@ -754,9 +756,13 @@ public final class GreatMarshes {
         double hRef = coreBuf[(int) Math.floor(0.35 * (coreCnt - 1))];
         if (hRef > host.marshWL() + 11.5) return null;
 
-        if (terminal) {
-            int[] hostQ = new int[GNN];
-            int hqHead = 0, hqTail = 0;
+        if (straddle) {
+            double wlLo = Math.max(SEA - 0.5, host.outLevel() - 1.5);
+            double wlHi = host.inLevel() + 2.5;
+            if (expandHostRiverAndMarkForeign(rEdge, nearRivWL, onHostRiver, foreignRiver, true, wlLo, wlHi)) {
+                anyForeign = true;
+            }
+        } else if (terminal) {
             for (int j = 0; j < GN; j++) {
                 double wz = originZ + j * STEP;
                 for (int i = 0; i < GN; i++) {
@@ -779,27 +785,11 @@ public final class GreatMarshes {
                     }
                     if (seed) {
                         onHostRiver[idx] = true;
-                        hostQ[hqTail++] = idx;
                     }
                 }
             }
-            while (hqHead < hqTail) {
-                int u = hostQ[hqHead++];
-                int ui = u % GN, uj = u / GN;
-                for (int k = 0; k < 8; k++) {
-                    int vi = ui + NB8_DX[k], vj = uj + NB8_DZ[k];
-                    if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
-                    int v = vj * GN + vi;
-                    if (!onHostRiver[v] && rEdge[v] <= 7.5) {
-                        onHostRiver[v] = true;
-                        hostQ[hqTail++] = v;
-                    }
-                }
-            }
-            for (int idx = 0; idx < GNN; idx++) {
-                boolean isForeign = (rEdge[idx] <= 6.0) && !onHostRiver[idx];
-                foreignRiver[idx] = isForeign;
-                if (isForeign) anyForeign = true;
+            if (expandHostRiverAndMarkForeign(rEdge, nearRivWL, onHostRiver, foreignRiver, false, 0.0, 0.0)) {
+                anyForeign = true;
             }
         }
 
@@ -1229,8 +1219,12 @@ public final class GreatMarshes {
             inCands.sort((a, b) -> Double.compare(a[4], b[4]));
 
             int bestInK = -1, deepIn1 = -1;
-            double cosIn = 0.0;
+            double cosIn = 0.0, cosOut = 0.0;
             ChannelArc in1Built = null;
+            ChannelArc out1Built = null;
+            double outMult = (mc.mode() == MacroHydro.MARSH_THROUGHPUT) ? 0.74 : 0.48;
+            int outMaxK = Math.min(11, spX.length - 2);
+            int baseChanSize = chanList.size();
             for (double[] cand : inCands) {
                 int k = (int) cand[0];
                 int hitIn1 = (int) cand[1];
@@ -1247,16 +1241,64 @@ public final class GreatMarshes {
                         spLv[k], effectiveWL, hwIn1, hwIn1 * 1.25, 2.2, 7.5, chanList);
                     okIn1 = validChannelArc(in1, 7.5, spX, spZ, spHW, chanList, true, false);
                 }
-                if (okIn1) {
-                    bestInK = k;
-                    deepIn1 = deep;
-                    cosIn = cand[3];
-                    in1Built = in1;
-                    break;
+                if (!okIn1) continue;
+
+                chanList.add(in1);
+                int outMinK = Math.max(6, k + 2);
+                List<double[]> outCands = new ArrayList<>(6);
+                for (int ok = outMinK; ok <= outMaxK; ok++) {
+                    double rtx = spX[ok + 1] - spX[ok - 1], rtz = spZ[ok + 1] - spZ[ok - 1];
+                    double rtl = Math.hypot(rtx, rtz);
+                    double outUtx = rtl > 1e-6 ? rtx / rtl : axisX;
+                    double outUtz = rtl > 1e-6 ? rtz / rtl : axisZ;
+                    double[] pk = pickAcuteAnchorForK(accepted, originX, originZ, spX[ok], spZ[ok], outUtx, outUtz, false, 0.50, 420.0, deep);
+                    if (pk != null) {
+                        outCands.add(new double[] {ok, pk[0], pk[1], pk[2], pk[3], outUtx, outUtz});
+                    }
                 }
+                outCands.sort((a, b) -> Double.compare(a[4], b[4]));
+
+                ChannelArc outCandBuilt = null;
+                double candCosOut = 0.0;
+                for (double[] oc : outCands) {
+                    int ok = (int) oc[0];
+                    int hitOut1 = (int) oc[1];
+                    double outUtx = oc[5], outUtz = oc[6];
+                    int deepOut1 = deepenIntoAccepted(accepted, distToWet, hitOut1);
+                    double hwOut1 = Math.max(5.5, Math.min(13.5, spHW[ok] * outMult));
+                    ChannelArc out1 = buildRiverToMarshChannelToNode(st.seed, spX[ok], spZ[ok], outUtx, outUtz,
+                        effectiveWL, spLv[ok], hwOut1, false, originX, originZ, deepOut1);
+                    boolean okOut1 = validChannelArc(out1, 6.5, spX, spZ, spHW, chanList, false, true);
+                    if (!okOut1) {
+                        double lxOut1 = originX + (deepOut1 % GN) * STEP, lzOut1 = originZ + (deepOut1 / GN) * STEP;
+                        out1 = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deepOut1,
+                            spX[ok], spZ[ok], lxOut1, lzOut1, outUtx, outUtz, true, false,
+                            effectiveWL, spLv[ok], hwOut1 * 1.15, hwOut1, 2.4, 7.5, chanList);
+                        okOut1 = validChannelArc(out1, 7.5, spX, spZ, spHW, chanList, false, true);
+                    }
+                    if (okOut1) {
+                        candCosOut = oc[3];
+                        outCandBuilt = out1;
+                        break;
+                    }
+                }
+                if (outCandBuilt == null) {
+                    while (chanList.size() > baseChanSize) {
+                        chanList.remove(chanList.size() - 1);
+                    }
+                    continue;
+                }
+
+                bestInK = k;
+                deepIn1 = deep;
+                cosIn = cand[3];
+                in1Built = in1;
+                cosOut = candCosOut;
+                out1Built = outCandBuilt;
+                chanList.add(out1Built);
+                break;
             }
-            if (in1Built == null) return null;
-            chanList.add(in1Built);
+            if (in1Built == null || out1Built == null) return null;
 
             if (mc.qIn() >= 22.0) {
                 List<double[]> in2Cands = new ArrayList<>(4);
@@ -1295,50 +1337,6 @@ public final class GreatMarshes {
                     }
                 }
             }
-
-            double outMult = (mc.mode() == MacroHydro.MARSH_THROUGHPUT) ? 0.74 : 0.48;
-            int outMinK = Math.max(6, bestInK + 2);
-            int outMaxK = Math.min(11, spX.length - 2);
-            List<double[]> outCands = new ArrayList<>(6);
-            for (int k = outMinK; k <= outMaxK; k++) {
-                double rtx = spX[k + 1] - spX[k - 1], rtz = spZ[k + 1] - spZ[k - 1];
-                double rtl = Math.hypot(rtx, rtz);
-                double utx = rtl > 1e-6 ? rtx / rtl : axisX;
-                double utz = rtl > 1e-6 ? rtz / rtl : axisZ;
-                double[] pk = pickAcuteAnchorForK(accepted, originX, originZ, spX[k], spZ[k], utx, utz, false, 0.50, 420.0, -1);
-                if (pk != null) {
-                    outCands.add(new double[] {k, pk[0], pk[1], pk[2], pk[3], utx, utz});
-                }
-            }
-            if (outCands.isEmpty()) return null;
-            outCands.sort((a, b) -> Double.compare(a[4], b[4]));
-
-            double cosOut = 0.0;
-            ChannelArc out1Built = null;
-            for (double[] cand : outCands) {
-                int k = (int) cand[0];
-                int hitOut1 = (int) cand[1];
-                double utx = cand[5], utz = cand[6];
-                int deepOut1 = deepenIntoAccepted(accepted, distToWet, hitOut1);
-                double hwOut1 = Math.max(5.5, Math.min(13.5, spHW[k] * outMult));
-                ChannelArc out1 = buildRiverToMarshChannelToNode(st.seed, spX[k], spZ[k], utx, utz,
-                    effectiveWL, spLv[k], hwOut1, false, originX, originZ, deepOut1);
-                boolean okOut1 = validChannelArc(out1, 6.5, spX, spZ, spHW, chanList, false, true);
-                if (!okOut1) {
-                    double lxOut1 = originX + (deepOut1 % GN) * STEP, lzOut1 = originZ + (deepOut1 / GN) * STEP;
-                    out1 = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deepOut1,
-                        spX[k], spZ[k], lxOut1, lzOut1, utx, utz, true, false,
-                        effectiveWL, spLv[k], hwOut1 * 1.15, hwOut1, 2.4, 7.5, chanList);
-                    okOut1 = validChannelArc(out1, 7.5, spX, spZ, spHW, chanList, false, true);
-                }
-                if (okOut1) {
-                    cosOut = cand[3];
-                    out1Built = out1;
-                    break;
-                }
-            }
-            if (out1Built == null) return null;
-            chanList.add(out1Built);
             angleScore = 0.55 + 0.45 * Math.min(cosIn, cosOut);
         } else {
             MacroHydro.TermInflow[] ins = (termIns != null && termIns.length > 0)
@@ -1521,6 +1519,41 @@ public final class GreatMarshes {
         return d;
     }
 
+    /** Expands seeded host-river pixels across the 73x73 grid via 8-connected BFS and marks remaining river pixels as foreign. */
+    private static boolean expandHostRiverAndMarkForeign(double[] rEdge, double[] nearRivWL,
+                                                         boolean[] onHostRiver, boolean[] foreignRiver,
+                                                         boolean checkWL, double wlLo, double wlHi) {
+        int[] hostQ = new int[GNN];
+        int hqHead = 0, hqTail = 0;
+        for (int idx = 0; idx < GNN; idx++) {
+            if (onHostRiver[idx]) hostQ[hqTail++] = idx;
+        }
+        while (hqHead < hqTail) {
+            int u = hostQ[hqHead++];
+            int ui = u % GN, uj = u / GN;
+            for (int k = 0; k < 8; k++) {
+                int vi = ui + NB8_DX[k], vj = uj + NB8_DZ[k];
+                if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
+                int v = vj * GN + vi;
+                if (!onHostRiver[v] && rEdge[v] <= 7.5) {
+                    if (checkWL) {
+                        double nwl = nearRivWL[v];
+                        if (Double.isFinite(nwl) && (nwl < wlLo || nwl > wlHi)) continue;
+                    }
+                    onHostRiver[v] = true;
+                    hostQ[hqTail++] = v;
+                }
+            }
+        }
+        boolean anyForeign = false;
+        for (int idx = 0; idx < GNN; idx++) {
+            boolean isForeign = (rEdge[idx] <= 6.0) && !onHostRiver[idx];
+            foreignRiver[idx] = isForeign;
+            if (isForeign) anyForeign = true;
+        }
+        return anyForeign;
+    }
+
     private static void classifyRiverBlocks(boolean[] onRiver, boolean[] onHostRiver, double[] nearRivWL, double[] rEffArr,
                                             boolean engulf, double wl,
                                             boolean[] riverDrainOut, boolean[] riverPortalOut) {
@@ -1528,9 +1561,17 @@ public final class GreatMarshes {
             if (!onRiver[idx]) {
                 riverDrainOut[idx] = false;
                 riverPortalOut[idx] = false;
-            } else if (engulf && onHostRiver[idx] && nearRivWL[idx] >= Math.max(SEA + 0.25, wl - 0.35) && nearRivWL[idx] <= wl + 1.05) {
-                riverDrainOut[idx] = false;
-                riverPortalOut[idx] = rEffArr[idx] >= 0.88;
+            } else if (engulf && onHostRiver[idx]) {
+                boolean inPortal = rEffArr[idx] >= 0.88;
+                double lo = inPortal ? Math.max(SEA + 0.15, wl - 0.85) : Math.max(SEA + 0.25, wl - 0.35);
+                double hi = inPortal ? (wl + 1.65) : (wl + 1.05);
+                if (nearRivWL[idx] >= lo && nearRivWL[idx] <= hi) {
+                    riverDrainOut[idx] = false;
+                    riverPortalOut[idx] = inPortal;
+                } else {
+                    riverDrainOut[idx] = true;
+                    riverPortalOut[idx] = false;
+                }
             } else {
                 riverDrainOut[idx] = true;
                 riverPortalOut[idx] = false;
@@ -2163,8 +2204,8 @@ public final class GreatMarshes {
                             if (d2 < minD2) minD2 = d2;
                         }
                     }
-                    if (minD2 < 100.0) continue;
-                    if (minD2 < 196.0) chanPen = 80.0 * (1.0 - Math.sqrt(minD2) / 14.0);
+                    if (minD2 < 225.0) continue;
+                    if (minD2 < 324.0) chanPen = 80.0 * (1.0 - Math.sqrt(minD2) / 18.0);
                 }
                 double lvLo = Math.min(lvStart, lvEnd);
                 double lvHi = Math.max(lvStart, lvEnd);

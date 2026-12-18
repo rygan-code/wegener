@@ -2136,13 +2136,16 @@ final class Creeks {
         return out == null ? java.util.Collections.emptyList() : out;
     }
 
+    private static final ThreadLocal<double[]> WB_SCRATCH = ThreadLocal.withInitial(() -> new double[5]);
+
     private static int creekSeedCount(long seed, int cx, int cz, double ccx, double ccz, double p, double mtnF) {
         if (p < P_MIN) {
             double climP = MacroClimate.precipitation(ccx, ccz);
-            boolean mtnSnow = mtnF >= 0.30 && p >= MTN_SNOW_P_MIN && (p - climP) >= 0.08;
-            double t = MacroClimate.temperature(ccx, ccz);
-            double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, climP));
-            boolean borealSurplus = mtnF < 0.15 && climP >= 0.16 && p >= 0.17 && t <= 6.0 && (climP / pet) >= 1.25
+            double[] wb = WB_SCRATCH.get();
+            MacroClimate.waterBalanceMmInto(ccx, ccz, com.wegener.terrain.macro.MacroTerrain.height(ccx, ccz), wb);
+            double moistureRatio = wb[0] / Math.max(60.0, wb[1]);
+            boolean mtnSnow = mtnF >= 0.30 && wb[0] >= 120.0 && (wb[2] / Math.max(1.0, wb[0])) >= 0.30 && wb[3] <= 7.0;
+            boolean borealSurplus = mtnF < 0.15 && climP >= 0.16 && wb[3] <= 6.0 && moistureRatio >= 1.15
                 && com.wegener.terrain.macro.MacroTerrain.geology(ccx, ccz)[0] < 35.0;
             if (!mtnSnow && !borealSurplus) return 0;
         }
@@ -2154,21 +2157,21 @@ final class Creeks {
         return (int) Math.floor(SEEDS_PER_P * pEff * (0.75 + 1.75 * effMtnF) * karstSuppress + hash01(seed, cx, cz, 0));
     }
 
-    /** 按 Budyko 水分盈余放行寒温带冰蚀盾地及湿润区湖泊地表出流溪（不再受绝对降水 0.40 误杀）。 */
+    /** 按 Wave 2 Fu–Budyko 水分盈余放行寒温带冰蚀盾地及湿润区湖泊地表出流溪。 */
     static boolean pondOutCellAllowed(int cx, int cz, double p, double climP) {
-        if (p < 0.15 || climP < 0.14) return false;
+        if (climP < 0.14) return false;
         double ccx = cx * (double) CELL + CELL * 0.5, ccz = cz * (double) CELL + CELL * 0.5;
-        double t = MacroClimate.temperature(ccx, ccz);
-        double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, climP));
-        return climP / pet >= 0.80;
+        double[] wb = WB_SCRATCH.get();
+        MacroClimate.waterBalanceMmInto(ccx, ccz, com.wegener.terrain.macro.MacroTerrain.height(ccx, ccz), wb);
+        return wb[0] / Math.max(60.0, wb[1]) >= 0.72;
     }
 
     static boolean pondInCellAllowed(int cx, int cz, double p, double climP) {
-        if (p < 0.20 || climP < 0.18) return false;
+        if (climP < 0.18) return false;
         double ccx = cx * (double) CELL + CELL * 0.5, ccz = cz * (double) CELL + CELL * 0.5;
-        double t = MacroClimate.temperature(ccx, ccz);
-        double pet = Math.max(0.06, MacroHydro.budykoPotentialEvap(t, climP));
-        return climP / pet >= 1.05;
+        double[] wb = WB_SCRATCH.get();
+        MacroClimate.waterBalanceMmInto(ccx, ccz, com.wegener.terrain.macro.MacroTerrain.height(ccx, ccz), wb);
+        return wb[0] / Math.max(60.0, wb[1]) >= 0.95;
     }
 
     private static Creek[] build(State state, int cx, int cz) {
