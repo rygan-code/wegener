@@ -2473,6 +2473,15 @@ final class Creeks {
                     break;
                 }
                 double pj = Ponds.pondJoin(state.ponds, x, z, src);
+                if (Double.isNaN(pj) && n >= 2) {
+                    double mx = 0.5 * (xs[n - 2] + x), mz = 0.5 * (zs[n - 2] + z);
+                    double pjMid = Ponds.pondJoin(state.ponds, mx, mz, src);
+                    if (!Double.isNaN(pjMid)) {
+                        x = mx; z = mz;
+                        xs[n - 1] = mx; zs[n - 1] = mz;
+                        pj = pjMid;
+                    }
+                }
                 if (!Double.isNaN(pj)) { join = pj; break; }
                 double gpj = GlacialPiedmontLakes.joinLevel(x, z, src);
                 if (!Double.isNaN(gpj)) { join = gpj; break; }
@@ -2961,6 +2970,58 @@ final class Creeks {
             }
         }
         return r;
+    }
+
+    /** 精确判别是否有非本湖合法出/入流的活溪段穿过或破堤侵占湖域 ρ < 1.08（防稀疏角抽样遗漏与高水斜穿）。 */
+    static boolean hasNonJoiningCreekCrossing(double[] q, double reach, double pondLevel) {
+        State st = STATE;
+        double cx = q[Ponds.I_X], cz = q[Ponds.I_Z], r = Math.max(3.0, q[Ponds.I_R]);
+        double pad = reach + W_MAX + 20.0;
+        double bx0 = cx - pad, bx1 = cx + pad, bz0 = cz - pad, bz1 = cz + pad;
+        double breachLim = 1.0 + (W_MAX + 18.0) / r;
+        int c0x = Math.floorDiv((int) Math.floor(cx), CELL), c0z = Math.floorDiv((int) Math.floor(cz), CELL);
+        double[] rp = new double[2];
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                int gx = c0x + dx, gz = c0z + dz;
+                if ((dx != 0 || dz != 0) && !canCellReachBox(st, gx, gz, bx0, bx1, bz0, bz1)) continue;
+                for (Creek c : creeksOf(st, gx, gz)) {
+                    if (c.maxX < bx0 || c.minX > bx1 || c.maxZ < bz0 || c.minZ > bz1) continue;
+                    if (c.fromLake && Ponds.rawRho(q, c.xs[0], c.zs[0]) < 1.02) continue;
+                    int last = c.xs.length - 1;
+                    if (c.into == null && Ponds.rawRho(q, c.xs[last], c.zs[last]) < 0.98) continue;
+                    double[] sx = c.sx, sz = c.sz, sp = c.sp;
+                    for (int k = 0; k + 1 < sx.length; k++) {
+                        double ax = sx[k], az = sz[k], bx = sx[k + 1], bz = sz[k + 1];
+                        if (Math.max(ax, bx) < bx0 || Math.min(ax, bx) > bx1
+                                || Math.max(az, bz) < bz0 || Math.min(az, bz) > bz1) continue;
+                        double segL = Math.hypot(bx - ax, bz - az);
+                        int steps = Math.max(1, (int) Math.ceil(segL / 3.0));
+                        for (int s = (k == 0 ? 0 : 1); s <= steps; s++) {
+                            double t = s / (double) steps;
+                            double px = ax + (bx - ax) * t;
+                            double pz = az + (bz - az) * t;
+                            double rho = Ponds.rawRho(q, px, pz);
+                            if (rho > breachLim) continue;
+                            double pp = sp[k] + (sp[k + 1] - sp[k]) * t;
+                            double w = c.halfWidth(pp);
+                            if (rho < 1.0 + (w + 2.5) / r) return true;
+                            if (rho < 1.0 + (w + 18.0) / r) {
+                                int rawSeg = Math.min(c.xs.length - 2, Math.max(0, (int) pp));
+                                double rawT = Math.max(0.0, Math.min(1.0, pp - rawSeg));
+                                if (c.levelAt(rawSeg, rawT) < pondLevel - 0.25) {
+                                    Ponds.rimPointToward(q, 1.08, px, pz, rp);
+                                    if (carve(rp[0], rp[1], MacroErosion.baseFinal(rp[0], rp[1])) < pondLevel + 0.15) return true;
+                                    Ponds.rimPointToward(q, 1.25, px, pz, rp);
+                                    if (carve(rp[0], rp[1], MacroErosion.baseFinal(rp[0], rp[1])) < pondLevel + 0.05) return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /** 最近 STUCK_N 步净位移过短（常规平地按 STUCK_NET*STEP；山地按 STUCK_NET/STUCK_N 实际路径比例以兼容陡坡半步长）：困在封闭小洼里打转。 */

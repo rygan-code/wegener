@@ -733,8 +733,12 @@ final class Ponds {
         return pondJoin(STATE, x, z, src);
     }
 
+    static boolean canJoinPond(double[] q) {
+        return q[I_R] >= CHAIN_R_MIN && (q[I_OUT] > 0.5 || (byte) Math.round(q[I_GEN]) == GEN_KARST);
+    }
+
     static boolean inPondInterior(double[] q, double x, double z) {
-        return rawRho(q, x, z) < 0.9;
+        return rawRho(q, x, z) < 0.94;
     }
 
     static double pondJoin(State st, double x, double z, double[] src) {
@@ -756,13 +760,13 @@ final class Ponds {
                 double[] baseR = brc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
                     double[] q = raw[i];
-                    if (q[I_R] < CHAIN_R_MIN || q[I_OUT] <= 0.5) continue;
+                    if (!canJoinPond(q)) continue;
                     double reach = baseR[i];
                     if (outer && reach <= CELL) continue;
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     if (src != null && Math.abs(q[I_X] - src[0]) < 1 && Math.abs(q[I_Z] - src[1]) < 1) continue;
                     // 先判几何（廉价），真进了湖再做地形陆海检验与成湖判定
-                    if (rawRho(q, x, z) >= 0.9) continue;
+                    if (rawRho(q, x, z) >= 0.94) continue;
                     byte lo = brc.landOk[i];
                     if (lo == 0) {
                         lo = MacroTerrain.height(q[I_X], q[I_Z]) >= SEA + 2 ? (byte) 1 : (byte) -1;
@@ -1030,7 +1034,7 @@ final class Ponds {
         if (rc != null) {
             fromRaw = true;
             for (double[] q : rc.q) {
-                if (q[I_R] >= CHAIN_R_MIN && q[I_OUT] > 0.5) out.add(q);
+                if (canJoinPond(q)) out.add(q);
             }
         } else {
             generateCandidates(st, gx, gz, CHAIN_R_MIN, false, out);
@@ -1142,7 +1146,7 @@ final class Ponds {
                 ampScale = 0.11;
             }
             double[] q = shapeOf(st.seed, gx, gz, 1_000_000L + i, cx, cz, r, ratio, ang, angJit, ampScale, gen);
-            if (!checkLand && q[I_OUT] <= 0.5) continue;
+            if (!checkLand && !canJoinPond(q)) continue;
             out.add(q);
         }
     }
@@ -1254,6 +1258,15 @@ final class Ponds {
             if (h < best) { best = h; bt = th; }
         }
         return new double[][]{sh.point(0.9, bt), sh.point(1.15, bt)};
+    }
+
+    static void rimPointToward(double[] q, double rho, double x, double z, double[] out) {
+        double ang = ensureAng(q);
+        double c = Math.cos(ang), s = Math.sin(ang);
+        double dx = x - q[I_X], dz = z - q[I_Z];
+        double ex = q[I_EX];
+        double u = (dx * c + dz * s) / ex, v = (-dx * s + dz * c) * ex;
+        rawPoint(q, rho, Math.atan2(v, u), out);
     }
 
     private static void rawPoint(double[] q, double rho, double th, double[] out) {
@@ -1655,32 +1668,8 @@ final class Ponds {
         level = Math.min(level, surfLo - 0.5);
         if (level < SEA + 2) return null;
         double cx = q[I_X], cz = q[I_Z];
-        if (q[I_R] < CHAIN_R_MIN || q[I_OUT] <= 0.5) {
-            boolean breachCheck = false;
-            double[] cr = Creeks.at(cx, cz);
-            if (cr[0] <= cr[1] + 2.0 && cr[2] < level - 1.0) return null;
-            if (Double.isFinite(cr[0]) && cr[0] <= reach(q) + cr[1] + 16.0 && cr[2] < level - 0.25) {
-                breachCheck = true;
-            }
-            for (int k = 0; k < 12; k++) {
-                rawPoint(q, 1.08, 2.0 * Math.PI * k / 12.0, rp);
-                double[] rcr = Creeks.at(rp[0], rp[1]);
-                if (Double.isFinite(rcr[0]) && rcr[0] < 1e9) {
-                    if (rcr[0] <= rcr[1] + 4.0) return null;
-                    if (rcr[0] <= rcr[1] + 24.0 && rcr[2] < level - 0.25) {
-                        breachCheck = true;
-                    }
-                }
-            }
-            if (breachCheck) {
-                for (int k = 0; k < 12; k++) {
-                    double ang = 2.0 * Math.PI * k / 12.0;
-                    rawPoint(q, 1.08, ang, rp);
-                    if (Creeks.carve(rp[0], rp[1], surf(rp[0], rp[1])) < level + 0.15) return null;
-                    rawPoint(q, 1.25, ang, rp);
-                    if (Creeks.carve(rp[0], rp[1], surf(rp[0], rp[1])) < level + 0.05) return null;
-                }
-            }
+        if (!canJoinPond(q)) {
+            if (Creeks.hasNonJoiningCreekCrossing(q, reach(q), level)) return null;
         }
         double drainU = Relief.staticDrain(cx, cz, level);
         double mtnDamp = sstep((drainU - 8.0) / 14.0);

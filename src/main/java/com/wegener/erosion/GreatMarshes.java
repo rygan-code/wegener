@@ -30,6 +30,7 @@ public final class GreatMarshes {
     private static final double STEP = 14.0;
     private static final double HALF_SPAN = 504.0;
     private static final double MAX_SLOUGH_CUT = 2.2;
+    private static final double MAX_CHAN_CARVE = 4.2;
     private static final double MAX_LEVEE_LIFT = 1.2;
     private static final double CHAN_BANK_MARGIN = 6.0;
     private static final double MAX_SEARCH_PAD = 680.0;
@@ -192,11 +193,14 @@ public final class GreatMarshes {
         double riverFade = sstep(0.0, 3.0, riverEdge);
         double out = h;
         if (sagVal > 1e-5) {
-            double clampedSag = Math.min(MAX_SLOUGH_CUT, sagVal * bedFade);
-            double dipped = out - clampedSag;
-            double bedFloor = Math.max(SEA - 2.6, localWL - MAX_SLOUGH_CUT - 0.6);
-            if (dipped < bedFloor && out > bedFloor) dipped = bedFloor;
-            out = Math.min(out, dipped);
+            double wetMaskW = sstep(0.055, 0.20, domVal) * (1.0 - sstep(1.5, 3.45, distGrid));
+            double clampedSag = Math.min(MAX_SLOUGH_CUT, sagVal * bedFade * wetMaskW);
+            if (clampedSag > 1e-6) {
+                double dipped = out - clampedSag;
+                double bedFloor = Math.max(SEA - 2.6, voxelWaterTop(localWL) - MAX_SLOUGH_CUT);
+                if (dipped < bedFloor && out > bedFloor) dipped = bedFloor;
+                out = Math.min(out, dipped);
+            }
         } else if (sagVal < -1e-5 && riverFade > 1e-4) {
             double chanClear = sstep(0.0, 2.5, dChan);
             double maxLift = Math.min(MAX_LEVEE_LIFT, Math.max(0.0, (localWL + 1.25) - out));
@@ -213,7 +217,7 @@ public final class GreatMarshes {
             }
         }
         if (dChan < 0.0 && Double.isFinite(chanBed) && chanBed < out) {
-            double cBed = Math.max(out - MAX_SLOUGH_CUT - 0.4, chanBed);
+            double cBed = Math.max(out - MAX_CHAN_CARVE, chanBed);
             if (Double.isFinite(riverWL) && Math.abs(chanLv - riverWL) > 1.2) {
                 out = Math.min(out, out + (cBed - out) * hostBedFade);
             } else {
@@ -602,9 +606,18 @@ public final class GreatMarshes {
             double baseX = host.termInX() + axisX * fwd;
             double baseZ = host.termInZ() + axisZ * fwd;
             double[] shifts = {0.0, -60.0, 60.0, -110.0, 110.0};
-            List<double[]> cands = new ArrayList<>(10);
+            List<double[]> cands = new ArrayList<>(14);
             for (double sh : shifts) {
                 cands.add(new double[]{baseX - axisZ * sh, baseZ + axisX * sh});
+            }
+            if (termEngulf) {
+                double fwdFar = 185.0 + 45.0 * areaFrac;
+                double farX = host.termInX() + axisX * fwdFar;
+                double farZ = host.termInZ() + axisZ * fwdFar;
+                for (double sh : new double[]{0.0, -75.0, 75.0}) {
+                    cands.add(new double[]{farX - axisZ * sh, farZ + axisX * sh});
+                }
+                cands.add(new double[]{ccX, ccZ});
             }
             if (termIns != null && termIns.length >= 2) {
                 double sumX = 0.0, sumZ = 0.0;
@@ -944,7 +957,7 @@ public final class GreatMarshes {
 
         for (int idx = 0; idx < GNN; idx++) {
             floodMask[idx] = !forbidden[idx] && !riverDrain[idx] && !riverPortal[idx]
-                && (hDep[idx] - hWtArr[idx]) < -0.05
+                && hDep[idx] < voxelWaterTop(hWtArr[idx]) - 0.08
                 && spillRel[idx] >= SPILL_MARGIN;
         }
 
@@ -1097,7 +1110,7 @@ public final class GreatMarshes {
                             }
                         }
                         if (mustDrop) {
-                            if (wU - 1.0 >= floorWL && hDep[u] < (wU - 1.0) - 0.05) {
+                            if (wU - 1.0 >= floorWL && hDep[u] < voxelWaterTop(wU - 1.0) - 0.08) {
                                 hWtArr[u] = wU - 1.0;
                             } else {
                                 accepted[u] = false;
@@ -1186,9 +1199,10 @@ public final class GreatMarshes {
                 }
                 if (cnt > 0) {
                     double blended = 0.50 * sag[idx] + 0.50 * (sum / cnt);
-                    if (h0[idx] - sag[idx] >= hWtArr[idx] - 0.05 && blended > 0.0
-                            && h0[idx] - blended < hWtArr[idx] + 0.05) {
-                        blended = Math.max(0.0, h0[idx] - (hWtArr[idx] + 0.05));
+                    double wTopU = voxelWaterTop(hWtArr[idx]);
+                    if (h0[idx] - sag[idx] >= wTopU - 0.05 && blended > 0.0
+                            && h0[idx] - blended < wTopU + 0.05) {
+                        blended = Math.max(0.0, h0[idx] - (wTopU + 0.05));
                     }
                     sagSm[idx] = Math.max(-MAX_LEVEE_LIFT, Math.min(MAX_SLOUGH_CUT, blended));
                 }
@@ -1259,13 +1273,13 @@ public final class GreatMarshes {
                 double hwIn1 = Math.max(4.5, Math.min(10.5, spHW[k] * 0.56));
                 ChannelArc in1 = buildRiverToMarshChannelToNode(st.seed, spX[k], spZ[k], utx, utz,
                     spLv[k], wlInEnd, hwIn1, true, originX, originZ, deep);
-                boolean okIn1 = validChannelArc(in1, 3.5, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
+                boolean okIn1 = validChannelArc(in1, 3.0, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
                 if (!okIn1) {
                     double lxIn1 = originX + (deep % GN) * STEP, lzIn1 = originZ + (deep / GN) * STEP;
                     in1 = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deep,
                         spX[k], spZ[k], lxIn1, lzIn1, utx, utz, true, true,
-                        spLv[k], wlInEnd, hwIn1, hwIn1 * 1.25, 2.0, 4.8, chanList);
-                    okIn1 = validChannelArc(in1, 4.8, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
+                        spLv[k], wlInEnd, hwIn1, hwIn1 * 1.25, 2.0, 3.4, chanList);
+                    okIn1 = validChannelArc(in1, 3.4, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
                 }
                 if (!okIn1) continue;
 
@@ -1295,13 +1309,13 @@ public final class GreatMarshes {
                     double hwOut1 = Math.max(5.5, Math.min(13.5, spHW[ok] * outMult));
                     ChannelArc out1 = buildRiverToMarshChannelToNode(st.seed, spX[ok], spZ[ok], outUtx, outUtz,
                         wlOutStart, spLv[ok], hwOut1, false, originX, originZ, deepOut1);
-                    boolean okOut1 = validChannelArc(out1, 3.5, spX, spZ, spHW, chanList, accepted, originX, originZ, false, true);
+                    boolean okOut1 = validChannelArc(out1, 3.0, spX, spZ, spHW, chanList, accepted, originX, originZ, false, true);
                     if (!okOut1) {
                         double lxOut1 = originX + (deepOut1 % GN) * STEP, lzOut1 = originZ + (deepOut1 / GN) * STEP;
                         out1 = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deepOut1,
                             spX[ok], spZ[ok], lxOut1, lzOut1, outUtx, outUtz, true, false,
-                            wlOutStart, spLv[ok], hwOut1 * 1.15, hwOut1, 2.0, 4.8, chanList);
-                        okOut1 = validChannelArc(out1, 4.8, spX, spZ, spHW, chanList, accepted, originX, originZ, false, true);
+                            wlOutStart, spLv[ok], hwOut1 * 1.15, hwOut1, 2.0, 3.4, chanList);
+                        okOut1 = validChannelArc(out1, 3.4, spX, spZ, spHW, chanList, accepted, originX, originZ, false, true);
                     }
                     if (okOut1) {
                         candCosOut = oc[3];
@@ -1351,13 +1365,13 @@ public final class GreatMarshes {
                     double hwIn2 = Math.max(3.6, Math.min(8.5, spHW[k] * 0.44));
                     ChannelArc in2 = buildRiverToMarshChannelToNode(st.seed, spX[k], spZ[k], utx, utz,
                         spLv[k], wlIn2End, hwIn2, true, originX, originZ, deepIn2);
-                    boolean okIn2 = validChannelArc(in2, 3.5, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
+                    boolean okIn2 = validChannelArc(in2, 3.0, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
                     if (!okIn2) {
                         double lxIn2 = originX + (deepIn2 % GN) * STEP, lzIn2 = originZ + (deepIn2 / GN) * STEP;
                         in2 = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deepIn2,
                             spX[k], spZ[k], lxIn2, lzIn2, utx, utz, true, true,
-                            spLv[k], wlIn2End, hwIn2, hwIn2 * 1.25, 2.0, 4.8, chanList);
-                        okIn2 = validChannelArc(in2, 4.8, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
+                            spLv[k], wlIn2End, hwIn2, hwIn2 * 1.25, 2.0, 3.4, chanList);
+                        okIn2 = validChannelArc(in2, 3.4, spX, spZ, spHW, chanList, accepted, originX, originZ, true, false);
                     }
                     if (okIn2) {
                         chanList.add(in2);
@@ -1390,7 +1404,7 @@ public final class GreatMarshes {
                 double dNear = nearIdx >= 0
                     ? Math.hypot(originX + (nearIdx % GN) * STEP - inf.x(), originZ + (nearIdx / GN) * STEP - inf.z())
                     : Double.POSITIVE_INFINITY;
-                if (termEngulf && dNear <= 20.0) continue;
+                if (termEngulf && dNear <= Math.min(10.0, inf.hw() + 1.5)) continue;
 
                 double[] pk = pickAcuteAnchorForK(accepted, originX, originZ, inf.x(), inf.z(), utx, utz, true, 0.35, maxDist, -1);
                 if (pk == null) return null;
@@ -1420,23 +1434,22 @@ public final class GreatMarshes {
                 double hwStart = Math.max(3.5, Math.min(16.0, inf.hw()));
                 double hwEnd = Math.max(hwStart * 1.35, 11.0);
                 double dep = MAX_SLOUGH_CUT;
-                double maxCut = (k == 0) ? 3.5 : 5.5;
                 long chanSeed = st.seed ^ ((long) (k + 1) * 0x9E3779B97F4A7C15L);
                 ChannelArc tIn = buildArcCubic(chanSeed, inf.x(), inf.z(), p1x, p1z, p2x, p2z, lx, lz,
                     lvStart, effectiveWL, hwStart, hwEnd, dep, dep);
                 fitDescendingInflowLevels(tIn, lvStart, effectiveWL);
-                if (!validChannelArc(tIn, maxCut, null, null, null, chanList, accepted, originX, originZ, true, false)) {
+                if (!validChannelArc(tIn, 3.0, null, null, null, chanList, accepted, originX, originZ, true, false)) {
                     tIn = buildTerrainFollowingChannel(originX, originZ, h0, forbidden, onRiver, foreignRiver, deepEntry,
                         inf.x(), inf.z(), lx, lz, utx, utz, false, true,
-                        lvStart, effectiveWL, hwStart, hwEnd, dep, maxCut, chanList);
+                        lvStart, effectiveWL, hwStart, hwEnd, dep, 3.4, chanList);
                     fitDescendingInflowLevels(tIn, lvStart, effectiveWL);
-                    if (!validChannelArc(tIn, maxCut, null, null, null, chanList, accepted, originX, originZ, true, false)) return null;
+                    if (!validChannelArc(tIn, 3.4, null, null, null, chanList, accepted, originX, originZ, true, false)) return null;
                 }
                 chanList.add(tIn);
                 angleScore = Math.min(angleScore, 0.55 + 0.45 * Math.max(0.35, cosTerm));
             }
         }
-        gradeChannelsToBasinShore(chanList, distToWet, hWtArr, originX, originZ, effectiveWL);
+        gradeChannelsToBasinShore(chanList, distToWet, hWtArr, originX, originZ, effectiveWL, stepped);
 
         float[] sagF = new float[GNN];
         float[] domF = new float[GNN];
@@ -1471,7 +1484,7 @@ public final class GreatMarshes {
                     if (wz < minWz) minWz = wz;
                     if (wz > maxWz) maxWz = wz;
                 } else if (!forbidden[idx] && !riverDrain[idx] && !riverPortal[idx] && dW <= 16.0
-                        && hDep[idx] >= localWt - 0.05
+                        && hDep[idx] >= voxelWaterTop(localWt) - 0.05
                         && spillRel[idx] >= SPILL_MARGIN) {
                     boolean safeRim = true;
                     double minAllowNb = Math.ceil(localWt) - 0.85;
@@ -1626,8 +1639,10 @@ public final class GreatMarshes {
                 riverDrainOut[idx] = false;
                 riverPortalOut[idx] = false;
             } else if (engulf && onHostRiver[idx]) {
+                double wTop = voxelWaterTop(wl);
                 boolean inPortal = rEffArr[idx] >= 0.88;
-                double lo = inPortal ? Math.max(SEA + 0.15, wl - 0.85) : Math.max(SEA + 0.25, wl - 0.35);
+                double lo = inPortal ? Math.max(SEA + 0.15, Math.min(wl - 0.85, wTop - 0.55))
+                    : Math.max(SEA + 0.25, Math.min(wl - 0.35, wTop - 0.05));
                 double hi = inPortal ? (wl + 1.65) : (wl + 1.05);
                 if (nearRivWL[idx] >= lo && nearRivWL[idx] <= hi) {
                     riverDrainOut[idx] = false;
@@ -1656,14 +1671,14 @@ public final class GreatMarshes {
                 continue;
             }
             double wl = hWtArr[idx];
-            double bedMin = Math.max(SEA - 2.6, wl - MAX_SLOUGH_CUT - 0.6);
-            double wTop = Math.ceil(wl) - 1.0;
+            double wTop = voxelWaterTop(wl);
+            double bedMin = Math.max(SEA - 2.6, wTop - MAX_SLOUGH_CUT);
             double shoalFloor = Math.min(wTop - 0.18, Math.max(wTop - 0.55, wl - 0.95));
 
             double e = env[idx];
             double sag = 0.0;
             if (e > 1e-5) {
-                double wantCut = e * Math.min(MAX_SLOUGH_CUT, 1.35 + 0.85 * rawTex[idx]);
+                double wantCut = e * Math.min(MAX_SLOUGH_CUT, 1.55 + 0.65 * rawTex[idx]);
                 double maxAllowed = Math.max(0.0, h0[idx] - bedMin);
                 sag = Math.min(wantCut, maxAllowed);
             }
@@ -1683,14 +1698,14 @@ public final class GreatMarshes {
             double foreignClear = sstep(12.0, 28.0, foreignDist[idx]);
             if (lateralThru && rEdge[idx] >= 2.0 && rEdge[idx] <= 52.0 && foreignClear > 1e-4
                     && h0[idx] >= containFloor(wl) - MAX_LEVEE_LIFT) {
-                double leveeTop = Math.min(h0[idx] + MAX_LEVEE_LIFT, wl + 1.05);
+                double leveeTop = Math.min(h0[idx] + MAX_LEVEE_LIFT, wTop + 1.05);
                 if (target < leveeTop && hMacro[idx] >= wl - 2.5) {
                     double wLev = sstep(2.0, 8.0, rEdge[idx]) * (1.0 - sstep(34.0, 52.0, rEdge[idx])) * foreignClear;
                     target = target + (leveeTop - target) * wLev;
                 }
             } else if (!engulf && !lateralThru && rEdge[idx] >= 2.0 && rEdge[idx] <= 30.0 && foreignClear > 1e-4
                     && h0[idx] >= containFloor(wl) - MAX_LEVEE_LIFT) {
-                double leveeTop = Math.min(h0[idx] + MAX_LEVEE_LIFT, wl + 1.05);
+                double leveeTop = Math.min(h0[idx] + MAX_LEVEE_LIFT, wTop + 1.05);
                 if (target < leveeTop && hMacro[idx] >= wl - 2.5) {
                     double wLev = sstep(2.0, 6.0, rEdge[idx]) * (1.0 - sstep(20.0, 30.0, rEdge[idx])) * foreignClear;
                     target = target + (leveeTop - target) * wLev;
@@ -1699,7 +1714,7 @@ public final class GreatMarshes {
             // 自然冲积滨岸微槛：仅在原地面已贴近潜水面且紧靠湿地外缘时封顶 <= 1.2 格补平微洼（杜绝高围堰）
             double sw = sillW[idx];
             if (sw > 1e-4 && hMacro[idx] >= SEA - 0.35 && h0[idx] >= containFloor(wl) - MAX_LEVEE_LIFT) {
-                double sillTop = Math.min(h0[idx] + MAX_LEVEE_LIFT, wl + 0.78 + 0.24 * rawTex[idx]);
+                double sillTop = Math.min(h0[idx] + MAX_LEVEE_LIFT, wTop + 0.78 + 0.24 * rawTex[idx]);
                 if (target < sillTop) {
                     target = target + (sillTop - target) * sw;
                 }
@@ -1723,8 +1738,9 @@ public final class GreatMarshes {
             for (int i = 0; i < GN; i++) {
                 int idx = j * GN + i;
                 boolean border = (i == 0 || i == GN - 1 || j == 0 || j == GN - 1);
+                double wTop = voxelWaterTop(hWtArr[idx]);
                 if (forbidden[idx]) {
-                    double vRel = forbFloor[idx] - hWtArr[idx];
+                    double vRel = forbFloor[idx] - wTop;
                     spillRelOut[idx] = vRel;
                     closed[idx] = true;
                     heapPush(heapV, heapI, heapLen, vRel, idx);
@@ -1733,8 +1749,8 @@ public final class GreatMarshes {
                     closed[idx] = true;
                 } else if (riverDrain[idx] || border) {
                     double vRel = border
-                        ? (Math.max(h0[idx], hDep[idx]) - hWtArr[idx])
-                        : Math.min(hDep[idx] - hWtArr[idx], -0.1);
+                        ? (Math.max(h0[idx], hDep[idx]) - wTop)
+                        : Math.min(hDep[idx] - wTop, -0.1);
                     spillRelOut[idx] = vRel;
                     closed[idx] = true;
                     heapPush(heapV, heapI, heapLen, vRel, idx);
@@ -1752,7 +1768,7 @@ public final class GreatMarshes {
                 if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
                 int v = vj * GN + vi;
                 if (closed[v]) continue;
-                double cand = Math.max(topSpillRel, hDep[v] - hWtArr[v]);
+                double cand = Math.max(topSpillRel, hDep[v] - voxelWaterTop(hWtArr[v]));
                 spillRelOut[v] = cand;
                 closed[v] = true;
                 heapPush(heapV, heapI, heapLen, cand, v);
@@ -1765,7 +1781,7 @@ public final class GreatMarshes {
         int c = 0;
         for (int idx = 0; idx < GNN; idx++) {
             if (!forbidden[idx] && !riverDrain[idx] && !riverPortal[idx]
-                    && (hDep[idx] - hWtArr[idx]) < -0.05
+                    && hDep[idx] < voxelWaterTop(hWtArr[idx]) - 0.08
                     && spillRel[idx] >= SPILL_MARGIN) {
                 c++;
             }
@@ -1923,7 +1939,7 @@ public final class GreatMarshes {
                     if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
                     int v = vj * GN + vi;
                     if (accepted[u] && !accepted[v]) {
-                        double relU = hDep[u] - hWtArr[u], relV = hDep[v] - hWtArr[v];
+                        double relU = hDep[u] - voxelWaterTop(hWtArr[u]), relV = hDep[v] - voxelWaterTop(hWtArr[v]);
                         double denom = relV - relU;
                         double f = denom > 1e-4 ? Math.max(0.05, Math.min(0.95, (-relU) / denom)) : 0.5;
                         dIn[u] = Math.min(dIn[u], f * NB8_DIST[k]);
@@ -2174,6 +2190,10 @@ public final class GreatMarshes {
                 double hm = MacroHydro.finalHeight(px, pz);
                 double hPre = MacroErosion.preTalusForMarsh(px, pz, hm);
                 if (hPre > lv + maxCutHill) return false;
+                double dep = sub == 0 ? arc.depths[i] : 0.5 * (arc.depths[i] + arc.depths[i + 1]);
+                double targetCenterBed = lv - Math.max(1.05, dep);
+                double actualCenterBed = Math.max(hPre - MAX_CHAN_CARVE, targetCenterBed);
+                if (actualCenterBed > voxelWaterTop(lv) - 0.15) return false;
                 if (MacroTerrain.inActiveVolcanoCore(px, pz, 48.0)
                         || MacroTerrain.calderaAt(px, pz) != null
                         || Double.isFinite(MacroHydro.lakeWaterLevel(px, pz))
@@ -2321,7 +2341,7 @@ public final class GreatMarshes {
                 double lvLo = Math.min(lvStart, lvEnd);
                 double lvHi = Math.max(lvStart, lvEnd);
                 double excessStart = Math.max(0.0, h0[v] - lvHi);
-                if (v != goalIdx && excessStart > maxCutHill + 2.0) continue;
+                if (v != goalIdx && excessStart > maxCutHill + 0.8) continue;
                 double excessEnd = Math.max(0.0, h0[v] - lvLo);
                 double belowBed = h0[v] < lvLo - 2.5 ? 40.0 : 0.0;
                 double stepCost = NB8_DIST[k] * (1.0 + 3.5 * excessStart + 0.6 * excessEnd + belowBed) + chanPen;
@@ -2572,9 +2592,9 @@ public final class GreatMarshes {
         }
     }
 
-    /** 将入泽/出泽分汊水道水面沿真实湿地岸线边界平齐至局部潜水面 $H_{\text{wt}}$。 */
+    /** 将入泽/出泽分汊水道水面沿真实湿地岸线边界平齐至局部潜水面 $H_{\text{wt}}$（非阶梯盆直接对齐 effectiveWL，阶梯盆对齐 Math.floor+0.99）。 */
     private static void gradeChannelsToBasinShore(List<ChannelArc> chanList, double[] distToWet, double[] hWtArr,
-                                                  double originX, double originZ, double effectiveWL) {
+                                                  double originX, double originZ, double effectiveWL, boolean stepped) {
         for (ChannelArc arc : chanList) {
             int n = arc.xs.length;
             if (n < 2) continue;
@@ -2585,7 +2605,7 @@ public final class GreatMarshes {
                 if (i > 0) cumS[i] = cumS[i - 1] + Math.hypot(arc.xs[i] - arc.xs[i - 1], arc.zs[i] - arc.zs[i - 1]);
                 dWet[i] = sampleGridBilinear(distToWet, originX, originZ, arc.xs[i], arc.zs[i]);
                 double w = sampleGridBilinear(hWtArr, originX, originZ, arc.xs[i], arc.zs[i]);
-                locWt[i] = w < 150.0 ? (Math.floor(w) + 0.5) : effectiveWL;
+                locWt[i] = (stepped && w < 150.0) ? (Math.floor(w) + 0.99) : effectiveWL;
             }
             double lv0 = arc.lvs[0], lv1 = arc.lvs[n - 1];
             double shoreTargetIn = locWt[n - 1];
@@ -2640,8 +2660,12 @@ public final class GreatMarshes {
         }
     }
 
+    private static double voxelWaterTop(double wl) {
+        return Math.ceil(wl) - 1.0;
+    }
+
     private static double containFloor(double wl) {
-        return Math.max(wl + 0.45, Math.ceil(wl) - 0.55);
+        return voxelWaterTop(wl) + 0.45;
     }
 
     private static double sstep(double a, double b, double x) {

@@ -4,6 +4,7 @@ import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.CoastalDynamics;
 import com.wegener.erosion.Drainage;
+import com.wegener.erosion.ErosionTestProbe;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.erosion.OceanLandforms;
 import com.wegener.hydro.MacroHydro;
@@ -147,6 +148,84 @@ public final class SeedAndHydroDeterminismTest {
     private static void assertBitEqual(double expected, double actual, String msg) {
         if (Double.isNaN(expected) && Double.isNaN(actual)) return;
         assertEquals(Double.doubleToRawLongBits(expected), Double.doubleToRawLongBits(actual), msg);
+    }
+
+    /** 懒求值 4-连通真实体素（WaterFill.topForBed != NONE）可达性断言：验证干流河口体素可不间断游至大泽本体明水区。 */
+    private static void assertMarshInflowVoxelConnected(double inX, double inZ, double marshCx, double marshCz, String label) {
+        int ix0 = (int) Math.floor(inX), iz0 = (int) Math.floor(inZ);
+        int startX = 0, startZ = 0;
+        double bestSeedD2 = Double.POSITIVE_INFINITY;
+        boolean foundPreferred = false;
+        for (int dz = -14; dz <= 14; dz++) {
+            for (int dx = -14; dx <= 14; dx++) {
+                int x = ix0 + dx, z = iz0 + dz;
+                double h = MacroErosion.finalHeight(x, z);
+                if (WaterFill.topForBed(x, z, h, true) == WaterFill.NONE) continue;
+                boolean isRiv = Double.isFinite(MacroHydro.waterLevelForBed(x, z, h));
+                double d2 = dx * dx + dz * dz;
+                if ((!foundPreferred && isRiv) || (isRiv == foundPreferred && d2 < bestSeedD2)) {
+                    foundPreferred = isRiv;
+                    bestSeedD2 = d2;
+                    startX = x;
+                    startZ = z;
+                }
+            }
+        }
+        assertTrue(Double.isFinite(bestSeedD2), label + ": 入流口附近未找到任何真实有水体素 at (" + inX + "," + inZ + ")");
+
+        int midX = (int) Math.round(0.5 * (inX + marshCx));
+        int midZ = (int) Math.round(0.5 * (inZ + marshCz));
+        int radius = (int) Math.ceil(0.5 * Math.hypot(marshCx - inX, marshCz - inZ)) + 320;
+        radius = Math.max(420, Math.min(560, radius));
+        int xMin = midX - radius, zMin = midZ - radius;
+        int w = radius * 2 + 1;
+        byte[] seen = new byte[w * w];
+        java.util.PriorityQueue<long[]> pq = new java.util.PriorityQueue<>(
+            java.util.Comparator.comparingLong(a -> a[0]));
+        int sxIdx = startX - xMin, szIdx = startZ - zMin;
+        if (sxIdx >= 0 && sxIdx < w && szIdx >= 0 && szIdx < w) {
+            seen[szIdx * w + sxIdx] = 1;
+            long d0 = (long) (startX - (long) Math.round(marshCx)) * (startX - (long) Math.round(marshCx))
+                + (long) (startZ - (long) Math.round(marshCz)) * (startZ - (long) Math.round(marshCz));
+            pq.add(new long[] {d0, (long) szIdx * w + sxIdx});
+        }
+        final int[] d4x = {1, -1, 0, 0};
+        final int[] d4z = {0, 0, 1, -1};
+        boolean reached = false;
+        int popped = 0;
+        while (!pq.isEmpty() && popped < 120_000) {
+            long[] cur = pq.poll();
+            popped++;
+            int u = (int) cur[1];
+            int ux = u % w, uz = u / w;
+            int wx = xMin + ux, wz = zMin + uz;
+            double fh = MacroErosion.finalHeight(wx, wz);
+            if (Double.isFinite(MacroErosion.greatMarshWater(wx, wz, fh))
+                    && Double.isNaN(MacroHydro.waterLevelForBed(wx, wz, fh))) {
+                double[] gi = MacroErosion.greatMarshInfo(wx, wz);
+                if (Math.hypot(wx - marshCx, wz - marshCz) <= 96.0 || (gi != null && gi[2] <= -6.0)) {
+                    reached = true;
+                    break;
+                }
+            }
+            for (int k = 0; k < 4; k++) {
+                int vx = ux + d4x[k], vz = uz + d4z[k];
+                if (vx < 0 || vx >= w || vz < 0 || vz >= w) continue;
+                int v = vz * w + vx;
+                if (seen[v] != 0) continue;
+                int nwx = xMin + vx, nwz = zMin + vz;
+                double nfh = MacroErosion.finalHeight(nwx, nwz);
+                if (WaterFill.topForBed(nwx, nwz, nfh, true) == WaterFill.NONE) {
+                    seen[v] = 2;
+                    continue;
+                }
+                seen[v] = 1;
+                long dxm = nwx - (long) Math.round(marshCx);
+                long dzm = nwz - (long) Math.round(marshCz);
+                pq.add(new long[] {dxm * dxm + dzm * dzm, v});
+            }
+        }
+        assertTrue(reached, label + ": 干流入流口到泽区本体明水必须 4-连通可达 (in=" + inX + "," + inZ + " marsh=" + marshCx + "," + marshCz + " popped=" + popped + ")");
     }
 
     @Test
@@ -7825,6 +7904,15 @@ public final class SeedAndHydroDeterminismTest {
                             }
                         }
                     }
+                    MacroHydro.MarshHostInfo hCheck = MacroHydro.marshHostInfo(cx, cz);
+                    assertNotNull(hCheck, "2115 样例大泽须有宿主河道信息 at (" + cx + "," + cz + ")");
+                    if (mc.mode() == MacroHydro.MARSH_TERMINAL) {
+                        assertMarshInflowVoxelConnected(hCheck.termInX(), hCheck.termInZ(), sum[0], sum[1],
+                            "2115 终端大泽(" + cx + "," + cz + ") 4-连通入泽");
+                    } else if (hCheck.spineX() != null && hCheck.spineX().length >= 3) {
+                        assertMarshInflowVoxelConnected(hCheck.spineX()[2], hCheck.spineZ()[2], sum[0], sum[1],
+                            "2115 通江大泽(" + cx + "," + cz + ") 4-连通入泽");
+                    }
                 }
             }
         }
@@ -8119,8 +8207,10 @@ public final class SeedAndHydroDeterminismTest {
         assertNotNull(MacroHydro.riverSampleInCell(28, -37), "上游 cell(28,-37) 须保留可见入流河道样本");
         assertTrue(Double.isFinite(MacroHydro.waterLevel(desertHost.termInX(), desertHost.termInZ())),
             "沙漠终端大泽入流口须有连续水面接入");
-        assertNotNull(MacroErosion.greatMarshCellSummary(28, -38),
-            "1705007424313605907 cell(28,-38) 须成功建出宽阔终端绿洲大泽");
+        double[] desertSum = MacroErosion.greatMarshCellSummary(28, -38);
+        assertNotNull(desertSum, "1705007424313605907 cell(28,-38) 须成功建出宽阔终端绿洲大泽");
+        assertMarshInflowVoxelConnected(desertHost.termInX(), desertHost.termInZ(), desertSum[0], desertSum[1],
+            "1705007424313605907 沙漠终端大泽(28,-38) 4-连通入泽");
 
         bindAll(2115L);
         CoastalDynamics.bindSeed(2115L);
@@ -8193,18 +8283,8 @@ public final class SeedAndHydroDeterminismTest {
             minInLv = Math.min(minInLv, inf.lv());
             assertTrue(Double.isFinite(MacroHydro.waterLevel(inf.x(), inf.z())),
                 "11007L (53,-56) 入流口须保持有水接入: (" + inf.x() + "," + inf.z() + ")");
-            boolean reachedMarsh = false;
-            double dx = sum2025[0] - inf.x(), dz = sum2025[1] - inf.z();
-            double dl = Math.max(1.0, Math.hypot(dx, dz));
-            for (double s = 0.0; s <= dl; s += 8.0) {
-                double px = inf.x() + dx * (s / dl), pz = inf.z() + dz * (s / dl);
-                double fh = MacroErosion.finalHeight(px, pz);
-                if (Double.isFinite(MacroErosion.greatMarshWater(px, pz, fh))) {
-                    reachedMarsh = true;
-                    break;
-                }
-            }
-            assertTrue(reachedMarsh, "11007L (53,-56) 入流通道须接入大泽水域: (" + inf.x() + "," + inf.z() + ")");
+            assertMarshInflowVoxelConnected(inf.x(), inf.z(), sum2025[0], sum2025[1],
+                "11007L (53,-56) 多入流终端大泽 4-连通入泽");
         }
         assertTrue(sum2025[4] <= minInLv - 0.05,
             "11007L (53,-56) 终端大泽水位须低于全部入流: marshWL=" + sum2025[4] + " minIn=" + minInLv);
@@ -8221,6 +8301,23 @@ public final class SeedAndHydroDeterminismTest {
         double wP2 = MacroHydro.waterLevel(probeX, probeZ);
         assertBitEqual(hP1, hP2, "B1 clearState 后大泽入流邻域 finalHeight 须逐位一致");
         assertBitEqual(wP1, wP2, "B1 clearState 后大泽入流邻域 waterLevel 须逐位一致");
+
+        // Wave 3C 复盘补强门禁：2115L Panel 2 (-38,-31) 终端大泽真实体素 4-连通 + 零非汇入溪穿湖（含喀斯特坡立谷自然承溪终止）
+        bindAll(2115L);
+        CoastalDynamics.bindSeed(2115L);
+        MacroHydro.MarshHostInfo hostPanel2 = MacroHydro.marshHostInfo(-38, -31);
+        double[] sumPanel2 = MacroErosion.greatMarshCellSummary(-38, -31);
+        assertNotNull(hostPanel2, "2115L (-38,-31) 终端大泽宿主不得为空");
+        assertNotNull(sumPanel2, "2115L (-38,-31) 终端大泽须成功建造");
+        assertMarshInflowVoxelConnected(hostPanel2.termInX(), hostPanel2.termInZ(), sumPanel2[0], sumPanel2[1],
+            "2115L Panel 2 (-38,-31) 终端大泽 4-连通入泽");
+        java.util.List<String> crossDiag = new java.util.ArrayList<>();
+        int crossPanel1 = ErosionTestProbe.countNonJoiningCreekPondCrossings(-19200.0, -19800.0, -18200.0, -18800.0, crossDiag);
+        assertEquals(0, crossPanel1, "2115L Panel 1 不得出现非汇入小溪穿湖: " + crossDiag);
+        int crossCenter = ErosionTestProbe.countNonJoiningCreekPondCrossings(-2560.0, -2560.0, 2560.0, 2560.0, crossDiag);
+        assertEquals(0, crossCenter, "2115L 中心大陆区不得出现非汇入小溪穿湖: " + crossDiag);
+        assertEquals("ENDS_INSIDE", ErosionTestProbe.verifyKarstPondInflow(-18837.2, -19118.6),
+            "2115L 大型喀斯特湖 (-18837.2,-19118.6) 应承接来溪自然终止而不被穿过");
 
         // B3 & B4 & B6: 体素淹没对齐、零干河群系、plateauWarm riverTemperatureAtHeight 冻结一致、主河露床屏蔽
         assertFalse(MacroClimate.isVoxelSubmerged(63.2, 64.0), "63.2 床 / 64.0 水面不淹没 y=63 实体块");

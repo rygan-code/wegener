@@ -3944,6 +3944,14 @@ public final class MacroHydro {
                     lvOut = Math.min(lvC, Math.max(SEA + 1.5, Math.min(lvC - 0.5, ponorCap)));
                 } else if (dnWash) {
                     lvOut = washBoundaryLevel(state, ccx, ccz, lvC, dnx, dnz, dn);
+                } else if (!dn.lake && dn.dir >= 0) {
+                    MarshCell dnMc = marshCellAt(state, dnx, dnz);
+                    if (dnMc != null && dnMc.mode() == MARSH_TERMINAL) {
+                        double flatFloor = height(state, dnx, dnz);
+                        double targetLv = Math.max(SEA + 0.75, Math.min(lvC, flatFloor - 0.70));
+                        double graded = midLevel(state, lvC, targetLv, ccx, ccz, c.dir, qC);
+                        lvOut = Math.max(targetLv, Math.min(lvC, graded));
+                    }
                 } else if (!dn.lake && dn.dir < 0) {
                     double dnH = height(state, dnx, dnz);
                     StraitCell dnStrait = dnH < SEA ? straitAt(state, dnx, dnz, dnH) : null;
