@@ -651,7 +651,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     pointBarFringe = !pointBar && score >= 0.26;
                 }
                 boolean oxMarsh = false;
-                if (!bar && !pointBar && !pointBarFringe && com.wegener.hydro.MacroHydro.valleyNorm(x, z) < 1.35) {
+                if (!bar && !pointBar && !pointBarFringe) {
                     oxMarsh = com.wegener.erosion.MacroErosion.oxbowBiomeHint(x, z) == 2;
                 }
                 if (!bar && !pointBar && !pointBarFringe && !oxMarsh) continue;

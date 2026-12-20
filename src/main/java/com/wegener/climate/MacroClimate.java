@@ -492,6 +492,11 @@ public final class MacroClimate {
         return Double.isFinite(wl) && (int) Math.ceil(wl) - 1 >= (int) Math.ceil(hKnown);
     }
 
+    /** 0.5.0 与 WaterFill 体素水顶对齐的水面采样高程（体素中心 wt + 0.5 = ceil(wl) - 0.5）。 */
+    public static double voxelWaterCenterY(double wl) {
+        return ((int) Math.ceil(wl) - 1) + 0.5;
+    }
+
     /** 热力大陆度 [0,1]（0=远洋/海岛，1=深居广袤大陆腹地，双线性连续）。 */
     public static double continentality(double x, double z) {
         State st = requireState();
@@ -1761,7 +1766,7 @@ public final class MacroClimate {
         boolean landOrInland = mh >= 63 || com.wegener.hydro.MacroHydro.inlandSea(x, z);
         // 0080t：开阔海上的河口延长不判河流群系，但真实湿水柱（体素水顶 ≥ 体素地顶）才判河流，避免干河心沙洲染成河水色
         if (!Double.isNaN(wl) && landOrInland && (Double.isNaN(hKnown) || isVoxelSubmerged(hKnown, wl))) {
-            double tWl = riverTemperatureAtHeight(x, z, wl);
+            double tWl = riverTemperatureAtHeight(x, z, voxelWaterCenterY(wl));
             if (tWl < 0) return ClimateZone.FROZEN_RIVER;
             if (tWl >= 3.5 && tWl <= 32.5) {
                 double[] gm = com.wegener.erosion.MacroErosion.greatMarshInfo(x, z);
@@ -1786,7 +1791,7 @@ public final class MacroClimate {
                 ? com.wegener.erosion.Drainage.wideCreekWater(x, z, 2.1)
                 : com.wegener.erosion.Drainage.wideCreekWaterForBed(x, z, 2.1, hKnown);
             if (!Double.isNaN(cwl) && (Double.isNaN(hKnown) || isVoxelSubmerged(hKnown, cwl))) {
-                return riverTemperatureAtHeight(x, z, cwl) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+                return riverTemperatureAtHeight(x, z, voxelWaterCenterY(cwl)) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
             }
         }
         int oxHint = (!coarse && mh >= 63 && mh <= 150) ? com.wegener.erosion.MacroErosion.oxbowBiomeHint(x, z) : 0;

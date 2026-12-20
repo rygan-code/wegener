@@ -148,4 +148,10 @@ public final class ErosionTestProbe {
         if (hasPassThrough) return "PASSES_THROUGH";
         return hasEnding ? "ENDS_INSIDE" : "NO_INFLOW";
     }
+
+    /** 返回 SaltPlayas.carve(x, z, baseFinal(x, z)) - baseFinal(x, z)，用于检验纯向上加积不变式 (>= 0)。 */
+    public static double saltPlayaCarveDelta(double x, double z) {
+        double base = MacroErosion.baseFinal(x, z);
+        return SaltPlayas.carve(x, z, base) - base;
+    }
 }

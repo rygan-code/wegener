@@ -204,7 +204,7 @@ public final class WegenerBiomeLocator {
         SearchSpec spec = new SearchSpec(targetZones, surfaceMatcher, caveMatcher, hasSurface, hasCave, hasLush, hasDrip, hasDeep);
 
         BestHit best = new BestHit();
-        long deadlineNs = findClosest ? (System.nanoTime() + 6_000_000_000L) : Long.MAX_VALUE;
+        long deadlineNs = findClosest ? (System.nanoTime() + 12_000_000_000L) : Long.MAX_VALUE;
 
         if (findClosest && hasSurface && !hasUnknownSurface) {
             int[] startBudget = {1};
@@ -655,9 +655,15 @@ public final class WegenerBiomeLocator {
             {48.0, 0.0}, {-48.0, 0.0}, {0.0, 48.0}, {0.0, -48.0}, {32.0, 32.0}, {-32.0, -32.0}
         };
         double[][] deltaOffsets = {
-            {0.0, 0.0}, {16.0, 16.0}, {-16.0, 16.0}, {16.0, -16.0}, {-16.0, -16.0},
+            {0.0, 0.0},
+            {16.0, 0.0}, {-16.0, 0.0}, {0.0, 16.0}, {0.0, -16.0},
+            {16.0, 16.0}, {-16.0, 16.0}, {16.0, -16.0}, {-16.0, -16.0},
+            {24.0, 0.0}, {-24.0, 0.0}, {0.0, 24.0}, {0.0, -24.0},
+            {24.0, 16.0}, {-24.0, 16.0}, {24.0, -16.0}, {-24.0, -16.0},
+            {16.0, 24.0}, {-16.0, 24.0}, {16.0, -24.0}, {-16.0, -24.0},
             {32.0, 0.0}, {-32.0, 0.0}, {0.0, 32.0}, {0.0, -32.0}
         };
+        // Pass 1: prioritize fast marshCellAt basins so slow lakeMouthAt scans never starve nearby Great Marshes
         visitCellsExpanding(ox, oz, effRadius, 512, deadlineNs, probeBudget, best, (cx, cz) -> {
             double ccx = cx * 512.0 + 256.0;
             double ccz = cz * 512.0 + 256.0;
@@ -715,25 +721,40 @@ public final class WegenerBiomeLocator {
                     }
                 }
             }
-            double[] lm = MacroHydro.lakeMouthAt(cx, cz);
-            if (lm != null && MacroClimate.precipitation(lm[0], lm[1]) >= 0.32) {
-                double lmH = MacroTerrain.height(lm[0], lm[1]);
-                if (lmH >= 60.0 && lmH <= 104.0) {
-                    double lmT = MacroClimate.temperatureAtHeight(lm[0], lm[1], Math.max(63.0, lmH));
-                    if (lmT >= 3.0 && lmT <= 29.0) {
-                        for (double[] off : deltaOffsets) {
-                            double px = lm[0] + off[0], pz = lm[1] + off[1];
-                            double[] ldi = MacroErosion.lacustrineDeltaInfo(px, pz);
-                            if (ldi == null || ldi[0] >= 1.15) continue;
-                            if (tryProbePoint(px, pz, ox, oy, oz, effRadiusSq,
-                                    spec, minYBlock, maxYBlock, deadlineNs, probeBudget, best)) {
-                                return;
+        });
+        // Pass 2: check lake-mouth lacustrine deltas only within remaining search radius and humid bands
+        if (probeBudget[0] > 0 && System.nanoTime() <= deadlineNs) {
+            int deltaRad = Double.isFinite(best.distSq)
+                ? Math.min(effRadius, (int) Math.ceil(Math.sqrt(best.distSq)))
+                : effRadius;
+            visitCellsExpanding(ox, oz, deltaRad, 512, deadlineNs, probeBudget, best, (cx, cz) -> {
+                double ccx = cx * 512.0 + 256.0;
+                double ccz = cz * 512.0 + 256.0;
+                double hM = MacroTerrain.heightMacro(ccx, ccz);
+                if (hM < 25.0 || hM > 155.0) return;
+                double tSea = MacroClimate.temperatureAtHeight(ccx, ccz, 63.0);
+                if (tSea < -1.0 || tSea > 33.0) return;
+                if (MacroClimate.precipitation(ccx, ccz) < 0.16) return;
+                double[] lm = MacroHydro.lakeMouthAt(cx, cz);
+                if (lm != null && MacroClimate.precipitation(lm[0], lm[1]) >= 0.32) {
+                    double lmH = MacroTerrain.height(lm[0], lm[1]);
+                    if (lmH >= 60.0 && lmH <= 104.0) {
+                        double lmT = MacroClimate.temperatureAtHeight(lm[0], lm[1], Math.max(63.0, lmH));
+                        if (lmT >= 3.0 && lmT <= 29.0) {
+                            for (double[] off : deltaOffsets) {
+                                double px = lm[0] + off[0], pz = lm[1] + off[1];
+                                double[] ldi = MacroErosion.lacustrineDeltaInfo(px, pz);
+                                if (ldi == null || ldi[0] >= 1.15) continue;
+                                if (tryProbePoint(px, pz, ox, oy, oz, effRadiusSq,
+                                        spec, minYBlock, maxYBlock, deadlineNs, probeBudget, best)) {
+                                    return;
+                                }
                             }
                         }
                     }
                 }
-            }
-        });
+            });
+        }
     }
 
     /** 定位器 B：河流与冻河（直取 512 格单元常流河道中心点）。 */
@@ -777,7 +798,7 @@ public final class WegenerBiomeLocator {
                 double qwl = MacroHydro.waterLevel(qwx, qwz);
                 if (Double.isNaN(qwl)) continue;
                 if (MacroTerrain.height(qwx, qwz) < 63.0 && !MacroHydro.inlandSea(qwx, qwz)) continue;
-                double qt = MacroClimate.riverTemperatureAtHeight(qwx, qwz, qwl);
+                double qt = MacroClimate.riverTemperatureAtHeight(qwx, qwz, MacroClimate.voxelWaterCenterY(qwl));
                 if (wantFrozenRiver && !wantRiver && qt >= 0.0) continue;
                 if (wantRiver && !wantFrozenRiver && qt < 0.0) continue;
                 if (!spec.hasCave() && spec.hasSurface()
@@ -788,7 +809,7 @@ public final class WegenerBiomeLocator {
                     if (!Double.isNaN(qwlBed) && hBase < qwlBed - 0.35
                             && MacroClimate.isVoxelSubmerged(hBase, qwlBed)
                             && MacroHydro.riverEdgeDistance(qwx, qwz) <= 0.0) {
-                        double qtBed = MacroClimate.riverTemperatureAtHeight(qwx, qwz, qwlBed);
+                        double qtBed = MacroClimate.riverTemperatureAtHeight(qwx, qwz, MacroClimate.voxelWaterCenterY(qwlBed));
                         ClimateZone zFast = qtBed < 0.0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
                         if (zFast == ClimateZone.RIVER && qtBed >= 3.5 && qtBed <= 32.5) {
                             double[] gm = MacroErosion.greatMarshInfo(qwx, qwz);

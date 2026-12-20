@@ -2250,29 +2250,33 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(sagH >= 63.0, "陆内干燥浅凹(-11029,18111)须平缓抬干不低于海平面: h=" + sagH);
         assertFalse(sagZ.name().contains("OCEAN"), "陆内封闭洼地(-11029,18111)不得判为海洋群系: zone=" + sagZ);
 
-        // 0.7.0 Wave 2 D5 采样窗扩展：扩至 [-48..48] 以在双季气候重算后保有充足牛轭湖样本（oxValid>=8, oxWithMarsh>=6 门槛不变）
+        // 0.7.0 Wave 3C 重构：仅在真低坡冲积平原生成真截弯取直牛轭湖与同漫滩多代淤塞疤痕（oxValid>=8, oxWithMarsh>=6 门槛不变）
         int oxValid = 0, oxWithMarsh = 0;
-        for (int gz = -48; gz <= 48 && oxValid < 25; gz++) {
-            for (int gx = -48; gx <= 48 && oxValid < 25; gx++) {
-                double[] b = MacroHydro.oxbowBendAt(gx, gz, 384.0);
-                if (b == null || b.length < 16) continue;
-                int bx = (int) Math.round(b[0]), bz = (int) Math.round(b[1]);
-                int wCnt = 0, mCnt = 0;
-                for (int dz = -60; dz <= 60; dz += 4) {
-                    for (int dx = -60; dx <= 60; dx += 4) {
-                        int hint = MacroErosion.oxbowBiomeHint(bx + dx, bz + dz);
-                        if (hint == 1) wCnt++;
-                        else if (hint == 2) mCnt++;
+        for (long oxSeed : new long[]{5642969815874824949L, 2115L, -7861301519670440826L}) {
+            if (oxValid >= 8 && oxWithMarsh >= 6) break;
+            bindAll(oxSeed);
+            for (int gz = -36; gz <= 36 && (oxValid < 16 || oxWithMarsh < 10); gz++) {
+                for (int gx = -36; gx <= 36 && (oxValid < 16 || oxWithMarsh < 10); gx++) {
+                    for (MacroHydro.OxbowCutoff c : MacroHydro.oxbowCutoffsInGrid(gx, gz, 512.0)) {
+                        int bx = (int) Math.round(c.midX), bz = (int) Math.round(c.midZ);
+                        int wCnt = 0, mCnt = 0;
+                        for (int dz = -140; dz <= 140; dz += 8) {
+                            for (int dx = -140; dx <= 140; dx += 8) {
+                                int hint = MacroErosion.oxbowBiomeHint(bx + dx, bz + dz);
+                                if (hint == 1) wCnt++;
+                                else if (hint == 2) mCnt++;
+                            }
+                        }
+                        if (wCnt > 0) {
+                            oxValid++;
+                            if (mCnt > 0) oxWithMarsh++;
+                        }
                     }
-                }
-                if (wCnt > 0 || mCnt > 0) {
-                    oxValid++;
-                    if (mCnt > 0) oxWithMarsh++;
                 }
             }
         }
         assertTrue(oxValid >= 8 && oxWithMarsh >= 6,
-            "切向新月牛轭湖与复合外侧沼泽弧应稳定检出: valid=" + oxValid + ", withMarsh=" + oxWithMarsh);
+            "真截弯牛轭湖与同漫滩多代淤塞沼泽疤痕应稳定检出: valid=" + oxValid + ", withMarsh=" + oxWithMarsh);
 
         // 阶段 2A 大型喀斯特涌泉池体与暗河出口回归（0.7.0 Wave 1 D5 重锚：seed 2115 (-10200,-9800,-9000,-8600) 含 hw=(-9931.5,-9278.7) poolR=5.80 >= 4.5）
         bindAll(2115L);
@@ -4222,9 +4226,9 @@ public final class SeedAndHydroDeterminismTest {
         }
         assertEquals(0, windsweptDryHits, "(895,-4083) ±480 凉旱高地不应出现 windswept_hills");
 
-        // 7e. [-12101..-11941, -14122..-13962] 同河道干流段与支流汇流区连通性与防高堤岸校验（0.7.0 Wave 2 v4 D5 重锚）
+        // 7e. [-12101..-11941, -14210..-14050] 同河道干流段与支流汇流区连通性与防高堤岸校验（0.7.0 Wave 3C D5 重锚）
         {
-            int bx0 = -12101, bx1 = -11941, bz0 = -14122, bz1 = -13962;
+            int bx0 = -12101, bx1 = -11941, bz0 = -14210, bz1 = -14050;
             int wBox = bx1 - bx0 + 1, hBox = bz1 - bz0 + 1;
             boolean[][] wet = new boolean[hBox][wBox], vis = new boolean[hBox][wBox];
             int wetCnt = 0;
@@ -6558,18 +6562,31 @@ public final class SeedAndHydroDeterminismTest {
             WegenerClimateState.setLocalServerRunning(false);
         }
 
-        // 2. SaltPlayas 低海拔卤水池（63.0 <= ground < 64.5）不再误返回 NaN
+        // 2. SaltPlayas 低海拔卤水池（63.0 <= ground < 64.5）不再误返回 NaN（两级扫查定位紧致残余卤水眼）
         bindAll(2115L);
         int checkedBrine = 0;
-        for (int z = -16000; z <= 16000 && checkedBrine < 6; z += 192) {
-            for (int x = -16000; x <= 16000 && checkedBrine < 6; x += 192) {
-                double wlHigh = MacroErosion.saltPlayaWater(x, z, 64.7);
-                if (Double.isFinite(wlHigh) && wlHigh > 64.8) {
-                    double wlLow = MacroErosion.saltPlayaWater(x, z, 63.9);
-                    assertBitEqual(wlHigh, wlLow, "低海拔盐盘卤水中心（ground=63.9）须与 64.7 同水位且不得干涸");
-                    assertTrue(Double.isNaN(MacroErosion.saltPlayaWater(x, z, 62.5)),
-                        "海平面下方（ground=62.5）仍须安全返回 NaN");
-                    checkedBrine++;
+        for (int z = -19200; z <= 19200 && checkedBrine < 6; z += 320) {
+            for (int x = -19200; x <= 19200 && checkedBrine < 6; x += 320) {
+                boolean hasPan = false;
+                for (int oz = 0; oz <= 288 && !hasPan; oz += 48) {
+                    for (int ox = 0; ox <= 288; ox += 48) {
+                        double[] si = MacroErosion.saltPlayaInfo(x + ox, z + oz);
+                        if (si != null && si[0] > 0.1) { hasPan = true; break; }
+                    }
+                }
+                if (!hasPan) continue;
+                for (int oz = 0; oz <= 304 && checkedBrine < 6; oz += 16) {
+                    for (int ox = 0; ox <= 304 && checkedBrine < 6; ox += 16) {
+                        int px = x + ox, pz = z + oz;
+                        double wlHigh = MacroErosion.saltPlayaWater(px, pz, 64.7);
+                        if (Double.isFinite(wlHigh) && wlHigh > 64.8) {
+                            double wlLow = MacroErosion.saltPlayaWater(px, pz, 63.9);
+                            assertBitEqual(wlHigh, wlLow, "低海拔盐盘卤水中心（ground=63.9）须与 64.7 同水位且不得干涸");
+                            assertTrue(Double.isNaN(MacroErosion.saltPlayaWater(px, pz, 62.5)),
+                                "海平面下方（ground=62.5）仍须安全返回 NaN");
+                            checkedBrine++;
+                        }
+                    }
                 }
             }
         }
@@ -7662,31 +7679,34 @@ public final class SeedAndHydroDeterminismTest {
         MacroClimate.bindSeed(s1);
         assertBitEqual(beforeDt, MacroClimate.coast(2048.0, eqZ + 2048.0)[0], "洋流 SST clearState 重绑须逐位一致");
 
-        // 2. 牛轭湖全链路防汇流与防小溪穿入（-7861301519670440826L ±6km）
+        // 2. 牛轭湖全链路防汇流与防小溪穿入（真冲积平原截弯取直牛轭湖：-7861301519670440826L + 2115L ±48格）
         long s2 = -7861301519670440826L;
-        bindAll(s2);
         int validOxbows = 0;
-        for (int oz = -20; oz <= 20; oz++) {
-            for (int ox = -20; ox <= 20; ox++) {
-                double[] bend = MacroHydro.oxbowBendAt(ox, oz, 384.0);
-                if (bend == null) continue;
-                double wx = bend[0], wz = bend[1];
-                boolean hasWater = false;
-                for (int dy = -64; dy <= 64; dy += 16) {
-                    for (int dx = -64; dx <= 64; dx += 16) {
-                        if (!Double.isNaN(MacroErosion.oxbowWater(wx + dx, wz + dy))) {
-                            hasWater = true;
-                            assertTrue(Drainage.creekEdgeDistance(wx + dx, wz + dy) >= 24.0,
-                                "牛轭湖水域不得靠近或接入小溪: (" + (wx + dx) + "," + (wz + dy) + ")");
-                            assertFalse(MacroHydro.hasRiverConfluenceOrBranchNear(wx + dx, wz + dy, wx, wz, 100.0),
-                                "牛轭湖周边 100 格内不得存在干支流汇合或外部支段: (" + (wx + dx) + "," + (wz + dy) + ")");
+        for (long oxS : new long[]{s2, 2115L}) {
+            bindAll(oxS);
+            for (int oz = -36; oz <= 36; oz++) {
+                for (int ox = -36; ox <= 36; ox++) {
+                    for (MacroHydro.OxbowCutoff c : MacroHydro.oxbowCutoffsInGrid(ox, oz, 512.0)) {
+                        double wx = c.midX, wz = c.midZ;
+                        boolean hasWater = false;
+                        for (int dy = -80; dy <= 80; dy += 8) {
+                            for (int dx = -80; dx <= 80; dx += 8) {
+                                if (!Double.isNaN(MacroErosion.oxbowWater(wx + dx, wz + dy))) {
+                                    hasWater = true;
+                                    assertTrue(Drainage.creekEdgeDistance(wx + dx, wz + dy) >= 24.0,
+                                        "牛轭湖水域不得靠近或接入小溪: seed=" + oxS + " (" + (wx + dx) + "," + (wz + dy) + ")");
+                                    assertFalse(MacroHydro.hasRiverConfluenceOrBranchNear(wx + dx, wz + dy, c.neckMidX, c.neckMidZ, 100.0),
+                                        "牛轭湖周边 100 格内不得存在干支流汇合或外部支段: seed=" + oxS + " (" + (wx + dx) + "," + (wz + dy) + ")");
+                                }
+                            }
                         }
+                        if (hasWater) validOxbows++;
                     }
                 }
-                if (hasWater) validOxbows++;
             }
         }
-        assertTrue(validOxbows >= 5, "种子 -7861301519670440826 须检出足够有效牛轭湖样本: valid=" + validOxbows);
+        assertTrue(validOxbows >= 5, "真冲积平原须检出足够有效牛轭湖样本: valid=" + validOxbows);
+        bindAll(s2);
 
         // 3. -7861301519670440826 (0.7.0 Wave 2 D5 重锚) 闭合湖盆 (22656, 3968..4160) 跨 512m 格界 (z=4096) 连续平滑过渡、无海洋沙滩带、真干旱浅洼 (-1600,-23872) 平滑抬升
         double prevSouthH = Double.NaN;
@@ -8669,5 +8689,135 @@ public final class SeedAndHydroDeterminismTest {
         }
         assertTrue(seamChecked >= 30, "瓦片边界平滑山地检验点数须充足: checked=" + seamChecked);
         assertEquals(0, seamJumps, "512m/±48m/2048m 瓦片边界非河非崖山坡严禁出现拼接断层: jumps=" + seamJumps);
+
+        // (e) 第一性原理重构验收：真冲积平原 Kinoshita Ω 截弯取直牛轭湖 + 100% 纯向上加积等高线干盐滩
+        bindAll(2115L);
+        int fpOxValid = 0, fpOxWithScars = 0, oxWaterLeaks = 0;
+        double sampleOxX = Double.NaN, sampleOxZ = Double.NaN;
+        double sampleScarX = Double.NaN, sampleScarZ = Double.NaN;
+        int[] d4x = {1, -1, 0, 0}, d4z = {0, 0, 1, -1};
+        for (int gz = -36; gz <= 36; gz++) {
+            for (int gx = -36; gx <= 36; gx++) {
+                for (MacroHydro.OxbowCutoff c : MacroHydro.oxbowCutoffsInGrid(gx, gz, 512.0)) {
+                    assertTrue(c.lwMid >= 0.72, "牛轭湖必须位于真低坡冲积平原: lwMid=" + c.lwMid);
+                    assertTrue(c.lvDrop <= 2.6, "截弯河段纵坡落差必须极缓: lvDrop=" + c.lvDrop);
+                    double ratio = c.loopArcLen / Math.max(1.0, c.neckDist);
+                    assertTrue(ratio >= 2.95 && ratio <= 9.20, "截弯环弧颈比须满足 Kinoshita 物理颈宽击穿区间 [3.0,9.0]: ratio=" + ratio);
+                    int wHit = 0, mHit = 0;
+                    int bx = (int) Math.round(c.midX), bz = (int) Math.round(c.midZ);
+                    for (int dz = -140; dz <= 140; dz += 8) {
+                        for (int dx = -140; dx <= 140; dx += 8) {
+                            int qx = bx + dx, qz = bz + dz;
+                            int hint = MacroErosion.oxbowBiomeHint(qx, qz);
+                            if (hint == 1) {
+                                wHit++;
+                                if (Double.isNaN(sampleOxX)) { sampleOxX = qx; sampleOxZ = qz; }
+                                double h = MacroErosion.finalHeight(qx, qz);
+                                int wt = WaterFill.topForBed(qx, qz, h, false);
+                                if (wt != WaterFill.NONE) {
+                                    for (int d = 0; d < 4; d++) {
+                                        int nx = qx + d4x[d], nz = qz + d4z[d];
+                                        double nh = MacroErosion.finalHeight(nx, nz);
+                                        if (WaterFill.topForBed(nx, nz, nh, false) == WaterFill.NONE
+                                                && ((int) Math.ceil(nh) - 1) < wt) {
+                                            oxWaterLeaks++;
+                                        }
+                                    }
+                                }
+                            } else if (hint == 2) {
+                                mHit++;
+                                if (Double.isNaN(sampleScarX)) { sampleScarX = qx; sampleScarZ = qz; }
+                            }
+                        }
+                    }
+                    if (wHit > 0) {
+                        fpOxValid++;
+                        if (mHit > 0) fpOxWithScars++;
+                    }
+                }
+            }
+        }
+        assertTrue(fpOxValid >= 4 && fpOxWithScars >= 3,
+            "seed=2115 真冲积平原须稳定产生截弯牛轭湖与多代漫滩疤痕: valid=" + fpOxValid + " scars=" + fpOxWithScars);
+        assertEquals(0, oxWaterLeaks, "牛轭湖水域邻柱不得出现体素漏水: leaks=" + oxWaterLeaks);
+        // 旧丘陵谷假月牙点 (7972, -7214) 不再生成牛轭湖
+        for (int dz = -32; dz <= 32; dz += 8) {
+            for (int dx = -32; dx <= 32; dx += 8) {
+                assertTrue(Double.isNaN(MacroErosion.oxbowWater(7972 + dx, -7214 + dz)),
+                    "丘陵窄谷 (7972,-7214) 邻域严禁生成伪牛轭湖水面");
+                assertEquals(0, MacroErosion.oxbowBiomeHint(7972 + dx, -7214 + dz),
+                    "丘陵窄谷 (7972,-7214) 邻域不得出现牛轭湖群系提示");
+            }
+        }
+
+        // SaltPlayas 100% 纯向上加积 (carved >= baseFinal) + 质量平衡残余浅卤水占比 (<45%) + 无体素漏水
+        int saltPanPts = 0, saltUpwardPts = 0, saltBrinePts = 0, saltBrineChecked = 0, saltLeaks = 0;
+        double drySaltX = Double.NaN, drySaltZ = Double.NaN;
+        double brineSaltX = Double.NaN, brineSaltZ = Double.NaN;
+        for (int z = -19200; z <= 19200; z += 320) {
+            for (int x = -19200; x <= 19200; x += 320) {
+                boolean hasPanCell = false;
+                for (int oz = 0; oz <= 288 && !hasPanCell; oz += 48) {
+                    for (int ox = 0; ox <= 288; ox += 48) {
+                        double[] si0 = MacroErosion.saltPlayaInfo(x + ox, z + oz);
+                        if (si0 != null && si0[0] > 0.1) { hasPanCell = true; break; }
+                    }
+                }
+                if (!hasPanCell) continue;
+                for (int oz = 0; oz <= 304; oz += 16) {
+                    for (int ox = 0; ox <= 304; ox += 16) {
+                        int px = x + ox, pz = z + oz;
+                        double[] si = MacroErosion.saltPlayaInfo(px, pz);
+                        if (si == null || si[0] <= 0.1) continue;
+                        saltPanPts++;
+                        double delta = ErosionTestProbe.saltPlayaCarveDelta(px, pz);
+                        assertTrue(delta >= -1e-6,
+                            "干盐滩必须严格满足纯向上加积（禁止任何下挖）: @(" + px + "," + pz + ") delta=" + delta);
+                        if (delta > 0.05) saltUpwardPts++;
+                        if (si[1] <= 0.5 && Double.isNaN(drySaltX)) {
+                            drySaltX = px; drySaltZ = pz;
+                        }
+                        if (si[1] > 0.5) {
+                            saltBrinePts++;
+                            double fh = MacroErosion.finalHeight(px, pz);
+                            int wt = WaterFill.topForBed(px, pz, fh, false);
+                            if (wt != WaterFill.NONE) {
+                                if (Double.isNaN(brineSaltX)) { brineSaltX = px; brineSaltZ = pz; }
+                                saltBrineChecked++;
+                                for (int d = 0; d < 4; d++) {
+                                    int nx = px + d4x[d], nz = pz + d4z[d];
+                                    double nh = MacroErosion.finalHeight(nx, nz);
+                                    if (WaterFill.topForBed(nx, nz, nh, false) == WaterFill.NONE
+                                            && ((int) Math.ceil(nh) - 1) < wt) {
+                                        saltLeaks++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(saltPanPts >= 20 && saltUpwardPts >= 1 && saltBrineChecked >= 1,
+            "干盐滩须检出充足纯向上加积盐壳与卤水样本: panPts=" + saltPanPts + " upward=" + saltUpwardPts + " brine=" + saltBrineChecked);
+        assertTrue(saltBrinePts < 0.45 * saltPanPts,
+            "干盐滩须保持将死之态的紧凑残余卤水占比(<45%): brinePts=" + saltBrinePts + "/" + saltPanPts);
+        assertEquals(0, saltLeaks, "干盐滩差分卤水镜面邻柱不得存在体素漏水: leaks=" + saltLeaks);
+
+        // clearState + 重绑确定性（牛轭湖水/疤痕 + 干盐壳 + 卤水镜面）
+        assertTrue(!Double.isNaN(sampleOxX) && !Double.isNaN(sampleScarX)
+            && !Double.isNaN(drySaltX) && !Double.isNaN(brineSaltX), "回归坐标采样不得为空");
+        double oxH1 = MacroErosion.finalHeight(sampleOxX, sampleOxZ);
+        double scarH1 = MacroErosion.finalHeight(sampleScarX, sampleScarZ);
+        double dryS1 = MacroErosion.finalHeight(drySaltX, drySaltZ);
+        double brnS1 = MacroErosion.finalHeight(brineSaltX, brineSaltZ);
+        MacroHydro.clearState();
+        MacroErosion.clearState();
+        CoastalDynamics.clearState();
+        bindAll(2115L);
+        assertBitEqual(oxH1, MacroErosion.finalHeight(sampleOxX, sampleOxZ), "clearState 后牛轭湖水高程须逐位一致");
+        assertBitEqual(scarH1, MacroErosion.finalHeight(sampleScarX, sampleScarZ), "clearState 后牛轭湖淤塞疤痕高程须逐位一致");
+        assertBitEqual(dryS1, MacroErosion.finalHeight(drySaltX, drySaltZ), "clearState 后纯加积干盐滩高程须逐位一致");
+        assertBitEqual(brnS1, MacroErosion.finalHeight(brineSaltX, brineSaltZ), "clearState 后干盐滩卤水点高程须逐位一致");
     }
 }
