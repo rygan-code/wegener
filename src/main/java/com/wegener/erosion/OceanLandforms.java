@@ -298,6 +298,10 @@ public final class OceanLandforms {
         double[] og = Relief.oceanGeo(cx, cz);
         double minSed = seaT >= 15.0 ? 0.05 : 0.10;
         if (og[0] < 0.22 || og[0] > 0.62 || og[3] < minSed) return null;
+        // Wave 4B：蓝洞须位于真碳酸盐台地陆架，显式排除火山/玄武岩覆盖陆架
+        double[] g = com.wegener.terrain.Geology.at(cx, cz);
+        double minCarb = seaT >= 15.0 ? 0.04 : 0.08;
+        if (g[com.wegener.terrain.Geology.CARBONATE] < minCarb || g[com.wegener.terrain.Geology.VOLC] >= 0.35) return null;
         if (MacroHydro.openSeaFade(cx, cz) <= 0.90 || CoralAtolls.atollFade(cx, cz) <= 0.90) return null;
         if (MacroErosion.deltaU(cx, cz) <= 1.35) return null;
         if (hCenter + Relief.drownedKarstAt(cx, cz, hCenter) >= 59.5) return null;

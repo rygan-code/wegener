@@ -797,7 +797,10 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
             }
         }
         return switch (zone) {
-            case DESERT, BEACH -> Blocks.SAND.defaultBlockState();
+            case DESERT -> Blocks.SAND.defaultBlockState();
+            case BEACH -> WegenerChunkGenerator.coastalSedimentBlock(
+                seed, x, y0, z, Geology.at(x, z), MacroClimate.temperatureAtHeight(x, z, y0), false, false,
+                CoastalDynamics.volcanoLeeSpitWeight(x, z) > 0.22);
             case SNOWY_BEACH, SNOWY_PLAINS, SNOWY_TAIGA, SNOWY_SLOPES, FROZEN_PEAKS, ICE_SPIKES -> Blocks.SNOW_BLOCK.defaultBlockState();
             case BADLANDS, WOODED_BADLANDS, ERODED_BADLANDS -> Blocks.TERRACOTTA.defaultBlockState();
             case PERIGLACIAL_BARRENS, WINDSWEPT_GRAVELLY_HILLS -> Blocks.GRAVEL.defaultBlockState();

@@ -1963,7 +1963,11 @@ public final class MacroClimate {
                 shoreTop = Math.max(shoreTop, 74.0);
                 nearMacroSea = true;
             } else if (cd[4] > 0.35) {
-                shoreTop = Math.max(shoreTop, 65.0);
+                shoreTop = Math.max(shoreTop, 65.5);
+                nearMacroSea = true;
+            }
+            if (hL <= 69.0 && com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x, z) > 0.22) {
+                shoreTop = Math.max(shoreTop, 69.0);
                 nearMacroSea = true;
             }
         }
@@ -2386,6 +2390,9 @@ public final class MacroClimate {
     private static ClimateZone shore(double x, double z, double ha, double[] sm, double[] cd, double preDSea, boolean coarse) {
         if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return null;
         double t = temperatureAtHeight(x, z, ha);
+        if (ha >= 62.0 && ha <= 69.0 && com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x, z) > 0.22) {
+            return t < -2.0 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
+        }
         if (cd != null && (cd[0] > 0.35 || cd[1] > 0.25 || cd[2] > 0.25 || cd[3] > 0.25 || cd[4] > 0.35)) {
             if (cd[0] > 0.35 && ha <= 210.0) {
                 double dEff = cd[5] - cd[10];
@@ -2406,8 +2413,21 @@ public final class MacroClimate {
                 }
             }
             double p = precipitation(x, z);
-            if (cd[4] > 0.35 && ha >= 62.2 && ha <= 65.0 && t >= 1.0 && t < 22.0 && p >= 0.22) {
-                return ClimateZone.SWAMP;
+            if (cd[4] > 0.35 && ha >= 62.2 && ha <= 65.5 && t >= 1.0) {
+                if (t >= 22.0 && p >= 0.26) {
+                    if (inMangroveClearChannel(x, z, 4.0, coarse)
+                            || com.wegener.erosion.CoastalDynamics.tidalCreekMask(x, z) > 0.55) {
+                        int wf = coarse
+                            ? com.wegener.worldgen.WaterFill.topCoarseForBed((int) Math.floor(x), (int) Math.floor(z), ha, true)
+                            : com.wegener.worldgen.WaterFill.top((int) Math.floor(x), (int) Math.floor(z));
+                        if (wf != com.wegener.worldgen.WaterFill.NONE) return ClimateZone.RIVER;
+                        return ClimateZone.SWAMP;
+                    }
+                    return ClimateZone.MANGROVE_SWAMP;
+                }
+                if (t < 22.0 && p >= 0.22) {
+                    return ClimateZone.SWAMP;
+                }
             }
             if ((cd[1] > 0.25 || cd[2] > 0.25 || (cd[3] > 0.25 && cd[5] <= 38.0)) && ha < 74.0) {
                 return t < -2.0 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
@@ -2431,8 +2451,8 @@ public final class MacroClimate {
             return ClimateZone.STONY_SHORE;
         }
         double p = precipitation(x, z);
-        // 热带湿润平岸红树林：宽度随强度平滑收尖，且避开河口/溪口 4 格无根缓冲
-        if (t >= 22 && slope < 1.0 && p >= 0.3) {
+        // 热带湿润低中波能平岸红树林：宽度随强度平滑收尖，避开高能拍岸浪区与河口/溪口 4 格无根缓冲
+        if (t >= 22 && slope < 1.0 && p >= 0.3 && (cd == null || cd[8] < 0.58)) {
             double mInt = Math.min(sstep(-0.42, -0.10, n), sstep(0.35, 0.05, n));
             if (mInt > 0.02 && dSea <= 3.0 + 19.0 * mInt && ha < 63.2 + 3.8 * mInt) {
                 if (inMangroveClearChannel(x, z, 4.0, coarse)) {

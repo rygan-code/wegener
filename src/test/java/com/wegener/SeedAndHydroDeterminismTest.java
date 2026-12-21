@@ -7708,7 +7708,7 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(validOxbows >= 5, "真冲积平原须检出足够有效牛轭湖样本: valid=" + validOxbows);
         bindAll(s2);
 
-        // 3. -7861301519670440826 (0.7.0 Wave 2 D5 重锚) 闭合湖盆 (22656, 3968..4160) 跨 512m 格界 (z=4096) 连续平滑过渡、无海洋沙滩带、真干旱浅洼 (-1600,-23872) 平滑抬升
+        // 3. -7861301519670440826 (0.7.0 Wave 2/4B D5 重锚) 闭合湖盆 (22656, 3968..4160) 跨 512m 格界 (z=4096) 连续平滑过渡、无海洋沙滩带、真干旱内陆浅洼 (-21520,-21648) 平滑抬升
         double prevSouthH = Double.NaN;
         for (int z = 3968; z <= 4160; z += 16) {
             assertTrue(MacroHydro.inlandSea(22656.0, z),
@@ -7725,10 +7725,11 @@ public final class SeedAndHydroDeterminismTest {
         }
         assertEquals(0.0, MacroClimate.coastalBeachInfo(22656.0, 4096.0)[0], 1e-6,
             "inlandSea 岸线不得返回海洋沙滩羽化强度");
-        assertTrue(MacroTerrain.height(-1600.0, -23872.0) < 62.0
-                && MacroHydro.inlandBasinProtectFade(-1600.0, -23872.0) > 0.9
-                && MacroErosion.finalHeight(-1600.0, -23872.0) >= 63.0,
-            "干旱大面积低海平面浅盆地无补给浅洼须按水量平衡平滑抬离水面: h=" + MacroErosion.finalHeight(-1600.0, -23872.0));
+        assertTrue(MacroTerrain.height(-21520.0, -21648.0) < 62.0
+                && MacroHydro.openSeaFade(-21520.0, -21648.0) < 0.1
+                && MacroHydro.inlandBasinProtectFade(-21520.0, -21648.0) > 0.9
+                && MacroErosion.finalHeight(-21520.0, -21648.0) >= 63.0,
+            "干旱大面积低海平面浅盆地无补给浅洼须按水量平衡平滑抬离水面: h=" + MacroErosion.finalHeight(-21520.0, -21648.0));
     }
 
     @Test

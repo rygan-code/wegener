@@ -32,6 +32,7 @@
 7. **统一傅–布迪科水平衡、Exner 卸载与双尺度 LGM 冰通量（Wave 3B–3C）**：在 `MacroHydro`（512m 格网）与 `MountainFastScape`（Stage-1 `2048m/128m` + Stage-2 `512m/16m`）中以单遍 Fu–Budyko 产流、世界坐标自由蜿蜒/Exner 沉积卸载、`cirqueHeadsInTile`/`macroIceTerminusAt` 拓扑定址及大陆冰盖穹隆自抬升参数化（`Ponds` `+96` 格 ≈ `2.11 km` 等效更新世冰盖反馈）耦合峡湾/冰斗/山麓湖/冰原湖/冰川溪，替代三维全斯托克斯冰动力学迭代与多步瞬态耦合（SPEC `P8`）。
 8. **自然泛滥平原潜水面 $H_{\text{wt}}$ 与 Stage 4.5 起伏前统刻蚀收敛（Wave 3C）**：`GreatMarshes` 采用 14m 阶梯 Barnes Priority-Flood 浅潜水面闭环替代全流域非恒定浅水波迭代，严格封顶冲积尺度微整形（`MAX_SLOUGH_CUT = 2.2`、`MAX_LEVEE_LIFT = 1.2`、`SPILL_MARGIN = 0.28`，禁止人工深坑与人工围堰）；并将 `Oxbows` / `SaltPlayas` / `GlacialCirques` / `PiedmontSprings` 统一前移至 `withRelief` 前已缓存 `baseFinal` 段及 `WaterMask` 单遍掩膜（SPEC `P8`、`D5` 局部坐标重锚）。
 9. **地下各岩省连续圆石供给层（Wave 4A）**：受原版合成/冶炼与 `verifyProvinceRocks >= 25%` 生存边界约束，六大岩省地下均保留 `≥28–38%` 标准 `minecraft:stone` 供给，但取消 4×4×4 随机散点，统一以连续致密灰岩/粉砂岩/杂砂岩夹层、中性流席或克拉通变质围岩隔挡的形式成层/成带展布。
+10. **无迭代解析 CERC 海岸动力学与浅水/海冰波能近似（Wave 4B）**：以单列 32m 缓存上的 3 射线×4 步距风区探针（含浅水大陆架逐段底摩耗累乘衰减与极地海冰覆盖阻尼）、双季 2D 风场整流波能、单步静态 CERC 沿岸输沙项 $Q_l \propto 2\max(0,\text{onshore})\cdot\text{alongshore}$ + 2D 无散洋流切向分量、Escoffier 潮棱柱/河口外泄口门、出海火山岛迎风海蚀-波浪绕射-背风黑砂沙嘴质量守恒参数化及 48m 湾口锚定 O'Brien 潮棱柱分汊潮沟树，替代多步瞬态波浪折射-岸线/潮沟演进 PDE 求解（SPEC `P8`）。
 
 ---
 
@@ -520,6 +521,7 @@ drainage-shaping-two-pass-antecedent-v1
 
 | 版本 | 日期 | 主要变更 |
 |------|------|---------|
+| v3.5 | 2026-12-21 | Wave 4B 海岸动力学第一性重构与精修：双季 2D 风场整流波能（含浅水底摩耗与极地海冰阻尼）、CERC 斜向沿岸输沙与 2D 无散洋流羽流（含切变浮力锋面卷曲）、真实河口 `sedFlux` 供沙、Escoffier 潮棱柱+河口外泄潮汐口、浅架 8 方向岸线回退、热带潮坪-红树林与 O'Brien 湾口锚定分汊注水潮沟树、出海火山岛迎风海蚀-绕射-背风黑砂沙嘴、全岩性/气候海岸沉积选材（区块与 DH LOD 同步）、岩性门控海蚀洞/拱及环礁浑水排斥/蓝洞真碳酸盐校验 |
 | v3.4 | 2026-12-20 | Wave 4A 地下岩性/风化层/热液与洞穴重构：全 5 岩省 Heimsath 自上而下风化剖面（消除倒置土壤夹层）、删除沙漠/海滩批量砂岩厚帽、构造域扭曲连续地层与 `g[10]` 真实褶皱倾伏、去 4×4×4 杂斑、拆分 `g[VOLC]` 岩性与 `activeMagmaScore`/`hydrothermal`（剔除冷古缝合线与冷古 LIP）、修复 `isCarbCheese` 并登记 2 项 SPEC 有界妥协 |
 | v3.3 | 2026-12-18 | Wave 3B–3C 第一性原理收口：Fu–Budyko 水平衡与去扭曲路由、统一 `Q_ice` / `cirqueHeads` 冰川链、`GreatMarshes` 浅潜水面 $H_{\text{wt}}$（Q5/Q6 方案 A）、`baseFinal` 统一前移 `withRelief` 前与 `WaterMask` 单遍掩膜 |
 | v1.0 | 2026-09-23 | 初始版本（游戏性优先重写） |

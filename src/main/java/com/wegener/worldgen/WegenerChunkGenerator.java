@@ -816,13 +816,36 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     for (int lx = 0; lx < 16; lx++) {
                         int x = x0 + lx, z = z0 + lz;
                         int yTop = floorH[lz][lx];
-                        if (yTop < 62 || yTop > 68) continue;
-                        bp.set(x, yTop, z);
-                        if (!chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)) continue;
+                        if (yTop < 60 || yTop > 70) continue;
                         if (waterTop[lz][lx] != WaterFill.NONE) continue;
+                        bp.set(x, yTop, z);
+                        var curSt = chunk.getBlockState(bp);
+                        var curBlk = curSt.getBlock();
+                        boolean isGrass = curBlk == net.minecraft.world.level.block.Blocks.GRASS_BLOCK;
+                        boolean isSand = curBlk == net.minecraft.world.level.block.Blocks.SAND;
+                        if (!isGrass && !isSand) continue;
                         if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) continue;
                         if (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.0) continue;
                         var colBiome = chunk.getNoiseBiome(x >> 2, yTop >> 2, z >> 2);
+                        if (isSand) {
+                            if (!colBiome.is(net.minecraft.tags.BiomeTags.IS_BEACH)) continue;
+                            double tLoc = com.wegener.climate.MacroClimate.temperature(x, z);
+                            double[] g = com.wegener.terrain.Geology.at(x, z);
+                            boolean volcSpit = com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x, z) > 0.22;
+                            var sedSurf = coastalSedimentBlock(seed, x, yTop, z, g, tLoc, false, false, volcSpit);
+                            if (sedSurf.getBlock() != net.minecraft.world.level.block.Blocks.SAND) {
+                                chunk.setBlockState(bp, sedSurf, false);
+                                var sedSub = coastalSedimentBlock(seed, x, yTop - 1, z, g, tLoc, true, false, volcSpit);
+                                for (int dy = 1; dy <= 2; dy++) {
+                                    bp.set(x, yTop - dy, z);
+                                    if (chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.SAND)) {
+                                        chunk.setBlockState(bp, sedSub, false);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        if (yTop < 62 || yTop > 68) continue;
                         if (colBiome.is(net.minecraft.world.level.biome.Biomes.SWAMP)
                                 || colBiome.is(net.minecraft.world.level.biome.Biomes.MANGROVE_SWAMP)
                                 || colBiome.is(net.minecraft.world.level.biome.Biomes.STONY_SHORE)
@@ -840,7 +863,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                             double fN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xBEAC9L, x, z, 11.0, 2, 0.5);
                             if (pFeather + 0.30 * (fN - 0.5) < 0.50) continue;
                         }
-                        chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.SAND.defaultBlockState(), false);
+                        double[] g = com.wegener.terrain.Geology.at(x, z);
+                        chunk.setBlockState(bp, coastalSedimentBlock(seed, x, yTop, z, g, tLoc, false, false), false);
                     }
                 }
             }
@@ -989,7 +1013,12 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         for (double[] c : new double[][]{cMid, c00, c10, c01, c11}) {
             for (int k = 0; k < 5; k++) if (c[k] > maxAny) maxAny = c[k];
         }
-        if (maxAny < 0.22) return;
+        double maxVolcSpit = Math.max(com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x0 + 8.0, z0 + 8.0),
+            Math.max(Math.max(com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x0, z0),
+                              com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x0 + 15.0, z0)),
+                     Math.max(com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x0, z0 + 15.0),
+                              com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x0 + 15.0, z0 + 15.0))));
+        if (maxAny < 0.22 && maxVolcSpit < 0.22) return;
 
         long seed = com.wegener.climate.MacroClimate.seed();
         for (int lz = 0; lz < 16; lz++) {
@@ -1002,7 +1031,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 double[] cd = com.wegener.erosion.CoastalDynamics.info(x, z);
                 double er = cd[0], bar = cd[1], spt = cd[2], bdn = cd[3], tfl = cd[4], dCoast = cd[5];
                 double dEff = dCoast - cd[10];
-                if (er <= 0.35 && bar <= 0.24 && spt <= 0.28 && bdn <= 0.28 && tfl <= 0.35) continue;
+                double volcSpitW = maxVolcSpit >= 0.22 ? com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x, z) : 0.0;
+                if (er <= 0.35 && bar <= 0.24 && spt <= 0.28 && bdn <= 0.28 && tfl <= 0.35 && volcSpitW <= 0.22) continue;
 
                 double[] g = com.wegener.terrain.Geology.at(x, z);
                 double cliffReach = Math.min(54.0, 14.0 + 0.42 * Math.max(0.0, yTop - 63.0));
@@ -1048,7 +1078,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                             chunk.setBlockState(bp, lagB, false);
                         }
                     }
-                } else if (tfl > 0.35 && yTop >= 60 && yTop <= 65 && dCoast >= -22.0 && dCoast <= 16.0) {
+                } else if (tfl > 0.35 && yTop >= 60 && yTop <= 65 && dCoast >= -28.0 && dCoast <= 32.0) {
                     double mN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x71D43L, x, z, 16.0, 2, 0.5);
                     var mudB = (mN < 0.56 ? net.minecraft.world.level.block.Blocks.MUD
                         : mN < 0.84 ? net.minecraft.world.level.block.Blocks.CLAY
@@ -1058,23 +1088,101 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                     if (!st.isAir() && st.getFluidState().isEmpty() && isExposeSoil(st.getBlock(), false)) {
                         chunk.setBlockState(bp, mudB, false);
                     }
-                } else if ((bar > 0.28 || spt > 0.28 || (bdn > 0.28 && dCoast >= 6.0 && dCoast <= 36.0))
-                        && yTop >= 62 && yTop <= 73) {
+                } else if ((volcSpitW > 0.22 || bar > 0.28 || spt > 0.28 || (bdn > 0.28 && dCoast >= 6.0 && dCoast <= 36.0))
+                        && yTop >= 61 && yTop <= 73) {
                     bp.set(x, yTop, z);
                     var st = chunk.getBlockState(bp);
                     var blk = st.getBlock();
                     if (blk == net.minecraft.world.level.block.Blocks.GRASS_BLOCK
                             || blk == net.minecraft.world.level.block.Blocks.DIRT
                             || blk == net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                            || blk == net.minecraft.world.level.block.Blocks.GRAVEL) {
+                            || blk == net.minecraft.world.level.block.Blocks.GRAVEL
+                            || blk == net.minecraft.world.level.block.Blocks.SAND) {
                         double dN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xD0AE2L, x, z, 14.0, 2, 0.5);
-                        if (bar > 0.28 || spt > 0.28 || dCoast <= 26.0 || dN > 0.32) {
-                            chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.SAND.defaultBlockState(), false);
+                        boolean foredune = !(volcSpitW > 0.22 || bar > 0.28 || spt > 0.28) && dCoast > 12.0;
+                        if (volcSpitW > 0.22 || bar > 0.28 || spt > 0.28 || dCoast <= 26.0 || dN > 0.32) {
+                            double temp = com.wegener.climate.MacroClimate.temperature(x, z);
+                            boolean forceVolc = volcSpitW > 0.22;
+                            var sedSurf = coastalSedimentBlock(seed, x, yTop, z, g, temp, false, foredune, forceVolc);
+                            if (sedSurf.getBlock() != blk) {
+                                chunk.setBlockState(bp, sedSurf, false);
+                            }
+                            if (sedSurf.getBlock() != net.minecraft.world.level.block.Blocks.SAND) {
+                                var sedSub = coastalSedimentBlock(seed, x, yTop - 1, z, g, temp, true, foredune, forceVolc);
+                                for (int dy = 1; dy <= 2; dy++) {
+                                    bp.set(x, yTop - dy, z);
+                                    if (chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.SAND)) {
+                                        chunk.setBlockState(bp, sedSub, false);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Wave 4B：按母岩岩性与气候分异选取海滩 / 障壁岛 / 沙嘴 / 前沙丘沉积方块（区块地表与 DH LOD 共用）。
+     * <ul>
+     *   <li>玄武岩/火山岸（及海岛火山背风黑砂沙嘴）：{@code GRAVEL} + {@code BASALT}/{@code TUFF}（年轻活火山混 {@code BLACKSTONE} 粗砾）；</li>
+     *   <li>高纬寒冷岸（{@code temp < 3.0°C}）：冰缘/冷海砾石滩（{@code GRAVEL} 为主，夹 {@code ANDESITE}/{@code STONE} 卵石）；</li>
+     *   <li>干旱红层碎屑岸：{@code RED_SAND} + 局部 {@code SAND} 过渡；</li>
+     *   <li>暖海碳酸盐台地岸：{@code SAND} + 局部潮上带 {@code CALCITE} 贝壳滩岩斑；</li>
+     *   <li>常规硅质碎屑岸：{@code SAND}。</li>
+     * </ul>
+     */
+    public static net.minecraft.world.level.block.state.BlockState coastalSedimentBlock(
+            long seed, int x, int y, int z, double[] g, double temp, boolean subsurface, boolean foredune) {
+        return coastalSedimentBlock(seed, x, y, z, g, temp, subsurface, foredune, false);
+    }
+
+    public static net.minecraft.world.level.block.state.BlockState coastalSedimentBlock(
+            long seed, int x, int y, int z, double[] g, double temp, boolean subsurface, boolean foredune, boolean forceVolcanic) {
+        double n = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x5EDB4L, x, z, 15.0, 2, 0.5);
+        if (forceVolcanic || g[com.wegener.terrain.Geology.VOLC] >= 0.45) {
+            if (subsurface) {
+                return net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState();
+            }
+            int vStage = volcanoLithologyStage(x, z);
+            if (forceVolcanic || vStage == 10 || vStage == 11 || vStage == 20) {
+                if (foredune) {
+                    return (n < 0.68 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                        : n < 0.88 ? net.minecraft.world.level.block.Blocks.BASALT
+                        : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+                }
+                return (n < 0.48 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                    : n < 0.76 ? net.minecraft.world.level.block.Blocks.BASALT
+                    : n < 0.90 ? net.minecraft.world.level.block.Blocks.BLACKSTONE
+                    : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+            }
+            return (n < 0.62 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                : n < 0.86 ? net.minecraft.world.level.block.Blocks.BASALT
+                : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
+        }
+        if (temp < 3.0) {
+            if (subsurface) {
+                return net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState();
+            }
+            if (foredune) {
+                return (n < 0.84 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                    : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
+            }
+            return (n < 0.72 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                : n < 0.88 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
+        }
+        if (g[com.wegener.terrain.Geology.ARID] >= 0.55
+                && g[com.wegener.terrain.Geology.SED] >= 0.35
+                && g[com.wegener.terrain.Geology.CARBONATE] < 0.35) {
+            return (n < 0.78 ? net.minecraft.world.level.block.Blocks.RED_SAND
+                : net.minecraft.world.level.block.Blocks.SAND).defaultBlockState();
+        }
+        if (!subsurface && !foredune && g[com.wegener.terrain.Geology.CARBONATE] >= 0.38 && temp >= 16.0 && n > 0.82) {
+            return net.minecraft.world.level.block.Blocks.CALCITE.defaultBlockState();
+        }
+        return net.minecraft.world.level.block.Blocks.SAND.defaultBlockState();
     }
 
     private static boolean isTrueHeadland(double sx, double sz) {

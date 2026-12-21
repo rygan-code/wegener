@@ -227,8 +227,9 @@ public final class CoralAtolls {
         if (seaT < 19.5) return null;
         double hCenter = MacroTerrain.height(vcx, vcz);
         if (hCenter < 22.0 || hCenter > 84.0) return null;
-        // 避免活火山覆盖环礁/堡礁
+        // 避免活火山覆盖环礁/堡礁，并排除高浑浊大河泥沙羽流窒息区
         if (MacroTerrain.inActiveVolcanoCore(vcx, vcz, 80.0)) return null;
+        if (CoastalDynamics.sedimentPlumeWeight(vcx, vcz) >= 0.35) return null;
 
         double rRing = Math.max(46.0, Math.min(140.0, 0.32 * vo[2]));
         double wRing = Math.max(14.0, Math.min(26.0, 0.11 * vo[2]));
@@ -242,8 +243,14 @@ public final class CoralAtolls {
             chAng[i] = baseAng + (2.0 * Math.PI * i) / nCh + 0.45 * (hash01(seed ^ vk, j, 10 + i) - 0.5);
             chHalf[i] = 0.16 + 0.08 * hash01(seed ^ vk, j, 20 + i);
         }
-        double[] wind = MacroClimate.windUpwindPublic(vcz);
-        double motuBiasAng = Math.atan2(wind[1], wind[0]);
+        double[] uwS = MacroClimate.seasonalWindUpwind(vcx, vcz, true);
+        double[] uwW = MacroClimate.seasonalWindUpwind(vcx, vcz, false);
+        double wx = 0.5 * (uwS[0] + uwW[0]), wz = 0.5 * (uwS[1] + uwW[1]);
+        if (Math.hypot(wx, wz) < 1e-4) {
+            double[] wind = MacroClimate.windUpwindPublic(vcz);
+            wx = wind[0]; wz = wind[1];
+        }
+        double motuBiasAng = Math.atan2(wz, wx);
         double lagoonY = 54.0 + 3.0 * hash01(seed ^ vk, j, 3);
         return new Atoll(vcx, vcz, vo[2], rRing, wRing, lagoonY, vk, j, chAng, chHalf, motuBiasAng,
             isBarrier, hCenter, rIsland);

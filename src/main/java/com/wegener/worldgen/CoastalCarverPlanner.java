@@ -463,7 +463,8 @@ public final class CoastalCarverPlanner {
     }
 
     private static Site buildSite(long seed, int gx, int gz) {
-        if (hash01(seed, gx, gz, 1) >= 0.58) return NO_SITE;
+        double roll = hash01(seed, gx, gz, 1);
+        if (roll >= 0.78) return NO_SITE;
         double ax = (gx + 0.18 + 0.64 * hash01(seed, gx, gz, 2)) * SITE_GRID;
         double az = (gz + 0.18 + 0.64 * hash01(seed, gx, gz, 3)) * SITE_GRID;
 
@@ -472,6 +473,16 @@ public final class CoastalCarverPlanner {
         if (cd[0] < 0.36 || Math.abs(dEff) > 10.0) return NO_SITE;
         if (MacroHydro.inlandSea(ax, az) || MacroHydro.isRiverWetColumn(ax, az)) return NO_SITE;
         if (MacroErosion.deltaU(ax, az) <= 1.8) return NO_SITE;
+
+        // Wave 4B：按岩性节理/易溶蚀性与波能动态门控海蚀洞/拱发育率（灰岩/柱状玄武岩高，致密花岗岩克拉通低）
+        double[] g = Geology.at(ax, az);
+        double waveE = cd[8];
+        double lithCav = Math.max(
+            Math.max(0.95 * g[Geology.CARBONATE], 0.82 * g[Geology.VOLC]),
+            Math.max(0.68 * Math.max(g[Geology.SED], g[Geology.FOLDBELT]), 0.26 * g[Geology.BASEMENT]));
+        lithCav = Math.max(0.24, Math.min(1.0, lithCav));
+        double siteChance = Math.min(0.78, (0.24 + 0.54 * lithCav) * (0.65 + 0.50 * waveE));
+        if (roll >= siteChance) return NO_SITE;
 
         double seaNx = cd[6], seaNz = cd[7];
         double tx = -seaNz, tz = seaNx;
@@ -509,7 +520,8 @@ public final class CoastalCarverPlanner {
         if (MacroErosion.finalHeight(mx + 10.0 * inX, mz + 10.0 * inZ) < 72.0) return NO_SITE;
         if (MacroErosion.finalHeight(mx + 18.0 * inX, mz + 18.0 * inZ) < 74.0) return NO_SITE;
 
-        double maxDepth = 18.0 + 14.0 * hash01(seed, gx, gz, 7);
+        double maxDepth = Math.max(14.0, Math.min(34.0,
+            (14.0 + 10.0 * lithCav + 6.0 * waveE) * (0.75 + 0.50 * hash01(seed, gx, gz, 7))));
         double actualDepth = 12.0;
         for (int s = 12; s <= (int) Math.ceil(maxDepth); s += 2) {
             if (MacroErosion.finalHeight(mx + s * inX, mz + s * inZ) < 71.0) break;
