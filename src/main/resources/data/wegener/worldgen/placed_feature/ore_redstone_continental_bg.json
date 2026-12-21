@@ -1,14 +1,14 @@
 {
   "feature": "minecraft:ore_redstone",
   "placement": [
-    { "type": "minecraft:count", "count": 4 },
+    { "type": "minecraft:count", "count": 1 },
     { "type": "minecraft:in_square" },
     {
       "type": "minecraft:height_range",
       "height": {
         "type": "minecraft:uniform",
         "min_inclusive": { "absolute": -60 },
-        "max_inclusive": { "absolute": -12 }
+        "max_inclusive": { "absolute": -24 }
       }
     },
     { "type": "wegener:geology_filter", "province": "continental_bg", "min_score": 0.50 },

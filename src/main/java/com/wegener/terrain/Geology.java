@@ -32,6 +32,8 @@ public final class Geology {
     static final int STRATA_OFFSET = 160, STRATA_LEN = 720, STRATA_PROFILES = 16;
     static final double BASIN_GRID = 4096.0;
     static final double BASIN_WARP_GRID = 512.0;
+    private static final int KIMBERLITE_CELL = 256;
+    private static final double[] NO_KIMBERLITE = new double[0];
 
     public static final int ROCK_STONE = 0, ROCK_DEEPSLATE = 1, ROCK_GRANITE = 2, ROCK_DIORITE = 3,
         ROCK_ANDESITE = 4, ROCK_TUFF = 5, ROCK_BASALT = 6, ROCK_SMOOTH_BASALT = 7, ROCK_BLACKSTONE = 8,
@@ -49,6 +51,7 @@ public final class Geology {
         final ConcurrentHashMap<Long, double[]> nodes = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> baseCells = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> basinWarpNodes = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, double[]> kimPipes = new ConcurrentHashMap<>();
         final float[][] strataBenchDelta = new float[STRATA_PROFILES][STRATA_LEN];
         final float[][] strataHardness = new float[STRATA_PROFILES][STRATA_LEN];
         final float[][] strataThin = new float[STRATA_PROFILES][STRATA_LEN];
@@ -375,26 +378,115 @@ public final class Geology {
         return bSum / wSum;
     }
 
+    private static double kimHash01(long seed, int gx, int gz, long salt) {
+        long h = mixHash(seed ^ salt, ((long) gx * 0x9E3779B97F4A7C15L) ^ ((long) gz * 0xBF58476D1CE4E5B9L));
+        return (h >>> 11) * (1.0 / (1L << 53));
+    }
+
+    /**
+     * 离散竖直金伯利岩筒（Kimberlite Pipe）缓存：{px, pz, rTop, hostScore, ph1, ph2}，无岩筒返回空数组。
+     * 仅在厚冷古克拉通基底（host >= 0.45）的 256m 格网内以 ~30% 概率生成直径 36–60m 的胡萝卜状深源超基性角砾筒。
+     */
+    private static double[] kimberlitePipeInCell(State st, int gx, int gz) {
+        long k = ((long) gx << 32) | (gz & 0xFFFFFFFFL);
+        double[] cached = st.kimPipes.get(k);
+        if (cached != null) return cached;
+        double[] res = NO_KIMBERLITE;
+        if (kimHash01(st.seed, gx, gz, 0xA14B01L) < 0.30) {
+            double px = (gx + 0.18 + 0.64 * kimHash01(st.seed, gx, gz, 0xA14B02L)) * KIMBERLITE_CELL;
+            double pz = (gz + 0.18 + 0.64 * kimHash01(st.seed, gx, gz, 0xA14B03L)) * KIMBERLITE_CELL;
+            double[] gp = at(px, pz);
+            double[] rgp = Relief.geology(px, pz);
+            double host = rgp[1] * gp[BASEMENT] * Relief.sstep(0.72, 0.90, rgp[8]);
+            if (host >= 0.45 && gp[VOLC] < 0.30) {
+                double rTop = 18.0 + 12.0 * kimHash01(st.seed, gx, gz, 0xA14B04L);
+                double ph1 = 6.2831853 * kimHash01(st.seed, gx, gz, 0xA14B05L);
+                double ph2 = 6.2831853 * kimHash01(st.seed, gx, gz, 0xA14B06L);
+                res = new double[]{px, pz, rTop, host, ph1, ph2};
+            }
+        }
+        if (st.kimPipes.size() > 32_000) st.kimPipes.clear();
+        double[] prev = st.kimPipes.putIfAbsent(k, res);
+        return prev != null ? prev : res;
+    }
+
+    /**
+     * 采样列 (x, z) 相对于最近离散金伯利岩筒的 2D 归一径向信息：{normDistAtTop, hostScore}（不在岩筒附近返回 null）。
+     * 供区块列预计算与 3D 岩筒胡萝卜半径缩放复用（非厚克拉通列 0 开销早退）。
+     */
+    public static double[] kimberlitePipeColumn(double x, double z, double[] g, double[] rg) {
+        if (rg[1] <= 0.35 || rg[8] <= 0.66 || g[BASEMENT] <= 0.25 || g[VOLC] >= 0.35) return null;
+        State st = state();
+        int gx0 = Math.floorDiv((int) Math.floor(x), KIMBERLITE_CELL);
+        int gz0 = Math.floorDiv((int) Math.floor(z), KIMBERLITE_CELL);
+        double bestQ = 2.0;
+        double bestHost = 0.0;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                double[] pipe = kimberlitePipeInCell(st, gx0 + dx, gz0 + dz);
+                if (pipe.length == 0) continue;
+                double ddx = x - pipe[0], ddz = z - pipe[1];
+                double rTop = pipe[2];
+                double maxR = rTop * 1.30;
+                double d2 = ddx * ddx + ddz * ddz;
+                if (d2 >= maxR * maxR) continue;
+                double ang = Math.atan2(ddz, ddx);
+                double shape = 1.0 + 0.13 * Math.cos(2.0 * ang + pipe[4]) + 0.07 * Math.sin(3.0 * ang + pipe[5]);
+                double qTop = Math.sqrt(d2) / (rTop * shape);
+                if (qTop < bestQ) {
+                    bestQ = qTop;
+                    bestHost = pipe[3];
+                }
+            }
+        }
+        return bestQ < 1.15 ? new double[]{bestQ, bestHost} : null;
+    }
+
+    /** 由列预计算的金伯利岩筒 2D 归一半径换算深度 y 处的胡萝卜状 3D 归一半径（浅宽深窄：y=-60 缩至 0.62×，y=+18 展至 1.00×）。 */
+    private static double kimberliteQAtY(double qTop, int y) {
+        double taper = 0.62 + 0.38 * Relief.sstep(-60.0, 18.0, y);
+        return qTop / taper;
+    }
+
     /** 计算指定世界坐标 (x, z) 在成矿地质省 {@code province} 的潜力评分（矿石放置器与 /wegener info 共用）。 */
     public static double provinceScore(String province, double x, double z) {
         double[] g = at(x, z);
         double[] rg = Relief.geology(x, z);
         return switch (province) {
-            case "volcanic" -> Math.max(g[VOLC], Relief.sstep(3.0, 14.0, rg[7]) * 0.65);
+            case "volcanic" -> {
+                // 斑岩铜金与浅成低温热液金：由真实俯冲火山弧/热点/活动岩浆/裂谷热源主导；冷古 LIP 降权不触发斑岩母矿
+                double arcHot = rg.length > 38 ? Math.max(rg[36], rg[38]) : g[VOLC];
+                double magma = Math.max(activeMagmaScore(x, z),
+                    Math.max(arcHot, Relief.sstep(3.0, 14.0, rg[7]) * 0.65));
+                yield Math.max(magma, 0.28 * g[VOLC]);
+            }
             case "sedimentary" -> g[SED];
-            case "peat_shallow" -> (Relief.macroHeightApprox(x, z) >= 63.0 ? 1.0 : 0.0)
-                * Math.max(g[SED] * 0.85,
-                    Relief.sstep(0.34, 0.64, rg[6])
-                    * (1.0 - Relief.sstep(25.0, 70.0, rg[0])));
+            case "peat_shallow" -> {
+                // 真实浅层泥炭/褐煤：严限陆面沉积覆盖与湿润平缓冲积/湿地，排除花岗岩盾地与火山熔岩深岩
+                if (Relief.macroHeightApprox(x, z) < 63.0) yield 0.0;
+                double hostOk = (1.0 - Relief.sstep(0.42, 0.78, g[BASEMENT]))
+                    * (1.0 - Relief.sstep(0.32, 0.68, g[VOLC]));
+                double wetFlat = Relief.sstep(0.38, 0.68, rg[6]) * (1.0 - Relief.sstep(18.0, 55.0, rg[0]));
+                yield hostOk * Math.max(g[SED] * 0.85, wetFlat * 0.85);
+            }
             case "craton" -> Relief.sstep(0.56, 0.72, rg[8])
                 * Math.max(rg[1], 0.72 * g[BASEMENT] * Relief.sstep(0.20, 0.60, rg[1]));
-            case "kimberlite" -> rg[1] * g[BASEMENT] * Relief.sstep(0.75, 0.92, rg[8]);
+            case "kimberlite" -> {
+                double[] kp = kimberlitePipeColumn(x, z, g, rg);
+                if (kp == null) yield 0.0;
+                double qMid = kimberliteQAtY(kp[0], 0);
+                yield clamp01((0.68 + 0.32 * kp[1]) * (1.0 - Relief.sstep(0.65, 1.02, qMid)));
+            }
             case "collision_suture" -> Math.max(g[SUTURE], g[FOLDBELT] * Relief.sstep(35.0, 95.0, rg[0]));
             case "orogenic_copper" -> Relief.sstep(0.56, 0.72, rg[8])
                 * Math.max(g[FOLDBELT], Math.max(g[SUTURE] * 0.90, g[VOLC] * 0.50));
             case "carbonate" -> g[CARBONATE];
-            case "carbonate_contact" -> g[CARBONATE]
-                * Math.max(0.28, 0.35 + 0.65 * Math.max(g[VOLC], Math.max(g[FOLDBELT], g[SUTURE])));
+            case "carbonate_contact" -> {
+                // 真夕卡岩接触变质带：取消 0.35 假保底，须碳酸盐岩与活动岩浆/火山/缝合/强褶皱热液真实接触
+                double heat = Math.max(activeMagmaScore(x, z),
+                    Math.max(0.85 * g[VOLC], Math.max(0.75 * g[SUTURE], 0.55 * g[FOLDBELT])));
+                yield g[CARBONATE] * Relief.sstep(0.10, 0.44, heat);
+            }
             case "ridge_vms" -> {
                 if (rg[8] >= 0.62) yield 0.0;
                 double[] tg = com.wegener.terrain.macro.MacroTerrain.geology(x, z);
@@ -443,7 +535,8 @@ public final class Geology {
     private static double placerGoldSource(double x, double z) {
         double[] g = at(x, z);
         double[] rg = Relief.geology(x, z);
-        return Math.max(g[VOLC], Math.max(0.85 * rg[1] * g[BASEMENT], Math.max(g[SUTURE], 0.75 * g[FOLDBELT])));
+        double volcGold = provinceScore("volcanic", x, z);
+        return Math.max(volcGold, Math.max(0.85 * rg[1] * g[BASEMENT], Math.max(g[SUTURE], 0.75 * g[FOLDBELT])));
     }
 
     /** 三维成矿地质潜力评分（便捷重载，不限定层带与埋深）。 */
@@ -451,9 +544,20 @@ public final class Geology {
         return provinceScore3D(province, x, y, z, -1, -1, -1);
     }
 
-    /** 三维成矿地质潜力评分：支持冲积砂金（谷底/冲积扇 + 上游金源 + 近地表埋深）、限定地层带与绝对埋深门控。 */
+    /** 三维成矿地质潜力评分：支持冲积砂金（上游高地真物源）、3D 胡萝卜状金伯利岩筒、限定地层带与绝对埋深门控。 */
     public static double provinceScore3D(String province, double x, int y, double z,
                                          int reqStrataBand, int minDepth, int maxDepth) {
+        if ("kimberlite".equals(province)) {
+            if (y > 24) return 0.0;
+            double[] g = at(x, z);
+            double[] rg = Relief.geology(x, z);
+            double[] kp = kimberlitePipeColumn(x, z, g, rg);
+            if (kp == null) return 0.0;
+            double qY = kimberliteQAtY(kp[0], y);
+            double domeTop = 22.0 - 12.0 * kp[0] * kp[0];
+            if (y > domeTop) return 0.0;
+            return clamp01((0.68 + 0.32 * kp[1]) * (1.0 - Relief.sstep(0.65, 1.02, qY)));
+        }
         if ("placer_gold".equals(province)) {
             double surfY = com.wegener.erosion.MacroErosion.finalHeight(x, z);
             if (surfY < 63.0) return 0.0;
@@ -468,11 +572,19 @@ public final class Geology {
                 fan != null ? (1.0 - Relief.sstep(0.30, 1.15, fan[0])) : 0.0
             );
             if (depW <= 0.01) return 0.0;
+            // 仅采纳本地及真正高于本河谷/冲积扇（>= surfY + 8）的 8 方向蚀源高地，杜绝下游低地反向倒灌砂金
             double src = placerGoldSource(x, z);
-            src = Math.max(src, placerGoldSource(x + 512.0, z));
-            src = Math.max(src, placerGoldSource(x - 512.0, z));
-            src = Math.max(src, placerGoldSource(x, z + 512.0));
-            src = Math.max(src, placerGoldSource(x, z - 512.0));
+            for (int k = 0; k < 8; k++) {
+                double a = k * (Math.PI * 0.25), ca = Math.cos(a), sa = Math.sin(a);
+                for (int step = 0; step < 2; step++) {
+                    double dist = step == 0 ? 384.0 : 640.0;
+                    double sx = x + dist * ca, sz = z + dist * sa;
+                    if (Relief.macroHeightApprox(sx, sz) >= surfY + 8.0) {
+                        double cand = placerGoldSource(sx, sz);
+                        if (cand > src) src = cand;
+                    }
+                }
+            }
             return depW * Relief.sstep(0.18, 0.55, src)
                 * Relief.sstep(0.0, 1.5, depth) * (1.0 - Relief.sstep(10.0, 15.0, depth));
         }
@@ -688,7 +800,16 @@ public final class Geology {
         ColStrata cs = columnStrata(x, z);
         double plutonN = Relief.fbmPublic(seed ^ 0x91070L, x, z, 176.0, 2, 0.5);
         double faciesN = Relief.fbmPublic(seed ^ 0x91071L, x, z, 96.0, 2, 0.5);
-        return subsurfaceRockIdCol(seed, x, y, z, surfaceY, g, rg, deepTop, bedOff, cs, plutonN, faciesN);
+        double[] kimPipe = kimberlitePipeColumn(x, z, g, rg);
+        return subsurfaceRockIdCol(seed, x, y, z, surfaceY, g, rg, deepTop, bedOff, cs, plutonN, faciesN, kimPipe);
+    }
+
+    /** 兼容 12 参重载（自动按需补查离散金伯利岩筒）。 */
+    public static int subsurfaceRockIdCol(long seed, int x, int y, int z, int surfaceY,
+                                          double[] g, double[] rg, double deepTop,
+                                          double bedOff, ColStrata cs, double plutonN, double faciesN) {
+        return subsurfaceRockIdCol(seed, x, y, z, surfaceY, g, rg, deepTop, bedOff, cs, plutonN, faciesN,
+            kimberlitePipeColumn(x, z, g, rg));
     }
 
     /**
@@ -696,13 +817,32 @@ public final class Geology {
      * <ul>
      *   <li>沉积/碳酸盐/褶皱带：严格遵循层序律，所有岩性（含灰色 {@code ROCK_STONE} 灰岩/粉砂岩/砂岩层）绑定到真实连续地层柱 {@code yStrat} 顺层展布，绝不斜切平直地层；</li>
      *   <li>火山/洋壳：非周期多尺度熔岩流席与火山灰凝灰岩叠置；</li>
-     *   <li>结晶克拉通与深部变质基底：对照真实前寒武纪基底（大不整合面下陡立片岩/片麻岩 + 块状侵入岩基），采用高倾角非周期变质片理与宽尺度花岗岩/闪长岩/安山岩岩基侵入体；</li>
+     *   <li>结晶克拉通与深部变质基底：对照真实前寒武纪基底（大不整合面下陡立片岩/片麻岩 + 块状侵入岩基），采用高倾角非周期变质片理与宽尺度花岗岩/闪长岩/安山岩岩基侵入体；厚克拉通内离散竖直金伯利岩筒以暗色超基性角砾围岩穿切基底；</li>
      *   <li>按 SPEC 有界玩法妥协 #9 在连续灰色顺层围岩/片麻岩隔挡中保持 ≥28% 标准圆石供给 {@code ROCK_STONE}。</li>
      * </ul>
      */
     public static int subsurfaceRockIdCol(long seed, int x, int y, int z, int surfaceY,
                                           double[] g, double[] rg, double deepTop,
-                                          double bedOff, ColStrata cs, double plutonN, double faciesN) {
+                                          double bedOff, ColStrata cs, double plutonN, double faciesN,
+                                          double[] kimPipe) {
+        // 0. 离散竖直金伯利岩筒（Wave 4C）：厚冷古克拉通基底中的胡萝卜状暗色超基性角砾竖筒（圆穹顶帽，零水平刀切），便于地下挖矿“顺岩找钻”
+        if (kimPipe != null && y <= surfaceY - 5) {
+            double pipeDomeTop = Math.min(surfaceY - 5, 28.0 + 6.0 * faciesN) - 16.0 * kimPipe[0] * kimPipe[0];
+            if (y <= pipeDomeTop) {
+                double qY = kimberliteQAtY(kimPipe[0], y);
+                if (qY < 1.0) {
+                    double breccia = 0.5 + 0.34 * Math.sin(y * 0.24 + (x * 0.57 - z * 0.82) * 0.17 + 1.8 * faciesN)
+                        + 0.16 * Math.cos(y * 0.41 + (x * 0.78 + z * 0.62) * 0.19 - 1.3 * plutonN);
+                    if (qY >= 0.82) {
+                        return breccia < 0.58 ? ROCK_TUFF : ROCK_ANDESITE;
+                    }
+                    if (y < -20) {
+                        return breccia < 0.40 ? ROCK_DEEPSLATE : (breccia < 0.72 ? ROCK_BASALT : (breccia < 0.90 ? ROCK_TUFF : ROCK_BLACKSTONE));
+                    }
+                    return breccia < 0.48 ? ROCK_TUFF : (breccia < 0.80 ? ROCK_BASALT : ROCK_DEEPSLATE);
+                }
+            }
+        }
         // 统一推覆/变质片理坐标（约 40°–45° 斜倾，宽约 35–42 格的粗厚变质岩带，上下基底同源连续，零倒挂尖牙且保证任意 32x32 克拉通柱均含充足圆石与特征岩）
         double folPhase = (x * 0.62 + z * 0.78) * 0.048 + y * 0.056 + 1.8 * faciesN
             + 0.55 * Math.sin(y * 0.022 + 1.4 * plutonN);

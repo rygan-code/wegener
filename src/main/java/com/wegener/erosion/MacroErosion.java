@@ -1094,7 +1094,7 @@ public final class MacroErosion {
             : (wind[1] > 0 ? "偏南风" : "偏北风");
 
         java.util.List<String> ores = new java.util.ArrayList<>();
-        if (com.wegener.terrain.Geology.provinceScore("kimberlite", x, z) >= 0.62) ores.add("金伯利岩钻石");
+        if (com.wegener.terrain.Geology.provinceScore("kimberlite", x, z) >= 0.62) ores.add("金伯利岩筒钻石");
         else if (com.wegener.terrain.Geology.provinceScore("craton", x, z) >= 0.42) ores.add("克拉通深层钻石/金/条带铁");
         if (com.wegener.terrain.Geology.provinceScore("collision_suture", x, z) >= 0.26) ores.add("缝合带绿宝石");
         if (com.wegener.terrain.Geology.provinceScore("volcanic", x, z) >= 0.32) ores.add("火山斑岩铜/金矿");
@@ -1107,8 +1107,8 @@ public final class MacroErosion {
             ores.add("冲积砂金");
         }
         if (com.wegener.terrain.Geology.provinceScore("sedimentary", x, z) >= 0.36) ores.add("沉积盆地煤/铁矿");
-        if (com.wegener.terrain.Geology.provinceScore("peat_shallow", x, z) >= 0.36) ores.add("浅泥炭煤");
-        if (com.wegener.terrain.Geology.provinceScore("continental_bg", x, z) >= 0.50) ores.add("陆壳背景基础矿");
+        if (com.wegener.terrain.Geology.provinceScore("peat_shallow", x, z) >= 0.36) ores.add("浅埋泥炭煤");
+        if (com.wegener.terrain.Geology.provinceScore("continental_bg", x, z) >= 0.50) ores.add("陆壳微量痕量矿(无煤)");
 
         java.util.List<String> features = new java.util.ArrayList<>();
         if (com.wegener.terrain.macro.MacroTerrain.inActiveVolcanoCore(x, z)) features.add("活火山岩浆通道核心");
@@ -1201,7 +1201,7 @@ public final class MacroErosion {
         String depthRockCode = com.wegener.terrain.Geology.subsurfaceRockCode(
             com.wegener.terrain.Geology.subsurfaceRockId(com.wegener.climate.MacroClimate.seed(), x, y, z, surfaceY));
 
-        boolean actKim = com.wegener.terrain.Geology.provinceScore("kimberlite", x, z) >= 0.62;
+        boolean actKim = com.wegener.terrain.Geology.provinceScore3D("kimberlite", x, Math.min(y, 16), z) >= 0.62;
         boolean actSut = com.wegener.terrain.Geology.provinceScore("collision_suture", x, z) >= 0.26;
         boolean actVms = com.wegener.terrain.Geology.provinceScore("ridge_vms", x, z) >= 0.32;
         boolean actVol = com.wegener.terrain.Geology.provinceScore("volcanic", x, z) >= 0.32;

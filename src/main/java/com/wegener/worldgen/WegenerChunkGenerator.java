@@ -483,6 +483,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         com.wegener.terrain.Geology.ColStrata[] colStrata = new com.wegener.terrain.Geology.ColStrata[256];
         double[] colPlutonN = new double[256];
         double[] colFaciesN = new double[256];
+        double[][] colKimPipe = new double[256][];
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             int rowOff = lz << 4;
@@ -500,6 +501,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 colStrata[idx] = com.wegener.terrain.Geology.columnStrata(x, z);
                 colPlutonN[idx] = com.wegener.terrain.Relief.fbmPublic(seed ^ 0x91070L, x, z, 176.0, 2, 0.5);
                 colFaciesN[idx] = com.wegener.terrain.Relief.fbmPublic(seed ^ 0x91071L, x, z, 96.0, 2, 0.5);
+                colKimPipe[idx] = com.wegener.terrain.Geology.kimberlitePipeColumn(x, z, g, rg);
             }
         }
         int minSec = chunk.getSectionIndex(minY);
@@ -530,7 +532,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                             int rockId = com.wegener.terrain.Geology.subsurfaceRockIdCol(
                                 seed, x0 + lx, y, z, sy,
                                 colG[idx], colRg[idx], colDeepTop[idx],
-                                colBedOff[idx], colStrata[idx], colPlutonN[idx], colFaciesN[idx]);
+                                colBedOff[idx], colStrata[idx], colPlutonN[idx], colFaciesN[idx], colKimPipe[idx]);
                             if (rockId != com.wegener.terrain.Geology.ROCK_STONE) {
                                 sec.setBlockState(lx, ly, lz, SUBSURFACE_STATES[rockId], false);
                             }
