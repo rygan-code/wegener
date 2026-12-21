@@ -227,37 +227,58 @@ public final class WaterFill {
     public static final int ROCK_DIORITE = 6;
     public static final int ROCK_CALCITE = 7;
     public static final int ROCK_SMOOTH_BASALT = 8;
+    public static final int ROCK_GRANITE = 9;
 
     /**
-     * 纯 Java 基底变质/结晶岩崖壁岩性分层（片麻理倾角波 + 宏观岩相调 + 节理裂隙 + 长英质浅色脉带），
-     * 供真区块与 DH LOD 共用，消除单调纯石壁。
+     * 纯 Java 基底变质/结晶岩崖壁岩性分层（严格遵循所属地质省，表里如一）：
+     * <ul>
+     *   <li>仅在真实碰撞缝合带强变质核（{@code g[SUTURE] >= 0.45 && (y < 32 || mtn >= 55)}）成带出露 {@link #ROCK_DEEPSLATE}，彻底废除按海拔 {@code y >= 245} 强刷黑山顶；</li>
+     *   <li>彻底移除非自然的圆石/深板岩圆石及非火山平滑玄武岩；</li>
+     *   <li>克拉通高山以花岗岩/闪长岩/安山岩/灰色片麻岩为主，普通褶皱/峡湾崖壁以灰岩杂砂岩/安山岩/凝灰岩/岩脉为主，供真区块与 DH LOD 共用。</li>
+     * </ul>
      */
     public static int basementCliffRockId(long seed, int x, int y, int z, boolean highDark, boolean coreRock) {
-        double warp = 5.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xA19B1L, x, z, 68.0, 2, 0.5);
-        double dipCoord = y * 0.17 + 0.042 * x - 0.031 * z + warp;
-        double strata = 0.5 + 0.5 * Math.sin(dipCoord);
-        double macroTone = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(
-            seed ^ 0xA19B2L, x + 0.25 * y, z - 0.25 * y, 36.0, 2, 0.5);
-        double jointN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(
-            seed ^ 0xA19B3L, x + 0.40 * y, z + 0.15 * y, 14.0, 2, 0.5);
+        double[] g = com.wegener.terrain.Geology.at(x, z);
+        double[] rg = com.wegener.terrain.Relief.geology(x, z);
+        double exhumedW = com.wegener.terrain.Geology.exhumedMetamorphicWeight(g, rg);
+        boolean isCraton = exhumedW < 0.10
+            && g[com.wegener.terrain.Geology.BASEMENT] >= 0.35
+            && g[com.wegener.terrain.Geology.FOLDBELT] < 0.35;
 
-        // 薄长英质浅色脉带（闪长岩为主 + 极窄方解石细脉芯，约 7-10%）
+        double warp = 5.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xA19B1L, x, z, 68.0, 2, 0.5);
+        double dipCoord = y * 0.14 + 0.042 * x - 0.031 * z + warp;
+        double strata = 0.5 + 0.34 * Math.sin(dipCoord) + 0.16 * Math.cos(dipCoord * 0.618 + 1.3);
+        double macroTone = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(
+            seed ^ 0xA19B2L, x + 0.25 * y, z - 0.25 * y, 42.0, 2, 0.5);
+        double jointN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(
+            seed ^ 0xA19B3L, x + 0.40 * y, z + 0.15 * y, 18.0, 2, 0.5);
+
+        // 薄长英质浅色伟晶岩脉 / 细石英方解石脉（约 8%）
         double veinWave = Math.abs(Math.sin(dipCoord * 0.55 + 1.1));
-        if (veinWave < 0.085 && macroTone > 0.42) {
-            return (veinWave < 0.025 && jointN > 0.68) ? ROCK_CALCITE : ROCK_DIORITE;
+        if (veinWave < 0.085 && macroTone > 0.40) {
+            return (veinWave < 0.028 && jointN > 0.62) ? ROCK_CALCITE : ROCK_DIORITE;
         }
-        double tone = 0.52 * strata + 0.48 * macroTone - (highDark ? 0.14 : 0.0);
-        if (tone < 0.28) {
-            if (coreRock && tone < 0.13 && jointN < 0.34) return ROCK_SMOOTH_BASALT;
-            return jointN > 0.72 ? ROCK_COBBLED_DEEPSLATE : ROCK_DEEPSLATE;
+        double tone = 0.50 * strata + 0.50 * macroTone;
+        if (isCraton) {
+            // 克拉通结晶高山（优胜美地/勃朗峰型）：花岗岩穹隆 + 灰色片麻岩 + 闪长/安山岩带，绝不凭空出露深板岩
+            if (tone < 0.24) return ROCK_TUFF;
+            if (tone < 0.48) return ROCK_ANDESITE;
+            if (tone < 0.72) return ROCK_STONE;
+            return macroTone > 0.58 ? ROCK_GRANITE : ROCK_DIORITE;
         }
-        if (tone < 0.54) {
-            return (jointN < 0.20 && !coreRock) ? ROCK_COBBLESTONE : ROCK_TUFF;
+        if (exhumedW >= 0.10) {
+            // 强碰撞缝合带 / 高造山变质核：随 exhumedW 平滑渐起深板岩板岩/片岩带，与凝灰岩、安山岩、灰色石英岩成带互层（表里如一，无竖缝）
+            double deepThr = 0.32 * exhumedW;
+            if (tone < deepThr) return ROCK_DEEPSLATE;
+            if (tone < 0.50) return ROCK_TUFF;
+            if (tone < 0.75) return ROCK_ANDESITE;
+            return tone > 0.88 && jointN > 0.55 ? ROCK_DIORITE : ROCK_STONE;
         }
-        if (tone < 0.78) {
-            return jointN > 0.80 ? ROCK_COBBLESTONE : ROCK_ANDESITE;
-        }
-        return (tone > 0.90 && jointN > 0.58) ? ROCK_DIORITE : ROCK_STONE;
+        // 普通褶皱带与非缝合峡湾变质崖壁：不含深板岩、圆石或非火山玄武岩
+        if (tone < 0.26) return ROCK_TUFF;
+        if (tone < 0.54) return ROCK_ANDESITE;
+        if (tone < 0.78) return ROCK_STONE;
+        return macroTone > 0.66 && jointN > 0.52 ? ROCK_GRANITE : ROCK_DIORITE;
     }
 
     private static double sstep01(double t) {

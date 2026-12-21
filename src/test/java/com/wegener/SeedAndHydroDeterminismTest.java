@@ -3812,7 +3812,7 @@ public final class SeedAndHydroDeterminismTest {
         // 5b. 极地峡湾悬崖（-5277160886139164165 @ (-15360, -16384) ±160 雪线以上 [0.7.0 Wave 2 D5 重锚] & (800, 384) ±160 真极地低海拔）雪岩交错侧面雪帘 + 多岩性基底片麻崖壁回归
         int alpSnow = 0, alpCap = 0, alpBare = 0;
         int alpPolChecked = 0, alpPolZero = 0, alpPolOff = 0;
-        int[] rockHist = new int[9];
+        int[] rockHist = new int[10];
         int rockSamples = 0;
         int detSampleX = Integer.MIN_VALUE, detSampleY = 0, detSampleZ = 0, detSampleId = -1;
         boolean detSampleCore = false;

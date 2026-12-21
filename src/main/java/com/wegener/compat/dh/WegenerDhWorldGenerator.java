@@ -462,14 +462,17 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
         if (g[Geology.CARBONATE] >= 0.35) {
             int layer = Geology.strataBand(x, z, y);
             return (layer == 0 ? Blocks.CALCITE
-                : (layer == 1 ? Blocks.LIGHT_GRAY_TERRACOTTA
+                : (layer == 1 ? Blocks.ANDESITE
                     : (layer == 2 ? Blocks.TUFF : Blocks.STONE))).defaultBlockState();
         }
-        if (g[Geology.SED] >= 0.45 || g[Geology.ARID] >= 0.55) {
-            return (Geology.strataBand(x, z, y) == 0 ? Blocks.SANDSTONE : Blocks.TERRACOTTA).defaultBlockState();
+        if (g[Geology.SED] >= 0.45 && g[Geology.FOLDBELT] < 0.30 && g[Geology.SUTURE] < 0.30) {
+            int sBand = Geology.strataBand(x, z, y);
+            boolean aridSed = g[Geology.ARID] >= 0.55;
+            return (sBand == 0 ? (aridSed ? Blocks.RED_SANDSTONE : Blocks.SANDSTONE)
+                : sBand == 2 ? Blocks.TUFF : Blocks.STONE).defaultBlockState();
         }
         return WegenerChunkGenerator.basementRockState(
-            WaterFill.basementCliffRockId(seed, x, y, z, highDark, coreRock));
+            WaterFill.basementCliffRockId(seed, x, y, z, false, coreRock));
     }
 
     private BlockState pickSurfaceBlock(ClimateZone zone, int x, int z, int y0, double slope,
@@ -637,8 +640,8 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                             : Blocks.STONE).defaultBlockState();
                     } else {
                         rock = (band == 0 ? Blocks.CALCITE
-                            : band == 3 ? Blocks.DRIPSTONE_BLOCK
-                            : band == 2 ? Blocks.LIGHT_GRAY_TERRACOTTA
+                            : band == 3 ? Blocks.ANDESITE
+                            : band == 2 ? Blocks.TUFF
                             : Blocks.STONE).defaultBlockState();
                     }
                     sideRockOut[0] = rock;

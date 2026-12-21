@@ -31,6 +31,7 @@ public final class Geology {
 
     static final int STRATA_OFFSET = 160, STRATA_LEN = 720, STRATA_PROFILES = 16;
     static final double BASIN_GRID = 4096.0;
+    static final double BASIN_WARP_GRID = 512.0;
 
     public static final int ROCK_STONE = 0, ROCK_DEEPSLATE = 1, ROCK_GRANITE = 2, ROCK_DIORITE = 3,
         ROCK_ANDESITE = 4, ROCK_TUFF = 5, ROCK_BASALT = 6, ROCK_SMOOTH_BASALT = 7, ROCK_BLACKSTONE = 8,
@@ -47,70 +48,82 @@ public final class Geology {
         final long epoch, seed, gen;
         final ConcurrentHashMap<Long, double[]> nodes = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> baseCells = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, double[]> basinWarpNodes = new ConcurrentHashMap<>();
         final float[][] strataBenchDelta = new float[STRATA_PROFILES][STRATA_LEN];
         final float[][] strataHardness = new float[STRATA_PROFILES][STRATA_LEN];
-        final byte[][] strataBand = new byte[STRATA_PROFILES][STRATA_LEN];
+        final float[][] strataThin = new float[STRATA_PROFILES][STRATA_LEN];
+        final float[][] strataFacies = new float[STRATA_PROFILES][STRATA_LEN];
 
         State(long epoch, long seed, long gen) {
             this.epoch = epoch;
             this.seed = seed;
             this.gen = gen;
             for (int p = 0; p < STRATA_PROFILES; p++) {
-                buildStrataTable(seed ^ mixHash(0x57A7B451L, p), strataBenchDelta[p], strataHardness[p], strataBand[p]);
+                buildStrataTable(seed ^ mixHash(0x57A7B451L, p),
+                    strataBenchDelta[p], strataHardness[p], strataThin[p], strataFacies[p]);
             }
         }
     }
     private static final java.util.concurrent.atomic.AtomicLong STATE_GEN = new java.util.concurrent.atomic.AtomicLong();
     private static volatile State STATE;
 
-    private static void buildStrataTable(long seed, float[] benchDelta, float[] hardness, byte[] band) {
+    private static void buildStrataTable(long seed, float[] benchDelta, float[] hardness, float[] thin, float[] facies) {
         double[] rawH = new double[STRATA_LEN];
-        byte[] rawB = new byte[STRATA_LEN];
+        double[] rawT = new double[STRATA_LEN];
+        double[] rawF = new double[STRATA_LEN];
         int i = 0;
         int bedIdx = 0;
+        int stoneRun = 0, nonStoneRun = 0;
         boolean nextHard = (mixHash(seed, 0) & 1L) == 0L;
         while (i < STRATA_LEN) {
-            long h = mixHash(seed ^ 0x57A7A99L, bedIdx++);
+            long h = mixHash(seed ^ 0x57A7A99L, bedIdx);
+            long hf = mixHash(seed ^ 0x57A7FA0L, bedIdx++);
             double u1 = ((h >>> 11) & 0xFFFF) / 65536.0;
             double u2 = ((h >>> 27) & 0xFFFF) / 65536.0;
             double u3 = ((h >>> 43) & 0xFFFF) / 65536.0;
+            double u4 = ((hf >>> 11) & 0xFFFF) / 65536.0;
+            double u5 = ((hf >>> 27) & 0xFFFF) / 65536.0;
             int thick;
             double hardVal;
-            byte bandVal;
+            double thinVal = 0.0;
             if (nextHard) {
                 if (u1 < 0.20) {
                     thick = 2 + (int) Math.floor(u2 * 3.0);
                     hardVal = 0.78 + 0.14 * u3;
-                    bandVal = 3;
+                    thinVal = 1.0;
                 } else if (u1 < 0.62) {
                     thick = 5 + (int) Math.floor(u2 * 8.0);
                     hardVal = 0.74 + 0.22 * u3;
-                    bandVal = 0;
                 } else {
                     thick = 5 + (int) Math.floor(u2 * 7.0);
                     hardVal = 0.56 + 0.16 * u3;
-                    bandVal = 1;
                 }
             } else {
                 thick = 4 + (int) Math.floor(u2 * 8.0);
                 hardVal = 0.12 + 0.24 * u3;
-                bandVal = 2;
             }
+            boolean isStoneBed;
+            if (stoneRun >= 2) isStoneBed = false;
+            else if (nonStoneRun >= 2) isStoneBed = true;
+            else isStoneBed = u4 < 0.48;
+            if (isStoneBed) { stoneRun++; nonStoneRun = 0; }
+            else { nonStoneRun++; stoneRun = 0; }
+            double faciesVal = isStoneBed ? (0.06 + 0.18 * u5) : (0.74 + 0.22 * u5);
             for (int k = 0; k < thick && i < STRATA_LEN; k++, i++) {
                 rawH[i] = hardVal;
-                rawB[i] = bandVal;
+                rawT[i] = thinVal;
+                rawF[i] = faciesVal;
             }
             nextHard = !nextHard;
         }
         double[] smoothH = new double[STRATA_LEN];
         for (int j = 0; j < STRATA_LEN; j++) {
-            double hm = rawH[Math.max(0, j - 1)];
-            double h0 = rawH[j];
-            double hp = rawH[Math.min(STRATA_LEN - 1, j + 1)];
-            double sh = 0.20 * hm + 0.60 * h0 + 0.20 * hp;
+            int jm = Math.max(0, j - 1), jp = Math.min(STRATA_LEN - 1, j + 1);
+            double sh = 0.20 * rawH[jm] + 0.60 * rawH[j] + 0.20 * rawH[jp];
             smoothH[j] = sh;
             hardness[j] = (float) sh;
-            band[j] = rawB[j];
+            thin[j] = (float) (0.20 * rawT[jm] + 0.60 * rawT[j] + 0.20 * rawT[jp]);
+            facies[j] = (float) (0.15 * rawF[jm] + 0.70 * rawF[j] + 0.15 * rawF[jp]);
         }
         double[] rawD = new double[STRATA_LEN];
         double acc = 0.0;
@@ -169,16 +182,26 @@ public final class Geology {
         long epoch = -1L;
         final long[] k = new long[64];
         final double[][] v = new double[64][];
+        final long[] bwK = new long[16];
+        final double[][] bwV = new double[16][];
+        final double[] bw2 = new double[2];
+        final double[] th4 = new double[4];
     }
     private static final ThreadLocal<GMemo> MEMO = ThreadLocal.withInitial(GMemo::new);
 
-    private static double[] fastNode(int i, int j) {
-        State st = state();
+    private static GMemo memo(State st) {
         GMemo m = MEMO.get();
         if (m.epoch != st.gen) {
             java.util.Arrays.fill(m.v, null);
+            java.util.Arrays.fill(m.bwV, null);
             m.epoch = st.gen;
         }
+        return m;
+    }
+
+    private static double[] fastNode(int i, int j) {
+        State st = state();
+        GMemo m = memo(st);
         long key = com.wegener.util.HashKeys.of(i, j);
         int slot = (i * 31 + j) & 63;
         if (m.v[slot] != null && m.k[slot] == key) return m.v[slot];
@@ -186,6 +209,39 @@ public final class Geology {
         m.k[slot] = key;
         m.v[slot] = v;
         return v;
+    }
+
+    private static double[] fastBasinWarpNode(State st, GMemo m, int i, int j) {
+        long key = com.wegener.util.HashKeys.of(i, j);
+        int slot = (i * 31 + j) & 15;
+        if (m.bwV[slot] != null && m.bwK[slot] == key) return m.bwV[slot];
+        double[] v = st.basinWarpNodes.get(key);
+        if (v == null) {
+            double x = i * BASIN_WARP_GRID, z = j * BASIN_WARP_GRID;
+            v = new double[] {
+                900.0 * Relief.fbmPublic(st.seed ^ 0xB451D1L, x, z, 3200.0, 2, 0.5),
+                900.0 * Relief.fbmPublic(st.seed ^ 0xB451D2L, x, z, 3200.0, 2, 0.5)
+            };
+            if (st.basinWarpNodes.size() > 8_192) st.basinWarpNodes.clear();
+            st.basinWarpNodes.put(key, v);
+        }
+        m.bwK[slot] = key;
+        m.bwV[slot] = v;
+        return v;
+    }
+
+    private static void basinWarpInto(State st, GMemo m, double x, double z, double[] out2) {
+        double fx = x / BASIN_WARP_GRID, fz = z / BASIN_WARP_GRID;
+        int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
+        double tx = fx - i, tz = fz - j;
+        double[] a = fastBasinWarpNode(st, m, i, j);
+        double[] b = fastBasinWarpNode(st, m, i + 1, j);
+        double[] c = fastBasinWarpNode(st, m, i, j + 1);
+        double[] d = fastBasinWarpNode(st, m, i + 1, j + 1);
+        double x0 = a[0] + (b[0] - a[0]) * tx, x1 = c[0] + (d[0] - c[0]) * tx;
+        double z0 = a[1] + (b[1] - a[1]) * tx, z1 = c[1] + (d[1] - c[1]) * tx;
+        out2[0] = x0 + (x1 - x0) * tz;
+        out2[1] = z0 + (z1 - z0) * tz;
     }
 
     /** 本点的共享地质量（下标见常量）。 */
@@ -348,17 +404,40 @@ public final class Geology {
                     : (tg[9] >= 0.35 ? 0.72 * Relief.sstep(0.35, 0.70, tg[9]) : 0.0);
                 yield Math.max(ridge, arc) * (1.0 - Relief.sstep(0.48, 0.62, rg[8]));
             }
-            case "hydrothermal_active" -> Math.max(
-                Math.max(g[VOLC], Math.max(Relief.sstep(2.0, 12.0, rg[7]),
-                    Math.max(g[SUTURE] * 0.85, 0.65 * g[FOLDBELT] * Relief.sstep(45.0, 110.0, rg[0])))),
-                provinceScore("ridge_vms", x, z));
-            case "hydrothermal_deep" -> Math.max(g[VOLC],
-                Math.max(Relief.sstep(2.0, 12.0, rg[7]),
-                    Math.max(Math.max(g[SUTURE] * 0.8, 0.60 * g[FOLDBELT] * Relief.sstep(45.0, 110.0, rg[0])),
-                        provinceScore("ridge_vms", x, z))));
+            case "hydrothermal_active" -> {
+                // 活跃热液流体带：仅由真实活动岩浆热场 + 活动高造山带深部变质脱水 + 陆缘弧后拉张热流驱动（彻底剔除冷古缝合线与冷古 LIP 洪泛玄武岩）
+                double[] th = memo(state()).th4;
+                Relief.activeThermalInto(x, z, th);
+                double magma = Math.max(Math.max(th[0], Relief.sstep(2.0, 12.0, th[1])), provinceScore("ridge_vms", x, z));
+                double orogHydro = 0.65 * g[FOLDBELT] * Relief.sstep(40.0, 105.0, rg[0]);
+                double backArcHydro = 0.55 * Relief.sstep(0.18, 0.55, th[2]) * Relief.sstep(0.45, 0.62, rg[8]);
+                double convHydro = 0.42 * Relief.sstep(0.28, 0.72, th[3]) * Relief.sstep(0.48, 0.64, rg[8]) * Relief.sstep(18.0, 60.0, rg[0]);
+                yield Math.max(magma, Math.max(orogHydro, Math.max(backArcHydro, convHydro)));
+            }
+            case "hydrothermal_deep" -> {
+                double[] th = memo(state()).th4;
+                Relief.activeThermalInto(x, z, th);
+                double magma = Math.max(Math.max(th[0], Relief.sstep(2.0, 12.0, th[1])), provinceScore("ridge_vms", x, z));
+                double orogDeep = 0.60 * g[FOLDBELT] * Relief.sstep(40.0, 105.0, rg[0]);
+                double backArcDeep = 0.50 * Relief.sstep(0.18, 0.55, th[2]) * Relief.sstep(0.45, 0.62, rg[8]);
+                yield Math.max(magma, Math.max(orogDeep, backArcDeep));
+            }
             case "continental_bg" -> rg[8] >= 0.56 ? 1.0 : 0.0;
             default -> 0.0;
         };
+    }
+
+    /**
+     * 现今活动岩浆/高地幔热流评分 ∈ [0, 1]（活火山热点、俯冲火山弧、活动大陆裂谷、活动洋脊/岛弧 VMS）。
+     * 与岩石成分 {@code g[VOLC]}（含已冷却的古 LIP 洪泛玄武岩高原）及冷古缝合带 {@code g[SUTURE]} 严格解耦，
+     * 专供 {@code DeepCavernsPlanner} 深部熔融岩浆层热源判定。
+     */
+    public static double activeMagmaScore(double x, double z) {
+        double[] th = memo(state()).th4;
+        Relief.activeThermalInto(x, z, th);
+        double rift = Relief.sstep(2.0, 12.0, th[1]);
+        double vms = provinceScore("ridge_vms", x, z);
+        return Math.max(Math.max(th[0], rift), vms);
     }
 
     private static double placerGoldSource(double x, double z) {
@@ -415,11 +494,13 @@ public final class Geology {
         return (int) (h >>> 60) & (STRATA_PROFILES - 1);
     }
 
-    /** 所属宏观沉积盆地的独立地层柱剖面编号 ∈ [0, 15]。 */
+    /** 所属宏观沉积盆地的独立地层柱剖面编号 ∈ [0, 15]（经低频构造域扭曲，消除正交方格网格感）。 */
     public static int strataProfileId(double x, double z) {
         State st = state();
-        int bi = (int) Math.floor(x / BASIN_GRID + 0.5);
-        int bj = (int) Math.floor(z / BASIN_GRID + 0.5);
+        GMemo m = memo(st);
+        basinWarpInto(st, m, x, z, m.bw2);
+        int bi = (int) Math.floor((x + m.bw2[0]) / BASIN_GRID + 0.5);
+        int bj = (int) Math.floor((z + m.bw2[1]) / BASIN_GRID + 0.5);
         return basinProfile(st.seed, bi, bj);
     }
 
@@ -429,6 +510,39 @@ public final class Geology {
         int i = (int) idx;
         double f = idx - i;
         return arr[i] + (arr[i + 1] - arr[i]) * f;
+    }
+
+    private static int strataBandFrom(double hard, double thin) {
+        if (hard < 0.44) return 2;
+        if (hard < 0.68) return 1;
+        return thin >= 0.42 ? 3 : 0;
+    }
+
+    /** 区块列级地层双线性插值参数包（每列预计算 1 次，供 {@link #subsurfaceRockIdCol} 零开销连续读层）。 */
+    public static final class ColStrata {
+        public final int p00, p10, p01, p11;
+        public final double ux, uz;
+        ColStrata(int p00, int p10, int p01, int p11, double ux, double uz) {
+            this.p00 = p00; this.p10 = p10; this.p01 = p01; this.p11 = p11;
+            this.ux = ux; this.uz = uz;
+        }
+    }
+
+    /** 计算指定列 (x, z) 的域扭曲连续盆地双线性地层参数包。 */
+    public static ColStrata columnStrata(double x, double z) {
+        State st = state();
+        GMemo m = memo(st);
+        basinWarpInto(st, m, x, z, m.bw2);
+        double fx = (x + m.bw2[0]) / BASIN_GRID, fz = (z + m.bw2[1]) / BASIN_GRID;
+        int bi = (int) Math.floor(fx), bj = (int) Math.floor(fz);
+        double ux = Relief.sstep(0.0, 1.0, fx - bi), uz = Relief.sstep(0.0, 1.0, fz - bj);
+        return new ColStrata(
+            basinProfile(st.seed, bi, bj),
+            basinProfile(st.seed, bi + 1, bj),
+            basinProfile(st.seed, bi, bj + 1),
+            basinProfile(st.seed, bi + 1, bj + 1),
+            ux, uz
+        );
     }
 
     /** 大尺度沉积层理平缓起伏与构造倾伏/穹隆拱曲偏移（格），在 Relief 64 格节点复用，无额外逐列噪声开销。 */
@@ -452,11 +566,13 @@ public final class Geology {
         return strataWeightFrom(g[SED], g[CARBONATE], g[FOLDBELT], g[VOLC], rg[0]);
     }
 
-    /** 分盆地独立沉积岩层垂直台阶响应位移（格，∈ [-3.2, +3.2]，盆界双线性平滑过渡且严格单调保坡）。 */
+    /** 分盆地独立沉积岩层垂直台阶响应位移（格，∈ [-3.2, +3.2]，经构造域扭曲与双线性平滑过渡且严格单调保坡）。 */
     public static double strataBenchDelta(double x, double z, double y) {
         State st = state();
+        GMemo m = memo(st);
         double idx = y + strataWarp(x, z) + STRATA_OFFSET;
-        double fx = x / BASIN_GRID, fz = z / BASIN_GRID;
+        basinWarpInto(st, m, x, z, m.bw2);
+        double fx = (x + m.bw2[0]) / BASIN_GRID, fz = (z + m.bw2[1]) / BASIN_GRID;
         int bi = (int) Math.floor(fx), bj = (int) Math.floor(fz);
         double ux = Relief.sstep(0.0, 1.0, fx - bi), uz = Relief.sstep(0.0, 1.0, fz - bj);
         int p00 = basinProfile(st.seed, bi, bj);
@@ -475,33 +591,47 @@ public final class Geology {
     /** 分盆地地层抗蚀硬度 ∈ [0, 1]（陡崖硬岩阶 ≥0.65，软泥页岩平台 ≤0.35；地形与崖壁涂装同源）。 */
     public static double strataHardness(double x, double z, double y) {
         State st = state();
+        GMemo m = memo(st);
         double yw = y + strataWarp(x, z) + STRATA_OFFSET;
-        double inv = yw - 0.60 * strataBenchDelta(x, z, y);
-        double fx = x / BASIN_GRID, fz = z / BASIN_GRID;
+        basinWarpInto(st, m, x, z, m.bw2);
+        double fx = (x + m.bw2[0]) / BASIN_GRID, fz = (z + m.bw2[1]) / BASIN_GRID;
         int bi = (int) Math.floor(fx), bj = (int) Math.floor(fz);
         double ux = Relief.sstep(0.0, 1.0, fx - bi), uz = Relief.sstep(0.0, 1.0, fz - bj);
         int p00 = basinProfile(st.seed, bi, bj);
         int p10 = basinProfile(st.seed, bi + 1, bj);
         int p01 = basinProfile(st.seed, bi, bj + 1);
         int p11 = basinProfile(st.seed, bi + 1, bj + 1);
-        double v00 = sampleFloat(st.strataHardness[p00], inv);
-        double v10 = sampleFloat(st.strataHardness[p10], inv);
-        double v01 = sampleFloat(st.strataHardness[p01], inv);
-        double v11 = sampleFloat(st.strataHardness[p11], inv);
-        double h0 = v00 + (v10 - v00) * ux;
-        double h1 = v01 + (v11 - v01) * ux;
+        double b0 = sampleFloat(st.strataBenchDelta[p00], yw) + (sampleFloat(st.strataBenchDelta[p10], yw) - sampleFloat(st.strataBenchDelta[p00], yw)) * ux;
+        double b1 = sampleFloat(st.strataBenchDelta[p01], yw) + (sampleFloat(st.strataBenchDelta[p11], yw) - sampleFloat(st.strataBenchDelta[p01], yw)) * ux;
+        double inv = yw - 0.60 * (b0 + (b1 - b0) * uz);
+        double h0 = sampleFloat(st.strataHardness[p00], inv) + (sampleFloat(st.strataHardness[p10], inv) - sampleFloat(st.strataHardness[p00], inv)) * ux;
+        double h1 = sampleFloat(st.strataHardness[p01], inv) + (sampleFloat(st.strataHardness[p11], inv) - sampleFloat(st.strataHardness[p01], inv)) * ux;
         return h0 + (h1 - h0) * uz;
     }
 
-    /** 露岩岩性层带索引（0=硬帽岩/厚砂岩/灰岩，1=中硬层，2=软泥页岩，3=薄硬夹层），对齐分盆地实际台阶高度。 */
+    /** 露岩岩性层带索引（0=硬帽岩/厚砂岩/灰岩，1=中硬层，2=软泥页岩，3=薄硬夹层），由双线性连续硬度与薄层权重直接导出，跨盆界零硬断层。 */
     public static int strataBand(double x, double z, int y) {
         State st = state();
+        GMemo m = memo(st);
         double yw = y + strataWarp(x, z) + STRATA_OFFSET;
-        double inv = yw - 0.60 * strataBenchDelta(x, z, y);
-        int idx = (int) Math.round(inv);
-        if (idx < 0) idx = 0;
-        else if (idx >= STRATA_LEN) idx = STRATA_LEN - 1;
-        return st.strataBand[strataProfileId(x, z)][idx];
+        basinWarpInto(st, m, x, z, m.bw2);
+        double fx = (x + m.bw2[0]) / BASIN_GRID, fz = (z + m.bw2[1]) / BASIN_GRID;
+        int bi = (int) Math.floor(fx), bj = (int) Math.floor(fz);
+        double ux = Relief.sstep(0.0, 1.0, fx - bi), uz = Relief.sstep(0.0, 1.0, fz - bj);
+        int p00 = basinProfile(st.seed, bi, bj);
+        int p10 = basinProfile(st.seed, bi + 1, bj);
+        int p01 = basinProfile(st.seed, bi, bj + 1);
+        int p11 = basinProfile(st.seed, bi + 1, bj + 1);
+        double b0 = sampleFloat(st.strataBenchDelta[p00], yw) + (sampleFloat(st.strataBenchDelta[p10], yw) - sampleFloat(st.strataBenchDelta[p00], yw)) * ux;
+        double b1 = sampleFloat(st.strataBenchDelta[p01], yw) + (sampleFloat(st.strataBenchDelta[p11], yw) - sampleFloat(st.strataBenchDelta[p01], yw)) * ux;
+        double inv = yw - 0.60 * (b0 + (b1 - b0) * uz);
+        double h0 = sampleFloat(st.strataHardness[p00], inv) + (sampleFloat(st.strataHardness[p10], inv) - sampleFloat(st.strataHardness[p00], inv)) * ux;
+        double h1 = sampleFloat(st.strataHardness[p01], inv) + (sampleFloat(st.strataHardness[p11], inv) - sampleFloat(st.strataHardness[p01], inv)) * ux;
+        double hard = h0 + (h1 - h0) * uz;
+        double t0 = sampleFloat(st.strataThin[p00], inv) + (sampleFloat(st.strataThin[p10], inv) - sampleFloat(st.strataThin[p00], inv)) * ux;
+        double t1 = sampleFloat(st.strataThin[p01], inv) + (sampleFloat(st.strataThin[p11], inv) - sampleFloat(st.strataThin[p01], inv)) * ux;
+        double thin = t0 + (t1 - t0) * uz;
+        return strataBandFrom(hard, thin);
     }
 
     /** 构造-地壳耦合动态深板岩顶面高度 Y（克拉通/缝合带较高、厚沉积与薄洋壳显著压深）。 */
@@ -526,103 +656,193 @@ public final class Geology {
         return rockId >= 0 && rockId < ROCK_CODE_NAMES.length ? ROCK_CODE_NAMES[rockId] : "stone";
     }
 
+    /**
+     * 计算坐标处推覆出露的高级变质核连续权重 ∈ [0, 1]（方案 A 单一事实源，消除硬布尔竖缝，供地下三维围岩与高山绝壁共用）：
+     * <ul>
+     *   <li>古大陆碰撞缝合带（{@code g[SUTURE] ∈ [0.35, 0.70]} 平滑渐起）；或</li>
+     *   <li>活动陆陆强碰撞高造山带结晶轴部（{@code mtn ∈ [105, 145]} 且非低平克拉通地盾 {@code crat < 0.45}）。</li>
+     * </ul>
+     * 火山山体与碳酸盐山脉一律归零。
+     */
+    public static double exhumedMetamorphicWeight(double[] g, double[] rg) {
+        if (g[VOLC] >= 0.35 || g[CARBONATE] >= 0.35) return 0.0;
+        double sutW = Relief.sstep(0.35, 0.70, g[SUTURE]);
+        double orogCore = Relief.sstep(105.0, 145.0, rg[0])
+            * (1.0 - Relief.sstep(0.35, 0.55, rg[1]))
+            * Relief.sstep(0.30, 0.55, Math.max(g[BASEMENT], g[FOLDBELT]));
+        return Math.max(sutW, orogCore);
+    }
+
+    /** 判定坐标是否处于真实推覆出露的高级变质核（便捷布尔入口）。 */
+    public static boolean isExhumedMetamorphicCore(double[] g, double[] rg) {
+        return exhumedMetamorphicWeight(g, rg) >= 0.35;
+    }
+
     /** 计算指定三维坐标 (x, y, z) 的地下围岩编号（单点勘探/测试用便捷入口）。 */
     public static int subsurfaceRockId(long seed, int x, int y, int z, int surfaceY) {
         double[] g = at(x, z);
         double[] rg = Relief.geology(x, z);
         double warp = strataWarp(x, z);
         double deepTop = deepslateTopYFrom(g, rg, warp);
-        int bedOff = (int) Math.round(warp - 0.60 * strataBenchDelta(x, z, y));
-        int profileId = strataProfileId(x, z);
-        double plutonN = Relief.fbmPublic(seed ^ 0x91070L, x, z, 96.0, 2, 0.5);
-        return subsurfaceRockIdCol(seed, x, y, z, surfaceY, g, rg, deepTop, bedOff, profileId, plutonN);
+        double bedOff = warp - 0.60 * strataBenchDelta(x, z, y);
+        ColStrata cs = columnStrata(x, z);
+        double plutonN = Relief.fbmPublic(seed ^ 0x91070L, x, z, 176.0, 2, 0.5);
+        double faciesN = Relief.fbmPublic(seed ^ 0x91071L, x, z, 96.0, 2, 0.5);
+        return subsurfaceRockIdCol(seed, x, y, z, surfaceY, g, rg, deepTop, bedOff, cs, plutonN, faciesN);
     }
 
-    /** 高速区块列级地下围岩编号（零每格 Perlin，保留 ≥28% 标准圆石供给主岩 {@code ROCK_STONE}）。 */
+    /**
+     * 高速区块列级连续地下围岩编号（零每格 Perlin、零 4×4×4 随机杂斑、零人工周期正弦波纹）：
+     * <ul>
+     *   <li>沉积/碳酸盐/褶皱带：严格遵循层序律，所有岩性（含灰色 {@code ROCK_STONE} 灰岩/粉砂岩/砂岩层）绑定到真实连续地层柱 {@code yStrat} 顺层展布，绝不斜切平直地层；</li>
+     *   <li>火山/洋壳：非周期多尺度熔岩流席与火山灰凝灰岩叠置；</li>
+     *   <li>结晶克拉通与深部变质基底：对照真实前寒武纪基底（大不整合面下陡立片岩/片麻岩 + 块状侵入岩基），采用高倾角非周期变质片理与宽尺度花岗岩/闪长岩/安山岩岩基侵入体；</li>
+     *   <li>按 SPEC 有界玩法妥协 #9 在连续灰色顺层围岩/片麻岩隔挡中保持 ≥28% 标准圆石供给 {@code ROCK_STONE}。</li>
+     * </ul>
+     */
     public static int subsurfaceRockIdCol(long seed, int x, int y, int z, int surfaceY,
                                           double[] g, double[] rg, double deepTop,
-                                          int bedOff, int profileId, double plutonN) {
-        double uDeep = patch01(seed, x, y, z, 0xDEE91L);
-        if (y <= deepTop + 4.0 && y < deepTop + 4.0 * (uDeep * 2.0 - 1.0)) {
-            double u = patch01(seed, x, y, z, 0x70C42L);
+                                          double bedOff, ColStrata cs, double plutonN, double faciesN) {
+        // 统一推覆/变质片理坐标（约 40°–45° 斜倾，宽约 35–42 格的粗厚变质岩带，上下基底同源连续，零倒挂尖牙且保证任意 32x32 克拉通柱均含充足圆石与特征岩）
+        double folPhase = (x * 0.62 + z * 0.78) * 0.048 + y * 0.056 + 1.8 * faciesN
+            + 0.55 * Math.sin(y * 0.022 + 1.4 * plutonN);
+        double folSignal = 0.5 + 0.36 * Math.sin(folPhase) + 0.14 * Math.cos(folPhase * 0.618 + 1.5 * plutonN);
+        double deepUndul = 4.0 * faciesN + 2.5 * plutonN;
+        double yStrat = y + bedOff;
+
+        // 识别结晶克拉通/碰撞变质基底（允许穹隆侵入岩基根部向下平滑延入深变质带，消除水平断头台一刀切）
+        boolean isCrystalline = g[VOLC] < 0.35
+            && !(rg[8] < 0.45 && g[CARBONATE] < 0.45)
+            && g[CARBONATE] < 0.35 && g[SED] < 0.35 && g[FOLDBELT] < 0.30;
+
+        // 1. 深变质/深板岩基底（沉积/碳酸盐/褶皱带下方为大不整合面；结晶基底区岩基根部自然下插渐暗融入深板岩）
+        double effectiveDeepTop = deepTop + deepUndul;
+        if (isCrystalline) {
+            double rootPluton = plutonN + 0.18 * faciesN - 0.0040 * (y - 40.0);
+            if (rootPluton > 0.16 && y >= deepTop - 24.0) {
+                effectiveDeepTop -= 24.0 * Relief.sstep(0.16, 0.38, rootPluton);
+            }
+        }
+        if (y < effectiveDeepTop) {
+            // 与上覆基底共用同一斜倾 folPhase（零倒挂齿状伪影），随埋深 y < -8..-34 渐进暗化为致密深板岩主体
+            double deepDarken = Relief.sstep(-8.0, -34.0, y) * 0.32;
+            double metaField = folSignal + 0.08 * plutonN - deepDarken;
             if (rg[8] < 0.48 || g[VOLC] >= 0.40) {
-                return u < 0.68 ? ROCK_DEEPSLATE : (u < 0.86 ? ROCK_BLACKSTONE : ROCK_TUFF);
+                return metaField < 0.74 ? ROCK_DEEPSLATE : (metaField < 0.88 ? ROCK_BLACKSTONE : ROCK_TUFF);
             }
             if (g[BASEMENT] >= 0.35 || g[FOLDBELT] >= 0.30 || g[SUTURE] >= 0.30) {
-                return u < 0.74 ? ROCK_DEEPSLATE : (u < 0.90 ? ROCK_TUFF : (u < 0.96 ? ROCK_DIORITE : ROCK_ANDESITE));
+                return metaField < 0.84 ? ROCK_DEEPSLATE : (metaField < 0.93 ? ROCK_TUFF : ROCK_ANDESITE);
             }
-            return u < 0.82 ? ROCK_DEEPSLATE : ROCK_TUFF;
+            return metaField < 0.86 ? ROCK_DEEPSLATE : ROCK_TUFF;
         }
-        double u = patch01(seed, x, y, z, 0x70C41L);
+
         int depth = surfaceY - y;
+
+        // 2. 火山岩省（非周期多尺度熔岩流席 + 凝灰岩夹层 + 致密灰色中性熔岩席）
         if (g[VOLC] >= 0.35) {
-            double uv = patch01(seed, x, y + bedOff, z, 0x701C0L);
-            if (uv < 0.34) return ROCK_STONE;
-            int flowMod = Math.floorMod((y + bedOff) >> 3, 3);
-            if (flowMod == 0) {
-                return uv < 0.56 ? ROCK_BASALT : (uv < 0.75 ? ROCK_ANDESITE : (uv < 0.91 ? ROCK_TUFF : ROCK_SMOOTH_BASALT));
-            }
-            if (flowMod == 1) {
-                return uv < 0.58 ? ROCK_ANDESITE : (uv < 0.76 ? ROCK_TUFF : (uv < 0.91 ? ROCK_BASALT : ROCK_SMOOTH_BASALT));
-            }
-            return uv < 0.54 ? ROCK_TUFF : (uv < 0.74 ? ROCK_SMOOTH_BASALT : (uv < 0.89 ? ROCK_BASALT : ROCK_ANDESITE));
+            double flowWave = 0.5 + 0.32 * Math.sin(yStrat * 0.26 + 1.0 * faciesN)
+                + 0.18 * Math.cos(yStrat * 0.13 + 1.1 * plutonN);
+            if (flowWave < 0.42) return ROCK_STONE;
+            double flowKind = 0.5 + 0.32 * Math.sin(yStrat * 0.13 + 1.3 * plutonN)
+                + 0.18 * Math.cos(yStrat * 0.29 - 1.2 * faciesN);
+            if (flowKind < 0.30) return faciesN < 0.15 ? ROCK_BASALT : ROCK_SMOOTH_BASALT;
+            if (flowKind < 0.64) return ROCK_ANDESITE;
+            if (flowKind < 0.86) return ROCK_TUFF;
+            return ROCK_SMOOTH_BASALT;
         }
+
+        // 3. 大洋壳基岩（薄洋壳顶部枕状玄武岩席 + 下部斜倾席状岩墙/致密玄武岩与灰色变基性岩层，适配 8–14 格薄洋壳柱稳定供给圆石）
         if (rg[8] < 0.45 && g[CARBONATE] < 0.45) {
-            if (depth <= 12) {
-                return u < 0.35 ? ROCK_STONE : (u < 0.68 ? ROCK_BASALT : (u < 0.86 ? ROCK_SMOOTH_BASALT : ROCK_TUFF));
+            double oceanWave = 0.5
+                + 0.36 * Math.sin(yStrat * 0.44 + (x * 0.65 - z * 0.76) * 0.055 + 1.2 * faciesN)
+                + 0.14 * Math.cos(yStrat * 0.21 + 0.9 * plutonN);
+            if (oceanWave < 0.44) return ROCK_STONE;
+            double dike = 0.5 + 0.35 * Math.sin((x * 0.72 - z * 0.69) * 0.045 + y * 0.015 + 1.8 * faciesN)
+                + 0.18 * plutonN;
+            if (depth <= 14) {
+                return dike < 0.58 ? ROCK_BASALT : (dike < 0.84 ? ROCK_SMOOTH_BASALT : ROCK_TUFF);
             }
-            return u < 0.38 ? ROCK_STONE : (u < 0.68 ? ROCK_BASALT : (u < 0.86 ? ROCK_ANDESITE : ROCK_TUFF));
+            return dike < 0.52 ? ROCK_BASALT : (dike < 0.80 ? ROCK_ANDESITE : ROCK_TUFF);
         }
+
+        // 采样双线性连续地层硬度、薄层权重与顺层岩相（跨盆界零硬断层，严格顺层无斜切）
         State st = state();
-        int idx = y + bedOff + STRATA_OFFSET;
-        if (idx < 0) idx = 0;
-        else if (idx >= STRATA_LEN) idx = STRATA_LEN - 1;
-        int band = st.strataBand[profileId][idx];
+        double inv = yStrat + STRATA_OFFSET;
+        double h0 = sampleFloat(st.strataHardness[cs.p00], inv) + (sampleFloat(st.strataHardness[cs.p10], inv) - sampleFloat(st.strataHardness[cs.p00], inv)) * cs.ux;
+        double h1 = sampleFloat(st.strataHardness[cs.p01], inv) + (sampleFloat(st.strataHardness[cs.p11], inv) - sampleFloat(st.strataHardness[cs.p01], inv)) * cs.ux;
+        double hard = h0 + (h1 - h0) * cs.uz;
+        double t0 = sampleFloat(st.strataThin[cs.p00], inv) + (sampleFloat(st.strataThin[cs.p10], inv) - sampleFloat(st.strataThin[cs.p00], inv)) * cs.ux;
+        double t1 = sampleFloat(st.strataThin[cs.p01], inv) + (sampleFloat(st.strataThin[cs.p11], inv) - sampleFloat(st.strataThin[cs.p01], inv)) * cs.ux;
+        double thin = t0 + (t1 - t0) * cs.uz;
+        double f0 = sampleFloat(st.strataFacies[cs.p00], inv) + (sampleFloat(st.strataFacies[cs.p10], inv) - sampleFloat(st.strataFacies[cs.p00], inv)) * cs.ux;
+        double f1 = sampleFloat(st.strataFacies[cs.p01], inv) + (sampleFloat(st.strataFacies[cs.p11], inv) - sampleFloat(st.strataFacies[cs.p01], inv)) * cs.ux;
+        double bedFacies = f0 + (f1 - f0) * cs.uz;
+        // 仅允许极缓的侧向岩相尖灭（±0.08），绝不使灰色围岩层斜切上下相邻水平地层
+        double bedLit = bedFacies + 0.08 * faciesN;
+        int band = strataBandFrom(hard, thin);
+
+        // 4. 碳酸盐台地（纯原版真岩石青灰-乳白海相灰岩层序：厚层方解石灰岩/灰岩/中灰灰岩/暗灰泥灰岩，彻底移除滴水石块与陶瓦）
         boolean clasticSed = g[SED] >= 0.35 && (g[ARID] >= 0.55 || g[CARBONATE] < 0.35);
         if (!clasticSed && g[CARBONATE] >= 0.35) {
             return switch (band) {
-                case 0 -> u < 0.55 ? ROCK_STONE : (u < 0.85 ? ROCK_CALCITE : ROCK_LIGHT_GRAY_TERRACOTTA);
-                case 1 -> u < 0.40 ? ROCK_STONE : (u < 0.75 ? ROCK_DRIPSTONE : ROCK_CALCITE);
-                case 2 -> u < 0.45 ? ROCK_STONE : (u < 0.80 ? ROCK_LIGHT_GRAY_TERRACOTTA : ROCK_TUFF);
-                default -> u < 0.45 ? ROCK_STONE : ROCK_CALCITE;
+                case 0 -> bedLit < 0.48 ? ROCK_STONE : ROCK_CALCITE;
+                case 1 -> bedLit < 0.50 ? ROCK_STONE : (bedFacies < 0.78 ? ROCK_ANDESITE : ROCK_CALCITE);
+                case 2 -> bedLit < 0.46 ? ROCK_STONE : (bedFacies < 0.80 ? ROCK_TUFF : ROCK_ANDESITE);
+                default -> bedLit < 0.45 ? ROCK_STONE : ROCK_CALCITE;
             };
         }
+
+        // 5. 碎屑沉积盆地（纯原版真岩石层序：厚砂岩/红砂岩、灰色粉砂岩、暗灰绿色页岩/凝灰质泥岩，彻底移除深部陶瓦与压实泥）
         if (g[SED] >= 0.35) {
             boolean arid = g[ARID] >= 0.55;
             return switch (band) {
-                case 0 -> u < 0.45 ? ROCK_STONE : (arid ? ROCK_RED_SANDSTONE : ROCK_SANDSTONE);
-                case 1 -> u < 0.55 ? ROCK_STONE : (u < 0.80 ? ROCK_SANDSTONE : ROCK_TUFF);
-                case 2 -> {
-                    if (u < 0.45) yield ROCK_STONE;
-                    yield depth <= 24 ? ROCK_PACKED_MUD : (arid ? ROCK_TERRACOTTA : ROCK_TUFF);
-                }
-                default -> u < 0.55 ? ROCK_STONE : ROCK_TERRACOTTA;
+                case 0 -> bedLit < 0.46 ? ROCK_STONE : (arid ? ROCK_RED_SANDSTONE : ROCK_SANDSTONE);
+                case 1 -> bedLit < 0.52 ? ROCK_STONE : (bedFacies < 0.80 ? ROCK_SANDSTONE : ROCK_TUFF);
+                case 2 -> bedLit < 0.46 ? ROCK_STONE
+                    : (arid ? (bedFacies < 0.72 ? ROCK_RED_SANDSTONE : ROCK_TUFF) : ROCK_TUFF);
+                default -> bedLit < 0.46 ? ROCK_STONE : (arid ? ROCK_RED_SANDSTONE : ROCK_SANDSTONE);
             };
         }
-        if (g[FOLDBELT] >= 0.30 || g[SUTURE] >= 0.30) {
-            double uf = patch01(seed, x, y + bedOff, z, 0xF01D5L);
-            if (uf < 0.42) return ROCK_STONE;
-            if (uf < 0.66) return ROCK_ANDESITE;
-            if (uf < 0.84) return ROCK_TUFF;
-            return (uf >= 0.86 && g[SUTURE] >= 0.45 && y < 32) ? ROCK_DEEPSLATE : ROCK_DIORITE;
-        }
-        if (u < 0.48) return ROCK_STONE;
-        double ub = patch01(seed, x >> 1, y >> 2, z >> 1, 0xBA740L);
-        double bath = 0.5 + 0.5 * Math.max(-1.0, Math.min(1.0, plutonN)) + 0.35 * (ub - 0.5);
-        return bath < 0.36 ? ROCK_DIORITE : (bath < 0.68 ? ROCK_ANDESITE : ROCK_GRANITE);
-    }
 
-    private static double patch01(long seed, int x, int y, int z, long salt) {
-        long h = seed ^ salt;
-        h += (long) (x >> 2) * 0x9E3779B97F4A7C15L;
-        h ^= h >>> 30;
-        h += (long) (y >> 2) * 0xBF58476D1CE4E5B9L;
-        h ^= h >>> 27;
-        h += (long) (z >> 2) * 0x94D049BB133111EBL;
-        h ^= h >>> 31;
-        h *= 0xD6E8FEB86659FD93L;
-        h ^= h >>> 29;
-        return ((h >>> 11) & 0xFFFFL) / 65536.0;
+        // 6. 褶皱造山带（真实倾伏背斜/向斜顺层变质沉积层理；仅当叠加强碰撞变质核时平滑渐起成带深板岩，无硬竖缝）
+        double exhumedW = exhumedMetamorphicWeight(g, rg);
+        if (g[FOLDBELT] >= 0.30) {
+            double deepThr2 = 1.02 - 0.56 * exhumedW;
+            double deepThr1 = 1.08 - 0.36 * exhumedW;
+            return switch (band) {
+                case 0 -> bedLit < 0.56 ? ROCK_STONE : ROCK_ANDESITE;
+                case 1 -> bedLit < 0.52 ? ROCK_STONE
+                    : (exhumedW > 0.50 && bedLit >= deepThr1 ? ROCK_DEEPSLATE : ROCK_ANDESITE);
+                case 2 -> bedLit < 0.48 ? ROCK_STONE
+                    : (exhumedW > 0.10 && bedLit >= deepThr2 ? ROCK_DEEPSLATE : ROCK_TUFF);
+                default -> bedLit < 0.50 ? ROCK_STONE : ROCK_DIORITE;
+            };
+        }
+
+        // 7. 结晶克拉通基底 / 古碰撞缝合带 / 强碰撞高造山结晶轴部（遵循穿插关系律：宽大圆顶岩基切穿 ~40°–45° 斜倾变质围岩）
+        // 7a. 宽尺度复合岩基穹隆（~176m 波长；肉红花岗岩基与淡色闪长岩体按随深度弯曲的侵入界面自然分体，零竖直铅垂线、零恶魔角缺口、零 1 格白描边）
+        double domeAxis = plutonN + 0.18 * faciesN - 0.0040 * (y - 40.0) + 0.08 * Math.sin(folPhase * 0.35);
+        if (domeAxis > 0.22) {
+            // 复合岩基内部的斜倾花岗闪长岩（ROCK_STONE）嵌套侵入脉冲（~34 格粗席，保任意 32x32 柱 ≥28% 圆石供给且无水平细纹）
+            double granodioritePulse = 0.5
+                + 0.36 * Math.sin(y * 0.085 + (x * 0.58 - z * 0.42) * 0.044 + 1.6 * faciesN)
+                + 0.14 * Math.cos(y * 0.052 + (x * 0.35 + z * 0.65) * 0.026 - 1.3 * plutonN);
+            if (granodioritePulse < 0.42) return ROCK_STONE;
+            double lobeContact = faciesN + 0.20 * Math.sin(y * 0.026 + 1.7 * plutonN) + 0.0028 * (y - 48.0);
+            if (lobeContact >= -0.14) return ROCK_GRANITE;
+            return domeAxis > 0.34 ? ROCK_DIORITE : ROCK_ANDESITE;
+        }
+        // 7b. 斜倾变质围岩（约 40°–45° 推覆片理：缝合带与强碰撞核沿同一片理平滑渐起宽带深板岩片岩，冷克拉通绝不出露深板岩）
+        if (exhumedW > 0.08) {
+            double slateThr = 0.94 - 0.40 * exhumedW;
+            if (folSignal >= slateThr) {
+                return folSignal >= slateThr + 0.22 ? ROCK_TUFF : ROCK_DEEPSLATE;
+            }
+        }
+        if (folSignal < 0.50) return ROCK_STONE;
+        if (folSignal < 0.80) return ROCK_ANDESITE;
+        double gneissContact = faciesN + 0.18 * Math.sin(y * 0.028 + 1.4 * plutonN);
+        return gneissContact < 0.0 ? ROCK_DIORITE : ROCK_TUFF;
     }
 
     private static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }

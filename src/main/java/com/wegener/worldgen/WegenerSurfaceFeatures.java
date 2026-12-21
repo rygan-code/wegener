@@ -774,7 +774,7 @@ public final class WegenerSurfaceFeatures {
                     double[] g = Geology.at(x, z);
                     if (g[Geology.VOLC] < 0.35 && g[Geology.CARBONATE] < 0.35) {
                         chunk.setBlockState(bp, WegenerChunkGenerator.basementRockState(
-                            WaterFill.basementCliffRockId(seed, x, y0, z, true, true)), false);
+                            WaterFill.basementCliffRockId(seed, x, y0, z, false, true)), false);
                     } else {
                         double rw = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x61A32L, x, z, 12.0, 2, 0.5);
                         Block wall = rw < 0.45 ? Blocks.STONE : rw < 0.78 ? Blocks.ANDESITE : Blocks.TUFF;
@@ -1255,11 +1255,12 @@ public final class WegenerSurfaceFeatures {
                         rock = noise < 0.36 ? Blocks.CALCITE
                             : noise < 0.72 ? Blocks.STONE
                             : noise < 0.88 ? Blocks.MOSSY_COBBLESTONE
-                            : Blocks.DRIPSTONE_BLOCK;
+                            : Blocks.ANDESITE;
                     } else if (isRift && (slope >= 4 || noise < 0.42)) {
-                        rock = noise < 0.25 ? Blocks.BASALT
-                            : noise < 0.65 ? Blocks.DEEPSLATE
-                            : Blocks.COBBLED_DEEPSLATE;
+                        rock = noise < 0.35 ? Blocks.BASALT
+                            : noise < 0.65 ? Blocks.SMOOTH_BASALT
+                            : noise < 0.85 ? Blocks.TUFF
+                            : Blocks.ANDESITE;
                     } else {
                         rock = noise < 0.42 ? Blocks.STONE : noise < 0.74 ? Blocks.ANDESITE : Blocks.TUFF;
                     }
@@ -2537,8 +2538,8 @@ public final class WegenerSurfaceFeatures {
                         } else if (bz == 2) {
                             int band = (Math.floorDiv(y0, 3) + (int) Math.round(n * 2.0)) & 3;
                             Block wall = band == 0 ? Blocks.CALCITE
-                                : band == 1 ? Blocks.DRIPSTONE_BLOCK
-                                : band == 2 ? Blocks.LIGHT_GRAY_TERRACOTTA : Blocks.TUFF;
+                                : band == 1 ? Blocks.ANDESITE
+                                : band == 2 ? Blocks.STONE : Blocks.TUFF;
                             chunk.setBlockState(bp, wall.defaultBlockState(), false);
                             for (int dy = 1; dy <= 3 && y0 - dy > minBuildY; dy++) {
                                 bp.set(x, y0 - dy, z);

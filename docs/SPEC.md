@@ -22,15 +22,16 @@
 
 **最高设计准则**：**地质第一性原理优先**——地形组织、相对尺度比与地貌主导权必须由板块运动、地壳增厚与岩浆/能量通量守恒决定。  
 **基准**：Minecraft 原生参数（海平面 63、建造上限 512、原版海洋深度）  
-**有界折中**：仅允许因①全局均匀尺度压缩、②Minecraft 方块高度/斜率可读性边界、③单列 O(1) 非迭代性能预算（P8）对物理细节作有限近似；禁止以"视觉/局部游戏性"为由破坏因果链或打补偿性补丁，所有折中须记录在 [PARAMETERS.md](PARAMETERS.md) 并经评审确认。当前已批准显式登记的 6 项有界折中：
+**有界折中**：仅允许因①全局均匀尺度压缩、②Minecraft 方块高度/斜率可读性边界、③单列 O(1) 非迭代性能预算（P8）对物理细节作有限近似；禁止以"视觉/局部游戏性"为由破坏因果链或打补偿性补丁，所有折中须记录在 [PARAMETERS.md](PARAMETERS.md) 并经评审确认。当前已批准显式登记的有界折中：
 1. **海洋垂向有界压缩（Wave 1）**：受 MC `min_y = -64 / MIN_HEIGHT = -56` 世界底限约束，水下 Airy 均衡灵敏度采用有界海洋标度 `GAMMA_SEA = 24.2 格/km`，将真实 `-4 km` 深海映射至 `y ≈ -40`、洋中脊脊轴 `y ≈ +12`、海沟最低 `-56`。
 2. **次网格微水体参数化（Wave 3）**：对低于 16m DEM 分辨率的 4–12 格微洼地/山麓泉保留受浅层潜水面 $H_{\text{wt}}$ 与沉积层强门控的次网格参数化。
-3. **深部干洞玩法保留（Wave 4）**：浅层潜水面仅控制地表湿地、泉眼与浅层水体，不对 `y < 63` 深部常规探洞层实施全饱和淹水。
+3. **深部干洞玩法保留（Wave 4A）**：浅层潜水面仅控制地表湿地、泉眼与浅层水体，不对 `y < 63` 深部常规探洞层实施全饱和淹水；在 `DeepCavernsPlanner` 中将非碳酸盐深暗洞室（`isDeepCheese`）与常规干通道（`spag`/`nood`）按玩法节奏保留，同时严格分离碳酸盐溶蚀腔（`isCarbCheese`）与难溶碎屑岩层间小腔（`isSedCheese`），恢复真实地质空腔分异（`湿润喀斯特 > 干旱灰岩 > 碎屑岩 > 结晶盾地`）且深部熔岩仅限真实活动岩浆带（`Geology.activeMagmaScore >= 0.25`）。
 4. **地质合法微量铁/铜生存兜底（Wave 4）**：在严格删除全部跨岩性万能背景矿前提下，仅在风化淋滤/基性岩脉等合法次要成因中保留主矿带 `5–10%` 的微量铁/铜防出生点软锁。
 5. **无迭代解析 Stommel–Sverdrup–f/H 二维流函数（Wave 2）**：在统一 `GAUSS1024_N = 21` 行星高斯网格（`landSmoothPlanetary` / `elevSmoothPlanetary` / `depthSmoothPlanetary`）上以 `12` 步展缩洋盆探针（`STOMMEL_OFFS = {1,2,3,4,6,8,11,14,18,23,28,34}`、`STOMMEL_DS`，覆盖 `17408` 格跨洋盆尺度）与倾斜 `rossbyShift512` 构筑解析 Stommel 西边界强化流函数 $\psi(x, z)$（`PSI_SCALE = 11.5`，耦合正压地形位涡 $f/H$ 约束 `topoPv ∈ [-0.055, 0.040]` 与拓宽副极地环流 `psiCurl` `0.69 / σ=0.18 / -0.78`），中心差分导出严格离散无散速度场，配合 `14` 步（`CUR_DT = 0.95`、`CUR_TAU = 5.5`、RK2 流速上限 `1.8`）半拉格朗日海表温度平流、5 点各向同性中尺度涡动扩散 `advectOceanDeltaTSmooth` 及 `elevSmoothPlanetary` 地形与陆面摩擦衰减（平缓平原保留 `0.15` 海岸衰减），替代全球正压涡度 PDE 迭代求解，保证 $O(1)$ 延迟（SPEC `P8`）。
 6. **球面等面积极帽、Rossby 行星波与双季谐波 EBM–C–C 轨线（Wave 2）**：以 `LAT_PERIOD = 16000`、`LAT_SPHERE_WEIGHT = 0.75` 与 $C^1$ Hermite 极帽映射（`LAT_CAP_L0 = 0.83`）对齐球面等面积物理纬度；耦合统一行星高斯场海陆热力对比与 Charney–Eliassen PV 地形背风槽构成的零直流 Rossby 行星波 `rossbyShift512`、24 节气 Legendre 谐波 EBM、700 hPa 高空水汽引导、Rodwell–Hoskins 非对称副高 `subHighAsym`、夏/冬双季至多 48 步闭合 Clausius–Clapeyron 水汽平流–凝结 ODE 及质量守恒冷却凝结（`pCool = 0.32`），替代逐日全球大气环流模式（GCM）时间步进（SPEC `P8`）。
 7. **统一傅–布迪科水平衡、Exner 卸载与双尺度 LGM 冰通量（Wave 3B–3C）**：在 `MacroHydro`（512m 格网）与 `MountainFastScape`（Stage-1 `2048m/128m` + Stage-2 `512m/16m`）中以单遍 Fu–Budyko 产流、世界坐标自由蜿蜒/Exner 沉积卸载、`cirqueHeadsInTile`/`macroIceTerminusAt` 拓扑定址及大陆冰盖穹隆自抬升参数化（`Ponds` `+96` 格 ≈ `2.11 km` 等效更新世冰盖反馈）耦合峡湾/冰斗/山麓湖/冰原湖/冰川溪，替代三维全斯托克斯冰动力学迭代与多步瞬态耦合（SPEC `P8`）。
 8. **自然泛滥平原潜水面 $H_{\text{wt}}$ 与 Stage 4.5 起伏前统刻蚀收敛（Wave 3C）**：`GreatMarshes` 采用 14m 阶梯 Barnes Priority-Flood 浅潜水面闭环替代全流域非恒定浅水波迭代，严格封顶冲积尺度微整形（`MAX_SLOUGH_CUT = 2.2`、`MAX_LEVEE_LIFT = 1.2`、`SPILL_MARGIN = 0.28`，禁止人工深坑与人工围堰）；并将 `Oxbows` / `SaltPlayas` / `GlacialCirques` / `PiedmontSprings` 统一前移至 `withRelief` 前已缓存 `baseFinal` 段及 `WaterMask` 单遍掩膜（SPEC `P8`、`D5` 局部坐标重锚）。
+9. **地下各岩省连续圆石供给层（Wave 4A）**：受原版合成/冶炼与 `verifyProvinceRocks >= 25%` 生存边界约束，六大岩省地下均保留 `≥28–38%` 标准 `minecraft:stone` 供给，但取消 4×4×4 随机散点，统一以连续致密灰岩/粉砂岩/杂砂岩夹层、中性流席或克拉通变质围岩隔挡的形式成层/成带展布。
 
 ---
 
@@ -519,6 +520,7 @@ drainage-shaping-two-pass-antecedent-v1
 
 | 版本 | 日期 | 主要变更 |
 |------|------|---------|
+| v3.4 | 2026-12-20 | Wave 4A 地下岩性/风化层/热液与洞穴重构：全 5 岩省 Heimsath 自上而下风化剖面（消除倒置土壤夹层）、删除沙漠/海滩批量砂岩厚帽、构造域扭曲连续地层与 `g[10]` 真实褶皱倾伏、去 4×4×4 杂斑、拆分 `g[VOLC]` 岩性与 `activeMagmaScore`/`hydrothermal`（剔除冷古缝合线与冷古 LIP）、修复 `isCarbCheese` 并登记 2 项 SPEC 有界妥协 |
 | v3.3 | 2026-12-18 | Wave 3B–3C 第一性原理收口：Fu–Budyko 水平衡与去扭曲路由、统一 `Q_ice` / `cirqueHeads` 冰川链、`GreatMarshes` 浅潜水面 $H_{\text{wt}}$（Q5/Q6 方案 A）、`baseFinal` 统一前移 `withRelief` 前与 `WaterMask` 单遍掩膜 |
 | v1.0 | 2026-09-23 | 初始版本（游戏性优先重写） |
 | v2.0 | 2026-10-04 | 水体方案对齐 |

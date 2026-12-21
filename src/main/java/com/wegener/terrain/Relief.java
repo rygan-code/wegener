@@ -2070,9 +2070,30 @@ public final class Relief {
         return h0 + (h1 - h0) * tz;
     }
 
-    /** 读取共享 64 格节点沉积层理平缓起伏偏移。 */
+    /** 读取共享 64 格节点沉积层理平缓起伏偏移（含真实构造背斜/向斜倾伏与穹隆拱曲）。 */
     public static double bedWarpAt(double x, double z) {
         return geoAt(x, z, 30);
+    }
+
+    /** 读取共享 64 格节点活动岩浆与热液动力学场 {hotOrArc, rift, backArcW, conv}（剔除冷古缝合线与冷古 LIP）。 */
+    static void activeThermalInto(double x, double z, double[] out4) {
+        double fx = x / GEO, fz = z / GEO;
+        int i = (int) Math.floor(fx), j = (int) Math.floor(fz);
+        double tx = fx - i, tz = fz - j;
+        if (tx == 0.0 && tz == 0.0) {
+            double[] a = node(i, j);
+            out4[0] = Math.max(a[36], a[38]);
+            out4[1] = a[7];
+            out4[2] = a[43];
+            out4[3] = a[44];
+            return;
+        }
+        double[] a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
+        out4[0] = bilerpNode(Math.max(a[36], a[38]), Math.max(b[36], b[38]),
+            Math.max(c[36], c[38]), Math.max(d[36], d[38]), tx, tz);
+        out4[1] = bilerpNode(a[7], b[7], c[7], d[7], tx, tz);
+        out4[2] = bilerpNode(a[43], b[43], c[43], d[43], tx, tz);
+        out4[3] = bilerpNode(a[44], b[44], c[44], d[44], tx, tz);
     }
 
     private static double rawGeoAt(double x, double z, int rawIdx) {
@@ -2172,12 +2193,17 @@ public final class Relief {
                           * (1.0 - sstep(0.18, 0.55, q[Geology.FOLDBELT]));
             }
             double foldDipW = q[Geology.FOLDBELT] * (1.0 - 0.5 * q[Geology.VOLC]);
-            double dipWave = foldDipW > 1e-4 ? 22.0 * fbm(s ^ 0x57A7D1L, x, z, 640.0, 2, 0.5) : 0.0;
+            // 真实局部褶皱倾伏：直接耦合 MacroTerrain 沿板块走向的背斜/向斜褶皱波 g[10]（背斜核部上拱出露老岩层，向斜槽部下凹），平滑限幅保倾角梯度 <= 0.40
+            double foldWave = 24.0 * Math.tanh(-g[10] / 14.0);
+            double dipMod = foldDipW > 1e-4 ? 8.0 * fbm(s ^ 0x57A7D1L, x, z, 640.0, 2, 0.5) : 0.0;
             double domeArch = Math.min(48.0, 0.35 * Math.max(0.0, g[12]) + 0.12 * Math.max(0.0, mtn));
             double bedWarp = 6.0 * fbm(s ^ 0x57A7A1L, x, z, 420.0, 2, 0.5)
                            + 2.0 * fbm(s ^ 0x57A7A2L, x, z, 210.0, 1, 0.5)
-                           + foldDipW * dipWave
+                           + (0.35 + 0.65 * foldDipW) * foldWave
+                           + foldDipW * dipMod
                            - domeArch;
+            double backArcW = g.length > 21 ? g[21] : 0.0;
+            double convW = g[11];
             int bKind = (int) Math.round(g[8]);
             double ridgeW = (bKind == 2) ? sstep(480.0, 140.0, g[7]) : 0.0;
             double trenchW = (bKind == 1 || bKind == 7) ? sstep(520.0, 180.0, g[7]) : 0.0;
@@ -2192,7 +2218,8 @@ public final class Relief {
                 q[Geology.U], q[Geology.K], q[Geology.BASEMENT], q[Geology.SOFT], q[Geology.ARID], q[Geology.CARBONATE],
                 q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], hNode, tablePreW, bedWarp,
                 ridgeW, trenchW, g[17],
-                g[4], Math.min(1e5, g[7]), g[9], g[10], g.length > 16 ? g[16] : 0.0, g.length > 18 ? g[18] : 0.0, g.length > 19 ? g[19] : Math.abs(g[10]), q[Geology.VOLC], (double) denudFlags};
+                g[4], Math.min(1e5, g[7]), g[9], g[10], g.length > 16 ? g[16] : 0.0, g.length > 18 ? g[18] : 0.0, g.length > 19 ? g[19] : Math.abs(g[10]), q[Geology.VOLC], (double) denudFlags,
+                backArcW, convW};
             if (st.nodes.size() > 48_000) st.nodes.clear();
             st.nodes.put(key, v);
         }

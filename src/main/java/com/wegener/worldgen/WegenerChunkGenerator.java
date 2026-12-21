@@ -372,7 +372,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
         if (maxFloor >= 62 || hasSubSeaBasin) {
             steepSlopeExposure(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop);
-            gentleParentRockSoil(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
+            applyWeatheringProfile(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
             alpineSnowRockSurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava, hasVolcano);
             tablelandSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
             dryBeds(chunk, x0, z0, bp, waterTop, lava);
@@ -479,9 +479,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         double[][] colG = new double[256][];
         double[][] colRg = new double[256][];
         double[] colDeepTop = new double[256];
-        int[] colBedOff = new int[256];
-        int[] colProfile = new int[256];
+        double[] colBedOff = new double[256];
+        com.wegener.terrain.Geology.ColStrata[] colStrata = new com.wegener.terrain.Geology.ColStrata[256];
         double[] colPlutonN = new double[256];
+        double[] colFaciesN = new double[256];
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             int rowOff = lz << 4;
@@ -495,9 +496,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 colG[idx] = g;
                 colRg[idx] = rg;
                 colDeepTop[idx] = com.wegener.terrain.Geology.deepslateTopYFrom(g, rg, warp);
-                colBedOff[idx] = (int) Math.round(warp - 0.60 * com.wegener.terrain.Geology.strataBenchDelta(x, z, sy));
-                colProfile[idx] = com.wegener.terrain.Geology.strataProfileId(x, z);
-                colPlutonN[idx] = com.wegener.terrain.Relief.fbmPublic(seed ^ 0x91070L, x, z, 96.0, 2, 0.5);
+                colBedOff[idx] = warp - 0.60 * com.wegener.terrain.Geology.strataBenchDelta(x, z, sy);
+                colStrata[idx] = com.wegener.terrain.Geology.columnStrata(x, z);
+                colPlutonN[idx] = com.wegener.terrain.Relief.fbmPublic(seed ^ 0x91070L, x, z, 176.0, 2, 0.5);
+                colFaciesN[idx] = com.wegener.terrain.Relief.fbmPublic(seed ^ 0x91071L, x, z, 96.0, 2, 0.5);
             }
         }
         int minSec = chunk.getSectionIndex(minY);
@@ -528,7 +530,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                             int rockId = com.wegener.terrain.Geology.subsurfaceRockIdCol(
                                 seed, x0 + lx, y, z, sy,
                                 colG[idx], colRg[idx], colDeepTop[idx],
-                                colBedOff[idx], colProfile[idx], colPlutonN[idx]);
+                                colBedOff[idx], colStrata[idx], colPlutonN[idx], colFaciesN[idx]);
                             if (rockId != com.wegener.terrain.Geology.ROCK_STONE) {
                                 sec.setBlockState(lx, ly, lz, SUBSURFACE_STATES[rockId], false);
                             }
@@ -1155,7 +1157,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         if (carb) {
             return (r < 0.48 ? net.minecraft.world.level.block.Blocks.CALCITE
                 : r < 0.78 ? net.minecraft.world.level.block.Blocks.STONE
-                : net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA).defaultBlockState();
+                : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
         }
         return (r < 0.38 ? net.minecraft.world.level.block.Blocks.ANDESITE
             : r < 0.76 ? net.minecraft.world.level.block.Blocks.STONE
@@ -1244,7 +1246,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         if (wetLine && r < 0.32) return net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE.defaultBlockState();
         if (r < 0.56) return net.minecraft.world.level.block.Blocks.CALCITE.defaultBlockState();
         if (r < 0.78) return net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
-        return net.minecraft.world.level.block.Blocks.DRIPSTONE_BLOCK.defaultBlockState();
+        return net.minecraft.world.level.block.Blocks.ANDESITE.defaultBlockState();
     }
 
     private static double sstep01(double t) {
@@ -1443,8 +1445,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         if (carbonate || sedOrArid) {
             int band = com.wegener.terrain.Geology.strataBand(x, z, y);
             if (carbonate) return (band == 0 ? net.minecraft.world.level.block.Blocks.CALCITE
-                : band == 3 ? net.minecraft.world.level.block.Blocks.DRIPSTONE_BLOCK
-                : band == 2 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
+                : band == 3 ? net.minecraft.world.level.block.Blocks.ANDESITE
+                : band == 2 ? net.minecraft.world.level.block.Blocks.TUFF
                 : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
             return (band == 0 ? net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE
                 : band == 1 ? net.minecraft.world.level.block.Blocks.SANDSTONE
@@ -1480,93 +1482,176 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 : bodyN < 0.74 ? net.minecraft.world.level.block.Blocks.TUFF
                 : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
         }
-        return basementRockState(WaterFill.basementCliffRockId(seed, x, y, z, y >= 245, true));
+        return basementRockState(WaterFill.basementCliffRockId(seed, x, y, z, false, true));
     }
 
-    /** 缓坡母岩风化底土（y0-1）与局部碎屑/风化岩露头斑块（dMax≥1 且平地全绿、不碰水域/冻土/泥炭）。 */
-    private static void gentleParentRockSoil(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
-                                             net.minecraft.core.BlockPos.MutableBlockPos bp,
-                                             int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava) {
+    /**
+     * 自上而下真实风化剖面（Jenny 1941 / Heimsath 1997：O/A 表土 → B 底土 → C 腐岩/母岩碎屑 → R 新鲜基岩）：
+     * 覆盖全部 5 类母岩省，由温度/降水化学风化率、母岩抗蚀性与局地坡度共同决定土壤深度 {@code dSoil} 与腐岩厚度 {@code dReg}；
+     * C/R 层下方一切残余原版 {@code DIRT} 全部清回 {@code STONE}（交后续 {@code paintSubsurfaceLithology} 涂为连续母岩），
+     * 根除倒置“硬岩压泥土”夹层；同时在非沉积基岩沙漠下将风成沙收束至浅盖层，让基岩/腐岩直接衔接。
+     */
+    private static void applyWeatheringProfile(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
+                                               net.minecraft.core.BlockPos.MutableBlockPos bp,
+                                               int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava) {
         boolean subSeaCand = com.wegener.hydro.MacroHydro.chunkMayHaveSubSeaBasin(x0, z0);
         if (maxFloor < 62 && !subSeaCand) return;
         byte[][] qDom = new byte[4][4];
-        boolean[][] qWarm = new boolean[4][4];
-        boolean anyActive = false;
+        double[][] qTemp = new double[4][4];
+        double[][] qPrec = new double[4][4];
         for (int qz = 0; qz < 4; qz++) {
             for (int qx = 0; qx < 4; qx++) {
                 double sx = x0 + (qx << 2) + 2.0, sz = z0 + (qz << 2) + 2.0;
                 double[] g = com.wegener.terrain.Geology.at(sx, sz);
-                byte dom = 0;
-                if (g[com.wegener.terrain.Geology.VOLC] >= 0.40) dom = 1;
-                else if (g[com.wegener.terrain.Geology.CARBONATE] >= 0.45) {
-                    dom = 2;
-                    qWarm[qz][qx] = com.wegener.climate.MacroClimate.temperatureAtHeight(sx, sz, 80.0) >= 14.0;
-                } else if (g[com.wegener.terrain.Geology.BASEMENT] >= 0.55) dom = 3;
+                byte dom;
+                if (g[com.wegener.terrain.Geology.VOLC] >= 0.35) dom = 1;
+                else if (g[com.wegener.terrain.Geology.CARBONATE] >= 0.35
+                        && !(g[com.wegener.terrain.Geology.SED] >= 0.35 && g[com.wegener.terrain.Geology.ARID] >= 0.55)) dom = 2;
+                else if (g[com.wegener.terrain.Geology.SED] >= 0.35) dom = 3;
+                else if (g[com.wegener.terrain.Geology.FOLDBELT] >= 0.30 || g[com.wegener.terrain.Geology.SUTURE] >= 0.30) dom = 4;
+                else dom = 5;
                 qDom[qz][qx] = dom;
-                if (dom != 0) anyActive = true;
+                double[] tp = new double[2];
+                com.wegener.climate.MacroClimate.tempAndPrecip(sx, sz, Math.max(63.0, floorH[qz << 2][qx << 2]), tp);
+                qTemp[qz][qx] = tp[0];
+                qPrec[qz][qx] = tp[1];
             }
         }
-        if (!anyActive) return;
 
         long seed = com.wegener.climate.MacroClimate.seed();
+        int minBuildY = chunk.getMinBuildHeight() + 5;
+        var stoneSt = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
-                byte dom = qDom[lz >> 2][lx >> 2];
-                if (dom == 0) continue;
                 int y0 = floorH[lz][lx];
                 if (y0 < 62 && !subSeaCand) continue;
-                if (y0 > 165 || waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]) continue;
+                if (y0 > 180 || waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]) continue;
                 int x = x0 + lx;
                 if (y0 < 62 && WaterFill.columnSeaOrInlandTop(x, z, com.wegener.erosion.MacroErosion.finalHeight(x, z), 63) != WaterFill.NONE) {
                     continue;
                 }
                 bp.set(x, y0, z);
                 var topSt = chunk.getBlockState(bp);
-                if (!topSt.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
-                        && !topSt.is(net.minecraft.world.level.block.Blocks.DIRT)) {
-                    continue;
-                }
-                boolean warm = qWarm[lz >> 2][lx >> 2];
-                bp.set(x, y0 - 1, z);
-                if (chunk.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.DIRT)) {
-                    double rSub = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x9E0501L, x, z, 10.0, 2, 0.5);
-                    var subBlk = switch (dom) {
-                        case 1 -> rSub < 0.42 ? net.minecraft.world.level.block.Blocks.TUFF
-                            : (rSub < 0.72 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                            : net.minecraft.world.level.block.Blocks.ROOTED_DIRT);
-                        case 2 -> warm
-                            ? (rSub < 0.55 ? net.minecraft.world.level.block.Blocks.TERRACOTTA
-                                : net.minecraft.world.level.block.Blocks.COARSE_DIRT)
-                            : (rSub < 0.55 ? net.minecraft.world.level.block.Blocks.CALCITE
-                                : net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA);
-                        default -> rSub < 0.44 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                            : (rSub < 0.74 ? net.minecraft.world.level.block.Blocks.GRANITE
-                            : net.minecraft.world.level.block.Blocks.GRAVEL);
-                    };
-                    chunk.setBlockState(bp, subBlk.defaultBlockState(), false);
-                }
+                boolean isSoilTop = topSt.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
+                    || topSt.is(net.minecraft.world.level.block.Blocks.DIRT)
+                    || topSt.is(net.minecraft.world.level.block.Blocks.COARSE_DIRT)
+                    || topSt.is(net.minecraft.world.level.block.Blocks.PODZOL)
+                    || topSt.is(net.minecraft.world.level.block.Blocks.ROOTED_DIRT);
+                boolean isDesertSand = !isSoilTop && y0 >= 66
+                    && (topSt.is(net.minecraft.world.level.block.Blocks.SAND)
+                        || topSt.is(net.minecraft.world.level.block.Blocks.RED_SAND));
+                if (!isSoilTop && !isDesertSand) continue;
 
+                byte dom = qDom[lz >> 2][lx >> 2];
+                double temp = qTemp[lz >> 2][lx >> 2];
+                double prec = qPrec[lz >> 2][lx >> 2];
                 int ym = lx > 0 ? floorH[lz][lx - 1] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x - 1, z)) - 1;
                 int yp = lx < 15 ? floorH[lz][lx + 1] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x + 1, z)) - 1;
                 int zm = lz > 0 ? floorH[lz - 1][lx] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x, z - 1)) - 1;
                 int zp = lz < 15 ? floorH[lz + 1][lx] : (int) Math.ceil(com.wegener.erosion.MacroErosion.finalHeight(x, z + 1)) - 1;
                 int dMax = Math.max(Math.max(Math.abs(y0 - ym), Math.abs(y0 - yp)),
                                     Math.max(Math.abs(y0 - zm), Math.abs(y0 - zp)));
-                if (dMax < 1) continue;
+
+                if (isDesertSand) {
+                    // 干旱非沉积基岩沙漠（克拉通/火山/灰岩/褶皱带）保留浅薄风成沙盖层，下方直接转为腐岩与真实基岩
+                    if (dom == 3 || prec >= 0.32) continue;
+                    int dSand = dMax >= 2 ? 1 : (dMax == 1 ? 2 : 3);
+                    double rReg = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x9E0501L, x, z, 14.0, 2, 0.5);
+                    var regBlk = switch (dom) {
+                        case 1 -> rReg < 0.55 ? net.minecraft.world.level.block.Blocks.TUFF : net.minecraft.world.level.block.Blocks.BASALT;
+                        case 2 -> rReg < 0.58 ? net.minecraft.world.level.block.Blocks.CALCITE : net.minecraft.world.level.block.Blocks.ANDESITE;
+                        case 4 -> rReg < 0.55 ? net.minecraft.world.level.block.Blocks.ANDESITE : net.minecraft.world.level.block.Blocks.TUFF;
+                        default -> rReg < 0.52 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT : net.minecraft.world.level.block.Blocks.GRANITE;
+                    };
+                    for (int d = dSand + 1; d <= 6; d++) {
+                        int y = y0 - d;
+                        if (y < minBuildY) break;
+                        bp.set(x, y, z);
+                        var cur = chunk.getBlockState(bp);
+                        if (!cur.is(net.minecraft.world.level.block.Blocks.SAND)
+                                && !cur.is(net.minecraft.world.level.block.Blocks.RED_SAND)
+                                && !cur.is(net.minecraft.world.level.block.Blocks.DIRT)
+                                && !cur.is(net.minecraft.world.level.block.Blocks.COARSE_DIRT)) {
+                            continue;
+                        }
+                        chunk.setBlockState(bp, d == dSand + 1 ? regBlk.defaultBlockState() : stoneSt, false);
+                    }
+                    continue;
+                }
+
+                // Heimsath (1997) 化学风化产土与坡面蠕移剥蚀平衡
+                double chemW = sstep01((temp + 4.0) / 26.0) * sstep01((prec - 0.08) / 0.57);
+                double lithW = switch (dom) {
+                    case 3 -> 0.95; // 碎屑沉积岩最易风化成深厚土壤
+                    case 1 -> 0.78; // 火山灰/玄武岩易风化为肥沃火山灰土
+                    case 2 -> 0.72; // 碳酸盐溶蚀红壤/石灰土
+                    case 4 -> 0.60; // 褶皱带变质岩
+                    default -> 0.48; // 结晶花岗岩克拉通抗风化最强
+                };
+                double slopeFactor = 1.0 / (1.0 + 0.85 * dMax * dMax);
+                double rSub = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x9E0501L, x, z, 12.0, 2, 0.5);
+                int dSoil = Math.max(0, Math.min(3, (int) Math.floor((0.60 + 2.30 * chemW * (0.45 + 0.55 * lithW)) * slopeFactor + 0.35 * rSub)));
+                int dReg = dMax >= 3 ? 0 : (chemW >= 0.42 && dMax <= 1 ? 2 : 1);
+                boolean warm = temp >= 14.0;
+                boolean arid = prec < 0.28;
+
+                // B 层（风化粘土/壤土底土，严格软于 C 层与基岩）
+                var bBlk = switch (dom) {
+                    case 1 -> (warm && !arid)
+                        ? (rSub < 0.55 ? net.minecraft.world.level.block.Blocks.ROOTED_DIRT : net.minecraft.world.level.block.Blocks.DIRT)
+                        : (rSub < 0.55 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT : net.minecraft.world.level.block.Blocks.DIRT);
+                    case 2 -> warm
+                        ? (rSub < 0.58 ? net.minecraft.world.level.block.Blocks.TERRACOTTA : net.minecraft.world.level.block.Blocks.COARSE_DIRT)
+                        : (rSub < 0.55 ? net.minecraft.world.level.block.Blocks.DIRT : net.minecraft.world.level.block.Blocks.COARSE_DIRT);
+                    case 3 -> arid
+                        ? (rSub < 0.55 ? net.minecraft.world.level.block.Blocks.PACKED_MUD : net.minecraft.world.level.block.Blocks.COARSE_DIRT)
+                        : net.minecraft.world.level.block.Blocks.DIRT;
+                    default -> (chemW < 0.32 || rSub < 0.45)
+                        ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
+                        : net.minecraft.world.level.block.Blocks.DIRT;
+                };
+                // C 层（半风化腐岩/母岩碎屑过渡带）
+                var cBlk = switch (dom) {
+                    case 1 -> rSub < 0.58 ? net.minecraft.world.level.block.Blocks.TUFF : net.minecraft.world.level.block.Blocks.COARSE_DIRT;
+                    case 2 -> rSub < 0.55 ? net.minecraft.world.level.block.Blocks.ANDESITE : net.minecraft.world.level.block.Blocks.CALCITE;
+                    case 3 -> rSub < 0.55 ? net.minecraft.world.level.block.Blocks.PACKED_MUD : net.minecraft.world.level.block.Blocks.COARSE_DIRT;
+                    case 4 -> rSub < 0.55 ? net.minecraft.world.level.block.Blocks.TUFF : net.minecraft.world.level.block.Blocks.COARSE_DIRT;
+                    default -> rSub < 0.50 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT : net.minecraft.world.level.block.Blocks.GRANITE;
+                };
+
+                // 严格自上而下写入：d ∈ [1..dSoil] B层 -> d ∈ [dSoil+1..dSoil+dReg] C层 -> d > dSoil+dReg 全部清回 STONE（杜绝倒置夹层）
+                for (int d = 1; d <= 6; d++) {
+                    int y = y0 - d;
+                    if (y < minBuildY) break;
+                    bp.set(x, y, z);
+                    var cur = chunk.getBlockState(bp);
+                    boolean isVanillaSoil = cur.is(net.minecraft.world.level.block.Blocks.DIRT)
+                        || cur.is(net.minecraft.world.level.block.Blocks.COARSE_DIRT);
+                    if (!isVanillaSoil && !(d <= dSoil + dReg && cur.is(net.minecraft.world.level.block.Blocks.STONE))) {
+                        continue;
+                    }
+                    if (d <= dSoil) {
+                        chunk.setBlockState(bp, bBlk.defaultBlockState(), false);
+                    } else if (d <= dSoil + dReg) {
+                        chunk.setBlockState(bp, cBlk.defaultBlockState(), false);
+                    } else if (isVanillaSoil) {
+                        chunk.setBlockState(bp, stoneSt, false);
+                    }
+                }
+
+                // 缓坡（dMax >= 1，平地全绿）偶发 C 层母岩碎屑露头斑块
+                if (dMax < 1 || !topSt.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)) continue;
                 double patch = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x9E0502L, x, z, 18.0, 2, 0.5);
-                if (patch <= 0.76) continue;
+                if (patch <= 0.78) continue;
                 double rTop = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x9E0503L, x, z, 9.0, 2, 0.5);
                 var topBlk = switch (dom) {
-                    case 1 -> rTop < 0.55 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                        : net.minecraft.world.level.block.Blocks.TUFF;
+                    case 1 -> rTop < 0.58 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT : net.minecraft.world.level.block.Blocks.TUFF;
                     case 2 -> warm
-                        ? (rTop < 0.58 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                            : net.minecraft.world.level.block.Blocks.TERRACOTTA)
-                        : (rTop < 0.58 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                            : net.minecraft.world.level.block.Blocks.CALCITE);
-                    default -> rTop < 0.60 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
-                        : net.minecraft.world.level.block.Blocks.GRAVEL;
+                        ? (rTop < 0.58 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT : net.minecraft.world.level.block.Blocks.TERRACOTTA)
+                        : (rTop < 0.58 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT : net.minecraft.world.level.block.Blocks.CALCITE);
+                    case 3 -> rTop < 0.62 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT : net.minecraft.world.level.block.Blocks.PACKED_MUD;
+                    default -> rTop < 0.62 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT : net.minecraft.world.level.block.Blocks.GRAVEL;
                 };
                 chunk.setBlockState(bp.set(x, y0, z), topBlk.defaultBlockState(), false);
             }
@@ -1801,6 +1886,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             case WaterFill.ROCK_DIORITE -> net.minecraft.world.level.block.Blocks.DIORITE.defaultBlockState();
             case WaterFill.ROCK_CALCITE -> net.minecraft.world.level.block.Blocks.CALCITE.defaultBlockState();
             case WaterFill.ROCK_SMOOTH_BASALT -> net.minecraft.world.level.block.Blocks.SMOOTH_BASALT.defaultBlockState();
+            case WaterFill.ROCK_GRANITE -> net.minecraft.world.level.block.Blocks.GRANITE.defaultBlockState();
             default -> net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
         };
     }
@@ -1812,13 +1898,13 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         double band = 0.5 + 0.5 * Math.sin(dip * 1.15);
         double macroTone = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(
             seed ^ 0xA19B2L, x + 0.2 * y, z - 0.2 * y, 42.0, 2, 0.5);
-        boolean highDark = y >= 245 || (coreRock && score >= 1.15);
+        boolean highDark = false;
         boolean volc = g[com.wegener.terrain.Geology.VOLC] >= 0.35;
         boolean carbonate = !volc && g[com.wegener.terrain.Geology.CARBONATE] >= 0.35;
         if (volc) {
             int vStage = volcanoLithologyStage(x, z);
             if (vStage == 10 || vStage == 11 || vStage == 20 || vStage == 31) {
-                if (highDark) {
+                if (coreRock && score >= 1.15) {
                     return (macroTone < 0.35 ? net.minecraft.world.level.block.Blocks.BLACKSTONE
                         : macroTone < 0.78 ? net.minecraft.world.level.block.Blocks.BASALT
                         : net.minecraft.world.level.block.Blocks.TUFF).defaultBlockState();
@@ -1829,15 +1915,25 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             }
             return (macroTone < 0.42 ? net.minecraft.world.level.block.Blocks.ANDESITE
                 : macroTone < 0.74 ? net.minecraft.world.level.block.Blocks.TUFF
-                : macroTone < 0.90 ? net.minecraft.world.level.block.Blocks.DEEPSLATE
+                : macroTone < 0.90 ? net.minecraft.world.level.block.Blocks.BASALT
                 : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
         }
         if (carbonate) {
             int layer = Math.floorMod(Math.floorDiv(y + (int) Math.round(band * 5.0), 5), 4);
             return (layer == 0 ? net.minecraft.world.level.block.Blocks.CALCITE
-                : layer == 1 ? net.minecraft.world.level.block.Blocks.LIGHT_GRAY_TERRACOTTA
+                : layer == 1 ? net.minecraft.world.level.block.Blocks.ANDESITE
                 : layer == 2 ? net.minecraft.world.level.block.Blocks.TUFF
                 : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
+        }
+        if (g[com.wegener.terrain.Geology.SED] >= 0.45
+                && g[com.wegener.terrain.Geology.FOLDBELT] < 0.30
+                && g[com.wegener.terrain.Geology.SUTURE] < 0.30) {
+            int sBand = com.wegener.terrain.Geology.strataBand(x, z, y);
+            boolean aridSed = g[com.wegener.terrain.Geology.ARID] >= 0.55;
+            return (sBand == 0 ? (aridSed ? net.minecraft.world.level.block.Blocks.RED_SANDSTONE : net.minecraft.world.level.block.Blocks.SANDSTONE)
+                : sBand == 1 ? net.minecraft.world.level.block.Blocks.STONE
+                : sBand == 2 ? net.minecraft.world.level.block.Blocks.TUFF
+                : (aridSed ? net.minecraft.world.level.block.Blocks.RED_SANDSTONE : net.minecraft.world.level.block.Blocks.SANDSTONE)).defaultBlockState();
         }
         return basementRockState(WaterFill.basementCliffRockId(seed, x, y, z, highDark, coreRock));
     }

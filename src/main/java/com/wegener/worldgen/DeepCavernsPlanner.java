@@ -129,6 +129,7 @@ public final class DeepCavernsPlanner {
         final double[][] deep = new double[5][5];
         final double[][] caveMask = new double[5][5];
         final double[][] hot = new double[5][5];
+        final double[][] precip = new double[5][5];
         final double[][] pillar = new double[5][5];
         final double[][] karstHydro = new double[5][5];
         final double[][] phreaticWeight = new double[5][5];
@@ -345,13 +346,14 @@ public final class DeepCavernsPlanner {
                 mg.caveMask[ix][iz] = cMask;
                 if (cMask > mg.maxCaveMask) mg.maxCaveMask = cMask;
 
-                boolean isHot = activeVolc || g[Geology.VOLC] >= 0.25 || rg[7] >= 2.0
-                    || Geology.provinceScore("hydrothermal_active", wx, wz) >= 0.35;
+                // 仅真实活动岩浆/高地幔热流带（活火山、火山弧、活动热点、大陆裂谷、洋脊）触发深部熔岩；彻底剔除冷古缝合线与冷古 LIP
+                boolean isHot = activeVolc || Geology.activeMagmaScore(wx, wz) >= 0.25;
                 mg.hot[ix][iz] = isHot ? 1.0 : 0.0;
                 mg.deep[ix][iz] = MacroClimate.caveSpecForHeight(wx, wz, surfH)[2] >= -1 ? 1.0 : 0.0;
                 mg.pillar[ix][iz] = fbm2(seed ^ 0x511A4L, wx, wz, 19.0);
 
                 double precip = MacroClimate.precipitation(wx, wz);
+                mg.precip[ix][iz] = precip;
                 double kHydro = (!activeVolc && !isHot)
                     ? sstep(0.28, 0.44, g[Geology.CARBONATE]) * sstep(0.28, 0.42, precip) * sstep(72.0, 78.0, surfH)
                     : 0.0;
@@ -507,7 +509,9 @@ public final class DeepCavernsPlanner {
                 double carb = mg.carb[ix][iz];
                 double deep = mg.deep[ix][iz];
                 double sed = mg.sed[ix][iz];
+                double precip = mg.precip[ix][iz];
                 double mask = mg.caveMask[ix][iz];
+                double carbSol = sstep(0.28, 0.85, carb) * (0.45 + 0.55 * sstep(0.14, 0.55, precip));
                 for (int iy = 0; iy < vEndIy; iy++) {
                     double wy = Y_BASE + (iy << 2);
                     int fIdx = colBase + iy;
@@ -515,9 +519,10 @@ public final class DeepCavernsPlanner {
                         double c0 = fbm3(seed ^ 0xC4E35EL, wx, wy, wz, 108.0, 40.0, 48.0, 22.0, 0.45);
                         double deepLift = deep > 0.0
                             ? 0.15 * Math.exp(-Math.pow((wy + 34.0) / 20.0, 2.0)) : 0.0;
-                        double sedBonus = 0.03 * sed * (wy < 28.0 ? 1.0 : 0.0);
+                        double carbBonus = 0.14 * carbSol * (wy > -36.0 ? 1.0 : 0.5);
+                        double sedBonus = 0.01 * sed * (wy < 24.0 ? 1.0 : 0.0);
                         double botAtten = sstep(hardMinY - 1.0, hardMinY + 9.0, wy);
-                        cheese[fIdx] = (c0 * 1.25 + 0.004 * carb + sedBonus + deepLift) * botAtten * mask;
+                        cheese[fIdx] = (c0 * 1.25 + carbBonus + sedBonus + deepLift) * botAtten * mask;
                     }
                     if (vNeedDry) {
                         spagA[fIdx] = fbm3(seed ^ 0x5A6A1L, wx, wy, wz, 76.0, 34.0, 34.0, 18.0, 0.35);
@@ -570,6 +575,7 @@ public final class DeepCavernsPlanner {
                 double tect = bilerp(mg.tect, ix, iz, tx, tz);
                 double deep = bilerp(mg.deep, ix, iz, tx, tz);
                 double hot = bilerp(mg.hot, ix, iz, tx, tz);
+                double precipCol = bilerp(mg.precip, ix, iz, tx, tz);
                 double pBase = bilerp(mg.pillar, ix, iz, tx, tz);
                 double phWeight = bilerp(mg.phreaticWeight, ix, iz, tx, tz);
                 double dRiv = bilerp(mg.kRivAbsDist, ix, iz, tx, tz);
@@ -634,8 +640,10 @@ public final class DeepCavernsPlanner {
                     }
                 }
 
-                double carbThr = 0.66 - 0.01 * carb;
-                double sedThr = 0.64 - 0.05 * sed;
+                double carbSolCol = sstep(0.28, 0.85, carb) * (0.45 + 0.55 * sstep(0.14, 0.55, precipCol));
+                double carbThr = 0.66 - 0.10 * carbSolCol;
+                double deepThr = 0.65;
+                double sedThr = 0.72 - 0.03 * sed;
                 double shieldCalm = basement * (1.0 - Math.max(carb, tect));
                 double lithScale = 1.0 - 0.68 * shieldCalm;
                 double spagLimit = caveMask * 0.0102 * (1.0 + 0.14 * carb) * lithScale;
@@ -643,9 +651,10 @@ public final class DeepCavernsPlanner {
                 boolean doDryCol = needDryNoise && caveMask > 0.02;
                 int sinkCarveTop = localMinSurf >= 68.0 ? sTop : sTop - 1;
                 double tubeHorizQ = (tMask > 0.25) ? (tDist / 4.8) * (tDist / 4.8) : 99.0;
-                double cheeseBound = Math.min(
-                    (carb > 0.30) ? (carbThr - 0.08) : ((carb > 0.15 || deep > 0.3) ? carbThr : 99.0),
-                    (sed > 0.36) ? sedThr : 99.0);
+                double cheeseBound = 99.0;
+                if (carb > 0.28) cheeseBound = Math.min(cheeseBound, carb > 0.32 ? (carbThr - 0.08) : carbThr);
+                if (deep > 0.30) cheeseBound = Math.min(cheeseBound, deepThr);
+                if (sed > 0.42) cheeseBound = Math.min(cheeseBound, sedThr);
 
                 int colLoopTop = colHasAq ? caveTopY : Math.min(caveTopY, colPortalCeil);
                 if (colLoopTop < hardMinY) continue;
@@ -868,9 +877,11 @@ public final class DeepCavernsPlanner {
                         }
                         boolean isSpag = (sa * sa + sb * sb) < spagLimit * mouthBoost;
                         boolean isNood = (na * na + nb * nb) < noodLimit * mouthBoost;
-                        boolean isCarbCheese = (carb > 0.15 || (deep > 0.3 && y < -10)) && ch > carbThr;
-                        boolean isSedCheese = !inPortalMouth && sed > 0.36 && y >= -12 && y <= 24 && ch > sedThr;
-                        boolean isCheese = (isCarbCheese || isSedCheese) && !inPortalMouth;
+                        // 真实碳酸盐溶蚀腔（isCarbCheese）与非碳酸盐深暗洞室（isDeepCheese，SPEC 玩法有界妥协）严格分离
+                        boolean isCarbCheese = carb > 0.28 && ch > carbThr;
+                        boolean isDeepCheese = deep > 0.30 && y < -10 && ch > deepThr;
+                        boolean isSedCheese = !inPortalMouth && sed > 0.42 && y >= -12 && y <= 24 && ch > sedThr;
+                        boolean isCheese = (isCarbCheese || isDeepCheese || isSedCheese) && !inPortalMouth;
                         double fissHalfW = 1.8 * fGate;
                         if (y < -12 && shieldCalm > 0.35 && fGate > 0.25) {
                             double deepHallW = sstep(-12.0, -34.0, (double) y) * sstep(0.35, 0.72, shieldCalm);
@@ -891,7 +902,7 @@ public final class DeepCavernsPlanner {
                                     : 99.0;
                                 if (qTube >= 1.0 && qTube < 1.48) {
                                     plan.actions[baseOff + (y - hardMinY)] = ACT_LAVA_TUBE_WALL;
-                                } else if (carb > 0.30 && ch > carbThr - 0.08 && ch <= carbThr) {
+                                } else if (carb > 0.32 && ch > carbThr - 0.08 && ch <= carbThr) {
                                     plan.actions[baseOff + (y - hardMinY)] = ACT_KARST_WALL;
                                 } else if (fGate > 0.01 && y >= fBot && y <= fTop && y < colDryCeil - 2
                                         && fDist >= fissHalfW && fDist < fissHalfW + 1.45) {
@@ -901,7 +912,7 @@ public final class DeepCavernsPlanner {
                             continue;
                         }
 
-                        if (isCarbCheese && carb > 0.25 && ch > 0.56 && pBase + 0.14 * Math.cos(y * 0.18) > 0.48
+                        if (isCarbCheese && carb > 0.32 && ch > 0.56 && pBase + 0.14 * Math.cos(y * 0.18) > 0.48
                                 && !isSpag && !isNood && !isShaft) {
                             continue;
                         }
