@@ -131,6 +131,7 @@ public final class MacroErosion {
         KarstTarns.bindSeed(seed);   // 喀斯特封闭溶潭
         PiedmontSprings.bindSeed(seed);
         MountainFastScape.bindSeed(seed);
+        BiomeMicroLandforms.clearState();
     }
 
     /** 释放侵蚀及子层静态缓存并在纪元计数上推进，供关服或测试切换调用。 */
@@ -149,6 +150,7 @@ public final class MacroErosion {
         KarstTarns.clearState();
         PiedmontSprings.clearState();
         MountainFastScape.clearState();
+        BiomeMicroLandforms.clearState();
     }
 
     static final double TOP_SOFT = ElevationCap.TOP_SOFT, TOP_MAX = ElevationCap.TOP_MAX;   // 广域 C2 代数收尖：常规高脊维持尖耸不平顶，极端叠加仍保实体 <= 445、雪(+1)/间歇泉(+2)严格 < 450
@@ -302,10 +304,10 @@ public final class MacroErosion {
      */
     static double withRelief(double x, double z, double h) {
         long seed = com.wegener.climate.MacroClimate.seed();
-        double dk = (h > 45.0 && h < 72.0) ? com.wegener.terrain.Relief.drownedKarstAt(x, z, h) : 0.0;
+        double dk = (h > 62.0 && h < 98.0) ? com.wegener.terrain.Relief.coastalDrownedKarstDelta(x, z, h) : 0.0;
         double sf = h < 60.5 ? com.wegener.terrain.Relief.seafloorRelief(x, z, h) : 0.0;
         double fc = WaterMask.inlandReliefFade(x, z, h);
-        if (fc <= 0 && dk <= 0 && sf == 0.0) {
+        if (fc <= 0 && dk >= 0 && sf == 0.0) {
             double hBase = h + shorelineIrregularity(seed, x, z, h, Double.NaN, Double.NaN, false)
                 + inlandFlatBasinMicroRelief(seed, x, z, h, Double.NaN, Double.NaN, false);
             return hBase + salinePaleoTerrace(x, z, hBase, Double.NaN);
@@ -323,7 +325,7 @@ public final class MacroErosion {
                 sf *= (1.0 - maskBlend) + maskBlend * seaMask;
             }
         }
-        if (fc <= 0 && dk <= 0) {
+        if (fc <= 0 && dk >= 0) {
             double hBase = h + sf + shorelineIrregularity(seed, x, z, h, Double.NaN, Double.NaN, false)
                 + inlandFlatBasinMicroRelief(seed, x, z, h, Double.NaN, Double.NaN, false);
             return hBase + salinePaleoTerrace(x, z, hBase, Double.NaN);
@@ -332,13 +334,21 @@ public final class MacroErosion {
         if (riverFade <= 0) return h + sf;
         double creekDist = Creeks.edgeDistance(x, z, 68.0, false);
         if (creekDist <= 6.0) return h + sf;
-        if (dk > 0) {
+        if (dk < 0.0) {
             if (!maskReady) {
                 osFade = MacroHydro.openSeaFade(x, z);
                 double lf = MacroHydro.lakeShoreFade(x, z, h, 12.0);
                 seaMask = osFade * lf * sstep(1.05, 1.45, deltaU(x, z));
             }
-            dk = seaMask <= 1e-4 ? 0.0 : WaterMask.relief(x, z, h, dk, riverFade, creekDist) * seaMask;
+            if (seaMask <= 1e-4) {
+                dk = 0.0;
+            } else {
+                double creekFade = sstep(6.0, 18.0, creekDist);
+                double lp = MacroHydro.lakeProtectFade(x, z, h, 14.0);
+                dk *= riverFade * creekFade * WaterMask.calderaFloor(x, z, 0.3)
+                    * WaterMask.youngVolcanoConeFade(x, z) * lp * seaMask
+                    * GreatMarshes.reliefFade(x, z) * alluvialFanReliefFade(STATE, x, z);
+            }
         }
         if (fc <= 0) {
             double hBase = h + dk + sf + shorelineIrregularity(seed, x, z, h, riverFade, creekDist, false)
@@ -789,19 +799,19 @@ public final class MacroErosion {
                 }
             }
         }
-        if (hPreRelief > 45.0 && hPreRelief < 72.0) {
-            double dk = com.wegener.terrain.Relief.drownedKarstAt(x, z, hPreRelief);
-            if (dk > 0.0) {
+        if (hPreRelief > 62.0 && hPreRelief < 98.0) {
+            double dk = com.wegener.terrain.Relief.coastalDrownedKarstDelta(x, z, hPreRelief);
+            if (dk < 0.0) {
                 double osFade = MacroHydro.openSeaFade(x, z);
                 double lf = MacroHydro.lakeShoreFade(x, z, hPreRelief, 12.0);
                 double seaMask = osFade * lf * sstep(1.05, 1.45, deltaU(x, z));
                 if (seaMask > 1e-4) {
                     double riverFade = MacroHydro.riverReliefFade(x, z);
                     if (riverFade > 0.0) {
-                        double lp = Math.min(MacroHydro.lakeProtectFade(x, z, hPreRelief, 16.0),
-                            MacroHydro.lakeShoreFade(x, z, hPreRelief, 15.5));
+                        double lp = MacroHydro.lakeProtectFade(x, z, hPreRelief, 14.0);
                         result += dk * riverFade * WaterMask.calderaFloor(x, z, 0.3)
-                            * WaterMask.youngVolcanoConeFade(x, z) * lp * seaMask * GreatMarshes.reliefFade(x, z);
+                            * WaterMask.youngVolcanoConeFade(x, z) * lp * seaMask
+                            * GreatMarshes.reliefFade(x, z) * alluvialFanReliefFade(STATE, x, z);
                     }
                 }
             }
@@ -1056,7 +1066,7 @@ public final class MacroErosion {
         return GreatMarshes.cellSummary(cx, cz);
     }
 
-    /** 结构化地质勘探采样结果（纯 Java 离线可测，供地质锤与服务端同步包复用）。 */
+    /** 结构化地质勘探采样结果（纯 Java 离线可测，供地质锤、/wegener info 与服务端同步包统一复用）。 */
     public record GeologySurvey(
         int x, int z, int surfaceY, int sampleY,
         double temperatureC, double precipitation,
@@ -1064,10 +1074,144 @@ public final class MacroErosion {
         String primaryRockCode, String secondaryRockCode,
         String depthRockCode,
         String oreProvinceCode, String extraOreCodes, int oreTier, int oreAccentRgb,
-        String landformCode, String biomeId
+        String landformCode, String secondaryLandformCode,
+        String macroContextCodes, String caveCode,
+        String biomeId
     ) {}
 
-    /** 构建只读地质勘探与地貌简报（纯 Java 离线可测，供 {@code /wegener info} 复用）。 */
+    /**
+     * 统一只读实体地貌探测引擎（单一事实源，零 Minecraft 依赖）：
+     * 按显著度返回当前坐标全部可见实体地貌编码列表（地质锤取主+至多1次地貌，/wegener info 同源展示并附宏观构造背景与地下洞穴）。
+     */
+    private static java.util.List<String> detectVisibleLandforms(
+            int x, int y, int z, double hFinal, double[] tg, double[] g, ClimateZone zone) {
+        java.util.List<String> list = new java.util.ArrayList<>(4);
+        long seed = com.wegener.climate.MacroClimate.seed();
+        if (com.wegener.terrain.macro.MacroTerrain.inActiveVolcanoCore(x, z)) list.add("active_volcano_core");
+        if (com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z) != null) list.add("caldera");
+        if (com.wegener.worldgen.VolcanicLavaFlows.sample(seed, x, z) != null) list.add("lava_flow");
+        String micro = BiomeMicroLandforms.detectMicroLandform(seed, x, z);
+        if ("cenote".equals(micro)) list.add("cenote");
+        if (saltPlayaInfo(x, z) != null) list.add("salt_playa");
+        if (coralAtollInfo(x, z) != null) list.add("coral_atoll");
+        if (blueHoleInfo(x, z) != null) list.add("blue_hole");
+        if (guyotInfo(x, z) != null) list.add("seamount_guyot");
+        if (coldSeepInfo(x, z) != null) list.add("cold_seep");
+        if (glacialCirqueInfo(x, z) != null) list.add("glacial_cirque");
+        if (glacialPiedmontInfo(x, z) != null) list.add("glacial_piedmont");
+        if (piedmontSpringInfo(x, z) != null) list.add("piedmont_spring");
+        if (oxbowBiomeHint(x, z) != 0) list.add("oxbow_lake");
+        if (greatMarshInfo(x, z) != null) list.add("great_marsh");
+        if ("kettle_lake".equals(micro)) list.add("kettle_lake");
+        if ("roche_moutonnee".equals(micro)) list.add("roche_moutonnee");
+        if ("kopje".equals(micro)) list.add("kopje");
+        double[] ki = com.wegener.terrain.Relief.karstLandformInfo(x, z, hFinal);
+        if (ki[1] >= 0.20) list.add("drowned_karst");
+        else if (ki[0] >= 0.22) list.add("karst_tower");
+        if (hasKarstTarnWithin(x, z, 28.0)) list.add("karst_tarn");
+        if (karstSinkholeInfo(x, z) != null) list.add("karst_sinkhole");
+        if (g[com.wegener.terrain.Geology.CARBONATE] >= 0.35 && !MacroHydro.karstConduitsNear(x - 18, z - 18, x + 18, z + 18).isEmpty()) {
+            list.add("karst_conduit");
+        }
+        if (alluvialFanInfo(x, z) != null) list.add("alluvial_fan");
+        if (lacustrineDeltaInfo(x, z) != null) list.add("lacustrine_delta");
+        else if (deltaU(x, z) <= 1.05 && hFinal >= 58.0 && hFinal <= 70.0) list.add("river_delta");
+        if (MacroHydro.braidWeightAt(x, z) >= 0.30) list.add("braided_river");
+        if (MacroHydro.fjordWeight(x, z) >= 0.35) list.add("fjord");
+        double[] cd = CoastalDynamics.info(x, z);
+        if (cd[1] >= 0.22 || CoastalDynamics.lagoonWeight(x, z) >= 0.25) list.add("barrier_island");
+        if (cd[2] >= 0.22 || CoastalDynamics.volcanoLeeSpitWeight(x, z) >= 0.25) list.add("coastal_spit");
+        if (cd[0] >= 0.28 && Math.abs(cd[5]) <= 36.0) list.add("sea_cliff");
+        if (cd[4] >= 0.28) list.add("tidal_flat");
+        if ((int) Math.round(tg[8]) == 2 && tg[7] <= 180.0 && hFinal < 38.0) list.add("hydrothermal_ridge");
+        else if (zone == ClimateZone.KELP_FOREST_OCEAN) list.add("kelp_reef");
+        else if (zone == ClimateZone.ABYSSAL_TRENCH_OCEAN) list.add("abyssal_trench");
+        if (com.wegener.terrain.Relief.pingoCoreInfo(x, z) != null) list.add("pingo");
+        if (com.wegener.terrain.Relief.tablelandGate(x, z) >= 0.25 && hFinal > 72.0) list.add("tableland");
+        if (com.wegener.terrain.Relief.badlands(x, z) >= 0.35 && hFinal > 72.0) list.add("badlands");
+        double erg = com.wegener.terrain.Relief.aridErgFactor(x, z);
+        if (erg >= 0.5) list.add("sand_erg");
+        else if (erg >= 0.0) list.add("hamada");
+        if (hFinal >= 400.0) list.add("ultra_peak");
+        return list;
+    }
+
+    private static java.util.List<String> detectMacroBackground(double[] tg) {
+        java.util.List<String> bg = new java.util.ArrayList<>(3);
+        if (tg.length > 31) {
+            if (tg[28] > 0.35) bg.add("lip");
+            if (tg[31] > 0.35) bg.add("icelandic_ridge");
+            else if (tg[23] > 0.35) bg.add("oceanic_plateau");
+            if (tg[20] > 0.35) bg.add("accretionary_wedge");
+            if (tg[21] > 0.35) bg.add("backarc_basin");
+            if (tg[24] > 0.35) bg.add("microcontinent");
+        }
+        return bg;
+    }
+
+    private static String detectCaveCode(int[] cave) {
+        if (cave[2] >= -1) return "deep_dark";
+        if (cave[0] == 1) return "lush_caves";
+        if (cave[0] == 2) return "dripstone_caves";
+        return "";
+    }
+
+    private static String landformLabelZh(String code) {
+        return switch (code) {
+            case "active_volcano_core" -> "活火山岩浆通道核心";
+            case "caldera" -> "破火山口地热系统";
+            case "lava_flow" -> "火山玄武岩熔岩流";
+            case "cenote" -> "热带喀斯特天然井(Cenote)";
+            case "salt_playa" -> "干盐湖盐滩(Playa)";
+            case "coral_atoll" -> "热带珊瑚环礁";
+            case "blue_hole" -> "海洋蓝洞(Blue Hole)";
+            case "seamount_guyot" -> "平顶海山(Guyot)";
+            case "cold_seep" -> "深海冷泉盐池(Cold Seep)";
+            case "glacial_cirque" -> "高山冰斗/终碛";
+            case "glacial_piedmont" -> "冰川山麓湖/终碛";
+            case "piedmont_spring" -> "山前泉眼绿洲/岩溶接触泉";
+            case "oxbow_lake" -> "曲流牛轭湖";
+            case "great_marsh" -> "大型冲积湿地(大泽)";
+            case "kettle_lake" -> "冰蚀壶穴湖";
+            case "roche_moutonnee" -> "冰川羊背石";
+            case "kopje" -> "花岗岩岛山(Kopje)";
+            case "drowned_karst" -> "海岸沉溺喀斯特峰林";
+            case "karst_tower" -> "喀斯特锥状峰林";
+            case "karst_tarn" -> "喀斯特岩溶溶潭";
+            case "karst_sinkhole" -> "喀斯特落水洞(Doline)";
+            case "karst_conduit" -> "喀斯特地下伏流暗河";
+            case "alluvial_fan" -> "山前冲积扇";
+            case "lacustrine_delta" -> "入湖三角洲";
+            case "river_delta" -> "入海河口三角洲";
+            case "braided_river" -> "山前/冰川辫状河";
+            case "fjord" -> "冰川U型峡湾";
+            case "barrier_island" -> "离岸障壁岛/潟湖";
+            case "coastal_spit" -> "沿岸沙嘴";
+            case "sea_cliff" -> "海蚀崖与海蚀平台";
+            case "tidal_flat" -> "潮坪与分汊潮沟";
+            case "hydrothermal_ridge" -> "洋中脊热液黑烟囱带";
+            case "kelp_reef" -> "巨藻岩礁带";
+            case "abyssal_trench" -> "俯冲深渊海沟";
+            case "pingo" -> "多年冻土冰核丘(Pingo)";
+            case "tableland" -> "桌山/方山台地";
+            case "badlands" -> "干旱红层恶地";
+            case "sand_erg" -> "风成沙海沙丘";
+            case "hamada" -> "戈壁砾漠(Hamada)";
+            case "ultra_peak" -> "板块造山极峰";
+            case "lip" -> "大陆洪泛玄武岩(LIP)";
+            case "icelandic_ridge" -> "洋脊火山台地(冰岛型)";
+            case "oceanic_plateau" -> "大洋火成岩省(海台)";
+            case "accretionary_wedge" -> "俯冲增生楔";
+            case "backarc_basin" -> "弧后海盆";
+            case "microcontinent" -> "微陆块/陆架台地";
+            case "deep_dark" -> "地下:深暗之域";
+            case "lush_caves" -> "地下:繁茂洞穴";
+            case "dripstone_caves" -> "地下:溶洞";
+            default -> code;
+        };
+    }
+
+    /** 构建只读地质勘探与地貌简报（纯 Java 离线可测，复用统一地貌探测引擎，供 {@code /wegener info} 与离线探针使用）。 */
     public static String geologyInfoReport(int x, int z) {
         double hFinal = finalHeight(x, z);
         double[] tg = com.wegener.terrain.macro.MacroTerrain.geology(x, z);
@@ -1111,34 +1255,14 @@ public final class MacroErosion {
         if (com.wegener.terrain.Geology.provinceScore("continental_bg", x, z) >= 0.50) ores.add("陆壳微量痕量矿(无煤)");
 
         java.util.List<String> features = new java.util.ArrayList<>();
-        if (com.wegener.terrain.macro.MacroTerrain.inActiveVolcanoCore(x, z)) features.add("活火山岩浆通道核心");
-        if (com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z) != null) features.add("破火山口地热系统");
-        if (saltPlayaInfo(x, z) != null) features.add("干盐湖盐滩(Playa)");
-        double erg = com.wegener.terrain.Relief.aridErgFactor(x, z);
-        if (erg >= 0.5) features.add("风成沙海沙丘");
-        else if (erg >= 0.0) features.add("戈壁砾漠(Hamada)");
-        if (coralAtollInfo(x, z) != null) features.add("热带珊瑚环礁");
-        if (blueHoleInfo(x, z) != null) features.add("海洋蓝洞(Blue Hole)");
-        if (guyotInfo(x, z) != null) features.add("平顶海山(Guyot)");
-        if (coldSeepInfo(x, z) != null) features.add("深海冷泉盐池(Cold Seep)");
-        if (glacialCirqueInfo(x, z) != null) features.add("高山冰斗/终碛");
-        if (glacialPiedmontInfo(x, z) != null) features.add("冰川山麓湖/终碛");
-        if (piedmontSpringInfo(x, z) != null) features.add("山前泉眼绿洲/岩溶接触泉");
-        if (karstSinkholeInfo(x, z) != null) features.add("喀斯特落水洞(Doline)");
-        if ((int) Math.round(tg[8]) == 2 && tg[7] <= 180.0 && hFinal < 38.0) features.add("洋中脊热液黑烟囱带");
-        else if (zone == ClimateZone.KELP_FOREST_OCEAN) features.add("巨藻岩礁带");
-        else if (zone == ClimateZone.ABYSSAL_TRENCH_OCEAN) features.add("俯冲深渊海沟");
-        if (tg.length > 31) {
-            if (tg[28] > 0.35) features.add("大陆洪泛玄武岩(LIP)");
-            if (tg[31] > 0.35) features.add("洋脊火山台地(冰岛型)");
-            else if (tg[23] > 0.35) features.add("大洋火成岩省(海台)");
-            if (tg[20] > 0.35) features.add("俯冲增生楔");
-            if (tg[21] > 0.35) features.add("弧后海盆");
-            if (tg[24] > 0.35) features.add("微陆块/陆架台地");
+        for (String lf : detectVisibleLandforms(x, (int) Math.floor(hFinal), z, hFinal, tg, g, zone)) {
+            features.add(landformLabelZh(lf));
         }
-        if (cave[2] >= -1) features.add("地下:深暗之域");
-        else if (cave[0] == 1) features.add("地下:繁茂洞穴");
-        else if (cave[0] == 2) features.add("地下:溶洞");
+        for (String bg : detectMacroBackground(tg)) {
+            features.add(landformLabelZh(bg));
+        }
+        String caveCode = detectCaveCode(cave);
+        if (!caveCode.isEmpty()) features.add(landformLabelZh(caveCode));
 
         return String.format(
             java.util.Locale.ROOT,
@@ -1265,55 +1389,20 @@ public final class MacroErosion {
             }
         }
 
-        String landform;
-        double erg = com.wegener.terrain.Relief.aridErgFactor(x, z);
-        if (com.wegener.terrain.macro.MacroTerrain.inActiveVolcanoCore(x, z)) {
-            landform = "active_volcano_core";
-        } else if (com.wegener.terrain.macro.MacroTerrain.calderaAt(x, z) != null) {
-            landform = "caldera";
-        } else if (saltPlayaInfo(x, z) != null) {
-            landform = "salt_playa";
-        } else if (coralAtollInfo(x, z) != null) {
-            landform = "coral_atoll";
-        } else if (blueHoleInfo(x, z) != null) {
-            landform = "blue_hole";
-        } else if (guyotInfo(x, z) != null) {
-            landform = "seamount_guyot";
-        } else if (coldSeepInfo(x, z) != null) {
-            landform = "cold_seep";
-        } else if (glacialCirqueInfo(x, z) != null) {
-            landform = "glacial_cirque";
-        } else if (glacialPiedmontInfo(x, z) != null) {
-            landform = "glacial_piedmont";
-        } else if (piedmontSpringInfo(x, z) != null) {
-            landform = "piedmont_spring";
-        } else if ((int) Math.round(tg[8]) == 2 && tg[7] <= 180.0 && hFinal < 38.0) {
-            landform = "hydrothermal_ridge";
-        } else if (zone == ClimateZone.KELP_FOREST_OCEAN) {
-            landform = "kelp_reef";
-        } else if (zone == ClimateZone.ABYSSAL_TRENCH_OCEAN) {
-            landform = "abyssal_trench";
-        } else if (MacroHydro.fjordWeight(x, z) >= 0.35) {
-            landform = "fjord";
-        } else if (erg >= 0.5) {
-            landform = "sand_erg";
-        } else if (erg >= 0.0) {
-            landform = "hamada";
-        } else if (hasKarstTarnWithin(x, z, 28.0)) {
-            landform = "karst_tarn";
-        } else if (karstSinkholeInfo(x, z) != null) {
-            landform = "karst_sinkhole";
-        } else if (hFinal >= 400.0) {
-            landform = "ultra_peak";
-        } else {
-            landform = "standard";
-        }
+        java.util.List<String> visLandforms = detectVisibleLandforms(x, y, z, hFinal, tg, g, zone);
+        String landform = visLandforms.isEmpty() ? "standard" : visLandforms.get(0);
+        String secondaryLandform = visLandforms.size() >= 2 ? visLandforms.get(1) : "";
+        java.util.List<String> macroBg = detectMacroBackground(tg);
+        String macroContextCodes = macroBg.isEmpty() ? "" : String.join(",", macroBg);
+        int[] cave = com.wegener.climate.MacroClimate.caveSpecForHeight(x, z, hFinal);
+        String caveCode = detectCaveCode(cave);
 
         return new GeologySurvey(
             x, z, surfaceY, y, temp, precip,
             tectonicCode, primaryRock, secondaryRock, depthRockCode,
             oreCode, extraSb.toString(), oreTier, oreRgb,
-            landform, zone.biomeKey
+            landform, secondaryLandform, macroContextCodes, caveCode,
+            zone.biomeKey
         );
     }
 

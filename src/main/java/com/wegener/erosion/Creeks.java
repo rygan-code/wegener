@@ -2576,7 +2576,20 @@ final class Creeks {
             if (aimTarget != null) {
                 double ax = aimTarget[0] - x, az = aimTarget[1] - z, da = Math.sqrt(ax * ax + az * az);
                 double aimRad = mtnTrace ? 420.0 : 260.0;
-                if (da > 1e-6 && da <= aimRad) {
+                // Wave 4D 防倒钩逆汇：一旦小溪已进入受水河谷且越过锚点下游侧、或吸向固定锚点将逆着主河切向 fd（>90° 倒钩）
+                // 或爬向更高水位点，立即解除静态定点磁吸，交由下方 in + fd 顺流锐角汇入
+                double vnAim = MacroHydro.valleyNorm(x, z);
+                if (vnAim < 0.90) {
+                    double[] fdAim = MacroHydro.channelFlowDir(x, z);
+                    if (fdAim != null) {
+                        double alongFromAim = (x - aimTarget[0]) * fdAim[0] + (z - aimTarget[1]) * fdAim[1];
+                        double aimDotFlow = da > 1e-6 ? ((ax / da) * fdAim[0] + (az / da) * fdAim[1]) : -1.0;
+                        if (alongFromAim > -12.0 || aimDotFlow < 0.05) {
+                            aimTarget = null;
+                        }
+                    }
+                }
+                if (aimTarget != null && da > 1e-6 && da <= aimRad) {
                     double aimW = da <= 75.0 ? 0.82 : (mtnTrace && da > 180.0 ? 0.38 : 0.60);
                     nx = (1.0 - aimW) * nx + aimW * (ax / da);
                     nz = (1.0 - aimW) * nz + aimW * (az / da);

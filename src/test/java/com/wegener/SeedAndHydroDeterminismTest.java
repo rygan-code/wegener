@@ -1448,13 +1448,13 @@ public final class SeedAndHydroDeterminismTest {
         final long seed = -900948403471812074L;
         bindAll(seed);
 
-        // D5: 0.7.0 Wave 3A D5 重锚主河槽中线（(-11602,-16000) / x=-12740；原 -11584 落于东岸外 0.48m）
-        assertTrue(WaterFill.top(-11602, -16000) != WaterFill.NONE,
-            "陡坡河谷沙洲抑断后 (-11602,-16000) 须保持常年过水");
+        // D5: Wave 4D 闭合湖盆释放 (-21,-31) 真高山湖后下游 (-23,-32) 主河中线东移 ~70 格（(-11532,-16000) / [-11560..-11490]，阈值不变）
+        assertTrue(WaterFill.top(-11532, -16000) != WaterFill.NONE,
+            "陡坡河谷沙洲抑断后 (-11532,-16000) 须保持常年过水");
 
         int wetInChan = 0, dryInChan = 0;
         for (int z = -16040; z <= -15960; z++) {
-            for (int x = -11619; x <= -11549; x++) {
+            for (int x = -11560; x <= -11490; x++) {
                 double[] pr = MacroHydro.channelProfile(x, z);
                 if (pr != null && pr[4] <= 0.5 && pr[0] <= pr[1]) {
                     if (WaterFill.top(x, z) == WaterFill.NONE) dryInChan++;
@@ -1466,7 +1466,7 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(wetInChan > 500, "主河过水列数须充足: " + wetInChan);
 
         int wetZ660 = 0, minWZ660 = Integer.MAX_VALUE, maxWZ660 = Integer.MIN_VALUE;
-        for (int x = -11619; x <= -11549; x++) {
+        for (int x = -11560; x <= -11490; x++) {
             int w = WaterFill.top(x, -16000);
             if (w != WaterFill.NONE) {
                 wetZ660++;
@@ -1475,7 +1475,7 @@ public final class SeedAndHydroDeterminismTest {
             }
         }
         assertTrue(wetZ660 >= 6 && (maxWZ660 - minWZ660) <= 1,
-            "z=-8532 横断面河面须齐平(<=1 格高差): wet=" + wetZ660 + " range=[" + minWZ660 + "," + maxWZ660 + "]");
+            "z=-16000 横断面河面须齐平(<=1 格高差): wet=" + wetZ660 + " range=[" + minWZ660 + "," + maxWZ660 + "]");
 
         // 0.7.0 Wave 3B D5 重锚：x=-12375, z∈[-18217..-18017] 弯道横断面
         int wet896 = 0, minW896 = Integer.MAX_VALUE, maxW896 = Integer.MIN_VALUE, prevW896 = WaterFill.NONE, steep896 = 0;
@@ -1494,7 +1494,7 @@ public final class SeedAndHydroDeterminismTest {
 
         int steepSteps = 0;
         for (int z = -16015; z <= -15985; z++) {
-            for (int x = -11599; x <= -11569; x++) {
+            for (int x = -11547; x <= -11517; x++) {
                 int w0 = WaterFill.top(x, z);
                 if (w0 == WaterFill.NONE) continue;
                 int wx = WaterFill.top(x + 1, z);
@@ -1503,7 +1503,7 @@ public final class SeedAndHydroDeterminismTest {
                 if (wz != WaterFill.NONE && Math.abs(w0 - wz) >= 2) steepSteps++;
             }
         }
-        assertEquals(0, steepSteps, "斜坡主河 [-11599..-11569,-16015..-15985] 相邻湿列高差不得 >=2 格");
+        assertEquals(0, steepSteps, "斜坡主河 [-11547..-11517,-16015..-15985] 相邻湿列高差不得 >=2 格");
 
         // 曼宁沿程连续流态 0.7.0 Wave 3B D5 重锚（(-14544,-20908)±24）：全槽畅流无干断
         int oxWetCols = 0, oxDryCols = 0;
@@ -1549,7 +1549,7 @@ public final class SeedAndHydroDeterminismTest {
             String.format("山地真陡崖小溪瀑布须保持连续级联下泄: wet=%d dry=%d wRange=[%d..%d] steps=%d",
                 wfWetCols, wfDryCols, wfMinW, wfMaxW, wfCascadeSteps));
 
-        int[][] detPts = {{-11584, -16000}, {-11579, -16000}, {-12375, -18117}, {-14544, -20908}, {-1793, 41284}, {-1734, -2200}};
+        int[][] detPts = {{-11532, -16000}, {-11527, -16000}, {-12375, -18117}, {-14544, -20908}, {-1793, 41284}, {-1734, -2200}};
         double[] hs0 = new double[detPts.length];
         int[] ws0 = new int[detPts.length];
         for (int i = 0; i < detPts.length; i++) {
@@ -7098,13 +7098,13 @@ public final class SeedAndHydroDeterminismTest {
     @Test
     void riverConfluenceNoCrossingsAndSingleSeaMouthInvariants() {
         bindAll(-5277160886139164165L);
-        // 0.7.0 Wave 1 D5 重锚：(-2800, -24000) 内海与 (-3000, -24000) 开阔大洋
+        // Wave 4D D5 重锚：WET_SEA=62.0 修正后原 (-3000,-24000) 为 h=66.9 干岸高地，真西侧开阔大海位于 (-3360,-24000)（h=58.94）
         assertFalse(MacroHydro.isOpenOceanAt(-2800, -24000),
             "(-5277160886139164165L, -2800, -24000) 内海盆地不应被判为开阔大洋");
         assertTrue(MacroHydro.inlandSea(-2800, -24000),
             "(-5277160886139164165L, -2800, -24000) 内海盆地应计为 inlandSea");
-        assertTrue(MacroHydro.isOpenOceanAt(-3000, -24000),
-            "(-5277160886139164165L, -3000, -24000) 西侧真大海必须判为开阔大洋");
+        assertTrue(MacroHydro.isOpenOceanAt(-3360, -24000),
+            "(-5277160886139164165L, -3360, -24000) 西侧真大海必须判为开阔大洋");
         double hWestPit = MacroErosion.finalHeight(-2800, -24000);
         assertTrue(hWestPit >= 63.3,
             "(-5277160886139164165L, -2800, -24000) 封闭凹陷应在通道外平滑抬升到陆面湿地区，实际 h=" + hWestPit);

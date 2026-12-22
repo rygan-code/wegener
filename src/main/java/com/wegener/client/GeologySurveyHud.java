@@ -102,9 +102,14 @@ public final class GeologySurveyHud {
         }
         Component oreLine = Component.translatable("wegener.hud.ore", oreText);
         Component oreDepthLine = Component.translatable("wegener.hud.ore_depth", Component.translatable("wegener.ore_depth." + p.oreProvinceCode()));
-        Component lfLine = hasLandform
-            ? Component.translatable("wegener.hud.landform", Component.translatable("wegener.landform." + p.landformCode()))
-            : null;
+        Component lfLine = null;
+        if (hasLandform) {
+            Component lfText = Component.translatable("wegener.landform." + p.landformCode());
+            if (!p.secondaryLandformCode().isEmpty()) {
+                lfText = lfText.copy().append(" + ").append(Component.translatable("wegener.landform." + p.secondaryLandformCode()));
+            }
+            lfLine = Component.translatable("wegener.hud.landform", lfText);
+        }
 
         Font font = mc.font;
         int maxW = Math.max(font.width(title), Math.max(font.width(tecClimate),

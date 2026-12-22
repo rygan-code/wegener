@@ -463,7 +463,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
             int layer = Geology.strataBand(x, z, y);
             return (layer == 0 ? Blocks.CALCITE
                 : (layer == 1 ? Blocks.ANDESITE
-                    : (layer == 2 ? Blocks.TUFF : Blocks.STONE))).defaultBlockState();
+                    : (layer == 2 ? Blocks.DIORITE : Blocks.STONE))).defaultBlockState();
         }
         if (g[Geology.SED] >= 0.45 && g[Geology.FOLDBELT] < 0.30 && g[Geology.SUTURE] < 0.30) {
             int sBand = Geology.strataBand(x, z, y);

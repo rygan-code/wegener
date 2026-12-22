@@ -304,7 +304,7 @@ public final class OceanLandforms {
         if (g[com.wegener.terrain.Geology.CARBONATE] < minCarb || g[com.wegener.terrain.Geology.VOLC] >= 0.35) return null;
         if (MacroHydro.openSeaFade(cx, cz) <= 0.90 || CoralAtolls.atollFade(cx, cz) <= 0.90) return null;
         if (MacroErosion.deltaU(cx, cz) <= 1.35) return null;
-        if (hCenter + Relief.drownedKarstAt(cx, cz, hCenter) >= 59.5) return null;
+        if (hCenter >= 59.5) return null;
         double[] cd = CoastalDynamics.info(cx, cz);
         if (cd[0] >= 0.25 || cd[1] >= 0.20 || cd[2] >= 0.20) return null;
 
@@ -316,7 +316,6 @@ public final class OceanLandforms {
             double rx = cx + ringR * Math.cos(ang), rz = cz + ringR * Math.sin(ang);
             double rh = MacroTerrain.height(rx, rz);
             if (rh >= 59.5
-                    || rh + Relief.drownedKarstAt(rx, rz, rh) >= 60.0
                     || CoastalDynamics.info(rx, rz)[1] >= 0.20) {
                 return null;
             }

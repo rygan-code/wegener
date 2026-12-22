@@ -97,16 +97,39 @@ public final class WegenerMapCommand {
             String.format(java.util.Locale.ROOT, "%.1f", survey.temperatureC()),
             Math.round(survey.precipitation() * 100.0)
         );
+        var lfComp = Component.translatable("wegener.landform." + survey.landformCode());
+        if (!survey.secondaryLandformCode().isEmpty()) {
+            lfComp = lfComp.copy().append(" + ").append(Component.translatable("wegener.landform." + survey.secondaryLandformCode()));
+        }
         var line2 = Component.translatable(
             "command.wegener.info.line2",
             rockComp,
             oreComp,
             Component.translatable("wegener.ore_depth." + survey.oreProvinceCode()),
-            Component.translatable("wegener.landform." + survey.landformCode()),
+            lfComp,
             survey.biomeId()
         );
         source.sendSuccess(() -> line1, false);
         source.sendSuccess(() -> line2, false);
+        if (!survey.macroContextCodes().isEmpty() || !survey.caveCode().isEmpty()) {
+            Component bgComp;
+            if (survey.macroContextCodes().isEmpty()) {
+                bgComp = Component.translatable("wegener.none");
+            } else {
+                String[] bgs = survey.macroContextCodes().split(",");
+                bgComp = Component.translatable("wegener.macro_bg." + bgs[0]);
+                for (int i = 1; i < bgs.length; i++) {
+                    if (!bgs[i].isEmpty()) {
+                        bgComp = bgComp.copy().append(" / ").append(Component.translatable("wegener.macro_bg." + bgs[i]));
+                    }
+                }
+            }
+            Component caveComp = survey.caveCode().isEmpty()
+                ? Component.translatable("wegener.none")
+                : Component.translatable("wegener.cave." + survey.caveCode());
+            var line3 = Component.translatable("command.wegener.info.line3", bgComp, caveComp);
+            source.sendSuccess(() -> line3, false);
+        }
         return com.mojang.brigadier.Command.SINGLE_SUCCESS;
     }
 

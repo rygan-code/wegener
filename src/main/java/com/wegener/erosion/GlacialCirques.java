@@ -289,8 +289,8 @@ public final class GlacialCirques {
         double lgmBal = head[4], qIce = head[5], aspectW = head[6];
 
         double hMacro = MacroTerrain.height(cx, cz);
-        if (hMacro < 135.0) return null;
-        double iceW = sstep(0.0, 650.0, lgmBal) * 0.60 + sstep(0.2, 6.0, qIce) * 0.40;
+        if (hMacro < 135.0 || lgmBal < 180.0 || MacroClimate.precipitation(cx, cz) < 0.22) return null;
+        double iceW = sstep(160.0, 680.0, lgmBal) * 0.60 + sstep(0.15, 4.5, qIce) * 0.40;
         double r = R_MIN + (R_MAX - R_MIN) * (0.20 + 0.80 * iceW);
 
         for (double[] vo : MacroTerrain.volcanoCandidates(cx, cz)) {
@@ -372,7 +372,7 @@ public final class GlacialCirques {
         double bowlDepth = (10.0 + 5.5 * (0.25 + 0.75 * iceW)) * (0.80 + 0.28 * aspectW);
         double bowlFloor = downLipH - bowlDepth;
         if (bowlFloor < 126.0) return null;
-        double moraineAmp = 3.5 + 2.3 * (0.20 + 0.80 * iceW);
+        double moraineAmp = 2.6 + 3.0 * iceW;
 
         Cirque base = new Cirque(cx, cz, r, bowlFloor, moraineAmp, false, Double.NaN, downX, downZ, ang, a1, a2, p1, p2);
         // 叠加终碛坝后 24 点封闭圈闭重校，确定无悬空水的封闭冰斗湖上限水位
@@ -394,7 +394,11 @@ public final class GlacialCirques {
         double tarnLevel = Math.floor(Math.min(downLipH - 1.5, closedRimMin - 1.8)) + 0.5;
         double[] wb = WB_SCRATCH.get();
         MacroClimate.waterBalanceMmInto(cx, cz, Math.max(64.0, tarnLevel), wb);
-        boolean hasTarn = tarnLevel >= bowlFloor + 2.5 && wb[0] >= 0.45 * wb[1] && moraineAmp >= 3.6;
+        double tarnSupplyMm = wb[0] + wb[2];
+        double tarnDemandMm = MacroClimate.PAN_EVAP_K * wb[1] + 100.0;
+        boolean hasTarn = tarnLevel >= bowlFloor + 2.5
+            && tarnSupplyMm >= tarnDemandMm
+            && moraineAmp >= 3.6;
         if (!hasTarn) tarnLevel = Double.NaN;
         return new Cirque(cx, cz, r, bowlFloor, moraineAmp, hasTarn, tarnLevel, downX, downZ, ang, a1, a2, p1, p2);
     }

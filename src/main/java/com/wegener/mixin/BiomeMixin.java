@@ -116,8 +116,8 @@ public abstract class BiomeMixin {
                 boolean aboveSnow = MacroClimate.isAboveSnowLine(pos.getX(), pos.getZ(), pos.getY());
                 if (!aboveSnow) {
                     if (!coldZone
-                            || MacroClimate.glacierMassBalance(pos.getX(), pos.getZ(), pos.getY()) <= -900.0
-                            || MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY()) > -1.0) {
+                            || MacroClimate.winterTemp(pos.getX(), pos.getZ(), pos.getY()) > -4.0
+                            || MacroClimate.precipitation(pos.getX(), pos.getZ()) < 0.14) {
                         return false;
                     }
                 }

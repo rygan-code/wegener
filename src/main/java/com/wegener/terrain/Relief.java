@@ -39,7 +39,7 @@ public final class Relief {
     static final double KARST_CARB_LO = 0.25, KARST_CARB_HI = 0.58, KARST_P_LO = 0.34, KARST_P_HI = 0.62;
     static final double KARST_T_LO = 6.0, KARST_T_HI = 16.0, KARST_H_LO = 74.0, KARST_H_HI = 92.0;
     static final double KARST_MTN_LO = 35.0, KARST_MTN_HI = 95.0, KARST_FLOOR_MIN = 66.0;
-    static final double KARST_PATCH_WL = 720, KARST_TOWER_WL = 72, KARST_TOWER_H = 22.0;
+    static final double KARST_PATCH_WL = 720, KARST_TOWER_WL = 68, KARST_TOWER_H = 22.0;
     static final double KARST_DOLINE_WL = 76, KARST_DOLINE_D = 12.0;
     // 0125 谷—岭抬升下切项 = 0.42·max(0, U − 10)·(0.5 + K)。U0 = 10 格（~220 m）：低于此的抬升（平原上的微弱山体包络、穹隆边缘）河流已近均衡、不深切
     //（原项的 "海拔 − 100" 门槛同义；不减 U0 时平原中位 2 → 7 格，低地起伏整体变多）。系数按 4 种子随机陆地点与原项均值匹配 0.38–0.45；
@@ -272,44 +272,138 @@ public final class Relief {
      * 阶段 1 喀斯特微地貌：温暖湿润的碳酸盐台地/高地（有足够侵蚀水头 h1 > 74）叠加灰岩峰林与溶蚀洼地；
      * 下切受 KARST_FLOOR_MIN (= 66) 与外围 WaterMask 防悬空约束，绝不刺穿海平面或湖底。
      */
+    /** 阶段 1 喀斯特基础权重：温暖湿润的碳酸盐台地/低山（排除高造山带）。 */
     private static double karstBaseWeight(double[] g, double h1) {
-        if (h1 <= 45.0 || g[15] <= KARST_CARB_LO || g[6] <= KARST_P_LO || g[5] <= KARST_T_LO || g[0] >= KARST_MTN_HI) return 0.0;
+        if (h1 <= 62.0 || g[15] <= KARST_CARB_LO || g[6] <= KARST_P_LO || g[5] <= KARST_T_LO || g[0] >= KARST_MTN_HI) return 0.0;
         return sstep(KARST_CARB_LO, KARST_CARB_HI, g[15])
              * sstep(KARST_P_LO, KARST_P_HI, g[6])
              * sstep(KARST_T_LO, KARST_T_HI, g[5])
-             * sstep(45.0, 56.0, h1)
              * (1 - sstep(KARST_MTN_LO, KARST_MTN_HI, g[0]));
     }
 
-    private static double karstTowerAt(long s, double x, double z, double[] g, double h1) {
-        double w = karstBaseWeight(g, h1);
-        if (w <= 1e-4) return 0.0;
-        double mature = sstep(-0.08, 0.55, fbm(s ^ 0xCA450L, x, z, KARST_PATCH_WL, 2, 0.5));
-        if (mature <= 1e-4) return 0.0;
-        double tower = KARST_TOWER_H * sstep(0.42, 0.90, ridged(s ^ 0xCA451L, x, z, KARST_TOWER_WL));
-        return w * mature * tower;
+    private static double karstCellHash01(long s, int ix, int iz, long salt) {
+        long h = (s ^ salt) * 0x9E3779B97F4A7C15L + ix * 0xBF58476D1CE4E5B9L + iz * 0x94D049BB133111EBL;
+        h ^= h >>> 30; h *= 0x94D049BB133111EBL;
+        h ^= h >>> 27; h *= 0xBF58476D1CE4E5B9L;
+        h ^= h >>> 31;
+        return (h >>> 11) * (1.0 / (1L << 53));
     }
 
-    /** 浅海淹没喀斯特（桂林/下龙湾式沉溺灰岩峰林）：严格限于浅海陆棚 h ∈ (45, 66)，于 y=66 平滑归零以衔接陆上净负向喀斯特溶蚀。 */
+    /**
+     * 二维共轭节理蜂窝孤立锥状喀斯特峰丛掩膜 ∈ [0, 1]（0 = 沿共轭节理强烈溶蚀的谷底/溶盆，1 = 残留孤立锥状灰岩峰顶）：
+     * 取代旧 ridged 连续迷宫墙，还原桂林/阳朔/下龙湾由两组共轭构造节理切割、边缘向内溶蚀孤立而成的锥状峰林。
+     */
+    private static double karstConicalTowerFrac(long s, double x, double z) {
+        double wx = x + 13.0 * fbm(s ^ 0xCA453L, x, z, 110.0, 2, 0.5);
+        double wz = z + 13.0 * fbm(s ^ 0xCA454L, x, z, 110.0, 2, 0.5);
+        // 旋转至共轭节理坐标（约 28° 倾角，消除网格正交感）
+        final double c = 0.88294759, sn = 0.46947156;
+        double u = (wx * c - wz * sn) / KARST_TOWER_WL;
+        double v = (wx * sn + wz * c) / KARST_TOWER_WL;
+        int iu = (int) Math.floor(u), iv = (int) Math.floor(v);
+        double best = 0.0;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int cx = iu + dx, cz = iv + dz;
+                // ~18% 节理胞彻底溶通成开阔溶盆/海湾，留足峰间溶蚀平原与落水洞空间
+                if (karstCellHash01(s, cx, cz, 0xCA455L) < 0.18) continue;
+                double px = cx + 0.22 + 0.56 * karstCellHash01(s, cx, cz, 0xCA456L);
+                double pz = cz + 0.22 + 0.56 * karstCellHash01(s, cx, cz, 0xCA457L);
+                double rT = 0.28 + 0.12 * karstCellHash01(s, cx, cz, 0xCA458L);
+                double du = u - px, dv = v - pz;
+                double d2 = du * du + dv * dv;
+                if (d2 >= rT * rT) continue;
+                double q = Math.sqrt(d2) / rT;
+                double hT = 0.72 + 0.28 * karstCellHash01(s, cx, cz, 0xCA459L);
+                // 陡峭锥状灰岩峰坡 + 圆滑峰顶（C1 连续）
+                double base = 1.0 - sstep(0.0, 1.0, q);
+                double cone = hT * base * Math.pow(base, 0.35);
+                if (cone > best) best = cone;
+            }
+        }
+        return Math.min(1.0, best);
+    }
+
+    /** 海岸带碳酸盐陆块对开阔海洋的临海权重 ∈ [0, 1]（0 = 内陆，1 = 近岸海侵淹没带），仅查宏观地形 O(1) 无环。 */
+    private static double coastalKarstSeaProx(double x, double z) {
+        double nearHits = 0.0, farHits = 0.0;
+        for (int k = 0; k < 8; k++) {
+            double a = k * (Math.PI * 0.25), ca = Math.cos(a), sa = Math.sin(a);
+            if (MacroTerrain.heightMacro(x + 64.0 * ca, z + 64.0 * sa) <= 62.0) nearHits += 1.0;
+            if (MacroTerrain.heightMacro(x + 144.0 * ca, z + 144.0 * sa) <= 62.0) farHits += 1.0;
+        }
+        double wNear = sstep(0.5, 2.5, nearHits);
+        double wFar = 0.65 * sstep(1.0, 3.5, farHits);
+        return Math.max(wNear, wFar);
+    }
+
+    /** 已废除海底正向加高伪峰林（始终返回 0）；真实海岸沉溺峰林改由 {@link #coastalDrownedKarstDelta} 以纯负向溶蚀实现。 */
     public static double drownedKarstAt(double x, double z, double h1) {
-        if (h1 <= 45.0 || h1 >= 66.0) return 0.0;
-        double subW = 1.0 - sstep(58.0, 66.0, h1);
-        if (subW <= 0.0) return 0.0;
+        return 0.0;
+    }
+
+    /**
+     * 海岸沉溺喀斯特纯负向溶蚀增量（<= 0，桂林/下龙湾/甲米型）：
+     * 仅作用于温暖湿润的近海碳酸盐陆块（{@code h1 > 62.0}）：末次冰期低海面溶蚀基准面由内陆 {@code y = 66}
+     * 平滑下倾至近海 {@code y ≈ 56.5}，全新世海侵后溶蚀谷地被海水淹没，未溶蚀的锥状灰岩峰顶孤立于海面之上。
+     */
+    public static double coastalDrownedKarstDelta(double x, double z, double h1) {
+        if (h1 <= 62.0 || h1 >= 98.0) return 0.0;
         double[] g = memo(state()).gKarst;
         geoInto(x, z, g);
-        double raw = subW * karstTowerAt(MacroClimate.seed(), x, z, g, h1);
-        return Math.min(raw, Math.max(0.0, 74.0 - h1));
+        double w = karstBaseWeight(g, h1);
+        if (w <= 1e-4) return 0.0;
+        long s = MacroClimate.seed();
+        double mature = sstep(-0.08, 0.55, fbm(s ^ 0xCA450L, x, z, KARST_PATCH_WL, 2, 0.5));
+        if (mature <= 1e-4) return 0.0;
+        double coastW = coastalKarstSeaProx(x, z) * (1.0 - sstep(84.0, 98.0, h1));
+        if (coastW <= 1e-4) return 0.0;
+        double towerFrac = karstConicalTowerFrac(s, x, z);
+        double targetFloor = 69.5 - 13.0 * coastW; // 内陆溶盆基座 69.5 -> 近海 56.5（海侵淹没）
+        // 仅在谷地（towerFrac < 1）继续向下溶蚀至 targetFloor，孤立锥状残峰顶点（towerFrac ≈ 1）保持出露高程
+        double valleyMask = 1.0 - towerFrac;
+        if (valleyMask <= 1e-4) return 0.0;
+        double maxDissolve = Math.max(0.0, h1 - targetFloor);
+        if (maxDissolve <= 1e-4) return 0.0;
+        double dissolve = w * mature * coastW * Math.min(maxDissolve, (KARST_TOWER_H + 8.0) * valleyMask);
+        return -Math.min(maxDissolve, dissolve);
     }
 
-    /** 净负向喀斯特差异溶蚀（<= 0）：灰岩残峰顶点保留原高程，成熟溶盆与溶蚀洼地向下溶蚀，受 {@code KARST_FLOOR_MIN=66} 与低丘排水缓坡保护。 */
+    /** 只读喀斯特地貌探针 {inlandKarstW, coastalDrownedW, towerFrac}，供地质锤与 /wegener info 统一探测引擎使用。 */
+    public static double[] karstLandformInfo(double x, double z, double h1) {
+        if (h1 <= 54.0 || h1 >= 150.0) return new double[]{0.0, 0.0, 0.0};
+        double[] g = memo(state()).gKarst;
+        geoInto(x, z, g);
+        if (g[15] <= KARST_CARB_LO || g[6] <= KARST_P_LO || g[5] <= KARST_T_LO || g[0] >= KARST_MTN_HI) {
+            return new double[]{0.0, 0.0, 0.0};
+        }
+        double w = sstep(KARST_CARB_LO, KARST_CARB_HI, g[15])
+            * sstep(KARST_P_LO, KARST_P_HI, g[6])
+            * sstep(KARST_T_LO, KARST_T_HI, g[5])
+            * (1.0 - sstep(KARST_MTN_LO, KARST_MTN_HI, g[0]));
+        long s = MacroClimate.seed();
+        double mature = sstep(-0.08, 0.55, fbm(s ^ 0xCA450L, x, z, KARST_PATCH_WL, 2, 0.5));
+        double strength = w * mature;
+        if (strength <= 0.05) return new double[]{0.0, 0.0, 0.0};
+        double towerFrac = karstConicalTowerFrac(s, x, z);
+        boolean wasEmergent = h1 > 62.0 || MacroTerrain.heightMacro(x, z) > 62.0;
+        double coastW = (wasEmergent && h1 < 96.0 && !com.wegener.hydro.MacroHydro.inlandSea(x, z))
+            ? coastalKarstSeaProx(x, z) * (1.0 - sstep(84.0, 96.0, h1)) : 0.0;
+        double coastalDrownedW = strength * coastW;
+        double inlandKarstW = strength * (1.0 - coastW) * sstep(KARST_FLOOR_MIN, KARST_H_LO + 4.0, h1);
+        return new double[]{inlandKarstW, coastalDrownedW, towerFrac};
+    }
+
+    /** 净负向喀斯特差异溶蚀（<= 0）：共轭节理孤立锥状灰岩残峰顶点保留原高程，峰间溶盆向下溶蚀至内陆台地基座（>= 69.5，供落水洞与溶潭自然发育）。 */
     static double karstRelief(long s, double x, double z, double[] g, double h1) {
-        if (h1 <= KARST_FLOOR_MIN) return 0.0;
+        double inlandFloor = 69.5 + 0.15 * Math.max(0.0, h1 - 74.0);
+        if (h1 <= inlandFloor) return 0.0;
         double w = karstBaseWeight(g, h1);
         if (w <= 1e-4) return 0.0;
         double mature = sstep(-0.08, 0.55, fbm(s ^ 0xCA450L, x, z, KARST_PATCH_WL, 2, 0.5));
         if (mature <= 1e-4) return 0.0;
         double elevFade = sstep(KARST_FLOOR_MIN, KARST_H_LO + 8.0, h1);
-        double towerFrac = sstep(0.42, 0.90, ridged(s ^ 0xCA451L, x, z, KARST_TOWER_WL));
+        double towerFrac = karstConicalTowerFrac(s, x, z);
         double plainDrop = KARST_TOWER_H * elevFade * (1.0 - towerFrac);
         double doline = 0.0;
         if (h1 > KARST_H_LO) {
@@ -318,7 +412,7 @@ public final class Relief {
                    * (1.0 - 0.7 * towerFrac);
         }
         double drop = w * mature * (plainDrop + doline);
-        return -Math.min(Math.max(0.0, h1 - KARST_FLOOR_MIN), drop);
+        return -Math.min(Math.max(0.0, h1 - inlandFloor), drop);
     }
 
     private static double q512Bilinear(Memo m, double x, double z) {

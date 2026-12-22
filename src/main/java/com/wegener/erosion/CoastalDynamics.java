@@ -26,6 +26,7 @@ public final class CoastalDynamics {
     private CoastalDynamics() {}
 
     static final double SEA = 63.0;
+    static final double WET_SEA = 62.0;
     private static final int CELL = 32;
     private static final int CREEK_CELL = 48;
     private static final int CACHE_MAX = 64_000;
@@ -239,10 +240,10 @@ public final class CoastalDynamics {
         double rStart = Math.max(36.0, 0.25 * rad);
         double rEnd = rad * 1.18;
         for (double r = rStart; r <= rEnd; r += 8.0) {
-            if (Double.isNaN(rWind) && Relief.macroHeightApprox(vcx + r * wx, vcz + r * wz) < SEA) {
+            if (Double.isNaN(rWind) && Relief.macroHeightApprox(vcx + r * wx, vcz + r * wz) <= WET_SEA) {
                 rWind = r;
             }
-            if (Double.isNaN(rLee) && Relief.macroHeightApprox(vcx - r * wx, vcz - r * wz) < SEA) {
+            if (Double.isNaN(rLee) && Relief.macroHeightApprox(vcx - r * wx, vcz - r * wz) <= WET_SEA) {
                 rLee = r;
             }
             if (!Double.isNaN(rWind) && !Double.isNaN(rLee)) break;
@@ -643,7 +644,7 @@ public final class CoastalDynamics {
         if (bar > 0.02) {
             double[] bp = barrierParams(st, x, z, bar, c[8]);
             double dBar = bp[0], barHW = bp[1], inletOpen = bp[2];
-            double seaMask = 1.0 - sstep(61.5, 63.0, h);
+            double seaMask = 1.0 - sstep(60.5, WET_SEA, h);
             double barEnv = (1.0 - sstep(0.35 * barHW, 1.35 * barHW, Math.abs(d - dBar)))
                 * (1.0 - inletOpen) * (1.0 - sstep(-12.0, -3.0, d)) * seaMask;
             if (barEnv > 1e-4) {
@@ -994,7 +995,7 @@ public final class CoastalDynamics {
         double dxG = Relief.macroHeightApprox(gx + 48.0, gz) - Relief.macroHeightApprox(gx - 48.0, gz);
         double dzG = Relief.macroHeightApprox(gx, gz + 48.0) - Relief.macroHeightApprox(gx, gz - 48.0);
         double gl = Math.hypot(dxG, dzG);
-        if (h0 < SEA && gl <= 0.45) {
+        if (h0 <= WET_SEA && gl <= 0.45) {
             double dxS = Relief.macroHeightApprox(gx + 64.0, gz) - Relief.macroHeightApprox(gx - 64.0, gz);
             double dzS = Relief.macroHeightApprox(gx, gz + 64.0) - Relief.macroHeightApprox(gx, gz - 64.0);
             double glS = Math.hypot(dxS, dzS);
@@ -1014,18 +1015,18 @@ public final class CoastalDynamics {
             seaNx = bestNx; seaNz = bestNz;
         }
 
-        // 沿向外海法线从近处外推搜寻最近岸线零点，避免窄半岛对侧海面反向越界翻转
+        // 沿向外海法线从近处外推搜寻最近岸线零点（以 WET_SEA=62.0 为真水陆岸线），避免窄半岛对侧海面反向越界翻转
         double signedD;
-        if (h0 >= SEA) {
+        if (h0 > WET_SEA) {
             signedD = 160.0;
             double prevT = 0.0;
             for (int step = 16; step <= 160; step += 16) {
-                double fh = Relief.macroHeightApprox(gx + step * seaNx, gz + step * seaNz) - SEA;
+                double fh = Relief.macroHeightApprox(gx + step * seaNx, gz + step * seaNz) - WET_SEA;
                 if (fh <= 0.0) {
                     double lo = prevT, hi = step;
                     for (int it = 0; it < 4; it++) {
                         double mid = 0.5 * (lo + hi);
-                        if (Relief.macroHeightApprox(gx + mid * seaNx, gz + mid * seaNz) - SEA > 0.0) lo = mid; else hi = mid;
+                        if (Relief.macroHeightApprox(gx + mid * seaNx, gz + mid * seaNz) - WET_SEA > 0.0) lo = mid; else hi = mid;
                     }
                     signedD = 0.5 * (lo + hi);
                     break;
@@ -1036,12 +1037,12 @@ public final class CoastalDynamics {
             signedD = -160.0;
             double prevT = 0.0;
             for (int step = 16; step <= 160; step += 16) {
-                double fh = Relief.macroHeightApprox(gx - step * seaNx, gz - step * seaNz) - SEA;
-                if (fh >= 0.0) {
+                double fh = Relief.macroHeightApprox(gx - step * seaNx, gz - step * seaNz) - WET_SEA;
+                if (fh > 0.0) {
                     double lo = -step, hi = -prevT;
                     for (int it = 0; it < 4; it++) {
                         double mid = 0.5 * (lo + hi);
-                        if (Relief.macroHeightApprox(gx + mid * seaNx, gz + mid * seaNz) - SEA >= 0.0) lo = mid; else hi = mid;
+                        if (Relief.macroHeightApprox(gx + mid * seaNx, gz + mid * seaNz) - WET_SEA > 0.0) lo = mid; else hi = mid;
                     }
                     signedD = 0.5 * (lo + hi);
                     break;
@@ -1056,11 +1057,11 @@ public final class CoastalDynamics {
                 for (int k = 0; k < 8; k++) {
                     double a = k * (Math.PI * 0.25), ca = Math.cos(a), sa = Math.sin(a);
                     for (int step = 16; step <= 128 && step < bestHit; step += 16) {
-                        if (Relief.macroHeightApprox(gx + step * ca, gz + step * sa) >= SEA) {
+                        if (Relief.macroHeightApprox(gx + step * ca, gz + step * sa) > WET_SEA) {
                             double lo = step - 16.0, hi = step;
                             for (int it = 0; it < 4; it++) {
                                 double mid = 0.5 * (lo + hi);
-                                if (Relief.macroHeightApprox(gx + mid * ca, gz + mid * sa) >= SEA) hi = mid; else lo = mid;
+                                if (Relief.macroHeightApprox(gx + mid * ca, gz + mid * sa) > WET_SEA) hi = mid; else lo = mid;
                             }
                             double dist = 0.5 * (lo + hi);
                             if (dist < bestHit) {

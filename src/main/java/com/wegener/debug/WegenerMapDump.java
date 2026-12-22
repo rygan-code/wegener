@@ -222,7 +222,8 @@ public final class WegenerMapDump {
             for (int i = 0; i < size; i++) {
                 int gx = centerX - radius + i * hStep;
                 double h1 = com.wegener.erosion.MacroErosion.finalHeight(gx, gz);
-                int rgb = h1 < seaLevel
+                double wetSea = seaLevel - 1.0;
+                int rgb = h1 <= wetSea
                     ? lighten(waterColor((int) (seaLevel - h1)), 0.55f)
                     : rgb(216, 213, 197);
                 double[] ci = com.wegener.hydro.MacroHydro.cellInfo(gx, gz);
@@ -246,7 +247,7 @@ public final class WegenerMapDump {
                         } else {
                             rgb = rgb(20, 70, 200);                    // 常流河
                         }
-                    } else if (h1 >= seaLevel) {
+                    } else if (h1 > wetSea) {
                         int wTop = com.wegener.worldgen.WaterFill.top(gx, gz);
                         if (wTop != com.wegener.worldgen.WaterFill.NONE) {
                             rgb = com.wegener.climate.MacroClimate.temperature(gx, gz) < 0

@@ -1813,8 +1813,7 @@ public final class MountainFastScape {
                 double lx = wx - tx * (double) TILE;
                 if (lx < 16.0 || lx > TILE - 16.0) continue;
                 double lgmBal = MacroClimate.lgmGlacierMassBalance(wx, wz, zv);
-                if (qIce <= 0.15 && lgmBal <= 0.0) continue;
-                if (lgmBal <= 0.0) continue;
+                if (lgmBal < 180.0 || MacroClimate.precipitation(wx, wz) < 0.22) continue;
 
                 double gx = td.z[idx - 1] - td.z[idx + 1];
                 double gz = td.z[idx - NCROP] - td.z[idx + NCROP];
@@ -1826,7 +1825,7 @@ public final class MountainFastScape {
                 double aspectW = 0.55 * sstep(-0.35, 0.65, shade) + 0.45 * sstep(-0.35, 0.65, lee);
                 if (aspectW < 0.18) continue;
 
-                double score = sstep(0.0, 650.0, lgmBal)
+                double score = sstep(120.0, 680.0, lgmBal)
                     * aspectW
                     * sstep(0.10, 0.42, slp) * (1.0 - sstep(0.85, 1.25, slp))
                     * (0.50 + 0.50 * sstep(0.0, 2.5, qIce))

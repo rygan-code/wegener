@@ -1442,7 +1442,7 @@ public final class MacroClimate {
         double[] ventQOut = new double[1];
         ClimateZone vz = volcanoZoneOnly(x, z, h, ventQOut);
         if (vz != null) {
-            if (h >= 63.0) {
+            if (h > 62.0) {
                 if (vz == ClimateZone.VOLCANIC_ISLAND && h < SHORE_TOP) return climateZoneMacroFast(x, z, h);
                 return volcanoSnow(vz, climateZoneMacroFast(x, z, h), x, z, h, ventQOut[0]);
             }
@@ -1458,7 +1458,7 @@ public final class MacroClimate {
         for (double r = 48.0; r <= 80.0; r += 32.0) {
             for (int k = 0; k < 8; k++) {
                 double a = k * (Math.PI * 0.25);
-                if (MacroTerrain.height(x + r * Math.cos(a), z + r * Math.sin(a)) < 63.0) {
+                if (MacroTerrain.height(x + r * Math.cos(a), z + r * Math.sin(a)) <= 62.0) {
                     return true;
                 }
             }
@@ -2318,30 +2318,30 @@ public final class MacroClimate {
 
     static final double SHORE_TOP = 68.5, SHORE_REACH = 24.0;
 
-    /** 计算列到宏观海面 (<63) 的渐近距离（>24 返回 25.0）：先用 12/24 两圈早退（与原 shore 等开销），命中海后细化插值。 */
+    /** 计算列到真淹没海床 (<=62.0，对应 solidTop<=61、y=62 存在海水) 的渐近距离（>24 返回 25.0）：先用 12/24 两圈早退，命中海后细化插值。 */
     private static double approxSeaDistance(double x, double z) {
-        if (MacroTerrain.height(x, z) < 63.0) return 0.5;
+        if (MacroTerrain.height(x, z) <= 62.0) return 0.5;
         boolean h24 = false, h12 = false;
         for (int k = 0; k < 8; k++) {
             double a = k * (Math.PI * 0.25), c = Math.cos(a), s = Math.sin(a);
-            if (!h12 && MacroTerrain.height(x + 12.0 * c, z + 12.0 * s) < 63.0) { h12 = true; break; }
-            if (MacroTerrain.height(x + 24.0 * c, z + 24.0 * s) < 63.0) h24 = true;
+            if (!h12 && MacroTerrain.height(x + 12.0 * c, z + 12.0 * s) <= 62.0) { h12 = true; break; }
+            if (MacroTerrain.height(x + 24.0 * c, z + 24.0 * s) <= 62.0) h24 = true;
         }
         if (!h12 && !h24) return 25.0;
         if (h12) {
             for (int k = 0; k < 8; k++) {
                 double a = k * (Math.PI * 0.25);
-                if (MacroTerrain.height(x + 5.0 * Math.cos(a), z + 5.0 * Math.sin(a)) < 63.0) return 3.0;
+                if (MacroTerrain.height(x + 5.0 * Math.cos(a), z + 5.0 * Math.sin(a)) <= 62.0) return 3.0;
             }
             for (int k = 0; k < 8; k++) {
                 double a = k * (Math.PI * 0.25);
-                if (MacroTerrain.height(x + 8.5 * Math.cos(a), z + 8.5 * Math.sin(a)) < 63.0) return 6.75;
+                if (MacroTerrain.height(x + 8.5 * Math.cos(a), z + 8.5 * Math.sin(a)) <= 62.0) return 6.75;
             }
             return 10.25;
         }
         for (int k = 0; k < 8; k++) {
             double a = k * (Math.PI * 0.25);
-            if (MacroTerrain.height(x + 17.5 * Math.cos(a), z + 17.5 * Math.sin(a)) < 63.0) return 14.75;
+            if (MacroTerrain.height(x + 17.5 * Math.cos(a), z + 17.5 * Math.sin(a)) <= 62.0) return 14.75;
         }
         return 20.75;
     }

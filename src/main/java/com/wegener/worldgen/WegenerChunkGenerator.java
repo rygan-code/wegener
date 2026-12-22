@@ -666,16 +666,31 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 boolean badlandsEnv = com.wegener.terrain.Relief.badlands(x, z) > 0.35;
                 net.minecraft.world.level.block.state.BlockState barBlock;
                 if (bar) {
+                    double mb = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xB4A1DL, x, z, 12.0, 2, 0.5);
                     if (badlandsEnv) {
-                        double mb = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xB4A1DL, x, z, 14.0, 2, 0.5);
                         barBlock = (mb < 0.45 ? net.minecraft.world.level.block.Blocks.TERRACOTTA
                             : net.minecraft.world.level.block.Blocks.RED_SAND).defaultBlockState();
-                    } else if (pLoc < 0.24 && tLoc > 14.0) {
-                        double ms = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xB4A1DL, x, z, 14.0, 2, 0.5);
-                        barBlock = (ms < 0.55 ? net.minecraft.world.level.block.Blocks.SAND
-                            : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
+                    } else if (tLoc < 2.0) {
+                        // 高寒/冰川辫状砾石心滩：水缘冰川粉砂泥 + 洲心砾石/粗土/安山岩卵石渐变
+                        if (hDiffSafe < 0.35 && mb > 0.72) {
+                            barBlock = net.minecraft.world.level.block.Blocks.CLAY.defaultBlockState();
+                        } else {
+                            barBlock = (mb < 0.52 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                                : mb < 0.76 ? net.minecraft.world.level.block.Blocks.COARSE_DIRT
+                                : net.minecraft.world.level.block.Blocks.ANDESITE).defaultBlockState();
+                        }
+                    } else if (pLoc < 0.36) {
+                        barBlock = (mb < 0.46 ? net.minecraft.world.level.block.Blocks.SAND
+                            : mb < 0.84 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                            : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
                     } else {
-                        barBlock = net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState();
+                        if (hDiffSafe < 0.35 && mb > 0.78) {
+                            barBlock = net.minecraft.world.level.block.Blocks.MUD.defaultBlockState();
+                        } else {
+                            barBlock = (mb < 0.48 ? net.minecraft.world.level.block.Blocks.GRAVEL
+                                : mb < 0.72 ? net.minecraft.world.level.block.Blocks.SAND
+                                : net.minecraft.world.level.block.Blocks.COARSE_DIRT).defaultBlockState();
+                        }
                     }
                 } else if (pointBar) {
                     double mc = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xB4A1EL, x, z, 10.0, 2, 0.5);
@@ -1521,7 +1536,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             long seed, int x, int y, int z, double[] g, boolean steepRock, double patch) {
         boolean volc = g[com.wegener.terrain.Geology.VOLC] >= 0.35;
         boolean carbonate = !volc && g[com.wegener.terrain.Geology.CARBONATE] >= 0.35;
-        boolean sedOrArid = g[com.wegener.terrain.Geology.SED] >= 0.45 || g[com.wegener.terrain.Geology.ARID] >= 0.55;
+        boolean sed = g[com.wegener.terrain.Geology.SED] >= 0.45;
         int vStage = volc ? volcanoLithologyStage(x, z) : -1;
         if (!steepRock) {
             double rockN = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x510FL, x, z, 18.0, 2, 0.5);
@@ -1545,18 +1560,20 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             if (carbonate) return (rockN < 0.52 ? net.minecraft.world.level.block.Blocks.STONE
                 : rockN < 0.84 ? net.minecraft.world.level.block.Blocks.CALCITE
                 : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
-            if (sedOrArid) return (rockN < 0.52 ? net.minecraft.world.level.block.Blocks.SANDSTONE
-                : rockN < 0.82 ? net.minecraft.world.level.block.Blocks.TERRACOTTA
+            if (sed) return (rockN < 0.52 ? net.minecraft.world.level.block.Blocks.SANDSTONE
+                : rockN < 0.82 ? (g[com.wegener.terrain.Geology.ARID] >= 0.45
+                    ? net.minecraft.world.level.block.Blocks.TERRACOTTA
+                    : net.minecraft.world.level.block.Blocks.STONE)
                 : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
             return (rockN < 0.54 ? net.minecraft.world.level.block.Blocks.STONE
                 : rockN < 0.84 ? net.minecraft.world.level.block.Blocks.ANDESITE
                 : net.minecraft.world.level.block.Blocks.GRAVEL).defaultBlockState();
         }
-        if (carbonate || sedOrArid) {
+        if (carbonate || sed) {
             int band = com.wegener.terrain.Geology.strataBand(x, z, y);
             if (carbonate) return (band == 0 ? net.minecraft.world.level.block.Blocks.CALCITE
                 : band == 3 ? net.minecraft.world.level.block.Blocks.ANDESITE
-                : band == 2 ? net.minecraft.world.level.block.Blocks.TUFF
+                : band == 2 ? net.minecraft.world.level.block.Blocks.DIORITE
                 : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
             return (band == 0 ? net.minecraft.world.level.block.Blocks.SMOOTH_SANDSTONE
                 : band == 1 ? net.minecraft.world.level.block.Blocks.SANDSTONE
@@ -2032,7 +2049,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             int layer = Math.floorMod(Math.floorDiv(y + (int) Math.round(band * 5.0), 5), 4);
             return (layer == 0 ? net.minecraft.world.level.block.Blocks.CALCITE
                 : layer == 1 ? net.minecraft.world.level.block.Blocks.ANDESITE
-                : layer == 2 ? net.minecraft.world.level.block.Blocks.TUFF
+                : layer == 2 ? net.minecraft.world.level.block.Blocks.DIORITE
                 : net.minecraft.world.level.block.Blocks.STONE).defaultBlockState();
         }
         if (g[com.wegener.terrain.Geology.SED] >= 0.45
@@ -3492,6 +3509,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (wn > nbMaxW) nbMaxW = wn;
             }
             int x = x0 + lx, z = z0 + lz;
+            // Wave 4D：严禁在活跃湿河槽内部对低于邻水的跌水列垫筑实体土坝；若该列位于活跃河槽且邻水 >= from，按跌水贯通下泄
+            if (!fallChannel && nbMaxW >= from && com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)) {
+                fallChannel = true;
+            }
             // 0113/0134 真正在河/溪槽内且连通下游水域的干跌坎：直填下落水流并排流体刻；槽外干岸一律筑堤挡水
             if (fallChannel) {
                 boolean inChunk = lx >= 0 && lx < 16 && lz >= 0 && lz < 16;

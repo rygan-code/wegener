@@ -921,13 +921,13 @@ public final class Geology {
         double bedLit = bedFacies + 0.08 * faciesN;
         int band = strataBandFrom(hard, thin);
 
-        // 4. 碳酸盐台地（纯原版真岩石青灰-乳白海相灰岩层序：厚层方解石灰岩/灰岩/中灰灰岩/暗灰泥灰岩，彻底移除滴水石块与陶瓦）
+        // 4. 碳酸盐台地（纯海相灰岩/白云岩层序：STONE / CALCITE / ANDESITE / DIORITE，彻底移除火山凝灰岩）
         boolean clasticSed = g[SED] >= 0.35 && (g[ARID] >= 0.55 || g[CARBONATE] < 0.35);
         if (!clasticSed && g[CARBONATE] >= 0.35) {
             return switch (band) {
                 case 0 -> bedLit < 0.48 ? ROCK_STONE : ROCK_CALCITE;
                 case 1 -> bedLit < 0.50 ? ROCK_STONE : (bedFacies < 0.78 ? ROCK_ANDESITE : ROCK_CALCITE);
-                case 2 -> bedLit < 0.46 ? ROCK_STONE : (bedFacies < 0.80 ? ROCK_TUFF : ROCK_ANDESITE);
+                case 2 -> bedLit < 0.46 ? ROCK_STONE : (bedFacies < 0.68 ? ROCK_ANDESITE : ROCK_DIORITE);
                 default -> bedLit < 0.45 ? ROCK_STONE : ROCK_CALCITE;
             };
         }

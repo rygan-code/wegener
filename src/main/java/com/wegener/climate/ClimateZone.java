@@ -191,7 +191,7 @@ public enum ClimateZone {
     private static ClimateZone classifyRawFull(
             double t, double p, double h, double steep, double v, double topo, double hL, double slope,
             double tSummer, double tWinter, double pSumMm, double pWinMm, double petMm, double glacierBalMm) {
-        if (h < 63) {
+        if (h <= 62.0) {
             return ocean(t, h);
         }
         // 海岸带（63..66）：陡岸石质，冷岸雪滩
