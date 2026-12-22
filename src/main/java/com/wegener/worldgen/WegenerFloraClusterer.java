@@ -47,15 +47,16 @@ public final class WegenerFloraClusterer {
         NONE(1.0),
         PLAINS(0.54),
         MEADOW(0.47),
-        STEPPE(0.50),
+        // Wave 4F (Branch 7): 新增群系草本门槛回调对齐原版 Minecraft 舒朗视觉（STEPPE/REDWOOD/GREAT_MARSH/BOREAL_BOG）
+        STEPPE(0.58),
         SAVANNA(0.56),
         FOREST(0.55),
         TAIGA(0.51),
-        REDWOOD(0.47),
+        REDWOOD(0.55),
         JUNGLE(0.42),
         SWAMP(0.49),
-        GREAT_MARSH(0.41),
-        BOREAL_BOG(0.50),
+        GREAT_MARSH(0.52),
+        BOREAL_BOG(0.56),
         SPARSE_HILLS(0.61);
 
         final double threshold;

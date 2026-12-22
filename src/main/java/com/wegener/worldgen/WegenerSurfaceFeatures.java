@@ -1258,13 +1258,19 @@ public final class WegenerSurfaceFeatures {
                     continue;
                 }
 
-                // 2) 退缩咸水湖蒸发岩盐滩（Wave 4E Branch 5：坡度<=2 + 本底干旱指数 P/PET 淋滤门控 + 0..4 格毛细蒸发纯天然矿物分带，
-                //    淘汰 WHITE_TERRACOTTA 与机械斑马纹，湿润多雨山麓自然退隐回普通林草/泥沙岸）
+                // 2) 退缩咸水湖蒸发岩盐滩（Wave 4E Branch 5 + Wave 4F Branch 3：坡度<=2 + 严格暖干热力学/地球化学门控
+                //    AI < 0.28 + T >= 2..6 °C + PET >= 650..900 mm/yr，杜绝极地 -19 °C 冻湖与半湿润草原湖出现白盐壳）
                 if (shrinking && above >= -0.5 && slope <= 2) {
+                    double shoreTemp = MacroClimate.temperatureAtHeight(x, z, y0);
                     MacroClimate.waterBalanceMmInto(x, z, y0, wb);
-                    double ai = wb[0] / Math.max(15.0, wb[1]);
-                    double et = Math.max(0.0, Math.min(1.0, (0.75 - ai) / 0.40));
-                    double evapW = et * et * (3.0 - 2.0 * et);
+                    double petMm = wb[1];
+                    double ai = wb[0] / Math.max(15.0, petMm);
+                    double aiT = Math.max(0.0, Math.min(1.0, (0.28 - ai) / 0.16));
+                    double tempT = Math.max(0.0, Math.min(1.0, (shoreTemp - 2.0) / 4.0));
+                    double petT = Math.max(0.0, Math.min(1.0, (petMm - 650.0) / 250.0));
+                    double evapW = (aiT * aiT * (3.0 - 2.0 * aiT))
+                        * (tempT * tempT * (3.0 - 2.0 * tempT))
+                        * (petT * petT * (3.0 - 2.0 * petT));
                     double capH = Math.min(4.0, Math.max(0.0, paleoFill - eqLv)) * evapW;
                     double outerEdge = capH + 0.75 * (noise - 0.5);
                     if (evapW > 0.05 && above <= outerEdge) {

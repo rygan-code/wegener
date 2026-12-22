@@ -1056,6 +1056,11 @@ public final class MacroErosion {
         return GreatMarshes.water(x, z, finalBed);
     }
 
+    /** Wave 4F (Branch 6): 穿泽/贴泽河流水面与大泽潜水面平滑对齐，消除 1 格垫岸。 */
+    public static double alignRiverWithGreatMarsh(double x, double z, double riverWL, double finalBed) {
+        return GreatMarshes.alignRiverWater(x, z, riverWL, finalBed);
+    }
+
     /** 0.5.0 大泽湿地地貌状态透传 {wetlandWeight, waterDepth, distToWaterEdge, mode, marshWL}，无则返回 null。 */
     public static double[] greatMarshInfo(double x, double z) {
         return GreatMarshes.infoAt(x, z);

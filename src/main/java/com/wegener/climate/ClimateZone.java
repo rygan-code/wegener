@@ -350,8 +350,9 @@ public enum ClimateZone {
         // 永久冰盖域（严格以 PDD 年净物质平衡 glacierBalMm > 0 为界）
         if (glacierBalMm > 0.0) {
             if (h >= 120.0 || steep >= 0.32 || slope >= 0.38) return SNOWY_SLOPES;
-            // 极寒极低净积累的升华/下降风蓝冰内陆核（纯冰川物理判据，无随机噪声 v 与微地形 topo 切割）
-            if (t < -16.0 && glacierBalMm <= 45.0) return ICE_SPIKES;
+            // Wave 4F (Branch 4): 极寒下降风蓝冰内陆核与剪切吹蚀带（南极蓝冰区 BIA 物理判据，占比收束至极地冰盖 ~6%–8%）
+            if (t < -19.2 && glacierBalMm <= 20.0) return ICE_SPIKES;
+            if (t < -17.2 && glacierBalMm <= 26.0 && (slope >= 0.075 || steep >= 0.16)) return ICE_SPIKES;
             return SNOWY_PLAINS;
         }
 

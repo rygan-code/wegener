@@ -52,6 +52,9 @@ public final class WaterFill {
             if (cf != null) return cf[1] == 0 ? cf[0] : NONE;
         }
         double wl = MacroHydro.waterLevelForBed(x, z, hBed);
+        if (!Double.isNaN(wl)) {
+            wl = MacroErosion.alignRiverWithGreatMarsh(x, z, wl, hBed);
+        }
         if (Double.isNaN(wl)) {
             wl = MacroErosion.greatMarshWater(x, z, hBed);
         }

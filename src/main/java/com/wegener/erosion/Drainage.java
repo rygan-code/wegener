@@ -78,6 +78,7 @@ public final class Drainage {
     /** 按已知最终地面 {@code finalBed} 求地表水面（灌水热路径使用，保证河/溪水体与最终地形一致）。 */
     public static double surfaceWaterForBed(double x, double z, double finalBed) {
         double wl = MacroHydro.waterLevelForBed(x, z, finalBed);
+        if (!Double.isNaN(wl)) wl = MacroErosion.alignRiverWithGreatMarsh(x, z, wl, finalBed);
         if (Double.isNaN(wl)) wl = MacroErosion.greatMarshWater(x, z, finalBed);
         if (Double.isNaN(wl)) {
             double pw = MacroErosion.pondWater(x, z, finalBed);

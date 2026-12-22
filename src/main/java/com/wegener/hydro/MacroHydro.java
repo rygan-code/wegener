@@ -843,12 +843,14 @@ public final class MacroHydro {
                     if (ho0 < hHi && (oDry || o.dist > ow) && effDropUse > 0.10) {
                         double hiW = Math.max(Math.max(1.0, hi.width), hi.slackMaxW);
                         double bankRef = Math.min(hHi, hi.level + 0.65 + 0.80 * hi.slopeInc + 1.85 * steepHi);
-                        // Wave 4E (Branch 3): 悬谷背山崖壁护肩——用无奇点投影 (P - H)·(H - O)/|H - O| 区分背山侧与临谷侧，
-                        // 禁止远处低河外谷壁隔空穿透高河削塌背山崖壁；同时叠加 sep + hi.valleyW - o.valleyW 防背脊假凹沟与汇流口安全门控
+                        // Wave 4E (Branch 3) + Wave 4F (Branch 2): 背山侧 farCliffW 保留悬谷山崖，
+                        // 临谷侧消除水边凸唇并由基岩分水岭连续斜坡 spurW 取代 3.5 格薄水渠墙
                         double farCliffW = 0.0;
+                        double sepVal = 0.0;
                         if (!oDry && drop > 2.0 && o.dist > ow + 1.0 && h1 > hi.level + 3.5) {
                             double ohx = hi.cpx - o.cpx, ohz = hi.cpz - o.cpz;
                             double sep = Math.hypot(ohx, ohz);
+                            sepVal = sep;
                             if (sep > hiW + ow) {
                                 double sFar = ((x - hi.cpx) * ohx + (z - hi.cpz) * ohz) / sep;
                                 double sideW = sstep01((sFar + 0.5 * hiW) / Math.max(4.0, hiW));
@@ -859,6 +861,15 @@ public final class MacroHydro {
                             }
                         }
                         double refBase = bankRef + (hHi - bankRef) * (1.0 - sstep01((hi.dist - hiW) / 6.0));
+                        // Wave 4F (Branch 2): 临谷悬空水缘去凸唇（贴齐水位 hi.level + 0.55，河槽内 hHi <= lv 自动不受影响）
+                        if (!oDry && drop > 1.5 && o.dist > ow + 1.0 && farCliffW < 0.999) {
+                            double hangW = (1.0 - farCliffW) * sstep01((drop - 1.5) / 3.5)
+                                * sstep01((Math.max(0.0, hHi - ho0) - 2.5) / 4.0);
+                            double flatRef = Math.min(hHi, hi.level + 0.55);
+                            if (flatRef < refBase) {
+                                refBase = refBase + (flatRef - refBase) * hangW;
+                            }
+                        }
                         double ref = refBase + (hHi - refBase) * farCliffW;
                         if (ref > ho0) {
                             double hDiff = ref - ho0;
@@ -868,18 +879,28 @@ public final class MacroHydro {
                             double slackRimHold = slackRimLift
                                 ? (1.0 - sstep01((h1 - ho0) / 0.5)) * (1.0 - sstep01((hi.dist - hiW - 2.0) / 8.0))
                                 : 0.0;
-                            // Wave 4D / 4E：临谷侧仅守紧贴湿槽的薄岩缘，背山侧由 farCliffW 完整保留悬谷山崖
+                            // 河槽内湿床护肩（hi.dist <= hiW + 0.5）+ 深切基岩分水岭山嘴连续斜坡（~36°–40°，受河间净宽与低河退让约束）
                             double bedHold = (!oDry && o.dist > ow + 1.0)
                                 ? (1.0 - sstep01((hi.dist - hiW - 0.5) / 3.5)) * sstep01((o.dist - ow - 1.0) / 5.0)
                                 : 0.0;
-                            double wEff = Math.max(Math.max(Math.max(release + (1.0 - release) * bpRel, slackRimHold), bedHold), farCliffW);
+                            double spurW = 0.0;
+                            double inciseGate = sstep01((h1 - hi.level - 2.5) / 5.0);
+                            if (!oDry && drop > 2.0 && o.dist > ow + 1.5 && inciseGate > 1e-4 && sepVal > hiW + ow + 2.0) {
+                                double availGap = Math.max(4.0, sepVal - hiW - ow - 3.0);
+                                double targetSpan = Math.max(8.0, Math.min(26.0, hDiff / 0.72));
+                                double spurSpan = Math.max(4.0, Math.min(availGap, targetSpan));
+                                double oClearSpur = sstep01((o.dist - ow - 1.5) / Math.max(5.0, Math.min(14.0, 0.45 * availGap)));
+                                spurW = inciseGate * sstep01((drop - 2.0) / 3.0)
+                                    * (1.0 - rampC1((hi.dist - hiW - 0.5) / spurSpan)) * oClearSpur;
+                            }
+                            double wEff = Math.max(Math.max(Math.max(Math.max(release + (1.0 - release) * bpRel, slackRimHold), bedHold), spurW), farCliffW);
                             if (wEff > 1e-4) {
                                 double rampNorm = Math.min(24.0, Math.max(8.0, 4.0 + effDropUse * 1.8));
                                 double rampBp = Math.min(120.0, Math.max(8.0, 4.0 + Math.max(effDropUse, hDiff) * 1.65));
                                 double ramp = rampNorm + (rampBp - rampNorm) * sstep01(bpRel / 0.05);
                                 double hiRemain = Math.max(0.0, hi.valleyW * (1.0 - hi.norm));
                                 double normFade = rampC1(hiRemain / Math.max(12.0, hDiff * wEff * 1.65));
-                                double lateralW = Math.max(1.0 - rampC1((hi.dist - hiW - 2.0) / ramp), farCliffW);
+                                double lateralW = Math.max(Math.max(1.0 - rampC1((hi.dist - hiW - 2.0) / ramp), spurW), farCliffW);
                                 double wKeep = hi.endFade * sstep01((effDropUse - 0.10) / 0.30)
                                     * lateralW * normFade * wEff;
                                 if (!oDry) wKeep *= sstep01((o.dist - ow) / 4.0);
@@ -897,6 +918,22 @@ public final class MacroHydro {
             h = LakeShore.applyBed(x, z, h, ch);
         }
         return h;
+    }
+
+    /** Wave 4F (Branch 1): O(1) 判定河道法向两侧是否均被高于水面的山体围闭（区分封闭断层深槽与敞开构造大断崖）。 */
+    private static boolean isEnclosedTrench(double cpx, double cpz, double tx, double tz, double ww, double surf) {
+        double tLen = Math.hypot(tx, tz);
+        if (tLen < 1e-6) return false;
+        double nx = -tz / tLen, nz = tx / tLen;
+        double thr = surf + 0.5;
+        double d1 = ww + 18.0, d2 = ww + 34.0, d3 = ww + 54.0;
+        boolean leftOk = preHydroHeight(cpx + nx * d1, cpz + nz * d1) >= thr
+            || preHydroHeight(cpx + nx * d2, cpz + nz * d2) >= thr
+            || preHydroHeight(cpx + nx * d3, cpz + nz * d3) >= thr;
+        if (!leftOk) return false;
+        return preHydroHeight(cpx - nx * d1, cpz - nz * d1) >= thr
+            || preHydroHeight(cpx - nx * d2, cpz - nz * d2) >= thr
+            || preHydroHeight(cpx - nx * d3, cpz - nz * d3) >= thr;
     }
 
     /** 单条河段刻出的谷面：河槽（抛物线）/ 泛滥平原（平）/ 谷壁；谷外 = 原地形。 */
@@ -919,23 +956,50 @@ public final class MacroHydro {
             double outW = sstep01((ch.dist - rampStart) / rampSpan);
             f *= (1.0 - coneW * outW);
         }
-        if (f <= 0) return h1;
-        double hIn = carveInner(st, ch, h1);
-        if (ch.backRise > 0.0) {
-            double lvRef = Double.isNaN(ch.vlevel) ? ch.level : Math.min(ch.level, ch.vlevel);
-            double ww = Math.max(1.0, ch.width);
-            double uClose = 1.0 - sstep01((ch.dist - ww - 24.0) / Math.max(48.0, 2.0 * ww));
-            double uBed = Math.min(1.0, ch.dist / ww);
-            double bedFactor = 1.0 - uBed * uBed;
-            double hBackFar = lvRef - ch.depth - 2.0 + ch.backRise;
-            double hBackNear = lvRef - ch.depth * bedFactor * bedFactor + ch.backRise;
-            double hBack = hBackFar + (hBackNear - hBackFar) * uClose;
-            double k = Math.min(12.0, ch.backRise);
-            double tSm = k > 1e-9 ? Math.max(0.0, k - Math.abs(hIn - hBack)) / k : 0.0;
-            hIn = Math.min(h1, Math.max(hIn, hBack) + tSm * tSm * k * 0.25);
+        double out = h1;
+        if (f > 0) {
+            double hIn = carveInner(st, ch, h1);
+            if (ch.backRise > 0.0) {
+                double lvRef = Double.isNaN(ch.vlevel) ? ch.level : Math.min(ch.level, ch.vlevel);
+                double ww = Math.max(1.0, ch.width);
+                double uClose = 1.0 - sstep01((ch.dist - ww - 24.0) / Math.max(48.0, 2.0 * ww));
+                double uBed = Math.min(1.0, ch.dist / ww);
+                double bedFactor = 1.0 - uBed * uBed;
+                double hBackFar = lvRef - ch.depth - 2.0 + ch.backRise;
+                double hBackNear = lvRef - ch.depth * bedFactor * bedFactor + ch.backRise;
+                double hBack = hBackFar + (hBackNear - hBackFar) * uClose;
+                double k = Math.min(12.0, ch.backRise);
+                double tSm = k > 1e-9 ? Math.max(0.0, k - Math.abs(hIn - hBack)) / k : 0.0;
+                hIn = Math.min(h1, Math.max(hIn, hBack) + tSm * tSm * k * 0.25);
+            }
+            out = f >= 1.0 ? hIn : h1 + (hIn - h1) * f;
         }
-        if (f >= 1) return hIn;
-        return h1 + (hIn - h1) * f;
+        // Wave 4F (Branch 1 鞍口兜底): 封闭断层深槽回水外缘若偶遇斜向/横向低鞍口（h1 < ch.level），
+        // 用 1:6.5 宽缓冲积扇坡在 slackMaxW 边界平滑封口至 ch.level + 0.55，杜绝垂直水壁与 raiseBanks 直墙
+        double ww = Math.max(1.0, ch.width);
+        if (!ch.wash && ch.endFade > 1e-4 && ch.bedMorph < 0.5 && ch.slackMaxW > ww + 0.5
+                && ch.dist > ww && h1 < ch.level) {
+            double dep = ch.level - h1;
+            boolean deepTrenchRim = dep >= 3.5 && dep <= 11.5 && ch.level > SEA + 1.5
+                && isEnclosedTrench(ch.cpx, ch.cpz, ch.tx, ch.tz, ww, ch.level);
+            if (deepTrenchRim) {
+                double tailW = Math.max(14.0, 6.5 * dep);
+                if (ch.dist <= ch.slackMaxW + tailW) {
+                    double depRimW = (1.0 - sstep01((dep - 10.0) / 1.8)) * sstep01((ch.slackMaxW - ww) / 1.5);
+                    double innerW = Math.max(3.0, 0.30 * (ch.slackMaxW - ww));
+                    double innerStart = Math.max(ww, ch.slackMaxW - innerW);
+                    double shape = ch.dist <= ch.slackMaxW
+                        ? sstep01((ch.dist - innerStart) / Math.max(1.0, ch.slackMaxW - innerStart))
+                        : (1.0 - rampC1((ch.dist - ch.slackMaxW) / tailW));
+                    double bell = shape * depRimW * ch.endFade;
+                    double rimTarget = ch.level + 0.55;
+                    if (bell > 0.0 && rimTarget > out) {
+                        out = out + (rimTarget - out) * bell;
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     private static double carveInner(State st, Channel ch, double h1) {
@@ -1425,7 +1489,7 @@ public final class MacroHydro {
                         if (!nearWet) return Double.NaN;
                     }
                 }
-                ch = channelAtIfWetHit(st, x, z, 12.0);
+                ch = channelAtIfWetHit(st, x, z, 36.0);
                 if (ch == null) return Double.NaN;
             }
         }
@@ -1447,10 +1511,32 @@ public final class MacroHydro {
             double surf = applyCap ? ElevationCap.softTopCap(rawSurf) : rawSurf;
             if (inSlack && cBed >= surf - 0.15) continue;
             if (inMain && cBed >= surf) continue;
-            // 0112 悬河 / 0134 多段重叠：主河被更深河道/溪沟切穿时顺延检查次近湿槽（汇流口不留干断隙）
-            if (surf - cBed > c.depth + 3) continue;
-            // Wave 4E (Branch 9): 陡崖侧防悬空收槽——当大河斜穿构造大断崖、河槽外缘原地面已陡跌低于水面时，向实崖内侧收拢湿槽，严禁悬空垫岸
-            if (inMain && rawSurf > SEA + 2.5 && !c.subSeaBasin && c.dist > 0.30 * ww) {
+            // Wave 4F (Branch 1): 区分“被更低邻河切穿的悬河 / 敞开大断崖”与“两侧山崖围闭的原生构造断层深槽”
+            boolean hasLowerOverlap = false;
+            if (ch.second != null) {
+                for (Channel c2 = ch; c2 != null; c2 = c2.second) {
+                    if (c2 == c || c2.wash) continue;
+                    double w2 = effWetWidth(c2);
+                    if (w2 > 0.0 && c2.dist < w2 + 2.0 && c2.level < rawSurf - 1.5) {
+                        hasLowerOverlap = true;
+                        break;
+                    }
+                }
+            }
+            boolean needDepthOrCliffCheck = (surf - cBed > c.depth + 3.0)
+                || (inMain && rawSurf > SEA + 2.5 && !c.subSeaBasin && c.dist > 0.30 * ww);
+            boolean enclosedTrench = false;
+            if (needDepthOrCliffCheck && !hasLowerOverlap && rawSurf > SEA + 1.5 && !c.subSeaBasin) {
+                double hPreChk = preHydroHeight(x, z);
+                if (hPreChk < rawSurf - 1.5 && isEnclosedTrench(c.cpx, c.cpz, c.tx, c.tz, ww, rawSurf)) {
+                    enclosedTrench = true;
+                }
+            }
+            // 0112 悬河 / 0134 多段重叠：主河被更深河道/溪沟切穿时顺延检查次近湿槽；封闭断层深槽允许自然回水深潭
+            double maxDepthTol = enclosedTrench ? (c.depth + 13.0) : (c.depth + 3.0);
+            if (surf - cBed > maxDepthTol) continue;
+            // Wave 4E (Branch 9) + Wave 4F (Branch 1): 仅对真正向外敞开的构造大断崖收槽防悬空，封闭断层深槽保留完整水面
+            if (inMain && !enclosedTrench && rawSurf > SEA + 2.5 && !c.subSeaBasin && c.dist > 0.30 * ww) {
                 double hPre = preHydroHeight(x, z);
                 double cliffMargin = c.slackMaxW > 0.0 ? 2.6 : 1.8;
                 if (hPre < rawSurf - cliffMargin) continue;
@@ -2205,6 +2291,26 @@ public final class MacroHydro {
             }
         }
         return null;
+    }
+
+    /** Wave 4F (Branch 6): 判定 (x, z) 是否位于低海拔浅平冲积湖（湖泊型大泽）湖域或紧邻浅岸带，返回湖面水位，否则 NaN。 */
+    public static double alluvialMarshLakeLevel(double x, double z, double hBed) {
+        State st = state();
+        WetLake[] boxes = wetBoxesAt(st, cellX(x), cellZ(z));
+        if (boxes.length == 0) return Double.NaN;
+        double bestL = Double.NaN;
+        for (WetLake b : boxes) {
+            if (b.genesis != LAKE_GENESIS_ALLUVIAL || b.maxDepth > 4.5 || b.level >= 96.0) continue;
+            if (b.basin != null) {
+                double s = b.basin.sampleWetS(x, z);
+                if (s >= 0.12 && hBed >= b.level - 5.0 && hBed <= b.level + 2.2) {
+                    if (Double.isNaN(bestL) || b.level > bestL) bestL = b.level;
+                }
+            } else if (b.distToBox(x, z) < 160.0 && hBed >= b.level - 5.0 && hBed <= b.level + 2.2) {
+                if (Double.isNaN(bestL) || b.level > bestL) bestL = b.level;
+            }
+        }
+        return bestL;
     }
 
     /** 基于连续湖岸权重 {@code s} 的平滑保护渐隐 ∈ [0, 1]（在 {@code s→0} 处平缓退场，消除 {@code s=0.25} 岸线跳变）。 */
@@ -5200,6 +5306,15 @@ public final class MacroHydro {
             double slackLvFade = sstep01((lvMono - (baseFloor + 0.45)) / 0.85);
             double slackDepFade = sstep01((lvMono - h1q) / 0.35) * (1.0 - sstep01((lvMono - h1q - 2.0) / 1.4));
             double slackExtra = slackExtraMax * slackLvFade * slackDepFade;
+            // Wave 4F (Branch 1): 封闭构造断层深槽回水——允许回水贴紧两侧天然高于水面的山脚（消除干坑断流与单侧 7m 垫岸）
+            if (!coarse && !wash && !isLosing && !pc.offshore && slackSlopeFade > 1e-3
+                    && lvMono > SEA + 1.5 && h1q < lvMono - 0.5 && lvMono - h1q <= 12.0
+                    && isEnclosedTrench(cpx, cpz, ch.tx, ch.tz, wwBank, lvMono)) {
+                double depT = lvMono - h1q;
+                double trenchFade = sstep01((depT - 0.5) / 1.0) * (1.0 - sstep01((depT - 10.0) / 2.2));
+                double trenchExtra = Math.min(36.0, Math.max(20.0, 1.0 * wwBank)) * slackSlopeFade * slackLvFade * trenchFade;
+                if (trenchExtra > slackExtra) slackExtra = trenchExtra;
+            }
             ch.slackMaxW = slackExtra > 1e-3 ? wwBank + slackExtra : 0.0;
             double sInc = Math.max(ch.fallSteep, sstep01((locSlope - 0.012) / 0.036));
             double nonFallSteepC = (1.0 - ch.fallSteep) * sstep01((locSlope - 0.04) / 0.16);
@@ -9896,7 +10011,10 @@ public final class MacroHydro {
                 }
                 if (drained) continue;
 
-                boolean shrinkingEndo = !dry && !exo && (lSill - eqLevel) >= 1.2;
+                // Wave 4F (Branch 3): 严格热力学+水文地球化学门控——仅暖干强蒸发显著退缩内流湖归为咸水退缩湖，
+                // 极地冻湖、冷高原微咸湖（青海湖型）与湿润大湖还原其真实冰川/裂谷/冲积/标准成因
+                boolean shrinkingEndo = !dry && !exo && (lSill - eqLevel) >= 2.0
+                    && aiBasin < 0.32 && avgTemp >= 2.0 && petMeanMm >= 600.0;
                 int minFx = fx0 + minGridIdx % w, minFz = fz0 + minGridIdx / w;
                 long compAnchor = rawKey(Math.floorDiv(minFx, 8), Math.floorDiv(minFz, 8));
                 double jDepth = hash01(st.seed ^ 0x1A4EDEL, (int) compAnchor, (int) (compAnchor >> 32));

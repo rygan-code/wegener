@@ -73,9 +73,12 @@ final class LakeShore {
         double clear = Double.NaN;
         for (int i = 0; i < cnt; i++) {
             double s = m.outS[i], L = m.outL[i];
-            if (s > 0.05 && s < 0.50 && hCarved >= L - 1.8 && hCarved < L + 0.5) {
+            // Wave 4F (Branch 5): 将 64m 细湖低鞍天然湖堤闭合范围从 L-1.8 放宽至 L-10.5（平滑淡入且不填深海），
+            // 消除湖界 s=0.25 跨过低洼缺口时因放弃闭合而触发 raiseBanks 筑出的直立湖岸崖壁；出湖河口由 channelRimClear 自动让行
+            if (s > 0.05 && s < 0.50 && hCarved >= Math.max(MacroHydro.SEA - 2.0, L - 10.5) && hCarved < L + 0.5) {
+                double lowFade = MacroHydro.sstep01((hCarved - (L - 10.5)) / 2.0);
                 double rimT = MacroHydro.sstep01((s - 0.05) / 0.15)
-                            * (1.0 - MacroHydro.sstep01((s - 0.25) / 0.25));
+                            * (1.0 - MacroHydro.sstep01((s - 0.25) / 0.25)) * lowFade;
                 if (rimT > 0.0) {
                     if (Double.isNaN(clear)) clear = channelRimClear(ch);
                     double cand = hCarved + (L + 0.4 - hCarved) * rimT * clear;

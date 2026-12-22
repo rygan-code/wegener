@@ -61,6 +61,7 @@ public final class WegenerClimateState {
         syncedByClientPacket = false;
         if (remoteOnly && !localServerRunning) {
             FrozenOceanPlanner.clearState();
+            BlueIcePlanner.clearState();
             MacroErosion.clearState();
             MacroHydro.clearState();
             MacroClimate.clearState();

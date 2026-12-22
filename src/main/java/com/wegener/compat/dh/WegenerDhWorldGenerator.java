@@ -22,6 +22,7 @@ import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.worldgen.BlueIcePlanner;
 import com.wegener.worldgen.FrozenOceanPlanner;
 import com.wegener.worldgen.VolcanicLavaFlows;
 import com.wegener.worldgen.WaterFill;
@@ -321,6 +322,24 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                     fluidTop != Integer.MIN_VALUE, lavaFlow, playa, sideRockOut, topThickOut);
                 BlockState sideRockBlock = sideRockOut[0];
                 int topThickness = topThickOut[0];
+                // Wave 4F (Branch 4): 蓝冰风蚀原与冰川剪切冰塔林远景 LOD 同源采样
+                if (zone == ClimateZone.ICE_SPIKES && fluidTop == Integer.MIN_VALUE && lavaFlow == null) {
+                    int[] bi = BlueIcePlanner.sampleColumnForLod(seed, wx, wz, solidTop, slope);
+                    if (bi != null) {
+                        int newTop = Math.min(maxY - 2, bi[0]);
+                        if (newTop > solidTop) {
+                            topThickness = Math.min(20, newTop - solidTop + 2);
+                            solidTop = newTop;
+                        }
+                        topBlock = switch ((byte) bi[1]) {
+                            case BlueIcePlanner.ACT_BLUE_ICE -> Blocks.BLUE_ICE.defaultBlockState();
+                            case BlueIcePlanner.ACT_PACKED_ICE -> Blocks.PACKED_ICE.defaultBlockState();
+                            case BlueIcePlanner.ACT_ICE -> Blocks.ICE.defaultBlockState();
+                            default -> Blocks.SNOW_BLOCK.defaultBlockState();
+                        };
+                        sideRockBlock = null;
+                    }
+                }
                 int topBlockLight = topBlock.is(Blocks.LAVA) ? 15 : (topBlock.is(Blocks.MAGMA_BLOCK) ? 8 : 0);
 
                 // 若该列处于活火山熔岩流芯内，按步长自适应崖差判别玄武岩热壳或凹嵌熔岩流

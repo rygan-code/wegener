@@ -43,6 +43,8 @@ public final class WegenerFeatureFilters {
         ResourceLocation.withDefaultNamespace("iceberg_packed"),
         ResourceLocation.withDefaultNamespace("iceberg_blue"),
         ResourceLocation.withDefaultNamespace("blue_ice"),
+        ResourceLocation.withDefaultNamespace("ice_spike"),
+        ResourceLocation.withDefaultNamespace("ice_patch"),
         ResourceLocation.withDefaultNamespace("patch_grass_plain"),
         ResourceLocation.withDefaultNamespace("patch_grass_forest"),
         ResourceLocation.withDefaultNamespace("patch_grass_normal"),

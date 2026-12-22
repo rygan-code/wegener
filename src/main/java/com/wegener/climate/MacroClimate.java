@@ -1796,6 +1796,13 @@ public final class MacroClimate {
                 if (gm != null && gm.length >= 6 && gm[5] > 0.5 && gm[0] >= 0.85 && gm[2] <= 0.0) {
                     return ClimateZone.GREAT_MARSH;
                 }
+                // Wave 4F (Branch 6): 湿润暖温—热带极浅平冲积湖（LAKE_GENESIS_ALLUVIAL）归类为湖泊型大泽（浅岸生苇、湖心留明水）
+                if (tWl >= 4.0 && tWl <= 31.5 && precipitation(x, z) >= 0.40) {
+                    double hAlluv = !Double.isNaN(hKnown) ? hKnown : wl - 1.0;
+                    if (!Double.isNaN(com.wegener.hydro.MacroHydro.alluvialMarshLakeLevel(x, z, hAlluv))) {
+                        return ClimateZone.GREAT_MARSH;
+                    }
+                }
             }
             return ClimateZone.RIVER;
         }
@@ -1806,6 +1813,16 @@ public final class MacroClimate {
                 double gmT = temperatureAtHeight(x, z, hRef);
                 if (gmT >= 3.5 && gmT <= 32.5) {
                     return ClimateZone.GREAT_MARSH;
+                }
+            }
+            if (mh >= 62.0 && mh <= 102.0) {
+                double hShore = !Double.isNaN(hKnown) ? hKnown : mh;
+                double aLv = com.wegener.hydro.MacroHydro.alluvialMarshLakeLevel(x, z, hShore);
+                if (!Double.isNaN(aLv) && precipitation(x, z) >= 0.40) {
+                    double aT = temperatureAtHeight(x, z, hShore);
+                    if (aT >= 4.0 && aT <= 31.5) {
+                        return ClimateZone.GREAT_MARSH;
+                    }
                 }
             }
         }

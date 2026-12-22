@@ -388,6 +388,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         }
         WegenerSurfaceFeatures.applyAll(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
         frozenOceanSurface(chunk, x0, z0, bp, floorH, minFloor, waterTop, lava);
+        blueIceGlacierSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
         minFloor = Integer.MAX_VALUE;
         maxFloor = Integer.MIN_VALUE;
         for (int lz = 0; lz < 16; lz++) {
@@ -601,6 +602,72 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /** Wave 4F (Branch 4): 极寒下降风蓝冰原、顺风雪浪脊、拉张浅裂隙与剪切带分层冰塔林（取代原版卡通冰锥）。 */
+    private static void blueIceGlacierSurface(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
+                                              net.minecraft.core.BlockPos.MutableBlockPos bp,
+                                              int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava) {
+        if (maxFloor < 65) return;
+        if (com.wegener.climate.MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, 72.0) > -11.0) return;
+        int minBuildY = chunk.getMinBuildHeight();
+        boolean[][] iceSpikesQ = new boolean[4][4];
+        for (int qz = 0; qz < 4; qz++) {
+            for (int qx = 0; qx < 4; qx++) {
+                int sy = Math.max(minBuildY, floorH[qz << 2][qx << 2]);
+                if (chunk.getNoiseBiome((x0 >> 2) + qx, sy >> 2, (z0 >> 2) + qz)
+                        .is(net.minecraft.world.level.biome.Biomes.ICE_SPIKES)) {
+                    iceSpikesQ[qz][qx] = true;
+                }
+            }
+        }
+        boolean[][] isIceSpikesCol = new boolean[16][16];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                isIceSpikesCol[lz][lx] = iceSpikesQ[lz >> 2][lx >> 2];
+            }
+        }
+        BlueIcePlanner.ChunkPlan plan = BlueIcePlanner.evaluateChunk(
+            com.wegener.climate.MacroClimate.seed(), x0, z0, floorH, waterTop, lava, isIceSpikesCol);
+        if (plan == null) return;
+
+        var blueSt = net.minecraft.world.level.block.Blocks.BLUE_ICE.defaultBlockState();
+        var packedSt = net.minecraft.world.level.block.Blocks.PACKED_ICE.defaultBlockState();
+        var iceSt = net.minecraft.world.level.block.Blocks.ICE.defaultBlockState();
+        var snowSt = net.minecraft.world.level.block.Blocks.SNOW_BLOCK.defaultBlockState();
+        var airSt = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        int maxBuildY = chunk.getMaxBuildHeight() - 1;
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = x0 + lx;
+                int colIdx = (lz << 4) | lx;
+                int yMaxP = Math.min(maxBuildY, plan.maxY);
+                for (int y = Math.max(minBuildY + 1, plan.minY); y <= yMaxP; y++) {
+                    byte act = plan.actionAt(lx, y, lz);
+                    if (act == BlueIcePlanner.ACT_NONE) continue;
+                    bp.set(wx, y, wz);
+                    var cur = chunk.getBlockState(bp);
+                    if (cur.is(net.minecraft.world.level.block.Blocks.BEDROCK)) continue;
+                    switch (act) {
+                        case BlueIcePlanner.ACT_BLUE_ICE -> chunk.setBlockState(bp, blueSt, false);
+                        case BlueIcePlanner.ACT_PACKED_ICE -> chunk.setBlockState(bp, packedSt, false);
+                        case BlueIcePlanner.ACT_ICE -> chunk.setBlockState(bp, iceSt, false);
+                        case BlueIcePlanner.ACT_SNOW_BLOCK -> chunk.setBlockState(bp, snowSt, false);
+                        case BlueIcePlanner.ACT_SNOW_LAYER -> {
+                            int layers = Math.max(1, Math.min(8, plan.snowLayers[colIdx]));
+                            chunk.setBlockState(bp, net.minecraft.world.level.block.Blocks.SNOW.defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS, layers), false);
+                        }
+                        case BlueIcePlanner.ACT_AIR -> chunk.setBlockState(bp, airSt, false);
+                    }
+                }
+                int newTop = plan.topSolidY[colIdx];
+                if (newTop > floorH[lz][lx]) {
+                    floorH[lz][lx] = newTop;
                 }
             }
         }
@@ -3094,7 +3161,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 bp.set(sx, y, sz);
                 var gSt = chunk.getBlockState(bp);
                 if (gSt.is(net.minecraft.world.level.block.Blocks.MOSS_BLOCK)) {
-                    if (colHash01(seed, sx, sz, 0x7A101L) < 0.48) {
+                    if (colHash01(seed, sx, sz, 0x7A101L) < 0.24) {
                         chunk.setBlockState(bp.set(sx, y + 1, sz),
                             net.minecraft.world.level.block.Blocks.MOSS_CARPET.defaultBlockState(), false);
                     }
@@ -3103,7 +3170,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 if (!gSt.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
                         && !gSt.is(net.minecraft.world.level.block.Blocks.PODZOL)) continue;
                 double floraPatch = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7A102L, sx, sz, 20.0, 2, 0.5);
-                double pFlora = zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA ? 0.34 : 0.26;
+                // Wave 4F (Branch 7): 冻原与疏林冻原草本密度回调对齐原版舒朗极地质感（0.34/0.26 -> 0.15/0.10）
+                double pFlora = zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA ? 0.15 : 0.10;
                 double roll = colHash01(seed, sx, sz, 0x7A103L);
                 if (roll >= pFlora * (0.45 + 0.90 * floraPatch)) continue;
                 double pick = colHash01(seed, sx, sz, 0x7A104L);

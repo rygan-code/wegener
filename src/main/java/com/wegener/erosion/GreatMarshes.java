@@ -192,6 +192,18 @@ public final class GreatMarshes {
 
         double riverFade = sstep(0.0, 3.0, riverEdge);
         double out = h;
+        // Wave 4F (Branch 6): 穿泽/贴泽河段水面仅略高于大泽（0 < riverWL - localWL <= 1.25）时同步浅微下切河槽，
+        // 配合 alignRiverWater 让河面与大泽同层平齐且保持通航水深，杜绝河岸被 raiseBanks 垫高 1 格
+        if (Double.isFinite(riverWL) && localWL >= SEA + 0.1 && riverWL > localWL && riverWL - localWL <= 1.30
+                && distGrid <= 26.0 && riverEdge <= 2.5) {
+            double drop = riverWL - localWL;
+            double wAlign = (1.0 - sstep(10.0, 26.0, distGrid)) * (1.0 - sstep(0.95, 1.30, drop))
+                * (1.0 - sstep(0.0, 2.5, riverEdge));
+            if (wAlign > 1e-4) {
+                double cut = drop * wAlign;
+                out = Math.max(SEA - 4.0, out - cut);
+            }
+        }
         if (sagVal > 1e-5) {
             double wetMaskW = sstep(0.055, 0.20, domVal) * (1.0 - sstep(1.5, 3.45, distGrid));
             double clampedSag = Math.min(MAX_SLOUGH_CUT, sagVal * bedFade * wetMaskW);
@@ -279,6 +291,24 @@ public final class GreatMarshes {
         }
         if (Double.isNaN(wl) || finalBed >= wl - 1e-6) return Double.NaN;
         return wl;
+    }
+
+    /** Wave 4F (Branch 6): 穿泽/贴泽河流水面平滑落齐至大泽潜水面（仅处理 0 < riverWL - localWL <= 1.30 且 localWL > SEA），消除 1 格垫岸。 */
+    static double alignRiverWater(double x, double z, double riverWL, double finalBed) {
+        if (Double.isNaN(riverWL) || riverWL > 118.0 || finalBed > 118.0) return riverWL;
+        Basin b = at(x, z);
+        if (b == null) return riverWL;
+        double[] smp = SAMPLE_OUT.get();
+        sampleBasin(b, x, z, smp);
+        double distGrid = smp[2];
+        double localWL = smp[7];
+        if (!Double.isFinite(localWL) || localWL < SEA + 0.1 || distGrid > 26.0) return riverWL;
+        double drop = riverWL - localWL;
+        if (drop <= 1e-4 || drop > 1.30) return riverWL;
+        double wAlign = (1.0 - sstep(10.0, 26.0, distGrid)) * (1.0 - sstep(0.95, 1.30, drop));
+        if (wAlign <= 1e-4) return riverWL;
+        double aligned = riverWL - drop * wAlign;
+        return finalBed < aligned - 1e-6 ? aligned : riverWL;
     }
 
     /** 预判是否位于大泽湿区核心（供 Ponds/Creeks/Oxbows 接入与避让；不含旱岛）。 */

@@ -818,17 +818,17 @@ public final class WegenerBiomeLandforms {
                         || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x, y0 - 1, z + 1)));
                     if (nearWater) {
                         double roll = hash01(seed, x, z, 0xB0635CL);
-                        if (roll < 0.09) {
+                        if (roll < 0.045) {
                             chunk.setBlockState(bp.set(x, y0 + 1, z), cottongrass, false);
-                        } else if (roll < 0.17) {
+                        } else if (roll < 0.085) {
                             chunk.setBlockState(bp.set(x, y0 + 1, z), fern, false);
-                        } else if (roll < 0.24) {
+                        } else if (roll < 0.12) {
                             chunk.setBlockState(bp.set(x, y0 + 1, z), mossCarpet, false);
                         }
                     } else if (!floor.is(Blocks.MUD)) {
                         double roll = hash01(seed, x, z, 0xB0631CL);
-                        if (roll < 0.10) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), (roll < 0.06 ? mossCarpet : lichen), false);
+                        if (roll < 0.05) {
+                            chunk.setBlockState(bp.set(x, y0 + 1, z), (roll < 0.03 ? mossCarpet : lichen), false);
                         }
                     }
                 }
@@ -874,9 +874,9 @@ public final class WegenerBiomeLandforms {
                     double rWater = hash01(seed, x, z, 0x94A74BL);
                     boolean deep2 = y0 + 2 < maxBuildY && atY2.is(Blocks.WATER);
                     if (!deep2 && atY2.isAir() && MacroHydro.riverEdgeDistance(x, z) > 1.5) {
-                        // 1 格浅水挺水苇荡带：成团缀生水淹香蒲与泽苇，保留开阔水面
+                        // 1 格浅水挺水苇荡带：成团缀生水淹香蒲与泽苇，保留开阔水面（Wave 4F 回调密度对齐原版舒朗风格）
                         double beltFbm = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A761L, x, z, 18.0, 2, 0.5);
-                        if (beltFbm > 0.56 && rWater < 0.26 * Math.min(1.0, (beltFbm - 0.50) * 2.2)) {
+                        if (beltFbm > 0.60 && rWater < 0.14 * Math.min(1.0, (beltFbm - 0.54) * 2.2)) {
                             double kindFbm = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A762L, x, z, 28.0, 2, 0.5);
                             Block reed = kindFbm < 0.62 ? marshReed : cattail;
                             chunk.setBlockState(bp.set(x, y0 + 1, z), reed.defaultBlockState()
@@ -947,8 +947,8 @@ public final class WegenerBiomeLandforms {
                             && !floor.is(Blocks.SAND)) {
                         double strandFbm = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A765L, x, z, 20.0, 2, 0.5);
                         double roll = hash01(seed, x, z, 0x94A75EL);
-                        double density = lowWater ? 0.12 : 0.05;
-                        if (strandFbm > 0.54 && roll < density) {
+                        double density = lowWater ? 0.06 : 0.025;
+                        if (strandFbm > 0.58 && roll < density) {
                             double kindFbm = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A766L, x, z, 26.0, 2, 0.5);
                             Block tall = kindFbm < 0.44 ? marshReed : (kindFbm < 0.72 ? cattail : Blocks.TALL_GRASS);
                             BlockState lower = tall.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER);
