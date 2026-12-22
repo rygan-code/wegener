@@ -42,7 +42,10 @@ final class LakeShore {
         final double[] outL = new double[4];
         final double[] outDepth = new double[4];
         final double[] outK = new double[4];
+        final boolean[] outFine16 = new boolean[4];
     }
+
+    private static final double FINE16_LEVEL_MIN = 0.04;
 
     private static final ThreadLocal<QuadMemo> QM = ThreadLocal.withInitial(QuadMemo::new);
 
@@ -73,12 +76,22 @@ final class LakeShore {
         double clear = Double.NaN;
         for (int i = 0; i < cnt; i++) {
             double s = m.outS[i], L = m.outL[i];
-            // Wave 4F (Branch 5): 将 64m 细湖低鞍天然湖堤闭合范围从 L-1.8 放宽至 L-10.5（平滑淡入且不填深海），
-            // 消除湖界 s=0.25 跨过低洼缺口时因放弃闭合而触发 raiseBanks 筑出的直立湖岸崖壁；出湖河口由 channelRimClear 自动让行
-            if (s > 0.05 && s < 0.50 && hCarved >= Math.max(MacroHydro.SEA - 2.0, L - 10.5) && hCarved < L + 0.5) {
-                double lowFade = MacroHydro.sstep01((hCarved - (L - 10.5)) / 2.0);
+            if (m.outFine16[i]) {
+                // Wave 4G: 16m 岸带已将全部封闭湖湾按真实等高线漫满，彻底废除高大坝垫岸；
+                // 仅在 16m 岸环最外边界 s ∈ (0.005, 0.10) 保留 <= 1.0 格微幅防裂隙兜底（并让行河口）
+                if (s > 0.005 && s < 0.10 && hCarved >= L - 1.0 && hCarved < L + 0.30) {
+                    double lowFade = MacroHydro.sstep01((hCarved - (L - 1.0)) / 0.35);
+                    double rimT = MacroHydro.sstep01((s - 0.005) / 0.035)
+                                * (1.0 - MacroHydro.sstep01((s - 0.04) / 0.06)) * lowFade;
+                    if (rimT > 0.0) {
+                        if (Double.isNaN(clear)) clear = channelRimClear(ch);
+                        double cand = hCarved + (L + 0.28 - hCarved) * rimT * clear;
+                        if (cand > hOut) hOut = cand;
+                    }
+                }
+            } else if (s > 0.05 && s < 0.50 && hCarved >= L - 1.8 && hCarved < L + 0.5) {
                 double rimT = MacroHydro.sstep01((s - 0.05) / 0.15)
-                            * (1.0 - MacroHydro.sstep01((s - 0.25) / 0.25)) * lowFade;
+                            * (1.0 - MacroHydro.sstep01((s - 0.25) / 0.25));
                 if (rimT > 0.0) {
                     if (Double.isNaN(clear)) clear = channelRimClear(ch);
                     double cand = hCarved + (L + 0.4 - hCarved) * rimT * clear;
@@ -97,14 +110,15 @@ final class LakeShore {
         double bestL = Double.NaN;
         for (int i = 0; i < cnt; i++) {
             double L = m.outL[i];
-            if (m.outS[i] >= RIM_PEAK && bed < L && (Double.isNaN(bestL) || L > bestL)) {
+            double sMin = m.outFine16[i] ? FINE16_LEVEL_MIN : RIM_PEAK;
+            if (m.outS[i] >= sMin && bed < L && (Double.isNaN(bestL) || L > bestL)) {
                 bestL = L;
             }
         }
         return bestL;
     }
 
-    /** 基于连续湖岸权重 s 的平滑保护衰减 ∈ [0, 1]（在 s→0 处平稳回到 1，避免 s=0.25 硬切）。 */
+    /** 基于连续湖岸权重 s 的平滑保护衰减 ∈ [0, 1]（在 s→0 处平稳回到 1，避免岸线硬切）。 */
     static double shoreFade(double x, double z, double h, double span) {
         State st = STATE;
         QuadMemo m = QM.get();
@@ -113,7 +127,8 @@ final class LakeShore {
         double sp = Math.max(0.5, span);
         double fade = 1.0;
         for (int i = 0; i < cnt; i++) {
-            double wLake = MacroHydro.sstep01(m.outS[i] / RIM_PEAK);
+            double sRef = m.outFine16[i] ? 0.16 : RIM_PEAK;
+            double wLake = MacroHydro.sstep01(m.outS[i] / sRef);
             double hf = MacroHydro.sstep01((h - (m.outL[i] + 0.5)) / sp);
             double f = 1.0 - wLake * (1.0 - hf);
             if (f < fade) fade = f;
@@ -121,7 +136,7 @@ final class LakeShore {
         return fade;
     }
 
-    /** 连续湖岸平面不规则扰动包络 ∈ [0, 1]（在 s→0 及湖面上下端平稳归零，消灭 bed=L 与 s=0.25 岸线跳变）。 */
+    /** 连续湖岸平面不规则扰动包络 ∈ [0, 1]（在 s→0 及湖面上下端平稳归零，消灭 bed=L 岸线跳变）。 */
     static double shoreIrregEnvelope(double x, double z, double h) {
         State st = STATE;
         QuadMemo m = QM.get();
@@ -130,7 +145,8 @@ final class LakeShore {
         double env = 0.0;
         for (int i = 0; i < cnt; i++) {
             double L = m.outL[i];
-            double sW = MacroHydro.sstep01(m.outS[i] / RIM_PEAK);
+            double sRef = m.outFine16[i] ? 0.16 : RIM_PEAK;
+            double sW = MacroHydro.sstep01(m.outS[i] / sRef);
             double hW = MacroHydro.sstep01((h - (L - 4.2)) / 3.4) * (1.0 - MacroHydro.sstep01((h - (L + 0.6)) / 3.2));
             double cand = sW * hW;
             if (cand > env) env = cand;
@@ -174,6 +190,7 @@ final class LakeShore {
                 m.outL[cnt] = b.level;
                 m.outDepth[cnt] = b.maxDepth;
                 m.outK[cnt] = b.shoreK;
+                m.outFine16[cnt] = b.basin.hasFine16();
                 cnt++;
                 if (cnt >= 4) break;
             }
@@ -239,6 +256,7 @@ final class LakeShore {
                 m.outL[cnt] = L;
                 m.outDepth[cnt] = genDepth;
                 m.outK[cnt] = genK;
+                m.outFine16[cnt] = false;
                 cnt++;
             }
         }

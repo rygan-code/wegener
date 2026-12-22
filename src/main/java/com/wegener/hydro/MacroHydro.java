@@ -154,6 +154,10 @@ public final class MacroHydro {
         final double maxDepth, shoreK, paleoFill;
         final double playaEqLevel, playaCrustLevel;
         final byte[] wetMask;
+        private volatile boolean fine16Built;
+        private int sx16, sz16, w16, h16;
+        private byte[] wetMask16;
+        private double world16MinX, world16MinZ, world16MaxX, world16MaxZ;
         final long[] coveredCoarseKeys;
         final float[] hGrid;
         final double spillWetX, spillWetZ, sillOutX, sillOutZ;
@@ -187,12 +191,38 @@ public final class MacroHydro {
             this.playaEqLevel = playaEqLevel;
             this.playaCrustLevel = playaCrustLevel;
             this.wetMask = wetMask;
+            this.fine16Built = drained || dry || wetMask == null || w < 2 || gh < 2;
             this.coveredCoarseKeys = coveredCoarseKeys;
             this.hGrid = hGrid;
             this.spillWetX = spillWetX;
             this.spillWetZ = spillWetZ;
             this.sillOutX = sillOutX;
             this.sillOutZ = sillOutZ;
+        }
+
+        private void ensureFine16() {
+            if (fine16Built) return;
+            synchronized (this) {
+                if (fine16Built) return;
+                Fine16MaskBuilt built = buildLazyWetMask16(fx0, fz0, w, gh, wetMask, eqLevel, coveredCoarseKeys);
+                if (built != null) {
+                    this.sx16 = built.sx16;
+                    this.sz16 = built.sz16;
+                    this.w16 = built.w16;
+                    this.h16 = built.h16;
+                    this.world16MinX = built.sx16 * 16.0;
+                    this.world16MinZ = built.sz16 * 16.0;
+                    this.world16MaxX = (built.sx16 + built.w16) * 16.0;
+                    this.world16MaxZ = (built.sz16 + built.h16) * 16.0;
+                    this.wetMask16 = built.wetMask16;
+                }
+                this.fine16Built = true;
+            }
+        }
+
+        boolean hasFine16() {
+            if (!fine16Built) ensureFine16();
+            return wetMask16 != null && w16 >= 2 && h16 >= 2;
         }
 
         boolean coversCoarse(int cx, int cz) {
@@ -439,7 +469,32 @@ public final class MacroHydro {
         }
 
         double sampleWetS(double x, double z) {
-            if (drained || dry || wetMask == null || w < 2 || gh < 2) return 0.0;
+            if (drained || dry) return 0.0;
+            if (x < worldMinX - 144.0 || x > worldMaxX + 144.0 || z < worldMinZ - 144.0 || z > worldMaxZ + 144.0) {
+                return 0.0;
+            }
+            if (!fine16Built) ensureFine16();
+            byte[] wm16 = this.wetMask16;
+            if (wm16 != null && w16 >= 2 && h16 >= 2) {
+                if (x < world16MinX - 16.0 || x > world16MaxX + 16.0 || z < world16MinZ - 16.0 || z > world16MaxZ + 16.0) {
+                    return 0.0;
+                }
+                double gx = (x - 8.0) / 16.0 - sx16;
+                double gz = (z - 8.0) / 16.0 - sz16;
+                int ix = (int) Math.floor(gx);
+                int iz = (int) Math.floor(gz);
+                if (ix < 0 || ix >= w16 - 1 || iz < 0 || iz >= h16 - 1) return 0.0;
+                double tx = gx - ix, tz = gz - iz;
+                int idx = iz * w16 + ix;
+                double m00 = wm16[idx] != 0 ? 1.0 : 0.0;
+                double m10 = wm16[idx + 1] != 0 ? 1.0 : 0.0;
+                double m01 = wm16[idx + w16] != 0 ? 1.0 : 0.0;
+                double m11 = wm16[idx + w16 + 1] != 0 ? 1.0 : 0.0;
+                if (m00 + m10 + m01 + m11 <= 0.0) return 0.0;
+                return ((m00 + (m10 - m00) * tx) * (1.0 - tz))
+                     + ((m01 + (m11 - m01) * tx) * tz);
+            }
+            if (wetMask == null || w < 2 || gh < 2) return 0.0;
             if (x < worldMinX - 64.0 || x > worldMaxX + 64.0 || z < worldMinZ - 64.0 || z > worldMaxZ + 64.0) {
                 return 0.0;
             }
@@ -920,20 +975,31 @@ public final class MacroHydro {
         return h;
     }
 
-    /** Wave 4F (Branch 1): O(1) 判定河道法向两侧是否均被高于水面的山体围闭（区分封闭断层深槽与敞开构造大断崖）。 */
-    private static boolean isEnclosedTrench(double cpx, double cpz, double tx, double tz, double ww, double surf) {
+    /** Wave 4G: 沿河道法向两侧探明天然高于水面（>= surf + 0.5）的真实山壁距离；仅两侧均在 ww+62 内围闭时返回贴壁回水半宽，否则 0。 */
+    private static double enclosedTrenchWallReach(double cpx, double cpz, double tx, double tz, double ww, double surf) {
         double tLen = Math.hypot(tx, tz);
-        if (tLen < 1e-6) return false;
+        if (tLen < 1e-6) return 0.0;
         double nx = -tz / tLen, nz = tx / tLen;
         double thr = surf + 0.5;
-        double d1 = ww + 18.0, d2 = ww + 34.0, d3 = ww + 54.0;
-        boolean leftOk = preHydroHeight(cpx + nx * d1, cpz + nz * d1) >= thr
-            || preHydroHeight(cpx + nx * d2, cpz + nz * d2) >= thr
-            || preHydroHeight(cpx + nx * d3, cpz + nz * d3) >= thr;
-        if (!leftOk) return false;
-        return preHydroHeight(cpx - nx * d1, cpz - nz * d1) >= thr
-            || preHydroHeight(cpx - nx * d2, cpz - nz * d2) >= thr
-            || preHydroHeight(cpx - nx * d3, cpz - nz * d3) >= thr;
+        double leftW = -1.0;
+        for (int k = 0; k < 5; k++) {
+            double d = ww + 14.0 + k * 12.0; // ww + {14, 26, 38, 50, 62}
+            if (preHydroHeight(cpx + nx * d, cpz + nz * d) >= thr) {
+                leftW = d;
+                break;
+            }
+        }
+        if (leftW < 0.0) return 0.0;
+        double rightW = -1.0;
+        for (int k = 0; k < 5; k++) {
+            double d = ww + 14.0 + k * 12.0;
+            if (preHydroHeight(cpx - nx * d, cpz - nz * d) >= thr) {
+                rightW = d;
+                break;
+            }
+        }
+        if (rightW < 0.0) return 0.0;
+        return Math.min(ww + 66.0, Math.max(leftW, rightW) + 6.0);
     }
 
     /** 单条河段刻出的谷面：河槽（抛物线）/ 泛滥平原（平）/ 谷壁；谷外 = 原地形。 */
@@ -973,31 +1039,6 @@ public final class MacroHydro {
                 hIn = Math.min(h1, Math.max(hIn, hBack) + tSm * tSm * k * 0.25);
             }
             out = f >= 1.0 ? hIn : h1 + (hIn - h1) * f;
-        }
-        // Wave 4F (Branch 1 鞍口兜底): 封闭断层深槽回水外缘若偶遇斜向/横向低鞍口（h1 < ch.level），
-        // 用 1:6.5 宽缓冲积扇坡在 slackMaxW 边界平滑封口至 ch.level + 0.55，杜绝垂直水壁与 raiseBanks 直墙
-        double ww = Math.max(1.0, ch.width);
-        if (!ch.wash && ch.endFade > 1e-4 && ch.bedMorph < 0.5 && ch.slackMaxW > ww + 0.5
-                && ch.dist > ww && h1 < ch.level) {
-            double dep = ch.level - h1;
-            boolean deepTrenchRim = dep >= 3.5 && dep <= 11.5 && ch.level > SEA + 1.5
-                && isEnclosedTrench(ch.cpx, ch.cpz, ch.tx, ch.tz, ww, ch.level);
-            if (deepTrenchRim) {
-                double tailW = Math.max(14.0, 6.5 * dep);
-                if (ch.dist <= ch.slackMaxW + tailW) {
-                    double depRimW = (1.0 - sstep01((dep - 10.0) / 1.8)) * sstep01((ch.slackMaxW - ww) / 1.5);
-                    double innerW = Math.max(3.0, 0.30 * (ch.slackMaxW - ww));
-                    double innerStart = Math.max(ww, ch.slackMaxW - innerW);
-                    double shape = ch.dist <= ch.slackMaxW
-                        ? sstep01((ch.dist - innerStart) / Math.max(1.0, ch.slackMaxW - innerStart))
-                        : (1.0 - rampC1((ch.dist - ch.slackMaxW) / tailW));
-                    double bell = shape * depRimW * ch.endFade;
-                    double rimTarget = ch.level + 0.55;
-                    if (bell > 0.0 && rimTarget > out) {
-                        out = out + (rimTarget - out) * bell;
-                    }
-                }
-            }
         }
         return out;
     }
@@ -1205,22 +1246,28 @@ public final class MacroHydro {
             double vTarget = Math.min(h1, Math.max(normalH, bankLow + vRise));
             out = normalH + (vTarget - normalH) * vCutW;
         }
-        if (!ch.wash && ch.bedMorph < 0.5 && ch.slackMaxW > ww && ch.dist > ww
-                && h1 < ch.level && ch.level - h1 < 4.2) {
-            double dep = ch.level - h1;
-            double tailW = Math.max(6.0, 2.0 * dep + 4.0);
-            if (ch.dist <= ch.slackMaxW + tailW) {
-                double depRimW = sstep01(dep / 0.35) * (1.0 - sstep01((dep - 3.5) / 0.7))
-                    * sstep01((ch.slackMaxW - ww) / 0.6);
-                double innerW = Math.max(2.5, 0.35 * (ch.slackMaxW - ww));
-                double innerStart = Math.max(ww, ch.slackMaxW - innerW);
-                double shape = ch.dist <= ch.slackMaxW
-                    ? sstep01((ch.dist - innerStart) / Math.max(1.0, ch.slackMaxW - innerStart))
-                    : (1.0 - sstep01((ch.dist - ch.slackMaxW) / tailW));
-                double bell = shape * depRimW;
-                double rimTarget = ch.level + 0.65;
-                if (bell > 0.0 && rimTarget > out) {
-                    out = out + (rimTarget - out) * bell;
+        // Wave 4G: 封闭构造断层深槽已由天然山壁贴壁围闭，且入湖河口身处同水位湖泊内时绝不筑河堤；
+        // 开阔冲积平原河将天然堤收紧为真实冲积地貌尺度（高差 < 2.2 格、外坡放缓至 1:6 柔和漫滩草坡）
+        if (!ch.wash && !ch.enclosedTrench && ch.bedMorph < 0.5 && ch.slackMaxW > ww && ch.dist > ww
+                && h1 < ch.level && ch.level - h1 < 2.2) {
+            double[] cqLev = CARVE_Q.get();
+            double nearLk = nearWetLakeLevel(st, cqLev[0], cqLev[1]);
+            if (Double.isNaN(nearLk) || nearLk < ch.level - 0.5) {
+                double dep = ch.level - h1;
+                double tailW = Math.max(10.0, 6.0 * dep);
+                if (ch.dist <= ch.slackMaxW + tailW) {
+                    double depRimW = sstep01(dep / 0.35) * (1.0 - sstep01((dep - 1.6) / 0.6))
+                        * sstep01((ch.slackMaxW - ww) / 0.6);
+                    double innerW = Math.max(2.5, 0.35 * (ch.slackMaxW - ww));
+                    double innerStart = Math.max(ww, ch.slackMaxW - innerW);
+                    double shape = ch.dist <= ch.slackMaxW
+                        ? sstep01((ch.dist - innerStart) / Math.max(1.0, ch.slackMaxW - innerStart))
+                        : (1.0 - rampC1((ch.dist - ch.slackMaxW) / tailW));
+                    double bell = shape * depRimW;
+                    double rimTarget = ch.level + 0.55;
+                    if (bell > 0.0 && rimTarget > out) {
+                        out = out + (rimTarget - out) * bell;
+                    }
                 }
             }
         }
@@ -1489,7 +1536,7 @@ public final class MacroHydro {
                         if (!nearWet) return Double.NaN;
                     }
                 }
-                ch = channelAtIfWetHit(st, x, z, 36.0);
+                ch = channelAtIfWetHitOrTrench(st, x, z);
                 if (ch == null) return Double.NaN;
             }
         }
@@ -1509,9 +1556,9 @@ public final class MacroHydro {
             }
             double rawSurf = effWaterSurf(c);
             double surf = applyCap ? ElevationCap.softTopCap(rawSurf) : rawSurf;
-            if (inSlack && cBed >= surf - 0.15) continue;
+            if (inSlack && cBed >= surf - (c.enclosedTrench ? 0.0 : 0.15)) continue;
             if (inMain && cBed >= surf) continue;
-            // Wave 4F (Branch 1): 区分“被更低邻河切穿的悬河 / 敞开大断崖”与“两侧山崖围闭的原生构造断层深槽”
+            // Wave 4F/4G: 区分“被更低邻河切穿的悬河 / 敞开大断崖”与“两侧山崖围闭的原生构造断层深槽”
             boolean hasLowerOverlap = false;
             if (ch.second != null) {
                 for (Channel c2 = ch; c2 != null; c2 = c2.second) {
@@ -1523,12 +1570,12 @@ public final class MacroHydro {
                     }
                 }
             }
-            boolean needDepthOrCliffCheck = (surf - cBed > c.depth + 3.0)
-                || (inMain && rawSurf > SEA + 2.5 && !c.subSeaBasin && c.dist > 0.30 * ww);
-            boolean enclosedTrench = false;
+            boolean enclosedTrench = c.enclosedTrench && !hasLowerOverlap;
+            boolean needDepthOrCliffCheck = !enclosedTrench && ((surf - cBed > c.depth + 3.0)
+                || (inMain && rawSurf > SEA + 2.5 && !c.subSeaBasin && c.dist > 0.30 * ww));
             if (needDepthOrCliffCheck && !hasLowerOverlap && rawSurf > SEA + 1.5 && !c.subSeaBasin) {
                 double hPreChk = preHydroHeight(x, z);
-                if (hPreChk < rawSurf - 1.5 && isEnclosedTrench(c.cpx, c.cpz, c.tx, c.tz, ww, rawSurf)) {
+                if (hPreChk < rawSurf - 1.5 && enclosedTrenchWallReach(c.cpx, c.cpz, c.tx, c.tz, ww, rawSurf) > 0.0) {
                     enclosedTrench = true;
                 }
             }
@@ -2578,6 +2625,7 @@ public final class MacroHydro {
         double wetWidth = -1.0;        // >=0 时为失水末端缩窄后的湿水半宽（0 表示完全干涸）
         double waterSurf = Double.NaN; // 有限时为失水末端沉降至床面的液面高程
         double slackMaxW;              // 0.5.0：缓流漫滩静水最大半宽（仅在谷底低洼 below waterSurf 时成水）
+        boolean enclosedTrench;        // Wave 4G：两侧被高于水面的天然山壁围闭的构造断层深槽（水平面贴壁零筑堤）
         double headPin = 1.0;          // 0.6.0：喀斯特大泉出口紧谷渐展因子（0 洞口基岩狭谷 -> 1 常规下游谷宽）
         Channel second;  // 0080g：次近河段（谷面取两者较低 → 两河谷交界处不跳）
         double shoal() {
@@ -5288,8 +5336,9 @@ public final class MacroHydro {
         double lvSpan = (Double.isFinite(l0) && Double.isFinite(l2)) ? Math.abs(l0 - l2) : 0.0;
         double monoExtra = pc.fallDrop > 0.0
             ? Math.max(18.0, wwBank + 6.0)
-            : Math.min(180.0, Math.max(64.0, lvSpan * 2.4));
+            : Math.min(180.0, Math.max(68.0, lvSpan * 2.4));
         double monoReach = Math.max(bankEdge, slackBound) + monoExtra;
+        ch.enclosedTrench = false;
         if (!coarse && !wash && d <= monoReach) {
             double[] co = cmemo(st).crossOut;
             if (lvSpan >= 2.0) {
@@ -5306,14 +5355,19 @@ public final class MacroHydro {
             double slackLvFade = sstep01((lvMono - (baseFloor + 0.45)) / 0.85);
             double slackDepFade = sstep01((lvMono - h1q) / 0.35) * (1.0 - sstep01((lvMono - h1q - 2.0) / 1.4));
             double slackExtra = slackExtraMax * slackLvFade * slackDepFade;
-            // Wave 4F (Branch 1): 封闭构造断层深槽回水——允许回水贴紧两侧天然高于水面的山脚（消除干坑断流与单侧 7m 垫岸）
+            // Wave 4G: 封闭构造断层深槽按横断面中心水深与两侧真实山壁距离定界（不随浅岸 h1q 回缩，水面直接贴抵真实山脚、零谷内假堤）
             if (!coarse && !wash && !isLosing && !pc.offshore && slackSlopeFade > 1e-3
-                    && lvMono > SEA + 1.5 && h1q < lvMono - 0.5 && lvMono - h1q <= 12.0
-                    && isEnclosedTrench(cpx, cpz, ch.tx, ch.tz, wwBank, lvMono)) {
-                double depT = lvMono - h1q;
-                double trenchFade = sstep01((depT - 0.5) / 1.0) * (1.0 - sstep01((depT - 10.0) / 2.2));
-                double trenchExtra = Math.min(36.0, Math.max(20.0, 1.0 * wwBank)) * slackSlopeFade * slackLvFade * trenchFade;
-                if (trenchExtra > slackExtra) slackExtra = trenchExtra;
+                    && lvMono > SEA + 1.5 && lvMono - hCross > 0.5 && lvMono - hCross <= 13.0) {
+                double trenchWallW = enclosedTrenchWallReach(cpx, cpz, ch.tx, ch.tz, wwBank, lvMono);
+                if (trenchWallW > wwBank) {
+                    double depC = lvMono - hCross;
+                    double trenchFade = sstep01((depC - 0.5) / 1.0) * (1.0 - sstep01((depC - 11.0) / 2.2));
+                    double trenchExtra = (trenchWallW - wwBank) * slackSlopeFade * slackLvFade * trenchFade;
+                    if (trenchExtra > slackExtra) {
+                        slackExtra = trenchExtra;
+                        ch.enclosedTrench = true;
+                    }
+                }
             }
             ch.slackMaxW = slackExtra > 1e-3 ? wwBank + slackExtra : 0.0;
             double sInc = Math.max(ch.fallSteep, sstep01((locSlope - 0.012) / 0.036));
@@ -8259,6 +8313,45 @@ public final class MacroHydro {
         return false;
     }
 
+    private static boolean mayHitWetChannelOrTrenchInWin(double wx, double wz, Piece[] win) {
+        double hPreLazy = Double.NaN;
+        for (Piece pc : win) {
+            if (piecePolylineWithin(pc, wx, wz, 16.0)) return true;
+            if (!pc.wash && !pc.offshore && pc.segSlope < 0.032 && piecePolylineWithin(pc, wx, wz, 66.0)) {
+                double lvHi = Double.NaN;
+                if (Double.isFinite(pc.l0)) lvHi = pc.l0;
+                if (Double.isFinite(pc.l1)) lvHi = Double.isNaN(lvHi) ? pc.l1 : Math.max(lvHi, pc.l1);
+                if (Double.isFinite(pc.l2)) lvHi = Double.isNaN(lvHi) ? pc.l2 : Math.max(lvHi, pc.l2);
+                if (Double.isFinite(lvHi) && lvHi > SEA + 1.5) {
+                    if (Double.isNaN(hPreLazy)) hPreLazy = preHydroHeight(wx, wz);
+                    if (hPreLazy < lvHi) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Channel channelAtIfWetHitOrTrench(State st, double x, double z) {
+        long qx4 = (long) Math.floor(x * 4.0), qz4 = (long) Math.floor(z * 4.0);
+        double sx = qx4 * 0.25, sz = qz4 * 0.25;
+        if (sx == x && sz == z) {
+            Piece[] win = window(st, cellX(sx), cellZ(sz));
+            if (!mayHitWetChannelOrTrenchInWin(sx, sz, win)) return null;
+            Channel r = channelAtUncachedWithWarp(st, sx, sz, sx, sz, win, Double.NaN);
+            long k = com.wegener.util.HashKeys.of(qx4, qz4);
+            Object cached = r != null ? r : NULL_MARK;
+            if (st.chcols.size() > CHCOL_CACHE_MAX) st.chcols.clear();
+            st.chcols.put(k, cached);
+            CMemo m = cmemo(st);
+            int slot = slot128(qx4, qz4);
+            m.chQx[slot] = qx4; m.chQz[slot] = qz4; m.chV[slot] = cached;
+            return r;
+        }
+        Piece[] win = window(st, cellX(x), cellZ(z));
+        if (!mayHitWetChannelOrTrenchInWin(x, z, win)) return null;
+        return channelAt(st, x, z);
+    }
+
     private static Channel channelAtIfWetHit(State st, double x, double z, double extraReach) {
         long qx4 = (long) Math.floor(x * 4.0), qz4 = (long) Math.floor(z * 4.0);
         double sx = qx4 * 0.25, sz = qz4 * 0.25;
@@ -8361,7 +8454,9 @@ public final class MacroHydro {
             if (c.slackMaxW > ww && c.dist < c.slackMaxW) {
                 double b = finalHeight(st, x, z);
                 double s = effWaterSurf(c);
-                if (b < s - 0.15 && s - b <= c.depth + 3.0) return true;
+                double tol = c.enclosedTrench ? (c.depth + 13.0) : (c.depth + 3.0);
+                double margin = c.enclosedTrench ? 0.0 : 0.15;
+                if (b < s - margin && s - b <= tol) return true;
             }
         }
         return false;
@@ -10058,28 +10153,53 @@ public final class MacroHydro {
                     inComp = new boolean[n];
                     for (int idx : compCells) inComp[idx] = true;
                     wetMask = new byte[n];
-                    int bfsH = 0, bfsT = 0;
                     int[] bfsQ = new int[qt];
-                    if (hGrid[minGridIdx] < eqLevel - 1e-4) {
-                        wetMask[minGridIdx] = 1;
-                        bfsQ[bfsT++] = minGridIdx;
-                    }
-                    while (bfsH < bfsT) {
-                        int idx = bfsQ[bfsH++];
-                        kWet++;
-                        int ci = idx % w, cj = idx / w;
-                        long ck = rawKey(Math.floorDiv(fx0 + ci, 8), Math.floorDiv(fz0 + cj, 8));
-                        wetCountByCoarse.merge(ck, 1, Integer::sum);
-                        for (int d = 0; d < 8; d++) {
-                            int ni = ci + NEIGHBORS[d][0], nj = cj + NEIGHBORS[d][1];
-                            if (ni < 0 || ni >= w || nj < 0 || nj >= gh) continue;
-                            int nidx = nj * w + ni;
-                            if (wetMask[nidx] != 0 || !inComp[nidx] || hGrid[nidx] >= eqLevel - 1e-4) continue;
-                            wetMask[nidx] = 1;
-                            bfsQ[bfsT++] = nidx;
+                    double minDepthReq = exo ? 3.0 : 2.5;
+                    boolean drained16 = false;
+                    for (int pass16 = 0; pass16 < 2; pass16++) {
+                        java.util.Arrays.fill(wetMask, (byte) 0);
+                        wetCountByCoarse.clear();
+                        kWet = 0;
+                        int bfsH = 0, bfsT = 0;
+                        if (hGrid[minGridIdx] < eqLevel - 1e-4) {
+                            wetMask[minGridIdx] = 1;
+                            bfsQ[bfsT++] = minGridIdx;
                         }
+                        while (bfsH < bfsT) {
+                            int idx = bfsQ[bfsH++];
+                            kWet++;
+                            int ci = idx % w, cj = idx / w;
+                            long ck = rawKey(Math.floorDiv(fx0 + ci, 8), Math.floorDiv(fz0 + cj, 8));
+                            wetCountByCoarse.merge(ck, 1, Integer::sum);
+                            for (int d = 0; d < 8; d++) {
+                                int ni = ci + NEIGHBORS[d][0], nj = cj + NEIGHBORS[d][1];
+                                if (ni < 0 || ni >= w || nj < 0 || nj >= gh) continue;
+                                int nidx = nj * w + ni;
+                                if (wetMask[nidx] != 0 || !inComp[nidx] || hGrid[nidx] >= eqLevel - 1e-4) continue;
+                                wetMask[nidx] = 1;
+                                bfsQ[bfsT++] = nidx;
+                            }
+                        }
+                        if (kWet < 16) {
+                            drained16 = true;
+                            break;
+                        }
+                        // Wave 4G: 16m 岸带惰性单遍 Priority-Flood 校验真外泄隘口（仅按需采外缘低地，河流/三角洲读取 eqLevel 前完成）
+                        double lSill16 = findFine16EscapeSill(fx0, fz0, w, gh, wetMask, eqLevel);
+                        if (lSill16 >= eqLevel - 1e-4) {
+                            break;
+                        }
+                        if (lSill16 <= SEA + 0.5 || lSill16 - hMin < minDepthReq) {
+                            drained16 = true;
+                            break;
+                        }
+                        eqLevel = lSill16;
                     }
-                    if (kWet < 16) continue;
+                    if (drained16 || kWet < 16) continue;
+                    // 若 16m 下调了水位，同步检查干缩判据（保持热力学口径一致）
+                    if (shrinkingEndo && (lSill - eqLevel) < 2.0) {
+                        shrinkingEndo = false;
+                    }
                 }
 
                 // 仅在 sKeySet 内选取最终粗湖格，确保 isLakeCell 与请求顺序完全无关 (P6)
@@ -10384,6 +10504,277 @@ public final class MacroHydro {
         } finally {
             active.remove(anchorCluster);
         }
+    }
+
+    /** Wave 4G: 16m 连通湿掩膜惰性构建结果（仅在区块实际访问该湖岸带时按需构建并缓存）。 */
+    private static final class Fine16MaskBuilt {
+        final int sx16, sz16, w16, h16;
+        final byte[] wetMask16;
+
+        Fine16MaskBuilt(int sx16, int sz16, int w16, int h16, byte[] wetMask16) {
+            this.sx16 = sx16; this.sz16 = sz16; this.w16 = w16; this.h16 = h16;
+            this.wetMask16 = wetMask16;
+        }
+    }
+
+    /** 构建 64m 湿湖的 ±2 格（128m）岸带拓扑：{dist64, kind16, minBx, minBz, sx16, sz16, w16, h16}。 */
+    private static final class Fine16Topo {
+        final int minBx, minBz, sx16, sz16, w16, h16, band16Cnt;
+        final int[] dist64;
+        final byte[] kind16; // 0=outside, 1=band64, 2=interior wet64
+
+        Fine16Topo(int minBx, int minBz, int sx16, int sz16, int w16, int h16, int band16Cnt,
+                   int[] dist64, byte[] kind16) {
+            this.minBx = minBx; this.minBz = minBz;
+            this.sx16 = sx16; this.sz16 = sz16; this.w16 = w16; this.h16 = h16;
+            this.band16Cnt = band16Cnt; this.dist64 = dist64; this.kind16 = kind16;
+        }
+    }
+
+    private static Fine16Topo buildFine16Topo(int fx0, int fz0, int w, int gh, byte[] wetMask) {
+        int n64 = w * gh;
+        int[] dist64 = new int[n64];
+        java.util.Arrays.fill(dist64, 99);
+        int[] q64 = new int[n64];
+        int qh = 0, qt = 0;
+        for (int i = 0; i < n64; i++) {
+            if (wetMask[i] != 0) {
+                dist64[i] = 0;
+                q64[qt++] = i;
+            }
+        }
+        if (qt == 0) return null;
+        while (qh < qt) {
+            int idx = q64[qh++];
+            int nd = dist64[idx] + 1;
+            if (nd > 2) continue;
+            int ci = idx % w, cj = idx / w;
+            for (int d = 0; d < 8; d++) {
+                int ni = ci + NEIGHBORS[d][0], nj = cj + NEIGHBORS[d][1];
+                if (ni < 0 || ni >= w || nj < 0 || nj >= gh) continue;
+                int nidx = nj * w + ni;
+                if (dist64[nidx] > nd) {
+                    dist64[nidx] = nd;
+                    q64[qt++] = nidx;
+                }
+            }
+        }
+        boolean[] band64 = new boolean[n64];
+        int minBx = w, maxBx = -1, minBz = gh, maxBz = -1;
+        int bandCells64 = 0;
+        for (int cj = 0; cj < gh; cj++) {
+            for (int ci = 0; ci < w; ci++) {
+                int idx = cj * w + ci;
+                int d0 = dist64[idx];
+                if (d0 > 2) continue;
+                if (ci < minBx) minBx = ci;
+                if (ci > maxBx) maxBx = ci;
+                if (cj < minBz) minBz = cj;
+                if (cj > maxBz) maxBz = cj;
+                if (d0 == 1 || d0 == 2) {
+                    band64[idx] = true;
+                    bandCells64++;
+                } else {
+                    for (int d = 0; d < 8; d++) {
+                        int ni = ci + NEIGHBORS[d][0], nj = cj + NEIGHBORS[d][1];
+                        if (ni < 0 || ni >= w || nj < 0 || nj >= gh || dist64[nj * w + ni] > 0) {
+                            band64[idx] = true;
+                            bandCells64++;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (maxBx < minBx || bandCells64 == 0) return null;
+        int w16 = (maxBx - minBx + 1) * 4 + 2;
+        int h16 = (maxBz - minBz + 1) * 4 + 2;
+        int n16 = w16 * h16;
+        if (n16 > 262_144) return null;
+        int sx16 = (fx0 + minBx) * 4 - 1;
+        int sz16 = (fz0 + minBz) * 4 - 1;
+        byte[] kind16 = new byte[n16];
+        int band16Cnt = 0;
+        for (int cj = minBz; cj <= maxBz; cj++) {
+            for (int ci = minBx; ci <= maxBx; ci++) {
+                int idx64 = cj * w + ci;
+                if (dist64[idx64] > 2) continue;
+                byte kd = band64[idx64] ? (byte) 1 : (byte) 2;
+                int bx16 = (ci - minBx) * 4 + 1;
+                int bz16 = (cj - minBz) * 4 + 1;
+                for (int sz = 0; sz < 4; sz++) {
+                    int rowOff = (bz16 + sz) * w16 + bx16;
+                    for (int sx = 0; sx < 4; sx++) {
+                        kind16[rowOff + sx] = kd;
+                        if (kd == 1) band16Cnt++;
+                    }
+                }
+            }
+        }
+        return new Fine16Topo(minBx, minBz, sx16, sz16, w16, h16, band16Cnt, dist64, kind16);
+    }
+
+    /**
+     * Wave 4G: 惰性 16m 岸带单遍 Barnes Priority-Flood：仅在触达外边界低地（h16 < eqLevel）时才向内按需采样
+     * {@code preHydroHeight}，一旦堆顶 >= eqLevel 立即早停（91% 封闭湖仅采外圈 ~150 格，耗时 ~1.5 ms）。
+     */
+    private static double findFine16EscapeSill(int fx0, int fz0, int w, int gh, byte[] wetMask, double eqLevel) {
+        Fine16Topo tp = buildFine16Topo(fx0, fz0, w, gh, wetMask);
+        if (tp == null) return Double.POSITIVE_INFINITY;
+        int w16 = tp.w16, h16 = tp.h16, n16 = w16 * h16;
+        byte[] kind16 = tp.kind16;
+        int[] dist64 = tp.dist64;
+        int[] heapIdx = new int[Math.max(16, tp.band16Cnt)];
+        double[] heapVal = new double[heapIdx.length];
+        int heapSz = 0;
+        boolean[] pfVis = new boolean[n16];
+        for (int lz = 1; lz < h16 - 1; lz++) {
+            int cj = tp.minBz + ((lz - 1) >> 2);
+            double wz = (tp.sz16 + lz) * 16.0 + 8.0;
+            int rowOff = lz * w16;
+            for (int lx = 1; lx < w16 - 1; lx++) {
+                int i16 = rowOff + lx;
+                if (kind16[i16] != 1) continue;
+                int ci = tp.minBx + ((lx - 1) >> 2);
+                if (dist64[cj * w + ci] == 0) continue;
+                if (kind16[i16 - 1] == 0 || kind16[i16 + 1] == 0
+                        || kind16[i16 - w16] == 0 || kind16[i16 + w16] == 0) {
+                    pfVis[i16] = true;
+                    double hv = preHydroHeight((tp.sx16 + lx) * 16.0 + 8.0, wz);
+                    if (hv >= eqLevel) continue; // 剪枝：外缘高地无法经 < eqLevel 路径泄水
+                    int p = heapSz++;
+                    while (p > 0) {
+                        int par = (p - 1) >>> 1;
+                        if (heapVal[par] <= hv) break;
+                        heapIdx[p] = heapIdx[par];
+                        heapVal[p] = heapVal[par];
+                        p = par;
+                    }
+                    heapIdx[p] = i16;
+                    heapVal[p] = hv;
+                }
+            }
+        }
+        while (heapSz > 0) {
+            int u = heapIdx[0];
+            double sp = heapVal[0];
+            heapSz--;
+            if (heapSz > 0) {
+                int lastIdx = heapIdx[heapSz];
+                double lastVal = heapVal[heapSz];
+                int p = 0;
+                while (true) {
+                    int l = (p << 1) + 1;
+                    if (l >= heapSz) break;
+                    int r = l + 1;
+                    int sm = (r < heapSz && heapVal[r] < heapVal[l]) ? r : l;
+                    if (lastVal <= heapVal[sm]) break;
+                    heapIdx[p] = heapIdx[sm];
+                    heapVal[p] = heapVal[sm];
+                    p = sm;
+                }
+                heapIdx[p] = lastIdx;
+                heapVal[p] = lastVal;
+            }
+            if (sp >= eqLevel) break;
+            int ulx = u % w16, ulz = u / w16;
+            int uci = tp.minBx + ((ulx - 1) >> 2), ucj = tp.minBz + ((ulz - 1) >> 2);
+            if (dist64[ucj * w + uci] == 0) {
+                return sp; // 首个被弹出的 64m 湿核子格即为精确最小 16m 外泄隘口高程
+            }
+            int[] nbs = {u - 1, u + 1, u - w16, u + w16};
+            for (int v : nbs) {
+                if (kind16[v] != 1 || pfVis[v]) continue;
+                pfVis[v] = true;
+                int vlx = v % w16, vlz = v / w16;
+                double hv = preHydroHeight((tp.sx16 + vlx) * 16.0 + 8.0, (tp.sz16 + vlz) * 16.0 + 8.0);
+                double nsp = Math.max(sp, hv);
+                if (nsp >= eqLevel) continue;
+                int p = heapSz++;
+                while (p > 0) {
+                    int par = (p - 1) >>> 1;
+                    if (heapVal[par] <= nsp) break;
+                    heapIdx[p] = heapIdx[par];
+                    heapVal[p] = heapVal[par];
+                    p = par;
+                }
+                heapIdx[p] = v;
+                heapVal[p] = nsp;
+            }
+        }
+        return Double.POSITIVE_INFINITY;
+    }
+
+    /** Wave 4G: 惰性 16m 连通湿掩膜 BFS（仅当区块触达该湖时构建一次，P6 完全序无关，只采湿湾与紧邻 1 格岸线）。 */
+    private static Fine16MaskBuilt buildLazyWetMask16(int fx0, int fz0, int w, int gh,
+                                                      byte[] wetMask, double eqLevel, long[] coveredCoarseKeys) {
+        Fine16Topo tp = buildFine16Topo(fx0, fz0, w, gh, wetMask);
+        if (tp == null) return null;
+        int w16 = tp.w16, h16 = tp.h16, n16 = w16 * h16;
+        byte[] kind16 = tp.kind16;
+        java.util.HashSet<Long> haloCoarse = new java.util.HashSet<>(coveredCoarseKeys.length * 12);
+        for (long rk : coveredCoarseKeys) {
+            int cx = (int) rk, cz = (int) (rk >> 32);
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    haloCoarse.add(rawKey(cx + dx, cz + dz));
+                }
+            }
+        }
+        byte[] state16 = new byte[n16]; // 0=unvisited, 1=wet, 2=dry
+        int[] q = new int[n16];
+        int qh = 0, qt = 0;
+        for (int lz = 1; lz < h16 - 1; lz++) {
+            int cj = tp.minBz + ((lz - 1) >> 2);
+            int cCz = Math.floorDiv(tp.sz16 + lz, 32);
+            double wz = (tp.sz16 + lz) * 16.0 + 8.0;
+            int rowOff = lz * w16;
+            for (int lx = 1; lx < w16 - 1; lx++) {
+                int i16 = rowOff + lx;
+                byte kd = kind16[i16];
+                if (kd == 0) continue;
+                int ci = tp.minBx + ((lx - 1) >> 2);
+                if (wetMask[cj * w + ci] == 0) continue;
+                int cCx = Math.floorDiv(tp.sx16 + lx, 32);
+                if (!haloCoarse.contains(rawKey(cCx, cCz))) continue;
+                if (kd == 2) {
+                    state16[i16] = 1;
+                    q[qt++] = i16;
+                } else {
+                    double hv = preHydroHeight((tp.sx16 + lx) * 16.0 + 8.0, wz);
+                    if (hv < eqLevel - 1e-4) {
+                        state16[i16] = 1;
+                        q[qt++] = i16;
+                    } else {
+                        state16[i16] = 2;
+                    }
+                }
+            }
+        }
+        while (qh < qt) {
+            int u = q[qh++];
+            int[] nbs = {u - 1, u + 1, u - w16, u + w16};
+            for (int v : nbs) {
+                if (state16[v] != 0 || kind16[v] != 1) continue;
+                int lx = v % w16, lz = v / w16;
+                if (lx <= 0 || lx >= w16 - 1 || lz <= 0 || lz >= h16 - 1) continue;
+                int cCx = Math.floorDiv(tp.sx16 + lx, 32);
+                int cCz = Math.floorDiv(tp.sz16 + lz, 32);
+                if (!haloCoarse.contains(rawKey(cCx, cCz))) continue;
+                double hv = preHydroHeight((tp.sx16 + lx) * 16.0 + 8.0, (tp.sz16 + lz) * 16.0 + 8.0);
+                if (hv < eqLevel - 1e-4) {
+                    state16[v] = 1;
+                    q[qt++] = v;
+                } else {
+                    state16[v] = 2;
+                }
+            }
+        }
+        if (qt == 0) return null;
+        for (int i = 0; i < n16; i++) {
+            if (state16[i] != 1) state16[i] = 0;
+        }
+        return new Fine16MaskBuilt(tp.sx16, tp.sz16, w16, h16, state16);
     }
 
     /**
