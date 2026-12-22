@@ -1194,6 +1194,7 @@ public final class WegenerSurfaceFeatures {
             return;
         }
         long seed = MacroClimate.seed();
+        double[] wb = new double[6];
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -1214,7 +1215,7 @@ public final class WegenerSurfaceFeatures {
                 if (!isMacro && (pCtx[0] < 0.90 || pCtx[0] > 1.24)) continue;
 
                 double above = y0 - eqLv;
-                double maxAbove = shrinking ? Math.min(9.5, paleoFill - eqLv) : 6.5;
+                double maxAbove = shrinking ? Math.min(6.5, Math.max(4.5, paleoFill - eqLv)) : 6.5;
                 if (above < -1.2 || above > maxAbove) continue;
 
                 bp.set(x, y0, z);
@@ -1225,17 +1226,6 @@ public final class WegenerSurfaceFeatures {
                 double n1 = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A09E1L, x, z, 15.0, 2, 0.5);
                 double n2 = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A09E2L, x, z, 7.0, 2, 0.5);
                 double noise = 0.68 * n1 + 0.32 * n2;
-
-                // 1) 退缩咸水湖蒸发岩环带
-                if (shrinking && above >= -0.5) {
-                    double ring = (above % 2.8) / 2.8 + 0.16 * (noise - 0.5);
-                    Block b = ring < 0.30 ? Blocks.CALCITE
-                        : ring < 0.58 ? Blocks.WHITE_TERRACOTTA
-                        : ring < 0.80 ? Blocks.SAND
-                        : Blocks.PACKED_MUD;
-                    chunk.setBlockState(bp, b.defaultBlockState(), false);
-                    continue;
-                }
 
                 boolean isGlacial = isMacro ? (gen == MacroHydro.LAKE_GENESIS_GLACIAL) : (gen == 3 || gen == 4);
                 boolean isRift = isMacro ? (gen == MacroHydro.LAKE_GENESIS_TECTONIC_RIFT) : (gen == 1);
@@ -1248,7 +1238,7 @@ public final class WegenerSurfaceFeatures {
                     ? (gen == MacroHydro.LAKE_GENESIS_ALLUVIAL || gen == MacroHydro.LAKE_GENESIS_STANDARD)
                     : (gen == 0);
 
-                // 2) 基岩陡岸 / 裂谷断崖 / 喀斯特灰岩峭岸
+                // 1) 基岩陡岸 / 裂谷断崖 / 喀斯特灰岩峭岸（Wave 4E Branch 5：前置优先于退缩盐滩，陡坡一律露基岩）
                 if (slope >= 3 || ((isRiftOrCrater || isKarst) && slope >= 2)) {
                     Block rock;
                     if (isKarst) {
@@ -1266,6 +1256,38 @@ public final class WegenerSurfaceFeatures {
                     }
                     chunk.setBlockState(bp, rock.defaultBlockState(), false);
                     continue;
+                }
+
+                // 2) 退缩咸水湖蒸发岩盐滩（Wave 4E Branch 5：坡度<=2 + 本底干旱指数 P/PET 淋滤门控 + 0..4 格毛细蒸发纯天然矿物分带，
+                //    淘汰 WHITE_TERRACOTTA 与机械斑马纹，湿润多雨山麓自然退隐回普通林草/泥沙岸）
+                if (shrinking && above >= -0.5 && slope <= 2) {
+                    MacroClimate.waterBalanceMmInto(x, z, y0, wb);
+                    double ai = wb[0] / Math.max(15.0, wb[1]);
+                    double et = Math.max(0.0, Math.min(1.0, (0.75 - ai) / 0.40));
+                    double evapW = et * et * (3.0 - 2.0 * et);
+                    double capH = Math.min(4.0, Math.max(0.0, paleoFill - eqLv)) * evapW;
+                    double outerEdge = capH + 0.75 * (noise - 0.5);
+                    if (evapW > 0.05 && above <= outerEdge) {
+                        double innerLim = 1.8 * evapW + 0.45 * (noise - 0.5);
+                        if (above <= innerLim && slope <= 1) {
+                            // 紧岸毛细卤水结晶盐壳：纯天然矿物 CALCITE（主盐壳）+ CLAY（浅灰湿盐泥）+ SAND
+                            double crustN = noise + 0.12 * (above / Math.max(0.5, innerLim));
+                            Block b = crustN < 0.64 ? Blocks.CALCITE
+                                : crustN < 0.86 ? Blocks.CLAY
+                                : Blocks.SAND;
+                            chunk.setBlockState(bp, b.defaultBlockState(), false);
+                            continue;
+                        }
+                        double outFrac = Math.max(0.0, Math.min(1.0, (above - innerLim) / Math.max(0.6, capH - innerLim)));
+                        // 外缘按噪声平滑退隐融入周边荒漠/草原地表
+                        if (noise > outFrac * 0.72) {
+                            Block b = outFrac < 0.35
+                                ? (noise < 0.45 ? Blocks.CLAY : (noise < 0.78 ? Blocks.SAND : Blocks.CALCITE))
+                                : (noise < 0.52 ? Blocks.SAND : Blocks.PACKED_MUD);
+                            chunk.setBlockState(bp, b.defaultBlockState(), false);
+                            continue;
+                        }
+                    }
                 }
 
                 // 2b) 喀斯特缓岸碳酸盐岩滩

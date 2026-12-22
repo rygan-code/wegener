@@ -84,7 +84,7 @@ public abstract class BiomeMixin {
                 return;
             }
             if (self.getBaseTemperature() <= 0.0F && specialEffects.getWaterColor() == 3750089) {
-                double tr = MacroClimate.riverTemperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
+                double tr = MacroClimate.riverTemperatureAtHeight(pos.getX(), pos.getZ(), pos.getY() + 0.5);
                 cir.setReturnValue(tr > 0.0);
                 return;
             }

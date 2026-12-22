@@ -1536,21 +1536,28 @@ public final class MacroErosion {
         for (double[] mo : fansNear(st, (int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0))) {
             double u = fanU(mo, x, z);
             if (u >= 1.3) continue;
+            double scale = mo.length > 5 ? mo[5] : 1.0;
+            double fr = fanRadius(mo[4], scale);
+            double al = (x - mo[0]) * mo[2] + (z - mo[1]) * mo[3];
+            double seaW = sstep(-0.08 * fr, 0.22 * fr, al);
+            if (seaW <= 1e-4) continue;
+            double uSea = Math.max(0.0, al / (1.25 * fr));
             double uFade = 1.0 - sstep(1.15, 1.30, u);
-            double hw = Math.max(1.5, prof[1]) * (1 + 1.5 * sstep(0.35, 1.1, u));
+            double hw = Math.max(1.5, prof[1]) * (1 + 1.5 * sstep(0.22, 0.95, uSea) * seaW);
             double bankFade = 1.0 - sstep(hw * 0.82, hw * 1.18, prof[0]);
             if (bankFade <= 0.0) continue;
-            double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4])) * sstep(0.72, 0.85, u) * (1 - sstep(1.08, 1.22, u));
+            double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4]))
+                * sstep(0.60, 0.80, uSea) * (1 - sstep(1.02, 1.18, uSea)) * seaW;
             double barClear = barW > 0.5
                 ? (1.0 - sstep(0.5, 1.5, barW) * (1.0 - sstep(barW * 0.75, barW * 1.15, prof[0])))
                 : 1.0;
             double estW = mo.length > 6 ? mo[6] : 0.0;
             if (estW > 0.01) {
-                double hwEst = Math.max(1.5, prof[1]) * (1.0 + (1.5 + 1.2 * estW) * sstep(0.35, 1.1, u));
+                double hwEst = Math.max(1.5, prof[1]) * (1.0 + (1.5 + 1.2 * estW) * sstep(0.22, 0.95, uSea) * seaW);
                 double bankFadeEst = 1.0 - sstep(hwEst * 0.82, hwEst * 1.18, prof[0]);
-                bestCapW = Math.max(bestCapW, baseW * uFade * Math.max(bankFade, bankFadeEst * estW) * barClear);
+                bestCapW = Math.max(bestCapW, baseW * uFade * seaW * Math.max(bankFade, bankFadeEst * estW) * barClear);
             } else {
-                bestCapW = Math.max(bestCapW, baseW * uFade * bankFade * barClear);
+                bestCapW = Math.max(bestCapW, baseW * uFade * seaW * bankFade * barClear);
             }
         }
         return bestCapW > 0.0 ? h + (61.80 - h) * bestCapW : Double.POSITIVE_INFINITY;
@@ -1677,7 +1684,7 @@ public final class MacroErosion {
         return prev != null ? prev : v;
     }
 
-    /** 三角洲扇的椭圆半径比 u（<1 = 扇面内，1 = 扇缘），同 deposit() 的扇形。 */
+    /** 三角洲扇的椭圆半径比 u（<1 = 扇面内，1 = 扇缘），同 deposit() 的扇形。Wave 4E (Branch 1): 向海前伸非对称椭圆，al=0 处 C1 连续。 */
     static double fanU(double[] mo, double x, double z) {
         double fx = x - mo[0], fz = z - mo[1];
         double scale = mo.length > 5 ? mo[5] : 1.0;
@@ -1685,7 +1692,8 @@ public final class MacroErosion {
         double al = fx * mo[2] + fz * mo[3], ac = -fx * mo[3] + fz * mo[2];
         double ang = Math.atan2(ac, al);
         double lobe = 1 + 0.10 * Math.cos(3 * ang + mo[0] * 0.01) + 0.05 * Math.cos(5 * ang + mo[1] * 0.013);
-        double ua = al / (1.25 * fr), uc = ac / (0.9 * fr);
+        double aSemi = al >= 0.0 ? (1.25 * fr) : (0.42 * fr);
+        double ua = al / aSemi, uc = ac / (0.9 * fr);
         return Math.sqrt(ua * ua + uc * uc) / lobe;
     }
 
@@ -1793,14 +1801,19 @@ public final class MacroErosion {
         for (double[] mo : fans) {
             double u = fanU(mo, x, z);
             if (u >= 1.25) continue;
+            double scale = mo.length > 5 ? mo[5] : 1.0;
+            double fr = fanRadius(mo[4], scale);
+            double al = (x - mo[0]) * mo[2] + (z - mo[1]) * mo[3];
+            double seaW = sstep(-0.08 * fr, 0.22 * fr, al);
+            double uSea = Math.max(0.0, al / (1.25 * fr));
             if (prof != null && prof[4] < 0.5) {
                 double estW = mo.length > 6 ? mo[6] : 0.0;
-                double hw = Math.max(1.5, prof[1]) * (1 + (1.5 + 1.2 * estW) * sstep(0.35, 1.1, u));
+                double hw = Math.max(1.5, prof[1]) * (1 + (1.5 + 1.2 * estW) * sstep(0.22, 0.95, uSea) * seaW);
                 double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4]))
-                    * sstep(0.72, 0.85, u) * (1 - sstep(1.08, 1.22, u));
+                    * sstep(0.60, 0.80, uSea) * (1 - sstep(1.02, 1.18, uSea)) * seaW;
                 if (!(barW > 2.5 && prof[0] < barW - 2.0) && prof[0] <= hw + buf) return true;
             }
-            if (mo[4] >= 12.0 && u > 0.10 && u < 1.16) {
+            if (seaW > 0.15 && mo[4] >= 12.0 && u > 0.10 && u < 1.16) {
                 double[] vn = deltaTidalNoise(s, x, z, mo[4]);
                 double b1 = 0.145 + 0.031 * buf;
                 double b2 = 0.130 + 0.042 * Math.min(buf, 3.0);
@@ -2043,23 +2056,29 @@ public final class MacroErosion {
                 double fr = fanRadius(mo[4], scale);
                 double u = fanU(mo, x, z);
                 if (u >= 1.8) continue;
+                // Wave 4E (Branch 1): 单向向海前向门控，杜绝河口上游侧垂直膨胀与倒浅
+                double al = (x - mo[0]) * mo[2] + (z - mo[1]) * mo[3];
+                double fwdW = sstep(-0.20 * fr, 0.15 * fr, al);
+                if (fwdW <= 1e-4) continue;
+                double seaW = sstep(-0.08 * fr, 0.22 * fr, al);
+                double uSea = Math.max(0.0, al / (1.25 * fr));
                 double effTop = MFAN_TOP * (1.0 - 0.85 * sstep(0.35, 0.80, estW)) - 0.95 * sstep(0.50, 0.92, estW);
                 double land = u < 1 ? 63.0 - 1.0 + (effTop + 1.0) * (1.0 - u * u) : 63.0 - 1.0 - (u - 1.0) * 0.4 * fr;
                 // 自查修复：扇前缘 u ∈ [1.25, 1.8] 平滑归零，防止 u=1.8 硬截断在海床深水区切出十几格高的垂直水下断崖
-                double fdep = (1 - sstep(32, 48, 63.0 - h3Orig)) * (1 - sstep(1.25, 1.8, u)) * threadFade;
+                double fdep = (1 - sstep(32, 48, 63.0 - h3Orig)) * (1 - sstep(1.25, 1.8, u)) * fwdW * threadFade;
                 if (land > h3) {
                     double nh = h3 + (land - h3) * fdep;
                     if (prof != null && prof[4] < 0.5 && u < 1.3) {
                         double hw0 = Math.max(1.5, prof[1]), d = prof[0];
-                        double flare = 1 + (1.5 + 1.2 * estW) * sstep(0.35, 1.1, u);
+                        double flare = 1 + (1.5 + 1.2 * estW) * sstep(0.22, 0.95, uSea) * seaW;
                         double hw = hw0 * flare;
-                        double depth = (1.2 + 0.15 * Math.sqrt(mo[4]) + 1.1 * estW) * (1 - sstep(0.7, 1.25, u)) / Math.sqrt(flare);   // 中线水深：扇前缘渐浅
+                        double depth = (1.2 + 0.15 * Math.sqrt(mo[4]) + 1.1 * estW) * (1 - sstep(0.65, 1.20, uSea) * seaW) / Math.sqrt(flare);   // 中线水深：仅向海前缘渐浅
                         double rb = 1.45 * hw + 1.5;                                                   // 岸坡外缘：水边线约在 hw
                         double bed = 63.0 - depth + (depth + 1.2) * Math.min(1, (d / rb) * (d / rb));   // 碟形：中线最深，向两岸抛物线抬升
                         double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4]))
-                            * sstep(0.72, 0.85, u) * (1 - sstep(1.08, 1.22, u));
+                            * sstep(0.60, 0.80, uSea) * (1 - sstep(1.02, 1.18, uSea)) * seaW;
                         double levee = 0.6 * Math.exp(-Math.pow((d - 1.4 * hw - 1) / (0.7 * hw + 1.5), 2))
-                            * (1 - sstep(0.15, 0.35, u)) * (1.0 - 0.85 * estW);
+                            * (1 - sstep(0.15, 0.35, u)) * (1.0 - 0.85 * estW) * seaW;
                         double chanW = 1.0 - sstep(0.85 * hw, 1.15 * hw, d);
                         double clampedBed = bed + (Math.min(bed, 61.80) - bed) * chanW;
                         double sideBed = Math.min(nh + levee * fdep, clampedBed);
@@ -2070,13 +2089,13 @@ public final class MacroErosion {
                         } else {
                             nh = sideBed;
                         }
-                        double tidalW = sstep(rb - 1.5, rb + 2.5, d);
+                        double tidalW = sstep(rb - 1.5, rb + 2.5, d) * seaW;
                         if (tidalW > 1e-4 && nh > 61.35 && mo[4] >= 12.0 && u < 1.16) {
                             double tf = deltaTidalFactor(x, z, mo, u) * tidalW;
                             if (tf > 0) nh = Math.min(nh, nh + (61.35 - nh) * tf);
                         }
-                    } else if (nh > 61.35 && mo[4] >= 12.0 && u < 1.16) {
-                        double tf = deltaTidalFactor(x, z, mo, u);
+                    } else if (seaW > 1e-4 && nh > 61.35 && mo[4] >= 12.0 && u < 1.16) {
+                        double tf = deltaTidalFactor(x, z, mo, u) * seaW;
                         if (tf > 0) nh = Math.min(nh, nh + (61.35 - nh) * tf);
                     }
                     double fanBlend = sstep(0.0, 0.5, land - h3);

@@ -31,7 +31,7 @@ public final class CoastalDynamics {
     private static final int CREEK_CELL = 48;
     private static final int CACHE_MAX = 64_000;
     private static final double PLUME_MAX_LEN = 480.0;
-    private static final double[] NO_COAST = new double[12];
+    private static final double[] NO_COAST = new double[15];
     private static final Object REJECT = new Object();
 
     private static final class VolcSpit {
@@ -82,7 +82,7 @@ public final class CoastalDynamics {
 
     /**
      * 查询 {@code (x, z)} 处连续海岸动力学参数：{@code {erosionW, barrierW, spitW, beachDuneW, tidalFlatW,
-     * signedCoastDist, seaNx, seaNz, waveEnergy, rockHard, cliffRetreat}}。内陆及深海返回全 0 数组。
+     * signedCoastDist, seaNx, seaNz, waveEnergy, rockHard, cliffRetreat, spitProg, beachSuit, stonySuit, sedSupply}}。内陆及深海返回全 0 数组。
      */
     public static double[] info(double x, double z) {
         return evalRawInfo(STATE, x, z, true);
@@ -748,7 +748,9 @@ public final class CoastalDynamics {
         double e2 = c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11;
         double e3 = c00[3] * w00 + c10[3] * w10 + c01[3] * w01 + c11[3] * w11;
         double e4 = c00[4] * w00 + c10[4] * w10 + c01[4] * w01 + c11[4] * w11;
-        if (e0 <= 1e-4 && e1 <= 1e-4 && e2 <= 1e-4 && e3 <= 1e-4 && e4 <= 1e-4) {
+        double e12 = c00[12] * w00 + c10[12] * w10 + c01[12] * w01 + c11[12] * w11;
+        double e13 = c00[13] * w00 + c10[13] * w10 + c01[13] * w01 + c11[13] * w11;
+        if (e0 <= 1e-4 && e1 <= 1e-4 && e2 <= 1e-4 && e3 <= 1e-4 && e4 <= 1e-4 && e12 <= 1e-4 && e13 <= 1e-4) {
             return NO_COAST;
         }
         double erLocalMask = 1.0;
@@ -764,9 +766,9 @@ public final class CoastalDynamics {
             double cf = WaterMask.calderaFloor(x, z, 0.0);
             if (cf <= 1e-4) return NO_COAST;
             double baseMask = af * lp * gmf * cf;
-            double erPre = e0 > 1e-4 ? MacroHydro.riverChannelFade(x, z) : 0.0;
+            double erPre = (e0 > 1e-4 || e13 > 1e-4) ? MacroHydro.riverChannelFade(x, z) : 0.0;
             double depoPre = 0.0;
-            if (e1 + e2 + e3 + e4 > 1e-4) {
+            if (e1 + e2 + e3 + e4 + e12 > 1e-4) {
                 double du = MacroErosion.deltaU(x, z);
                 if (du > 1.05) {
                     double rrf = MacroHydro.riverReliefFade(x, z);
@@ -791,7 +793,7 @@ public final class CoastalDynamics {
             depoLocalMask = baseMask * depoPre * depoCrkMask * oxFade * pf;
             if (erLocalMask <= 1e-4 && depoLocalMask <= 1e-4) return NO_COAST;
         }
-        double[] out = new double[12];
+        double[] out = new double[15];
         out[0] = e0 * erLocalMask;
         out[1] = e1 * depoLocalMask;
         out[2] = e2 * depoLocalMask;
@@ -799,6 +801,9 @@ public final class CoastalDynamics {
         out[4] = e4 * depoLocalMask;
         out[8] = c00[8] * w00 + c10[8] * w10 + c01[8] * w01 + c11[8] * w11;
         out[9] = c00[9] * w00 + c10[9] * w10 + c01[9] * w01 + c11[9] * w11;
+        out[12] = e12 * depoLocalMask;
+        out[13] = e13 * erLocalMask;
+        out[14] = c00[14] * w00 + c10[14] * w10 + c01[14] * w01 + c11[14] * w11;
 
         double gSum = 0.0, dSum = 0.0, nxSum = 0.0, nzSum = 0.0, rSum = 0.0, pSum = 0.0;
         if (c00 != NO_COAST) { gSum += w00; dSum += c00[5] * w00; nxSum += c00[6] * w00; nzSum += c00[7] * w00; rSum += c00[10] * w00; pSum += c00[11] * w00; }
@@ -820,6 +825,7 @@ public final class CoastalDynamics {
             double depFade = MacroTerrain.youngVolcanoFade(x, z, 0.55, 0.85, false);
             if (depFade < 1.0) {
                 for (int i = 1; i < 5; i++) out[i] *= depFade;
+                out[12] *= depFade;
             }
         }
         return out;
@@ -1084,10 +1090,10 @@ public final class CoastalDynamics {
         double domainFade = sstep(-128.0, -96.0, signedD) * (1.0 - sstep(58.0, 88.0, signedD));
         if (domainFade <= 1e-4) {
             if (signedD <= -159.9 || signedD >= 115.0) return NO_COAST;
-            return new double[]{0, 0, 0, 0, 0, signedD, seaNx, seaNz, 0, 0.5, 0.0, 0.0};
+            return new double[]{0, 0, 0, 0, 0, signedD, seaNx, seaNz, 0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0};
         }
         if (MacroHydro.inlandSea(gx, gz)) {
-            return new double[]{0, 0, 0, 0, 0, signedD, seaNx, seaNz, 0, 0.5, 0.0, 0.0};
+            return new double[]{0, 0, 0, 0, 0, signedD, seaNx, seaNz, 0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0};
         }
 
         double sx = gx + seaNx * signedD, sz = gz + seaNz * signedD;
@@ -1211,8 +1217,20 @@ public final class CoastalDynamics {
             * sstep(0.25, -0.25, convexity) * gentleShelf * sstep(-1.5, 2.0, temp) * mudSource;
         double beachDuneW = depoRoom * (1.0 - 0.85 * tidalFlatW) * sstep(0.12, 0.48, sedSupply)
             * sstep(-3.0, 1.0, temp) * (1.0 - 0.55 * rockHard);
+        // Wave 4E (Branch 11): 统一海岸动力学沙滩/石岸适宜度（全温带含极地海冰波能自然门控，彻底替代旧随机 coastalShoreIndex）
+        double bayShelter = sstep(0.60, -0.35, convexity);
+        double waveSort = sstep(0.06, 0.26, waveEnergy);
+        double sedTerm = sstep(0.14, 0.50, sedSupply);
+        double softTerm = 1.0 - 0.58 * rockHard;
+        double microOrg = 0.04 * Relief.fbmPublic(s ^ 0xBEAC6L, gx, gz, 220.0, 2, 0.5);
+        double sortedBeach = depoRoom * (1.0 - 0.88 * tidalFlatW) * waveSort * sedTerm
+            * (0.35 + 0.65 * bayShelter) * softTerm;
+        double beachSuit = clamp01(Math.max(Math.max(barrierW, spitW), Math.max(beachDuneW, sortedBeach)) + microOrg * depoRoom * waveSort);
+        double stonyScore = 0.45 * waveEnergy + 0.35 * rockHard + 0.25 * Math.max(0.0, convexity)
+            + 0.20 * activeMargin - 0.35 * sedSupply;
+        double stonySuit = clamp01(Math.max(erosionW, domainFade * sstep(0.42, 0.72, stonyScore) * (1.0 - 0.70 * beachSuit)));
 
-        return new double[]{erosionW, barrierW, spitW, beachDuneW, tidalFlatW, signedD, seaNx, seaNz, waveEnergy, rockHard, cliffRetreat, spitProg};
+        return new double[]{erosionW, barrierW, spitW, beachDuneW, tidalFlatW, signedD, seaNx, seaNz, waveEnergy, rockHard, cliffRetreat, spitProg, beachSuit, stonySuit, sedSupply};
     }
 
     private static double sstep(double a, double b, double v) {

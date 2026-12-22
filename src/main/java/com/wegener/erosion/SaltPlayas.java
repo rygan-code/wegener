@@ -150,12 +150,14 @@ public final class SaltPlayas {
             double crustLv = dry[1], brineEqLv = dry[2], hMin = dry[3];
             double temp = MacroClimate.temperature(x, z);
             double climW = sstep(-4.0, 1.0, temp) * sstep(0.38, 0.26, prec);
+            // 盐壳填积气候权重在卤水门控 (climW>=0.55, prec<=0.315) 外侧提前满幅至 1.0，确保卤水镜面边界外围恒有高于水面的盐壳围堤（杜绝等雨量线漏水）
+            double crustClimW = sstep(-4.0, 1.0, temp) * sstep(0.38, 0.32, prec);
             long packed = macroPlayaLevels(crustLv, brineEqLv, hMin);
             int kCrust = (int) (packed >>> 32);
             int kBrine = (int) packed;
             double saltCrustY = kCrust + 0.35;
-            if (climW > 0.0) {
-                dryW = climW * dry[0];
+            if (crustClimW > 0.0) {
+                dryW = crustClimW * dry[0];
                 if (h < saltCrustY) {
                     double avoid = dryW > 0.0 ? Drainage.hydroAvoidFade(x, z, includeMeso, 2.0, 14.0) : 1.0;
                     double targetY = saltCrustY;
@@ -256,7 +258,7 @@ public final class SaltPlayas {
         double[] dry = MacroHydro.dryLakePlayaInfo(x, z);
         if (dry != null) {
             double temp = MacroClimate.temperature(x, z);
-            double climW = sstep(-4.0, 1.0, temp) * sstep(0.38, 0.26, prec);
+            double climW = sstep(-4.0, 1.0, temp) * sstep(0.38, 0.32, prec);
             long packed = macroPlayaLevels(dry[1], dry[2], dry[3]);
             int kCrust = (int) (packed >>> 32);
             int kBrine = (int) packed;

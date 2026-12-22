@@ -582,6 +582,8 @@ public final class MacroHydro {
         final ConcurrentHashMap<Long, java.util.List<StraitCell>> basinStraits = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Object> chcols = new ConcurrentHashMap<>(8192);
         final ConcurrentHashMap<Long, Integer> d8 = new ConcurrentHashMap<>(2048);
+        final ConcurrentHashMap<Long, Integer> d8Topo = new ConcurrentHashMap<>(2048);
+        final ConcurrentHashMap<Long, Integer> endoSlopeDir = new ConcurrentHashMap<>(512);
         final ConcurrentHashMap<Long, InlandBasinState> inlandBasins = new ConcurrentHashMap<>(512);
         final ConcurrentHashMap<Long, Boolean> enclosedNear = new ConcurrentHashMap<>(512);
         final ConcurrentHashMap<Long, WetLake[]> wetBoxes = new ConcurrentHashMap<>(2048);
@@ -841,7 +843,23 @@ public final class MacroHydro {
                     if (ho0 < hHi && (oDry || o.dist > ow) && effDropUse > 0.10) {
                         double hiW = Math.max(Math.max(1.0, hi.width), hi.slackMaxW);
                         double bankRef = Math.min(hHi, hi.level + 0.65 + 0.80 * hi.slopeInc + 1.85 * steepHi);
-                        double ref = bankRef + (hHi - bankRef) * (1.0 - sstep01((hi.dist - hiW) / 6.0));
+                        // Wave 4E (Branch 3): 悬谷背山崖壁护肩——用无奇点投影 (P - H)·(H - O)/|H - O| 区分背山侧与临谷侧，
+                        // 禁止远处低河外谷壁隔空穿透高河削塌背山崖壁；同时叠加 sep + hi.valleyW - o.valleyW 防背脊假凹沟与汇流口安全门控
+                        double farCliffW = 0.0;
+                        if (!oDry && drop > 2.0 && o.dist > ow + 1.0 && h1 > hi.level + 3.5) {
+                            double ohx = hi.cpx - o.cpx, ohz = hi.cpz - o.cpz;
+                            double sep = Math.hypot(ohx, ohz);
+                            if (sep > hiW + ow) {
+                                double sFar = ((x - hi.cpx) * ohx + (z - hi.cpz) * ohz) / sep;
+                                double sideW = sstep01((sFar + 0.5 * hiW) / Math.max(4.0, hiW));
+                                double noTrenchW = sstep01((sep + hi.valleyW - o.valleyW + 12.0) / 24.0);
+                                double dropGate = sstep01((drop - 2.0) / 4.0);
+                                double oClear = sstep01((o.dist - ow - 1.0) / 5.0);
+                                farCliffW = sideW * noTrenchW * dropGate * oClear;
+                            }
+                        }
+                        double refBase = bankRef + (hHi - bankRef) * (1.0 - sstep01((hi.dist - hiW) / 6.0));
+                        double ref = refBase + (hHi - refBase) * farCliffW;
                         if (ref > ho0) {
                             double hDiff = ref - ho0;
                             double release = 1.0 - rampC1((hDiff - 1.5) / 9.5);
@@ -850,20 +868,20 @@ public final class MacroHydro {
                             double slackRimHold = slackRimLift
                                 ? (1.0 - sstep01((h1 - ho0) / 0.5)) * (1.0 - sstep01((hi.dist - hiW - 2.0) / 8.0))
                                 : 0.0;
-                            // Wave 4D：严禁远处低河的外谷壁（o.dist > ow + 1）隔空淘穿高河自身湿槽与瀑布岩坎（hi.dist <= hiW + 1.5）；
-                            // 仅当低河槽本身直接切入交汇（o.dist <= ow + 1）或高河外谷壁之外（hi.dist > hiW + 6）时才释放下切
+                            // Wave 4D / 4E：临谷侧仅守紧贴湿槽的薄岩缘，背山侧由 farCliffW 完整保留悬谷山崖
                             double bedHold = (!oDry && o.dist > ow + 1.0)
-                                ? (1.0 - sstep01((hi.dist - hiW - 1.5) / 4.5)) * sstep01((o.dist - ow - 1.0) / 5.0)
+                                ? (1.0 - sstep01((hi.dist - hiW - 0.5) / 3.5)) * sstep01((o.dist - ow - 1.0) / 5.0)
                                 : 0.0;
-                            double wEff = Math.max(Math.max(release + (1.0 - release) * bpRel, slackRimHold), bedHold);
+                            double wEff = Math.max(Math.max(Math.max(release + (1.0 - release) * bpRel, slackRimHold), bedHold), farCliffW);
                             if (wEff > 1e-4) {
                                 double rampNorm = Math.min(24.0, Math.max(8.0, 4.0 + effDropUse * 1.8));
                                 double rampBp = Math.min(120.0, Math.max(8.0, 4.0 + Math.max(effDropUse, hDiff) * 1.65));
                                 double ramp = rampNorm + (rampBp - rampNorm) * sstep01(bpRel / 0.05);
                                 double hiRemain = Math.max(0.0, hi.valleyW * (1.0 - hi.norm));
                                 double normFade = rampC1(hiRemain / Math.max(12.0, hDiff * wEff * 1.65));
+                                double lateralW = Math.max(1.0 - rampC1((hi.dist - hiW - 2.0) / ramp), farCliffW);
                                 double wKeep = hi.endFade * sstep01((effDropUse - 0.10) / 0.30)
-                                    * (1.0 - rampC1((hi.dist - hiW - 2.0) / ramp)) * normFade * wEff;
+                                    * lateralW * normFade * wEff;
                                 if (!oDry) wKeep *= sstep01((o.dist - ow) / 4.0);
                                 double cand = ho0 + hDiff * wKeep;
                                 if (cand > ho) ho = cand;
@@ -952,7 +970,7 @@ public final class MacroHydro {
         double steepRiv = Math.max(sstep01((ch.segSlope - 0.08) / 0.24), ch.fallSteep) * wallRamp * steepSea;
         double fallFaceW = ch.wash ? 0.0 : sstep01((ch.fallSteep - 0.30) / 0.30) * sstep01((ch.fallSlope - 0.18) / 0.72);
         double fallNearW = fallFaceW * (1.0 - sstep01((Math.max(0.0, ch.dist - ww) - 10.0) / 14.0));
-        double fallLipExtra = fallNearW * Math.min(2.8, 0.70 * ch.fallSlope);
+        double fallLipExtra = fallNearW * Math.min(1.10, 0.35 * ch.fallSlope);
         double fpRiseBase = Math.max(0.55 * seaRamp, FP_RISE * ch.relief * 0.85) + 0.85 * sInc;
         double fpRise = fpRiseBase + 0.55 * steepRiv;
         double sh = ch.shoal(st) * (1.0 - ch.bedMorph);
@@ -1245,7 +1263,7 @@ public final class MacroHydro {
         double bankLiftFj = (0.45 * ch.relief + 0.45 * sIncFj) * seaRampFj + 0.55 * steepFj;
         double fallFaceW = sstep01((ch.fallSteep - 0.30) / 0.30) * sstep01((ch.fallSlope - 0.18) / 0.72);
         double fallNearW = fallFaceW * (1.0 - sstep01((Math.max(0.0, ch.dist - ww) - 10.0) / 14.0));
-        double fallLipExtra = fallNearW * Math.min(2.8, 0.70 * ch.fallSlope);
+        double fallLipExtra = fallNearW * Math.min(1.10, 0.35 * ch.fallSlope);
         double lvFloor = lv + bankLiftFj * (1.0 - alphaFlat);
         double valH;
         if (ch.vdist <= fpW) {
@@ -1431,6 +1449,12 @@ public final class MacroHydro {
             if (inMain && cBed >= surf) continue;
             // 0112 悬河 / 0134 多段重叠：主河被更深河道/溪沟切穿时顺延检查次近湿槽（汇流口不留干断隙）
             if (surf - cBed > c.depth + 3) continue;
+            // Wave 4E (Branch 9): 陡崖侧防悬空收槽——当大河斜穿构造大断崖、河槽外缘原地面已陡跌低于水面时，向实崖内侧收拢湿槽，严禁悬空垫岸
+            if (inMain && rawSurf > SEA + 2.5 && !c.subSeaBasin && c.dist > 0.30 * ww) {
+                double hPre = preHydroHeight(x, z);
+                double cliffMargin = c.slackMaxW > 0.0 ? 2.6 : 1.8;
+                if (hPre < rawSurf - cliffMargin) continue;
+            }
             if (inMain) {
                 double mKey = c.dist - ww;
                 if (Double.isNaN(bestMainSurf) || mKey < bestMainKey - 0.5
@@ -2274,6 +2298,146 @@ public final class MacroHydro {
             base += 2.5 * dryFrac;
         }
         return base;
+    }
+
+    /** Wave 4E (Branch 8): 常流大河规模尺度 ∈ [0, 1]（0=小溪/干床，1=宽 20+ 半宽超级大河，供冲积廊道地下水增湿缩放）。 */
+    public static double perennialRiverScale(double x, double z) {
+        Channel ch = effectiveChannel(channelAt(state(), x, z));
+        if (ch == null || ch.wash) return 0.0;
+        double ww = effWetWidth(ch);
+        if (ww <= 0.0) return 0.0;
+        return sstep01((ww - 4.5) / 14.5);
+    }
+
+    /**
+     * Wave 4E (Branch 6): O(1) 湖泊/河道结冰物理上下文查询（供 MacroClimate 统一湖河冰缘热惯性与盐度降冰点使用）。
+     * out4 = {waterLevel, bedHeight, isSalineShrinking(0/1), isMacroLake(0/1)}；若不在宏观湖域内返回 false。
+     */
+    public static boolean lakeFreezeInfo(double x, double z, double[] out4) {
+        State st = STATE;
+        if (st == null) return false;
+        WetLake[] boxes = wetBoxesAt(st, cellX(x), cellZ(z));
+        if (boxes.length == 0) return false;
+        double bed = finalHeight(st, x, z);
+        double bestLv = Double.NaN;
+        boolean bestSaline = false;
+        for (WetLake b : boxes) {
+            if (b.basin != null) {
+                double s = b.basin.sampleWetS(x, z);
+                if (s >= LakeShore.RIM_PEAK && bed < b.level && (Double.isNaN(bestLv) || b.level > bestLv)) {
+                    bestLv = b.level;
+                    bestSaline = (b.genesis == LAKE_GENESIS_SALINE_SHRINKING);
+                }
+            } else if (b.distToBox(x, z) < LAKE_SHORE_RANGE && bed < b.level) {
+                double ll = lakeLevelAt(x, z, bed);
+                if (!Double.isNaN(ll) && (Double.isNaN(bestLv) || ll > bestLv)) {
+                    bestLv = ll;
+                    bestSaline = (b.genesis == LAKE_GENESIS_SALINE_SHRINKING);
+                }
+            }
+        }
+        if (Double.isNaN(bestLv)) return false;
+        out4[0] = bestLv;
+        out4[1] = bed;
+        out4[2] = bestSaline ? 1.0 : 0.0;
+        out4[3] = 1.0;
+        return true;
+    }
+
+    /** 辅助：查询任意世界坐标处大型湿湖（>= 2 粗格）的平滑湖域权重 ∈ [0, 1]，同时写回湖面高程（若命中）。 */
+    private static double largeWetLakeSAt(State st, double x, double z, double[] lvOut) {
+        WetLake[] boxes = wetBoxesAt(st, cellX(x), cellZ(z));
+        if (boxes.length == 0) return 0.0;
+        double bestS = 0.0;
+        for (WetLake b : boxes) {
+            if (b.basin == null || b.basin.dry || b.basin.drained || b.basin.coveredCoarseKeys.length < 2) continue;
+            double s = b.basin.sampleWetS(x, z);
+            if (s > bestS) {
+                bestS = s;
+                if (lvOut != null) lvOut[0] = b.level;
+            }
+        }
+        return bestS;
+    }
+
+    private static boolean hasLargeWetLakeNear(State st, int cx, int cz) {
+        WetLake[] boxes = wetBoxesAt(st, cx, cz);
+        for (WetLake b : boxes) {
+            if (b.basin != null && !b.basin.dry && !b.basin.drained && b.basin.coveredCoarseKeys.length >= 2) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Wave 4E (Branch 8): 单向前向大型湿湖微气候查询（零循环依赖、无大湖处 O(1) 早退）：
+     * out4 = {shoreThermalW (0..1), sumDownwindPlume (0..1), winDownwindPlume (0..1), lakeRefLevel}。
+     * 下风向羽流内建离岸 ~100 格凝结滞后，严格保护紧岸卤水盐滩不被洗掉。
+     */
+    public static boolean lakeMicroclimateAt(double x, double z, double sumUx, double sumUz,
+                                             double winUx, double winUz, double[] out4) {
+        State st = STATE;
+        if (st == null) return false;
+        int cx = cellX(x), cz = cellZ(z);
+        double sumSpd = Math.hypot(sumUx, sumUz);
+        double winSpd = Math.hypot(winUx, winUz);
+        double sux = sumSpd > 0.04 ? sumUx / sumSpd : 0.0, suz = sumSpd > 0.04 ? sumUz / sumSpd : 0.0;
+        double wux = winSpd > 0.04 ? winUx / winSpd : 0.0, wuz = winSpd > 0.04 ? winUz / winSpd : 0.0;
+        boolean nearHere = hasLargeWetLakeNear(st, cx, cz);
+        boolean nearSum = sumSpd > 0.04 && (nearHere || hasLargeWetLakeNear(st, cellX(x + 480.0 * sux), cellZ(z + 480.0 * suz)));
+        boolean nearWin = winSpd > 0.04 && (nearHere || hasLargeWetLakeNear(st, cellX(x + 480.0 * wux), cellZ(z + 480.0 * wuz)));
+        if (!nearHere && !nearSum && !nearWin) return false;
+
+        double[] lvRef = {Double.NaN};
+        double sSelf = nearHere ? largeWetLakeSAt(st, x, z, lvRef) : 0.0;
+
+        // 1) 近岸热容调温权重（0..400 格内按周围开阔大湖占比连续衰减，缩小年较差）
+        double shoreW = 0.0;
+        if (nearHere) {
+            double ringSum = sSelf * 2.0;
+            for (int k = 0; k < 8; k++) {
+                double a = k * (Math.PI * 0.25);
+                double ca = Math.cos(a), sa = Math.sin(a);
+                ringSum += 1.0 * largeWetLakeSAt(st, x + 140.0 * ca, z + 140.0 * sa, lvRef);
+                ringSum += 0.55 * largeWetLakeSAt(st, x + 280.0 * ca, z + 280.0 * sa, lvRef);
+            }
+            shoreW = Math.min(1.0, ringSum / 7.5);
+        }
+
+        // 2) 双季下风向水汽羽流（归一化风向 + 风速门控，带离岸 ~100 格凝结滞后，峰值在 180..720 格下风向）
+        double sumPlume = 0.0;
+        if (nearSum) {
+            double sNearS = largeWetLakeSAt(st, x + 75.0 * sux, z + 75.0 * suz, lvRef);
+            double lagS = 1.0 - sstep01((Math.max(sSelf, sNearS) - 0.15) / 0.45);
+            if (lagS > 1e-3) {
+                double fetch = 0.24 * largeWetLakeSAt(st, x + 180.0 * sux, z + 180.0 * suz, lvRef)
+                    + 0.26 * largeWetLakeSAt(st, x + 320.0 * sux, z + 320.0 * suz, lvRef)
+                    + 0.24 * largeWetLakeSAt(st, x + 480.0 * sux, z + 480.0 * suz, lvRef)
+                    + 0.16 * largeWetLakeSAt(st, x + 660.0 * sux, z + 660.0 * suz, lvRef)
+                    + 0.10 * largeWetLakeSAt(st, x + 840.0 * sux, z + 840.0 * suz, lvRef);
+                double windW = 0.35 + 0.65 * sstep01((sumSpd - 0.06) / 0.34);
+                sumPlume = lagS * sstep01(fetch / 0.52) * windW;
+            }
+        }
+        double winPlume = 0.0;
+        if (nearWin) {
+            double sNearW = largeWetLakeSAt(st, x + 75.0 * wux, z + 75.0 * wuz, lvRef);
+            double lagW = 1.0 - sstep01((Math.max(sSelf, sNearW) - 0.15) / 0.45);
+            if (lagW > 1e-3) {
+                double fetch = 0.24 * largeWetLakeSAt(st, x + 180.0 * wux, z + 180.0 * wuz, lvRef)
+                    + 0.26 * largeWetLakeSAt(st, x + 320.0 * wux, z + 320.0 * wuz, lvRef)
+                    + 0.24 * largeWetLakeSAt(st, x + 480.0 * wux, z + 480.0 * wuz, lvRef)
+                    + 0.16 * largeWetLakeSAt(st, x + 660.0 * wux, z + 660.0 * wuz, lvRef)
+                    + 0.10 * largeWetLakeSAt(st, x + 840.0 * wux, z + 840.0 * wuz, lvRef);
+                double windW = 0.35 + 0.65 * sstep01((winSpd - 0.06) / 0.34);
+                winPlume = lagW * sstep01(fetch / 0.52) * windW;
+            }
+        }
+        if (shoreW <= 1e-4 && sumPlume <= 1e-4 && winPlume <= 1e-4) return false;
+        out4[0] = shoreW;
+        out4[1] = sumPlume;
+        out4[2] = winPlume;
+        out4[3] = lvRef[0];
+        return true;
     }
 
     static final class Channel {
@@ -4585,8 +4749,10 @@ public final class MacroHydro {
             double uh = height(st, ux, uz);
             if (uh >= SEA && d8(st, ux, uz, uh) == u) mask |= 1 << u;
         }
-        if (st.d8in.size() > CACHE_MAX) st.d8in.clear();   // 纯函数缓存，清空只影响性能
-        st.d8in.put(k, mask);
+        if (ACTIVE_FINE_CLUSTERS.get().isEmpty()) {
+            if (st.d8in.size() > CACHE_MAX) st.d8in.clear();   // 纯函数缓存，清空只影响性能
+            st.d8in.put(k, mask);
+        }
         return mask;
     }
 
@@ -4857,10 +5023,14 @@ public final class MacroHydro {
                     double wwW = Math.max(1.0, ch.width);
                     double uClose = 1.0 - sstep01((d - wwW - 24.0) / Math.max(48.0, 2.0 * wwW));
                     double uBack = uClose * (1.0 - sstep01((b - 24.0) / 48.0));
-                    double sBackFar = 0.92 + 0.38 * pc.arid;
-                    double backFar = sBackFar * (b * b) / (b + 6.0);
-                    double sBackNear = 1.25 + 0.25 * pc.arid;
-                    double backNear = sBackNear * (b * b) / (b + 2.5);
+                    double steepW = (pc.taper == 1 || pc.taper == 2) ? 1.0
+                        : Math.max(sstep01((pc.fallDrop - 2.0) / 8.0), sstep01((pc.segSlope - 0.025) / 0.065));
+                    double sBackFar = (0.16 + 0.10 * pc.arid) + ((0.92 + 0.38 * pc.arid) - (0.16 + 0.10 * pc.arid)) * steepW;
+                    double kFar = 18.0 - 12.0 * steepW;
+                    double backFar = sBackFar * (b * b) / (b + kFar);
+                    double sBackNear = (0.22 + 0.10 * pc.arid) + ((1.25 + 0.25 * pc.arid) - (0.22 + 0.10 * pc.arid)) * steepW;
+                    double kNear = 12.0 - 9.5 * steepW;
+                    double backNear = sBackNear * (b * b) / (b + kNear);
                     backRiseW = backFar + (backNear - backFar) * uBack;
                     double lvRef = Math.min(lvSnapW, vlvSnapW);
                     double backSpan = Math.max(24.0, h1q - (lvRef - ch.depth - 2.0));
@@ -5086,10 +5256,20 @@ public final class MacroHydro {
             if (b > 0.0) {
                 double uClose = 1.0 - sstep01((d - wwBank - 24.0) / Math.max(48.0, 2.0 * wwBank));
                 double uBack = uClose * (1.0 - sstep01((b - 24.0) / 48.0));
-                double sBackFar = pc.karstResurg ? 0.38 : (0.92 + 0.38 * pc.arid * (1.0 - ch.fj));
-                double backFar = sBackFar * (b * b) / (b + (pc.karstResurg ? 12.0 : 6.0));
-                double sBackNear = pc.karstResurg ? 0.55 : (1.25 + 0.25 * pc.arid * (1.0 - ch.fj));
-                double backNear = sBackNear * (b * b) / (b + (pc.karstResurg ? 6.0 : 2.5));
+                // Wave 4E (Branch 7): 仅陡瀑布/急滩/源头/喀斯特大泉出口保留全程陡 backRise；平缓等水位接缝在近端 0..20 格采用温和喇叭口渐展，
+                // 超过 20..48 格平滑过渡回全谷壁坡度，严格保证在包络盒截断前追平 h1（零边界陡墙）
+                double bRamp = sstep01((b - 20.0) / 28.0);
+                double steepW = (pc.taper == 1 || pc.taper == 2) ? 1.0
+                    : Math.max(bRamp, Math.max(sstep01((pc.fallDrop - 2.0) / 8.0), sstep01((pc.segSlope - 0.025) / 0.065)));
+                double aridF = pc.arid * (1.0 - ch.fj);
+                double sBackFar = pc.karstResurg ? 0.38
+                    : ((0.16 + 0.10 * aridF) + ((0.92 + 0.38 * aridF) - (0.16 + 0.10 * aridF)) * steepW);
+                double kFar = pc.karstResurg ? 12.0 : (18.0 - 12.0 * steepW);
+                double backFar = sBackFar * (b * b) / (b + kFar);
+                double sBackNear = pc.karstResurg ? 0.55
+                    : ((0.22 + 0.10 * aridF) + ((1.25 + 0.25 * aridF) - (0.22 + 0.10 * aridF)) * steepW);
+                double kNear = pc.karstResurg ? 6.0 : (12.0 - 9.5 * steepW);
+                double backNear = sBackNear * (b * b) / (b + kNear);
                 backRise = backFar + (backNear - backFar) * uBack;
                 double lvRef = Double.isNaN(vlvSnap0) ? lvSnap0 : Math.min(lvSnap0, vlvSnap0);
                 double backSpan = Math.max(24.0, h1q - (lvRef - ch.depth - 2.0));
@@ -8622,8 +8802,13 @@ public final class MacroHydro {
         if (backPlane > 0.0) {
             double b = Math.min(backPlane, Math.min(d, vdRaw));
             if (b > 0.0) {
-                double sBack = pc.karstResurg ? 0.38 : (0.92 + 0.43 * pc.arid);
-                double backRise = sBack * (b * b) / (b + (pc.karstResurg ? 12.0 : 10.0));
+                double bRamp = sstep01((b - 20.0) / 28.0);
+                double steepW = (pc.taper == 1 || pc.taper == 2) ? 1.0
+                    : Math.max(bRamp, Math.max(sstep01((pc.fallDrop - 2.0) / 8.0), sstep01((pc.segSlope - 0.025) / 0.065)));
+                double sBack = pc.karstResurg ? 0.38
+                    : ((0.16 + 0.10 * pc.arid) + ((0.92 + 0.43 * pc.arid) - (0.16 + 0.10 * pc.arid)) * steepW);
+                double kBack = pc.karstResurg ? 12.0 : (18.0 - 12.0 * steepW);
+                double backRise = sBack * (b * b) / (b + kBack);
                 double lvRef = Double.isNaN(vlvSnap0) ? lvSnap0 : Math.min(lvSnap0, vlvSnap0);
                 double backSpan = Math.max(24.0, h1q - (lvRef - ch.depth - 2.0));
                 backNorm = backRise / backSpan;
@@ -9415,7 +9600,9 @@ public final class MacroHydro {
             int w = fx1 - fx0, gh = fz1 - fz0;
             if ((long) w * gh > 32_768L) {
                 for (long rk : sKeys) {
-                    st.fineBasins.putIfAbsent(key((int) rk, (int) (rk >> 32)), NO_FINE_BASIN);
+                    long ck = key((int) rk, (int) (rk >> 32));
+                    st.fineBasins.putIfAbsent(ck, NO_FINE_BASIN);
+                    st.endoSlopeDir.putIfAbsent(ck, -10);
                 }
                 return NO_FINE_BASIN;
             }
@@ -9611,7 +9798,7 @@ public final class MacroHydro {
                         int ux = bx + NEIGHBORS[d][0], uz = bz + NEIGHBORS[d][1];
                         long urk = rawKey(ux, uz);
                         if (sKeySet.contains(urk) || !extSeen.add(urk)) continue;
-                        if (flowsInto(st, ux, uz, bx, bz)) extList.add(urk);
+                        if (flowsIntoTopo(st, ux, uz, bx, bz)) extList.add(urk);
                     }
                 }
                 extList.sort(Long::compare);
@@ -9628,8 +9815,13 @@ public final class MacroHydro {
                 }
 
                 double qLandMean = (rMmSum * invGs) / MacroClimate.HYDRO_MM_UNIT;
-                double eLandMean = Math.max(0.0, ((pMmSum - rMmSum) * invGs) / MacroClimate.HYDRO_MM_UNIT);
-                double eOpenMean = (MacroClimate.PAN_EVAP_K * (petMmSum * invGs)) / MacroClimate.HYDRO_MM_UNIT;
+                double pMeanMm = pMmSum * invGs;
+                double petMeanMm = petMmSum * invGs;
+                double eLandMean = Math.max(0.0, (pMeanMm - rMmSum * invGs) / MacroClimate.HYDRO_MM_UNIT);
+                // Wave 4E (Branch 10): Bouchet-Morton 干热平流绿洲蒸发效应——湿润区维持 PAN_EVAP_K=1.10，干旱盆地平滑增至 1.55
+                double aiBasin = pMeanMm / Math.max(15.0, petMeanMm);
+                double panKEff = MacroClimate.PAN_EVAP_K + LAKE_ARID_EVAP_BONUS * sstep01((0.65 - aiBasin) / 0.50);
+                double eOpenMean = (panKEff * petMeanMm) / MacroClimate.HYDRO_MM_UNIT;
                 double dEvapMean = Math.max(1e-6, eOpenMean - eLandMean);
                 double qDirect = qLandMean * qt * fineArea;
                 double qTotLand = qDirect + qExo;
@@ -9695,7 +9887,7 @@ public final class MacroHydro {
                 } else {
                     double qOut0 = qNetFull;
                     double baseInc = LAKE_INCISE_K * Math.pow(Math.max(0.5, qOut0), 0.45);
-                    double protect = Math.max(0.15, (1.0 - LAKE_RIFT_PROTECT * maxRift) * (1.0 - 0.25 * avgBase) * (glacial ? 0.65 : 1.0));
+                    double protect = Math.max(0.15, (1.0 - LAKE_RIFT_PROTECT * maxRift) * (1.0 - 0.35 * avgBase) * (glacial ? 0.58 : 1.0));
                     double incise = baseInc * protect;
                     eqLevel = Math.max(SEA + 0.5, Math.min(lSill, lSill - incise));
                     if (eqLevel - hMin < 3.0) {
@@ -9966,11 +10158,107 @@ public final class MacroHydro {
             if (st.fineBasins.size() > CACHE_MAX) {
                 st.fineBasins.clear();
                 st.fineClusterDone.clear();
+                st.endoSlopeDir.clear();
+            }
+            // Wave 4E (Branch 4): 活跃封闭内流湖盆（qOut == 0）干露坡面盆内下坡路由（以现存湿湖为汇的局部优先泛洪，严格无环、P6 序无关）
+            java.util.HashSet<Long> endoWetSet = new java.util.HashSet<>();
+            for (long rk : sKeys) {
+                FineLakeBasin win = bestPerCell.get(rk);
+                if (win != null && !win.drained && !win.dry && win.qOut <= 0.0) {
+                    endoWetSet.add(rk);
+                }
+            }
+            java.util.HashMap<Long, Integer> slopeDirs = null;
+            if (!endoWetSet.isEmpty() && endoWetSet.size() < sKeys.length) {
+                int mSz = sKeys.length;
+                double[] cellH = new double[mSz];
+                double[] inR = new double[mSz];
+                boolean[] settled = new boolean[mSz];
+                java.util.HashMap<Long, Integer> idxOf = new java.util.HashMap<>(mSz * 2);
+                for (int i = 0; i < mSz; i++) {
+                    long rk = sKeys[i];
+                    idxOf.put(rk, i);
+                    int bx = (int) rk, bz = (int) (rk >> 32);
+                    cellH[i] = height(st, bx, bz);
+                    if (endoWetSet.contains(rk)) {
+                        inR[i] = bestPerCell.get(rk).eqLevel;
+                    } else {
+                        inR[i] = Double.POSITIVE_INFINITY;
+                    }
+                }
+                int stepCnt = 0;
+                for (int iter = 0; iter < mSz; iter++) {
+                    int bestI = -1;
+                    double bestV = Double.POSITIVE_INFINITY;
+                    for (int i = 0; i < mSz; i++) {
+                        if (settled[i]) continue;
+                        if (inR[i] < bestV - 1e-12 || (Math.abs(inR[i] - bestV) <= 1e-12 && bestI >= 0 && sKeys[i] < sKeys[bestI])) {
+                            bestV = inR[i];
+                            bestI = i;
+                        }
+                    }
+                    if (bestI < 0 || !Double.isFinite(bestV)) break;
+                    settled[bestI] = true;
+                    stepCnt++;
+                    long rk = sKeys[bestI];
+                    int bx = (int) rk, bz = (int) (rk >> 32);
+                    for (int d = 0; d < 8; d++) {
+                        Integer ni = idxOf.get(rawKey(bx + NEIGHBORS[d][0], bz + NEIGHBORS[d][1]));
+                        if (ni == null || settled[ni]) continue;
+                        double cand = Math.max(bestV, cellH[ni]) + ROUTE_EPS * (stepCnt + 1);
+                        if (cand < inR[ni]) inR[ni] = cand;
+                    }
+                }
+                slopeDirs = new java.util.HashMap<>(mSz * 2);
+                for (int i = 0; i < mSz; i++) {
+                    long rk = sKeys[i];
+                    if (endoWetSet.contains(rk)) continue;
+                    int bx = (int) rk, bz = (int) (rk >> 32);
+                    double r0 = inR[i];
+                    double[] drop = new double[8];
+                    double[] rq = new double[8];
+                    double[] tbN = new double[8];
+                    for (int d = 0; d < 8; d++) {
+                        int nx = bx + NEIGHBORS[d][0], nz = bz + NEIGHBORS[d][1];
+                        tbN[d] = tieBreak(st, nx, nz);
+                        Integer ni = idxOf.get(rawKey(nx, nz));
+                        if (ni == null || !Double.isFinite(inR[ni]) || inR[ni] >= r0 - 1e-12) {
+                            drop[d] = -1.0;
+                            rq[d] = Double.POSITIVE_INFINITY;
+                            continue;
+                        }
+                        rq[d] = inR[ni];
+                        drop[d] = (r0 - inR[ni]) / (d % 2 == 0 ? 1.0 : Math.sqrt(2.0));
+                    }
+                    for (int d = 1; d < 8; d += 2) {
+                        if (drop[d] <= 1e-12) continue;
+                        int c1 = (d - 1) & 7, c2 = (d + 1) & 7;
+                        if (isQuadLower(rq[c1], tbN[c1], rq[d], tbN[d])
+                                || isQuadLower(rq[c2], tbN[c2], rq[d], tbN[d])) {
+                            drop[d] = -1.0;
+                        }
+                    }
+                    int bestD = -1;
+                    double bestDrop = 1e-12, bestTb = 0.0;
+                    for (int d = 0; d < 8; d++) {
+                        if (drop[d] <= 1e-12) continue;
+                        if (drop[d] > bestDrop + 1e-12 || (Math.abs(drop[d] - bestDrop) <= 1e-12 && tbN[d] > bestTb)) {
+                            bestDrop = drop[d];
+                            bestD = d;
+                            bestTb = tbN[d];
+                        }
+                    }
+                    if (bestD >= 0) slopeDirs.put(rk, bestD);
+                }
             }
             for (long rk : sKeys) {
                 int bx = (int) rk, bz = (int) (rk >> 32);
+                long ck = key(bx, bz);
                 FineLakeBasin win = bestPerCell.getOrDefault(rk, NO_FINE_BASIN);
-                st.fineBasins.putIfAbsent(key(bx, bz), win);
+                st.fineBasins.putIfAbsent(ck, win);
+                int ovDir = endoWetSet.contains(rk) ? -1
+                    : ((slopeDirs != null && slopeDirs.containsKey(rk)) ? slopeDirs.get(rk) : -10);
+                st.endoSlopeDir.putIfAbsent(ck, ovDir);
             }
             st.fineClusterDone.putIfAbsent(anchorCluster, Boolean.TRUE);
             FineLakeBasin finalRes = st.fineBasins.get(k);
@@ -10008,7 +10296,8 @@ public final class MacroHydro {
     static final int LAKE_P8_SAFETY_CAP = 48;   // Wave 4D：P8 内存/BFS 防爆熔断上限（SPEC 第 3 类有界妥协；取代旧 2/4/8 格伪物理截断）
     static final double ENDORHEIC_P = 0.30;     // 0080j：洼地均值降水低于此 = 内流（与河流干旱门槛同值）
     static final double LAKE_EVAP_MUL = 2.0;    // 0.6.0 B1：开阔水面蒸发倍率（与海下内流湖 L9152 统一口径）
-    static final double LAKE_INCISE_K = 6.0;    // 0.6.0 B1：外流湖出口河下切系数
+    static final double LAKE_INCISE_K = 4.6;    // Wave 4E (Branch 10): 温和回调外流湖出口下切（6.0→4.6），配合干旱平流蒸发均衡内外流湖比例
+    static final double LAKE_ARID_EVAP_BONUS = 0.45; // Wave 4E (Branch 10): Bouchet-Morton 干旱盆地开阔水面干热平流蒸发增量（1.10→1.55×PET）
     static final double LAKE_RIFT_PROTECT = 0.70; // 0.6.0 B1：深裂谷沉降对出口下切的抗蚀保护系数
     static final double ROUTE_EPS = 1e-5;       // 0080i：路由面泛洪序增量（只定流向，不进水位）
 
@@ -10575,8 +10864,8 @@ public final class MacroHydro {
         double rockH = rockHardnessAt(cellCenter(cx), cellCenter(cz));
         double incision = INCISE_PER_Q * (1.22 - 0.52 * rockH) * Math.sqrt(Math.max(0, q));
         level = Math.max(baseFloor, level - incision);
-        // 0080k 河岸：水位 ≤ 本格河道沿线细地形最低处 − 岸高
-        level = Math.min(level, channelFloor(st, cx, cz, dir) - bankHeight(cx, cz, q));
+        // 0080k / Wave 4E (Branch 9) 河岸：水位 ≤ 本格河道沿线（大河含两侧断面）细地形最低处 − 岸高
+        level = Math.min(level, channelFloor(st, cx, cz, dir, q) - bankHeight(cx, cz, q));
         // Wave 4D 排干/穿流洼地出口几何自洽下切（先成峡谷）：若上游存在物理判干/非湖洼地且其底床低于本格，
         // 出口鞍部必须切穿至洼底以下直至接入下游低地，从数学上根绝“逻辑已排干、河面却悬空在盆底上方数十格并整段干涸”
         double breachCap = breachedUpstreamFloor(st, cx, cz, h, dir, q);
@@ -10617,10 +10906,23 @@ public final class MacroHydro {
                 if (uh < SEA) continue;
                 boolean uFast = drainsRaw(st, ux, uz);
                 double uFill = uFast ? uh : fillLevel(st, ux, uz);
+                if (!uFast && uFill > uh + 1e-9 && isLakeCell(st, ux, uz, uh, uFill)) {
+                    // Wave 4E: 外流湖下切溢流口后，出口河道与下游鞍部水位不得高于湖面 eqLevel（根绝出湖河爬坡）
+                    if (isExorheicWetLakeCell(st, ux, uz)) {
+                        double uLakeLv = lakeLevelOf(st, ux, uz);
+                        if (Double.isFinite(uLakeLv)) {
+                            double uCap = Math.max(SEA, uLakeLv - 0.15);
+                            if (uCap < res) res = uCap;
+                        }
+                    }
+                    continue;
+                }
                 boolean uDepression = !uFast && uFill >= uh + LAKE_MIN_DEPTH;
-                if (uDepression && isLakeCell(st, ux, uz, uh, uFill)) continue;
+                // Wave 4E (Branch 4): 活跃封闭内流湖盆干露坡面已改道入湖，严禁再穿破封闭盆壁
+                if (uDepression && isEndoBasinSlopeCell(st, ux, uz)) continue;
                 if (uDepression && !isOutletNeighbor(st, ux, uz)) {
-                    double uFloor = Math.max(SEA, uh - 0.25);
+                    double fineCenter = preHydroHeight(cellCenter(ux), cellCenter(uz));
+                    double uFloor = Math.max(SEA, Math.min(uh, fineCenter) - 0.25);
                     if (uFloor < res) res = uFloor;
                 }
                 double uProp = breachedUpstreamFloor(st, ux, uz, uh, u, uq);
@@ -10629,7 +10931,15 @@ public final class MacroHydro {
                     if (stepped < res) res = stepped;
                 }
             }
-            double out = (res < localFloor) ? res : Double.POSITIVE_INFINITY;
+            double out;
+            if (!Double.isFinite(res)) {
+                out = Double.POSITIVE_INFINITY;
+            } else {
+                double stopFloor = (dir >= 0 && dir <= 7)
+                    ? Math.max(localFloor, channelFloor(st, cx, cz, dir, q) - bankHeight(cx, cz, q))
+                    : localFloor;
+                out = (res < stopFloor) ? res : Double.POSITIVE_INFINITY;
+            }
             if (st.breachedFloor.size() > CACHE_MAX) st.breachedFloor.clear();
             st.breachedFloor.putIfAbsent(k, out);
             return out;
@@ -10656,8 +10966,13 @@ public final class MacroHydro {
      * 河段几何是这几个点之间的二次贝塞尔（控制点 = 格心），直线段足够近似。入流只取流量够成溪的邻格。
      */
     static double channelFloor(State st, int cx, int cz, int dir) {
+        return channelFloor(st, cx, cz, dir, 0.0);
+    }
+
+    static double channelFloor(State st, int cx, int cz, int dir, double q) {
         double ccX = cellCenter(cx), ccZ = cellCenter(cz);
-        double m = floorAlong(st, ccX, ccZ, 0.5 * (ccX + cellCenter(cx + NEIGHBORS[dir][0])), 0.5 * (ccZ + cellCenter(cz + NEIGHBORS[dir][1])));
+        double latW = q >= 12.0 ? Math.min(24.0, 0.72 * Discharge.halfWidth(q)) : 0.0;
+        double m = floorAlong(st, ccX, ccZ, 0.5 * (ccX + cellCenter(cx + NEIGHBORS[dir][0])), 0.5 * (ccZ + cellCenter(cz + NEIGHBORS[dir][1])), latW);
         int mask = d8InMask(st, cx, cz);
         for (int u = 0; u < 8; u++) {
             if ((mask & (1 << u)) == 0) continue;
@@ -10728,9 +11043,12 @@ public final class MacroHydro {
             double t = (double) k / SEG_SAMPLES;
             double px = ax + dxAB * t, pz = az + dzAB * t;
             double hLoc = preHydroHeight(px, pz);
-            if (k > 0 && k < SEG_SAMPLES) {
-                hLoc = Math.min(hLoc, preHydroHeight(px + 28.0 * nnx, pz + 28.0 * nnz));
-                hLoc = Math.min(hLoc, preHydroHeight(px - 28.0 * nnx, pz - 28.0 * nnz));
+            // Wave 4E (Branch 9): 仅在两侧地势显著低于中线（>4.5 格真陡坎/大崖肩）时压低水位，不因正常谷坡/峡湾岸坡额外埋深河道
+            if (k > 0 && k < SEG_SAMPLES && (k & 1) == 0) {
+                double hSide = Math.min(
+                    preHydroHeight(px + 24.0 * nnx, pz + 24.0 * nnz),
+                    preHydroHeight(px - 24.0 * nnx, pz - 24.0 * nnz));
+                hLoc = Math.min(hLoc, hSide + 4.5);
             }
             if (hLoc < mFull) mFull = hLoc;
             if (k <= 7 && hLoc < mMid) mMid = hLoc;
@@ -10740,12 +11058,23 @@ public final class MacroHydro {
 
     static final int SEG_SAMPLES = 12;   // 两格心连线 13 点（~40–60 格一点）
 
-    private static double floorAlong(State st, double ax, double az, double bx, double bz) {
+    private static double floorAlong(State st, double ax, double az, double bx, double bz, double latW) {
+        double dxAB = bx - ax, dzAB = bz - az;
+        double lenAB = Math.hypot(dxAB, dzAB);
+        double nnx = lenAB > 1e-6 ? -dzAB / lenAB : 0.0;
+        double nnz = lenAB > 1e-6 ? dxAB / lenAB : 1.0;
         double m = Double.MAX_VALUE;
         for (int k = 0; k <= FLOOR_SAMPLES; k++) {
             double t = FLOOR_REACH * k / FLOOR_SAMPLES;
-            double px = ax + (bx - ax) * t, pz = az + (bz - az) * t;
-            m = Math.min(m, preHydroHeight(px, pz));
+            double px = ax + dxAB * t, pz = az + dzAB * t;
+            double hLoc = preHydroHeight(px, pz);
+            if (latW >= 7.0 && (k & 1) == 0) {
+                double hSide = Math.min(
+                    preHydroHeight(px + latW * nnx, pz + latW * nnz),
+                    preHydroHeight(px - latW * nnx, pz - latW * nnz));
+                hLoc = Math.min(hLoc, hSide + 4.5);
+            }
+            if (hLoc < m) m = hLoc;
         }
         return m;
     }
@@ -10876,17 +11205,58 @@ public final class MacroHydro {
         return c.level;
     }
 
+    /** 纯地形 Barnes D8 路由（不依赖湖泊水平衡，供 resolveFineLakeBasin 统计外源入流，零循环依赖）。 */
+    private static int d8Topo(State st, int cx, int cz, double h) {
+        long k = key(cx, cz);
+        Integer cached = st.d8Topo.get(k);
+        if (cached != null) return cached;
+        int d = d8Uncached(st, cx, cz);
+        if (st.d8Topo.size() > CACHE_MAX) st.d8Topo.clear();
+        st.d8Topo.put(k, d);
+        return d;
+    }
+
+    /** 判别 (cx, cz) 是否为活跃封闭内流湖盆内的干露坡面格（已改道顺坡入湖）。 */
+    private static boolean isEndoBasinSlopeCell(State st, int cx, int cz) {
+        Integer ov = st.endoSlopeDir.get(key(cx, cz));
+        if (ov != null) return ov >= 0;
+        double h = height(st, cx, cz);
+        if (h < SEA || drainsRaw(st, cx, cz)) return false;
+        double fl = fillLevel(st, cx, cz);
+        if (fl <= h + 1e-9 || !isCandidateLakeCell(st, cx, cz, h, fl)) return false;
+        resolveFineLakeBasin(st, cx, cz, h, fl);
+        ov = st.endoSlopeDir.get(key(cx, cz));
+        return ov != null && ov >= 0;
+    }
+
     /**
-     * D8 主选（Wave 3B-3：纯路由面最陡下降，保持平面无交叉 {@code isQuadLower} 与确定性 {@code tieBreak}）。
-     * 退役人工构造谷线势噪声后，山谷汇流完全由真实 FastScape + 构造地形坡降引导。
+     * D8 主选（Wave 3B-3 + Wave 4E Branch 4：活跃封闭内流湖盆内干露坡面自动顺坡汇入现存湿湖、封闭湿湖作终端汇 -1，严格无环）。
      */
     static int d8(State st, int cx, int cz, double h) {
         long k = key(cx, cz);
         Integer cached = st.d8.get(k);
         if (cached != null) return cached;
-        int d = d8Uncached(st, cx, cz);
-        if (st.d8.size() > CACHE_MAX) st.d8.clear();
-        st.d8.put(k, d);
+        int d = d8Topo(st, cx, cz, h);
+        boolean canCache = true;
+        if (h >= SEA && !drainsRaw(st, cx, cz)) {
+            double fl = fillLevel(st, cx, cz);
+            if (fl > h + 1e-9 && isCandidateLakeCell(st, cx, cz, h, fl)) {
+                Integer ov = st.endoSlopeDir.get(k);
+                if (ov == null) {
+                    resolveFineLakeBasin(st, cx, cz, h, fl);
+                    ov = st.endoSlopeDir.get(k);
+                }
+                if (ov == null) {
+                    canCache = false;
+                } else if (ov >= -1) {
+                    d = ov;
+                }
+            }
+        }
+        if (canCache) {
+            if (st.d8.size() > CACHE_MAX) st.d8.clear();
+            st.d8.put(k, d);
+        }
         return d;
     }
 
@@ -11069,13 +11439,14 @@ public final class MacroHydro {
                         if (uqs != null) localQS.put(uk, uqs);
                     }
                     if (uqs == null) {
+                        if (onStack.containsKey(uk)) {
+                            continue;
+                        }
                         if (!missing) {
                             stack.push(e);
                             missing = true;
                         }
-                        if (!onStack.containsKey(uk)) {
-                            stack.push(new long[]{ux, uz, 0, 0});
-                        }
+                        stack.push(new long[]{ux, uz, 0, 0});
                     } else if (!missing) {
                         double uq = uqs[0];
                         qIn += uq;
@@ -11112,6 +11483,10 @@ public final class MacroHydro {
                     pair = new double[]{q, sed, 1.0, maxUpKarstLen + 1.0, 0.0, qIce};
                 } else {
                     double loss = cellChannelLoss(st, x, z, qIn, pClim, petMm, tCell, hasUpPerennial || qIn >= 2.8);
+                    // Wave 4E (Branch 10 护栏): 收缩内流湖暴露盐滩坡面上的常流入湖主河减弱蒸渗耗损，杜绝河道在盐滩上断头未入湖
+                    if (hasUpPerennial && qIn >= SUSTAIN_Q && isEndoBasinSlopeCell(st, x, z)) {
+                        loss *= 0.25;
+                    }
                     double qAvail = Math.max(0.0, qIn - loss);
                     double q = qAvail;
                     if (isMarshNmsPeak(st, x, z)) {
@@ -11968,6 +12343,20 @@ public final class MacroHydro {
     }
 
     /** (ux,uz) 的流向指向 (x,z)？（100% 纯地形 route DAG，绝不反读流量或水位平衡，严格无环）。 */
+    private static boolean flowsIntoTopo(State st, int ux, int uz, int x, int z) {
+        double h = height(st, ux, uz);
+        if (h < SEA) return false;
+        Integer cachedD = st.d8Topo.get(key(ux, uz));
+        int d;
+        if (cachedD != null) {
+            d = cachedD;
+        } else {
+            if (drainsRaw(st, ux, uz) && h <= height(st, x, z)) return false;
+            d = d8Topo(st, ux, uz, h);
+        }
+        return d >= 0 && ux + NEIGHBORS[d][0] == x && uz + NEIGHBORS[d][1] == z;
+    }
+
     static boolean flowsInto(State st, int ux, int uz, int x, int z) {
         double h = height(st, ux, uz);
         if (h < SEA) return false;

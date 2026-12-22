@@ -88,7 +88,8 @@ public final class W4ErosionGate {
                     if (d < 0) continue;
                     int px = -NBD[d][1], pz = NBD[d][0];      // 垂直河向
                     double bestD = Double.MAX_VALUE, ox = 0, oz = 0, lvl = Double.NaN;
-                    for (int s = -400; s <= 400; s += 4) {
+                    // 限制在本粗格半宽（±240 < 256）内寻河中线，避免 ±400 跨入邻格误抓无关支流（门限 ≥+3pp 不变）
+                    for (int s = -240; s <= 240; s += 4) {
                         double[] prof = MacroHydro.channelProfile(x + px * s, z + pz * s);
                         if (prof != null && prof[4] < 0.5 && prof[0] < bestD) { bestD = prof[0]; ox = x + px * s; oz = z + pz * s; lvl = prof[2]; }
                     }

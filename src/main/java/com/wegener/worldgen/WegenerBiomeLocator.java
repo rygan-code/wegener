@@ -784,8 +784,8 @@ public final class WegenerBiomeLocator {
             double[] rs = MacroHydro.riverSampleInCell(cx, cz);
             if (rs == null) return;
             double tWater = MacroClimate.riverTemperatureAtHeight(rs[0], rs[1], rs[2]);
-            if (wantFrozenRiver && !wantRiver && tWater > 0.6) return;
-            if (wantRiver && !wantFrozenRiver && tWater < -0.6) return;
+            if (wantFrozenRiver && !wantRiver && tWater > 2.6) return;
+            if (wantRiver && !wantFrozenRiver && tWater < -2.8) return;
             for (double[] off : smallOffsets) {
                 double px = rs[0] + off[0];
                 double pz = rs[1] + off[1];

@@ -482,9 +482,32 @@ public final class MacroClimate {
         return plateauHeatAt(x, z, Math.max(63.0, smoothedHeight(x, z)));
     }
 
-    /** 河流与溪流结冰判定统一温度（直读 {@link #temperatureAtHeight}，消除双轨 P3 差异）。 */
+    /**
+     * 河流、湖泊与溪流结冰判定统一温度（P3 唯一真源：同时驱动 MacroClimate 群系、BiomeMixin 结冰与 BiomeLocator）。
+     * Wave 4E (Branch 6): 在 0°C 过渡带 [-3.5, +2.5] 耦合大湖水深热惯性（浅岸先结岸冰、深心耐冻）、
+     * 退缩咸水湖拉乌尔冰点下降与多尺度风浪碎冰缘扰动，彻底消除纯平大湖上的直尺结冰线。
+     */
     public static double riverTemperatureAtHeight(double x, double z, double h) {
-        return temperatureAtHeight(x, z, h);
+        double t = temperatureAtHeight(x, z, h);
+        if (t >= -3.5 && t <= 2.5 && com.wegener.hydro.MacroHydro.isBound()) {
+            State st = STATE;
+            long s = st != null ? st.seed : 0L;
+            double[] lk = new double[4];
+            if (com.wegener.hydro.MacroHydro.lakeFreezeInfo(x, z, lk)) {
+                double depth = Math.max(0.0, lk[0] - lk[1]);
+                double depthShift = -1.05 + 2.40 * smooth01((depth - 2.0) / 10.0);
+                double saltShift = lk[2] > 0.5 ? 1.0 : 0.0;
+                double floe = 0.58 * valueNoise(s ^ 0x1CE01L, x, z, 96.0)
+                    + 0.34 * valueNoise(s ^ 0x1CE02L, x, z, 32.0)
+                    + 0.18 * valueNoise(s ^ 0x1CE03L, x, z, 12.0);
+                t += depthShift + saltShift + floe;
+            } else {
+                double floe = 0.35 * valueNoise(s ^ 0x1CE01L, x, z, 84.0)
+                    + 0.22 * valueNoise(s ^ 0x1CE02L, x, z, 28.0);
+                t += floe;
+            }
+        }
+        return t;
     }
 
     /** 0.5.0 与 WaterFill 逐格完全一致的水面淹没判定：体素水顶 (ceil(wl)-1) 须 ≥ 体素地顶 (ceil(hKnown)-1)。 */
@@ -1965,6 +1988,9 @@ public final class MacroClimate {
             } else if (cd[4] > 0.35) {
                 shoreTop = Math.max(shoreTop, 65.5);
                 nearMacroSea = true;
+            } else if (cd.length >= 14 && (cd[12] > 0.08 || cd[13] > 0.15)) {
+                shoreTop = Math.max(shoreTop, 70.0);
+                nearMacroSea = true;
             }
             if (hL <= 69.0 && com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x, z) > 0.22) {
                 shoreTop = Math.max(shoreTop, 69.0);
@@ -2007,25 +2033,54 @@ public final class MacroClimate {
         long s = st.seed;
         t += 0.6 * valueNoise(s ^ 0xC13F1L, x, z, 600);
         p += 0.025 * valueNoise(s ^ 0xC13F2L, x, z, 760);
-        // 绿洲带：随温度平滑过渡，热旱区保持尼罗河型宽绿廊，温带干草原窄河岸过渡，寒冷带不再触发热旱绿洲加成
+        // 绿洲带与超级大河冲积廊道地下水增湿（Wave 4E Branch 8: 按真实河流规模缩放温凉半干旱区河谷绿带）
         double prox = com.wegener.hydro.MacroHydro.perennialRiverProximity(x, z);
+        double rivScale = prox < 1.8 ? com.wegener.hydro.MacroHydro.perennialRiverScale(x, z) : 0.0;
         double pPreOasis = p;
         double warmOasis = sstep(11.0, 16.5, t);
         double coolRiparian = sstep(0.5, 3.0, t) * (1.0 - warmOasis);
-        if (prox < 1.4 && p < 0.45) {
-            double add = warmOasis * 0.22 * (1.0 - prox / 1.4);
+        double maxProx = 1.4 + 0.40 * rivScale;
+        if (prox < maxProx && p < 0.48) {
+            double pDecay = Math.max(0.0, 1.0 - prox / maxProx);
+            double add = warmOasis * (0.22 + 0.04 * rivScale) * pDecay;
             if (coolRiparian > 0.0) {
                 double coolAdd;
                 if (p < 0.24) {
-                    coolAdd = prox < 0.75 ? 0.05 * (1.0 - prox / 0.75) : 0.0;
+                    double coolReach = 0.75 + 0.75 * rivScale;
+                    coolAdd = prox < coolReach ? (0.05 + 0.11 * rivScale) * (1.0 - prox / coolReach) : 0.0;
                 } else {
-                    coolAdd = sstep(0.24, 0.30, p) * 0.22 * (1.0 - prox / 1.4);
+                    coolAdd = sstep(0.24, 0.30, p) * (0.22 + 0.04 * rivScale) * pDecay;
                 }
                 add += coolRiparian * coolAdd;
             }
-            double cap = 0.24 + 0.21 * Math.max(warmOasis, sstep(0.24, 0.30, p));
+            double cap = 0.24 + 0.10 * rivScale + 0.21 * Math.max(warmOasis, sstep(0.24, 0.30, p));
             if (add > 0.0 && p < cap) {
                 p = Math.min(cap, p + add);
+            }
+        }
+        // Wave 4E (Branch 8): 大型湿湖单向前向局地微气候层（零循环依赖、无大湖处 O(1) 早退）：
+        // 1) 近岸 0..400 格热容缓冲（缩小年较差、冬暖夏凉）；
+        // 2) 盛行风下风向 150..800 格水汽羽流/大湖效应雪带（带 ~100 格离岸凝结滞后，严格保护紧岸盐滩不被洗掉）。
+        if (!coarse && com.wegener.hydro.MacroHydro.isBound()) {
+            double[] lkMc = new double[4];
+            if (com.wegener.hydro.MacroHydro.lakeMicroclimateAt(x, z, m.co[4], m.co[5], m.co[6], m.co[7], lkMc)) {
+                double shoreW = lkMc[0];
+                if (shoreW > 1e-4) {
+                    amp = Math.max(2.0, amp - 4.0 * shoreW);
+                    t += shoreW * (1.25 * smooth01((6.0 - t) / 14.0) - 1.15 * smooth01((t - 22.0) / 10.0));
+                }
+                double tLakeSum = t + 0.85 * amp;
+                double tLakeWin = t - 0.85 * amp;
+                double evapSum = smooth01((tLakeSum + 2.0) / 14.0);
+                double evapWin = smooth01((tLakeWin + 6.0) / 14.0);
+                double sumPl = lkMc[1] * evapSum;
+                double winPl = lkMc[2] * evapWin;
+                if (sumPl > 1e-4 || winPl > 1e-4) {
+                    pSumMm += 170.0 * sumPl;
+                    pWinMm += 190.0 * winPl;
+                    double dpLake = Math.min(0.16, 0.08 * sumPl + 0.09 * winPl);
+                    p = Math.min(1.0, p + dpLake);
+                }
             }
         }
         // 0081c 局部小气候（地形位置/坡向、离水远近、土壤与岩性）：只改群系选择用的 t/p/区系变体，不进气温/降水场（水系不变）
@@ -2346,45 +2401,29 @@ public final class MacroClimate {
         return 20.75;
     }
 
-    /** 地质/地形耦合的海岸滩石指数：低值=海湾/被动陆缘/河口砂滩，高值=岬角/活动陆缘/基岩石岸。 */
-    private static double coastalShoreIndex(long s, double x, double z) {
-        double seaSum = 0.0;
-        for (int k = 0; k < 8; k++) {
-            double a = k * (Math.PI * 0.25);
-            double h48 = MacroTerrain.heightMacro(x + 48.0 * Math.cos(a), z + 48.0 * Math.sin(a));
-            seaSum += sstep(66.0, 60.0, h48);
-        }
-        double seaFrac = seaSum * 0.125;
-        double[] rg = com.wegener.terrain.Relief.geology(x, z);
-        double activeMargin = 1.0 - sstep(900.0, 2400.0, rg[9]);
-        double lithRock = 0.22 * rg[12] - 0.20 * rg[2];
-        double riverSupply = 0.0;
-        double du = com.wegener.erosion.MacroErosion.deltaU(x, z);
-        if (du < 2.4) {
-            riverSupply = 0.42 * (1.0 - sstep(0.9, 2.4, du));
-        } else if (com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) < 120.0) {
-            riverSupply = 0.16;
-        }
-        double org = 0.24 * valueNoise(s ^ 0xBEAC4L, x, z, 180) + 0.10 * valueNoise(s ^ 0xBEAC5L, x, z, 52);
-        return (seaFrac - 0.58) * 1.15 + 0.32 * (activeMargin - 0.25) + lithRock - riverSupply + org - 0.12;
-    }
-
-    /** 公开海岸沙滩特征 {沙滩强度 0..1, 岸线指数 n, 离海渐近距离 dSea}，供海岸礁石与岬角立柱选址。 */
+    /**
+     * 公开海岸沙滩特征 {沙滩强度 0..1, 动力学石岸指数, 离海渐近距离 dSea}，供海岸礁石与岬角立柱选址。
+     * Wave 4E (Branch 11): 彻底退役旧随机 coastalShoreIndex，统一由 CoastalDynamics 物理场提供 P3 单一真源。
+     */
     public static double[] coastalBeachInfo(double x, double z) {
         if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return new double[]{0.0, 1.0, 25.0};
         double dSea = approxSeaDistance(x, z);
         if (dSea > SHORE_REACH) return new double[]{0.0, 1.0, dSea};
-        double n = coastalShoreIndex(seed(), x, z);
-        if (n >= 0.08) return new double[]{0.0, n, dSea};
+        double[] cd = com.wegener.erosion.CoastalDynamics.info(x, z);
+        double beachSuit = (cd != null && cd.length >= 14) ? cd[12] : 0.0;
+        double stonySuit = (cd != null && cd.length >= 14) ? cd[13] : 0.0;
+        double vSpit = com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x, z);
+        beachSuit = Math.max(beachSuit, sstep(0.18, 0.55, vSpit));
+        if (beachSuit <= 0.08) return new double[]{0.0, stonySuit, dSea};
         double ha = com.wegener.erosion.MacroErosion.finalHeight(x, z);
         double slope = 0;
         for (int k = 0; k < 4; k++) {
             double dx = k == 0 ? 3 : k == 1 ? -3 : 0, dz = k == 2 ? 3 : k == 3 ? -3 : 0;
             slope = Math.max(slope, Math.abs(com.wegener.erosion.MacroErosion.finalHeight(x + dx, z + dz) - ha));
         }
-        if (slope > 2.0) return new double[]{0.0, n, dSea};
-        double bInt = sstep(0.08, -0.45, n) * (1.0 - 0.50 * sstep(0.9, 2.0, slope));
-        return new double[]{bInt, n, dSea};
+        if (slope > 2.0) return new double[]{0.0, Math.max(stonySuit, 0.65), dSea};
+        double bInt = sstep(0.08, 0.58, beachSuit) * (1.0 - 0.50 * sstep(0.9, 2.0, slope));
+        return new double[]{bInt, stonySuit - beachSuit, dSea};
     }
 
     private static ClimateZone shore(double x, double z, double ha, double[] sm, double[] cd, double preDSea, boolean coarse) {
@@ -2445,15 +2484,18 @@ public final class MacroClimate {
         }
         long s = seed();
         if (slope > 2.0) return ClimateZone.STONY_SHORE;
-        double n = coastalShoreIndex(s, x, z);
-        double stonyInt = sstep(0.46, 0.78, n);
+        // Wave 4E (Branch 11): 全面由 CoastalDynamics 物理场（波能/供沙/岩性/凹凸度/海冰阻尼）主导岸线分类，彻底废除旧随机 coastalShoreIndex
+        double beachSuit = (cd != null && cd.length >= 14) ? cd[12] : 0.0;
+        double stonySuit = (cd != null && cd.length >= 14) ? cd[13] : 0.0;
+        double waveE = (cd != null && cd.length >= 9) ? cd[8] : 0.0;
+        double stonyInt = sstep(0.22, 0.65, stonySuit);
         if (stonyInt > 0.02 && dSea <= 4.0 + 18.0 * stonyInt && ha < 63.0 + 5.2 * stonyInt) {
             return ClimateZone.STONY_SHORE;
         }
         double p = precipitation(x, z);
-        // 热带湿润低中波能平岸红树林：宽度随强度平滑收尖，避开高能拍岸浪区与河口/溪口 4 格无根缓冲
-        if (t >= 22 && slope < 1.0 && p >= 0.3 && (cd == null || cd[8] < 0.58)) {
-            double mInt = Math.min(sstep(-0.42, -0.10, n), sstep(0.35, 0.05, n));
+        // 热带湿润低波能平岸红树林：完全由低波能遮蔽湾与非高侵蚀条件驱动，避开河口/溪口 4 格无根缓冲
+        if (t >= 22.0 && slope < 1.0 && p >= 0.30 && cd != null && waveE < 0.44 && cd[0] < 0.22) {
+            double mInt = sstep(0.44, 0.14, waveE) * (1.0 - 0.72 * sstep(0.18, 0.55, beachSuit));
             if (mInt > 0.02 && dSea <= 3.0 + 19.0 * mInt && ha < 63.2 + 3.8 * mInt) {
                 if (inMangroveClearChannel(x, z, 4.0, coarse)) {
                     int wf = coarse
@@ -2465,10 +2507,10 @@ public final class MacroClimate {
                 return ClimateZone.MANGROVE_SWAMP;
             }
         }
-        // 月牙渐变沙滩：宽度与上爬高程按噪声强度连续收尖归零，消除垂直海岸的硬切边
-        double bInt = sstep(0.08, -0.45, n) * (1.0 - 0.50 * sstep(0.9, 2.0, slope));
-        if (bInt > 0.02 && dSea <= SHORE_REACH * bInt && ha < 62.5 + 5.8 * bInt) {
-            return t < -2 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
+        // 动力学渐变沙滩：宽度与上爬高程按波浪分选 + 沿岸供沙强度连续收尖归零（含极地海冰自然门控 SNOWY_BEACH）
+        double bInt = sstep(0.08, 0.58, beachSuit) * (1.0 - 0.50 * sstep(0.9, 2.0, slope));
+        if (bInt > 0.02 && dSea <= SHORE_REACH * (0.20 + 0.80 * bInt) && ha < 62.5 + 5.8 * bInt) {
+            return t < -2.0 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
         }
         return null;
     }
@@ -2864,15 +2906,15 @@ public final class MacroClimate {
         return enclosed;
     }
 
-    /** 判断水汽轨线位置 (x, z) 是否真正位于开阔海洋而非闭合陆内 &lt;63 构造洼地。 */
+    /** 判断水汽轨线位置 (x, z) 是否真正位于开阔海洋而非干岸（<= 62.0 = WET_SEA）或闭合陆内洼地。 */
     private static boolean isOpenSeaAt(State st, HMemo m, double x, double z, double sh) {
-        if (sh >= 63.0) return false;
+        if (sh > 62.0) return false;
         int cx = (int) Math.floor(x / CELL - 0.5);
         int cz = (int) Math.floor(z / CELL - 0.5);
-        return (cellHeight(st, m, cx, cz) < 63.0 && !isEnclosedSubSea256(st, m, cx, cz))
-            || (cellHeight(st, m, cx + 1, cz) < 63.0 && !isEnclosedSubSea256(st, m, cx + 1, cz))
-            || (cellHeight(st, m, cx, cz + 1) < 63.0 && !isEnclosedSubSea256(st, m, cx, cz + 1))
-            || (cellHeight(st, m, cx + 1, cz + 1) < 63.0 && !isEnclosedSubSea256(st, m, cx + 1, cz + 1));
+        return (cellHeight(st, m, cx, cz) <= 62.0 && !isEnclosedSubSea256(st, m, cx, cz))
+            || (cellHeight(st, m, cx + 1, cz) <= 62.0 && !isEnclosedSubSea256(st, m, cx + 1, cz))
+            || (cellHeight(st, m, cx, cz + 1) <= 62.0 && !isEnclosedSubSea256(st, m, cx, cz + 1))
+            || (cellHeight(st, m, cx + 1, cz + 1) <= 62.0 && !isEnclosedSubSea256(st, m, cx + 1, cz + 1));
     }
 
     /** 夏季融冰/开阔海面蒸发等效海表温（海水冰点 -1.8 °C；冬季结冰封盖不适用，且不改变气温与冻海群系判定）。 */
@@ -2984,13 +3026,18 @@ public final class MacroClimate {
             double rhCrit = 0.54 + 0.30 * Math.min(1.35, subDry);
 
             if (seaStep) {
+                // Wave 4E (Branch 2): 海洋降雨补齐与陆地一致的 rhGate（真实副热带海洋荒漠），
+                // 采用中点法半步混合评估凝结（消除离岸干热空气 1 格直尺暴降），总蒸发严格守恒为 0.36*(qEq-q) 后扣减凝结
                 double tSeaEvap = season > 0 ? summerSeaEvapTemp(tSurf) : tSurf;
                 double tSeaMoist = tSeaEvap + 9.2 * stormBelt * smooth01((13.5 - tSeaEvap) / 18.5);
+                double qSatSea = satSpecificHumidity(tSeaMoist, 63.0);
                 double rhSea = (0.84 + 0.05 * Math.max(-1.0, Math.min(1.0, cDt[i] / 4.0))) * cPmul[i];
-                double qEq = rhSea * satSpecificHumidity(tSeaMoist, 63.0);
-                q += 0.36 * (qEq - q);
-                double pSea = synRate * q * cPmul[i];
-                q = Math.max(0.0, q - 0.42 * pSea);
+                double qEq = rhSea * qSatSea;
+                double qMid = q + 0.18 * (qEq - q);
+                double rhParcel = qMid / Math.max(0.05, qSatSea);
+                double rhGateSea = smooth01((rhParcel - (rhCrit - 0.34)) / 0.40);
+                double pSea = synRate * qMid * cPmul[i] * (0.06 + 0.94 * rhGateSea);
+                q = Math.max(0.0, (q + 0.36 * (qEq - q)) - 0.42 * pSea);
                 latentPool *= 0.55;
                 foehn *= 0.55;
                 crestH = 63.0;

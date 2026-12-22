@@ -2722,7 +2722,7 @@ public final class SeedAndHydroDeterminismTest {
 
         // 6. 方案 A 海蚀崖向内后退切挖回归（2115 (-4192,-11808) 前方波切台接后方原生高崖，不超陡壁阈值）
         double[] cliffCd = CoastalDynamics.info(-4192.0, -11808.0);
-        assertEquals(12, cliffCd.length, "CoastalDynamics.info 须返回 12 元参数(含 cliffRetreat 与 spitProg)");
+        assertEquals(15, cliffCd.length, "CoastalDynamics.info 须返回 15 元参数(含 cliffRetreat、spitProg 与沙滩/石岸动力学场)");
         assertTrue(cliffCd[10] > 6.0, "2115 (-4192,-11808) 外低内高坡段必须启用向内后退切挖: retreat=" + cliffCd[10]);
         double inX = -cliffCd[6], inZ = -cliffCd[7];
         double minBenchH = Double.MAX_VALUE, maxCliffTop = -Double.MAX_VALUE, maxStepDrop = 0.0, prevCliffH = Double.NaN;
@@ -7604,12 +7604,12 @@ public final class SeedAndHydroDeterminismTest {
                 String.format("-6503436409849451742 内陆热带草原应保留明显连绵缓丘起伏: span=%.2f (%.2f..%.2f)",
                     maxSav - minSav, minSav, maxSav));
 
-            // 0.7.0 Wave 3B D5 重锚：-6503436409849451742 干枯河床 (15424,-24000) 与常流河 (-13994,-17207)
-            assertEquals(0.15, com.wegener.worldgen.WegenerTreeEcology.riparianTreeFactor(15424, -24000), 1e-6,
+            // 0.7.0 Wave 4E D5 重锚：-6503436409849451742 干枯河床 (15104,-24384) 与常流河 (-13994,-17207)
+            assertEquals(0.15, com.wegener.worldgen.WegenerTreeEcology.riparianTreeFactor(15104, -24384), 1e-6,
                 "干枯河床旁树木发育倍率应降至 0.15");
             assertEquals(1.0, com.wegener.worldgen.WegenerTreeEcology.riparianTreeFactor(-13994, -17207), 1e-6,
                 "常流河旁树木发育倍率应为 1.0");
-            assertFalse(com.wegener.worldgen.WegenerTreeEcology.isRiparianCorridor(15424, -24000),
+            assertFalse(com.wegener.worldgen.WegenerTreeEcology.isRiparianCorridor(15104, -24384),
                 "干枯河床不计入常湿河岸廊道");
             assertTrue(com.wegener.worldgen.WegenerTreeEcology.isRiparianCorridor(-13994, -17207),
                 "常流河应计入河岸廊道");
@@ -8288,35 +8288,35 @@ public final class SeedAndHydroDeterminismTest {
 
     @Test
     void hydroAuditBugfix050Invariants() {
-        // A1 & B1: 0.7.0 Wave 3B D5 重锚 11007L (53,-56) 多入流 MARSH_TERMINAL 全连通 + 水位低于全部来水 + marshCellAt 驱逐无关确定性
-        bindAll(11007L);
-        CoastalDynamics.bindSeed(11007L);
-        MacroHydro.MarshCell mc2025 = MacroHydro.marshCellAt(53, -56);
-        MacroHydro.MarshHostInfo host2025 = MacroHydro.marshHostInfo(53, -56);
-        double[] sum2025 = MacroErosion.greatMarshCellSummary(53, -56);
-        assertNotNull(mc2025, "11007L (53,-56) MarshCell 不得为空");
-        assertNotNull(host2025, "11007L (53,-56) MarshHostInfo 不得为空");
-        assertNotNull(sum2025, "11007L (53,-56) 终端大泽不得为空");
-        assertNotNull(host2025.termInflows(), "11007L (53,-56) termInflows 不得为空");
-        assertEquals(2, host2025.termInflows().length, "11007L (53,-56) 应采集全部 2 条湿入流");
+        // A1 & B1: 0.7.0 Wave 4E D5 重锚 -777L (23,33) 多入流 MARSH_TERMINAL 全连通 + 水位低于全部来水 + marshCellAt 驱逐无关确定性
+        bindAll(-777L);
+        CoastalDynamics.bindSeed(-777L);
+        MacroHydro.MarshCell mc2025 = MacroHydro.marshCellAt(23, 33);
+        MacroHydro.MarshHostInfo host2025 = MacroHydro.marshHostInfo(23, 33);
+        double[] sum2025 = MacroErosion.greatMarshCellSummary(23, 33);
+        assertNotNull(mc2025, "-777L (23,33) MarshCell 不得为空");
+        assertNotNull(host2025, "-777L (23,33) MarshHostInfo 不得为空");
+        assertNotNull(sum2025, "-777L (23,33) 终端大泽不得为空");
+        assertNotNull(host2025.termInflows(), "-777L (23,33) termInflows 不得为空");
+        assertEquals(2, host2025.termInflows().length, "-777L (23,33) 应采集全部 2 条湿入流");
         double minInLv = Double.POSITIVE_INFINITY;
         for (MacroHydro.TermInflow inf : host2025.termInflows()) {
             minInLv = Math.min(minInLv, inf.lv());
             assertTrue(Double.isFinite(MacroHydro.waterLevel(inf.x(), inf.z())),
-                "11007L (53,-56) 入流口须保持有水接入: (" + inf.x() + "," + inf.z() + ")");
+                "-777L (23,33) 入流口须保持有水接入: (" + inf.x() + "," + inf.z() + ")");
             assertMarshInflowVoxelConnected(inf.x(), inf.z(), sum2025[0], sum2025[1],
-                "11007L (53,-56) 多入流终端大泽 4-连通入泽");
+                "-777L (23,33) 多入流终端大泽 4-连通入泽");
         }
         assertTrue(sum2025[4] <= minInLv - 0.05,
-            "11007L (53,-56) 终端大泽水位须低于全部入流: marshWL=" + sum2025[4] + " minIn=" + minInLv);
+            "-777L (23,33) 终端大泽水位须低于全部入流: marshWL=" + sum2025[4] + " minIn=" + minInLv);
 
-        double probeX = 27421.80, probeZ = -28176.89;
+        double probeX = host2025.termInflows()[0].x(), probeZ = host2025.termInflows()[0].z();
         double hP1 = MacroErosion.finalHeight(probeX, probeZ);
         double wP1 = MacroHydro.waterLevel(probeX, probeZ);
         MacroHydro.clearState();
         MacroErosion.clearState();
-        bindAll(11007L);
-        CoastalDynamics.bindSeed(11007L);
+        bindAll(-777L);
+        CoastalDynamics.bindSeed(-777L);
         // 反向顺序（先查微元侵蚀再显式查询 marshCellAt）验证 B1 驱逐无关确定性
         double hP2 = MacroErosion.finalHeight(probeX, probeZ);
         double wP2 = MacroHydro.waterLevel(probeX, probeZ);
