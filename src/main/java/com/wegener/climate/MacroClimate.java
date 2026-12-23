@@ -2050,56 +2050,21 @@ public final class MacroClimate {
         long s = st.seed;
         t += 0.6 * valueNoise(s ^ 0xC13F1L, x, z, 600);
         p += 0.025 * valueNoise(s ^ 0xC13F2L, x, z, 760);
-        // 绿洲带与超级大河冲积廊道地下水增湿（Wave 4E Branch 8: 按真实河流规模缩放温凉半干旱区河谷绿带）
+        // 绿洲带、大河冲积廊道地下水增湿与柔和热容缓冲、大型湿湖调温与下风向羽流（Wave 4E/4H 统一水体微气候前向层）
         double prox = com.wegener.hydro.MacroHydro.perennialRiverProximity(x, z);
-        double rivScale = prox < 1.8 ? com.wegener.hydro.MacroHydro.perennialRiverScale(x, z) : 0.0;
         double pPreOasis = p;
-        double warmOasis = sstep(11.0, 16.5, t);
-        double coolRiparian = sstep(0.5, 3.0, t) * (1.0 - warmOasis);
-        double maxProx = 1.4 + 0.40 * rivScale;
-        if (prox < maxProx && p < 0.48) {
-            double pDecay = Math.max(0.0, 1.0 - prox / maxProx);
-            double add = warmOasis * (0.22 + 0.04 * rivScale) * pDecay;
-            if (coolRiparian > 0.0) {
-                double coolAdd;
-                if (p < 0.24) {
-                    double coolReach = 0.75 + 0.75 * rivScale;
-                    coolAdd = prox < coolReach ? (0.05 + 0.11 * rivScale) * (1.0 - prox / coolReach) : 0.0;
-                } else {
-                    coolAdd = sstep(0.24, 0.30, p) * (0.22 + 0.04 * rivScale) * pDecay;
-                }
-                add += coolRiparian * coolAdd;
-            }
-            double cap = 0.24 + 0.10 * rivScale + 0.21 * Math.max(warmOasis, sstep(0.24, 0.30, p));
-            if (add > 0.0 && p < cap) {
-                p = Math.min(cap, p + add);
-            }
-        }
-        // Wave 4E (Branch 8): 大型湿湖单向前向局地微气候层（零循环依赖、无大湖处 O(1) 早退）：
-        // 1) 近岸 0..400 格热容缓冲（缩小年较差、冬暖夏凉）；
-        // 2) 盛行风下风向 150..800 格水汽羽流/大湖效应雪带（带 ~100 格离岸凝结滞后，严格保护紧岸盐滩不被洗掉）。
-        if (!coarse && com.wegener.hydro.MacroHydro.isBound()) {
-            double[] lkMc = new double[4];
-            if (com.wegener.hydro.MacroHydro.lakeMicroclimateAt(x, z, m.co[4], m.co[5], m.co[6], m.co[7], lkMc)) {
-                double shoreW = lkMc[0];
-                if (shoreW > 1e-4) {
-                    amp = Math.max(2.0, amp - 4.0 * shoreW);
-                    t += shoreW * (1.25 * smooth01((6.0 - t) / 14.0) - 1.15 * smooth01((t - 22.0) / 10.0));
-                }
-                double tLakeSum = t + 0.85 * amp;
-                double tLakeWin = t - 0.85 * amp;
-                double evapSum = smooth01((tLakeSum + 2.0) / 14.0);
-                double evapWin = smooth01((tLakeWin + 6.0) / 14.0);
-                double sumPl = lkMc[1] * evapSum;
-                double winPl = lkMc[2] * evapWin;
-                if (sumPl > 1e-4 || winPl > 1e-4) {
-                    pSumMm += 170.0 * sumPl;
-                    pWinMm += 190.0 * winPl;
-                    double dpLake = Math.min(0.16, 0.08 * sumPl + 0.09 * winPl);
-                    p = Math.min(1.0, p + dpLake);
-                }
-            }
-        }
+        double[] wb = m.wbOut;
+        wb[0] = t;
+        wb[1] = p;
+        wb[2] = amp;
+        wb[3] = pSumMm;
+        wb[4] = pWinMm;
+        applyWaterBodyMicroclimate(m, x, z, hL, wb, coarse);
+        t = wb[0];
+        p = wb[1];
+        amp = wb[2];
+        pSumMm = wb[3];
+        pWinMm = wb[4];
         // 0081c 局部小气候（地形位置/坡向、离水远近、土壤与岩性）：只改群系选择用的 t/p/区系变体，不进气温/降水场（水系不变）
         double[] mc = microclimate(x, z, prox, pPreOasis, t, coarse);
         double slopeL = mc[4];   // 本地坡度用小气候里已算的梯度（起伏层 + 宏观面）——原另取 4 点最终面，冷启动群系 3→17 ms/chunk
@@ -2145,6 +2110,134 @@ public final class MacroClimate {
             }
         }
         return classifyFullAt(t, p, sm[0], Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL, amp, gLat, pSumMm, pWinMm);
+    }
+
+    /**
+     * Wave 4H: 统一只读前向水体微气候修正（严格单向，绝不回流 Stage-2/3 降水与径流计算）：
+     * <ol>
+     *   <li>常流河冲积廊道地下水增湿（物理离岸 18..96 格 × 低阶地高差门控 h - riverLv <= 6..12 格，不爬陡崖）与柔和热容缓冲（大河 Δamp <= -1.8°C）；</li>
+     *   <li>大型湿湖近岸热容缓冲（Δamp <= -4.0°C）与盛行风下风向 150..800 格水汽羽流（带离岸凝结滞后，保护紧岸盐滩）。</li>
+     * </ol>
+     * inOut5 = {t, p, amp, pSumMm, pWinMm}。
+     */
+    private static void applyWaterBodyMicroclimate(HMemo m, double x, double z, double hSurf,
+                                                   double[] inOut5, boolean coarse) {
+        if (!com.wegener.hydro.MacroHydro.isBound()) return;
+        double t = inOut5[0];
+        double p = inOut5[1];
+        double amp = inOut5[2];
+        double pSumMm = inOut5[3];
+        double pWinMm = inOut5[4];
+
+        // 1) 常流河冲积廊道：低阶地高差门控 + 物理离岸距离 + 规模缩放（修复温凉半干旱大河 prox 截断问题并增补柔和热容缓冲）
+        double[] rv = m.rivMc;
+        if (com.wegener.hydro.MacroHydro.riverMicroclimateAt(x, z, hSurf, rv)) {
+            double edgeDist = rv[0];
+            double rivScale = rv[2];
+            double rivLv = rv[3];
+            double dh = Math.max(0.0, hSurf - rivLv);
+            double maxDh = 6.0 + 6.0 * rivScale;
+            double elevW = 1.0 - smooth01((dh - 2.0) / Math.max(2.0, maxDh - 2.0));
+            if (elevW > 1e-4) {
+                double humidReach = 18.0 + 78.0 * rivScale;
+                if (edgeDist < humidReach && p < 0.56) {
+                    double distW = 1.0 - smooth01(edgeDist / humidReach);
+                    double ripW = distW * elevW;
+                    double warmOasis = sstep(11.0, 16.5, t);
+                    double coolRiparian = sstep(0.5, 3.0, t) * (1.0 - warmOasis);
+                    double add = warmOasis * (0.20 + 0.06 * rivScale) * ripW
+                               + coolRiparian * (0.06 + 0.12 * rivScale) * ripW;
+                    double cap = 0.26 + 0.14 * rivScale + 0.18 * Math.max(warmOasis, sstep(0.24, 0.32, p));
+                    if (add > 0.0 && p < cap) {
+                        double dpRiv = Math.min(cap - p, add);
+                        p += dpRiv;
+                        pSumMm += 220.0 * dpRiv;
+                        pWinMm += 160.0 * dpRiv;
+                    }
+                }
+                if (rivScale > 0.05) {
+                    double thermReach = 12.0 + 48.0 * rivScale;
+                    if (edgeDist < thermReach) {
+                        double thermW = rivScale * (1.0 - smooth01(edgeDist / thermReach)) * elevW;
+                        amp = Math.max(2.0, amp - 1.8 * thermW);
+                        t += thermW * (0.55 * smooth01((6.0 - t) / 14.0) - 0.50 * smooth01((t - 22.0) / 10.0));
+                    }
+                }
+            }
+        }
+
+        // 2) 大型湿湖热容调温 + 下风向水汽羽流
+        if (!coarse) {
+            double[] lkMc = m.lkMc;
+            if (com.wegener.hydro.MacroHydro.lakeMicroclimateAt(x, z, m.co[4], m.co[5], m.co[6], m.co[7], lkMc)) {
+                double shoreW = lkMc[0];
+                if (shoreW > 1e-4) {
+                    amp = Math.max(2.0, amp - 4.0 * shoreW);
+                    t += shoreW * (1.25 * smooth01((6.0 - t) / 14.0) - 1.15 * smooth01((t - 22.0) / 10.0));
+                }
+                double tLakeSum = t + 0.85 * amp;
+                double tLakeWin = t - 0.85 * amp;
+                double evapSum = smooth01((tLakeSum + 2.0) / 14.0);
+                double evapWin = smooth01((tLakeWin + 6.0) / 14.0);
+                double sumPl = lkMc[1] * evapSum;
+                double winPl = lkMc[2] * evapWin;
+                if (sumPl > 1e-4 || winPl > 1e-4) {
+                    pSumMm += 170.0 * sumPl;
+                    pWinMm += 190.0 * winPl;
+                    double dpLake = Math.min(0.16, 0.08 * sumPl + 0.09 * winPl);
+                    p = Math.min(1.0, p + dpLake);
+                }
+            }
+        }
+
+        inOut5[0] = t;
+        inOut5[1] = p;
+        inOut5[2] = amp;
+        inOut5[3] = pSumMm;
+        inOut5[4] = pWinMm;
+    }
+
+    /**
+     * Wave 4H: 公开只读前向局地微气候统一接口（供地质锤 HUD、/wegener info、树木/植被生态共用，与群系分类同源）：
+     * out5 = {tLocal(°C), pLocal(0..1), ampLocal(°C), pSumMmLocal, pWinMmLocal}。
+     */
+    public static void localClimateAt(double x, double z, double hSurf, double[] out5) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        double[] tp = m.tpFast;
+        tempAndPrecip(x, z, hSurf, tp);
+        double gLat = geoLat01(latitude01(z));
+        double amp = seasonalAmplitudeFrom(clamp01(gLat - 0.85 * m.co[8]), m.co[3]);
+        out5[0] = tp[0];
+        out5[1] = tp[1];
+        out5[2] = amp;
+        out5[3] = m.cell5[2];
+        out5[4] = m.cell5[3];
+        applyWaterBodyMicroclimate(m, x, z, hSurf, out5, false);
+    }
+
+    /** 局地微气候年均温（含大河与大湖调温效应，只读前向，绝不用于 Stage-2/3 回流）。 */
+    public static double localTemperature(double x, double z, double hSurf) {
+        State st = requireState();
+        double[] out = hMemo(st.epoch).wbOut;
+        localClimateAt(x, z, hSurf, out);
+        return out[0];
+    }
+
+    /** 局地微气候有效湿润度（含大河冲积廊道与大湖下风向羽流，只读前向，绝不用于 Stage-2/3 回流）。 */
+    public static double localPrecipitation(double x, double z, double hSurf) {
+        State st = requireState();
+        double[] out = hMemo(st.epoch).wbOut;
+        localClimateAt(x, z, hSurf, out);
+        return out[1];
+    }
+
+    /** 局地微气候年较差（含大河与大湖热容缓冲，只读前向）。 */
+    public static double localSeasonalAmplitude(double x, double z, double hSurf) {
+        State st = requireState();
+        double[] out = hMemo(st.epoch).wbOut;
+        localClimateAt(x, z, hSurf, out);
+        return out[2];
     }
 
     /** 100% 无水文的孤立远洋微岛预筛（供 {@code findClosest} 搜索蘑菇岛使用）。 */
@@ -2728,6 +2821,9 @@ public final class MacroClimate {
         final long[] encK = new long[512];
         final byte[] encV = new byte[512]; // 0=未命中, 1=开阔海洋, 2=闭合陆内<63洼地
         final double[] parcelSum = new double[2];
+        final double[] wbOut = new double[5];
+        final double[] rivMc = new double[4];
+        final double[] lkMc = new double[4];
         final double[] parcelWin = new double[2];
         long epoch = 0L;
     }

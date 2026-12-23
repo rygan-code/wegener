@@ -3143,7 +3143,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
         if (chunkOutsideTundraRange(x0, z0)) return;
         long seed = com.wegener.climate.MacroClimate.seed();
-        // 冻原微地形生态植物（苔藓毯 / 三色草本 / 蕨类 / 浆果丛），全区块 0..15 无接缝且严格避开积雪、地衣与水域
+        // 冻原微地形生态植物（苔藓毯 / 草本 / 蕨类 / 浆果丛），Wave 4H 统一迁移至 FloraClusterField 团簇分布，消除均匀底噪并严格避开积雪、地衣与水域
+        double[] floraWind = com.wegener.climate.MacroClimate.windUpwindPublic(z0 + 8.0);
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int sx = x0 + lx, sz = z0 + lz;
@@ -3161,7 +3162,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 bp.set(sx, y, sz);
                 var gSt = chunk.getBlockState(bp);
                 if (gSt.is(net.minecraft.world.level.block.Blocks.MOSS_BLOCK)) {
-                    if (colHash01(seed, sx, sz, 0x7A101L) < 0.24) {
+                    double mossClump = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7A106L, sx, sz, 11.0, 2, 0.5);
+                    if (mossClump >= 0.56 && colHash01(seed, sx, sz, 0x7A101L) < 0.42 * ((mossClump - 0.52) / 0.48)) {
                         chunk.setBlockState(bp.set(sx, y + 1, sz),
                             net.minecraft.world.level.block.Blocks.MOSS_CARPET.defaultBlockState(), false);
                     }
@@ -3169,18 +3171,23 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 }
                 if (!gSt.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
                         && !gSt.is(net.minecraft.world.level.block.Blocks.PODZOL)) continue;
-                double floraPatch = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0x7A102L, sx, sz, 20.0, 2, 0.5);
-                // Wave 4F (Branch 7): 冻原与疏林冻原草本密度回调对齐原版舒朗极地质感（0.34/0.26 -> 0.15/0.10）
-                double pFlora = zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA ? 0.15 : 0.10;
-                double roll = colHash01(seed, sx, sz, 0x7A103L);
-                if (roll >= pFlora * (0.45 + 0.90 * floraPatch)) continue;
+                int xm = lx > 0 ? chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx - 1, lz) : y;
+                int xp = lx < 15 ? chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx + 1, lz) : y;
+                int zm = lz > 0 ? chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz - 1) : y;
+                int zp = lz < 15 ? chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz + 1) : y;
+                double slope = 0.5 * Math.hypot(xp - xm, zp - zm);
+                double conc = Math.max(-1.0, Math.min(1.0, (0.25 * (xm + xp + zm + zp) - y) * 0.45));
+                double score = FloraClusterField.clusterScore(seed ^ 0x7A102L, sx, sz, floraWind[0], floraWind[1], conc, 0.0, slope, 0.0);
+                double thr = zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA ? 0.62 : 0.66;
+                int cz = FloraClusterField.clusterZone(seed ^ 0x7A103L, sx, sz, score, thr);
+                if (cz == 0) continue;
                 double pick = colHash01(seed, sx, sz, 0x7A104L);
                 net.minecraft.world.level.block.state.BlockState plant;
-                if (zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA && pick < 0.09) {
+                if (zone == com.wegener.climate.ClimateZone.FOREST_TUNDRA && cz >= 2 && pick < 0.14) {
                     int age = 1 + (int) (2 * colHash01(seed, sx, sz, 0x7A105L));
                     plant = net.minecraft.world.level.block.Blocks.SWEET_BERRY_BUSH.defaultBlockState()
                         .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, age);
-                } else if (pick < 0.28) {
+                } else if (pick < (cz == 3 ? 0.42 : 0.24)) {
                     plant = net.minecraft.world.level.block.Blocks.FERN.defaultBlockState();
                 } else {
                     plant = net.minecraft.world.level.block.Blocks.SHORT_GRASS.defaultBlockState();
@@ -3943,6 +3950,81 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         ChunkGeneratorStructureState state = super.createState(structureSetLookup, randomState, seed);
         WegenerStructureRules.registerState(state);
         return state;
+    }
+
+    @Override
+    public void spawnOriginalMobs(net.minecraft.server.level.WorldGenRegion level) {
+        super.spawnOriginalMobs(level);
+        if (!com.wegener.WegenerConfig.enableHighAltitudeWaterSpawns()) return;
+        long seed = level.getSeed();
+        if (!MacroTerrain.isBoundTo(seed)) return;
+        var cp = level.getCenter();
+        int x0 = cp.getMinBlockX(), z0 = cp.getMinBlockZ();
+        double chunkRoll = FloraClusterField.hash01(seed, cp.x, cp.z, 0xF15401L);
+        if (chunkRoll >= 0.26) return; // 仅 ~26% 河湖区块触发轻量鱼群/鱿鱼初始种源，补偿 overworld_tall 纵向刷怪稀释且零常驻开销
+        var chunk = level.getChunk(cp.x, cp.z);
+        int maxBuildY = chunk.getMaxBuildHeight();
+        var bp = new net.minecraft.core.BlockPos.MutableBlockPos();
+
+        // 寻找区块内 1 处 >= 2 格水深的非海洋、非盐滩淡水柱作为鱼群/鱿鱼锚点
+        int ax = Integer.MIN_VALUE, ay = 0, az = 0, aDepth = 0;
+        for (int tries = 0; tries < 8; tries++) {
+            int lx = 2 + (int) (12 * FloraClusterField.hash01(seed, cp.x * 16L + tries, cp.z, 0xF15402L));
+            int lz = 2 + (int) (12 * FloraClusterField.hash01(seed, cp.x, cp.z * 16L + tries, 0xF15403L));
+            int wx = x0 + lx, wz = z0 + lz;
+            int y0 = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+            if (y0 < 54 || y0 + 2 >= maxBuildY) continue;
+            if (!chunk.getBlockState(bp.set(wx, y0 + 1, wz)).is(net.minecraft.world.level.block.Blocks.WATER)
+                    || !chunk.getBlockState(bp.set(wx, y0 + 2, wz)).is(net.minecraft.world.level.block.Blocks.WATER)) {
+                continue;
+            }
+            if (WegenerAquaticMobEvents.Rules.isMarineWater(wx, y0 + 1, wz)) continue;
+            if (com.wegener.erosion.MacroErosion.saltPlayaInfo(wx, wz) != null) continue;
+            int d = 2;
+            while (d < 8 && y0 + d + 1 < maxBuildY
+                    && chunk.getBlockState(bp.set(wx, y0 + d + 1, wz)).is(net.minecraft.world.level.block.Blocks.WATER)) {
+                d++;
+            }
+            ax = wx; ay = y0 + 1; az = wz; aDepth = d;
+            break;
+        }
+        if (ax == Integer.MIN_VALUE) return;
+
+        boolean spawnSquid = (chunkRoll >= 0.19 && aDepth >= 3
+            && WegenerAquaticMobEvents.Rules.allowAquatic("squid", ax, ay, az));
+        net.minecraft.world.entity.EntityType<? extends net.minecraft.world.entity.Mob> type;
+        int count;
+        if (spawnSquid) {
+            type = net.minecraft.world.entity.EntityType.SQUID;
+            count = 1 + (FloraClusterField.hash01(seed, ax, az, 0xF15404L) < 0.45 ? 1 : 0);
+        } else {
+            String sp = WegenerAquaticMobEvents.Rules.pickFreshwaterSchoolSpecies(
+                ax, ay, az, FloraClusterField.hash01(seed, ax, az, 0xF15405L));
+            if (sp == null) return;
+            type = switch (sp) {
+                case "cod" -> net.minecraft.world.entity.EntityType.COD;
+                case "tropical_fish" -> net.minecraft.world.entity.EntityType.TROPICAL_FISH;
+                default -> net.minecraft.world.entity.EntityType.SALMON;
+            };
+            count = 2 + (int) (3 * FloraClusterField.hash01(seed, ax, az, 0xF15406L));
+        }
+
+        net.minecraft.world.entity.SpawnGroupData groupData = null;
+        for (int i = 0; i < count; i++) {
+            int ox = i == 0 ? 0 : ((int) Math.round((FloraClusterField.hash01(seed, ax + i, az, 0xF15407L) - 0.5) * 4.0));
+            int oz = i == 0 ? 0 : ((int) Math.round((FloraClusterField.hash01(seed, ax, az + i, 0xF15408L) - 0.5) * 4.0));
+            int sx = ax + ox, sz = az + oz;
+            int sy = Math.min(ay + Math.min(aDepth - 1, 2), maxBuildY - 2);
+            bp.set(sx, sy, sz);
+            if (!level.ensureCanWrite(bp)) continue;
+            if (!level.getBlockState(bp).is(net.minecraft.world.level.block.Blocks.WATER)) continue;
+            var mob = type.create(level.getLevel());
+            if (mob == null) continue;
+            mob.moveTo(sx + 0.5, sy + 0.1, sz + 0.5, (float) (FloraClusterField.hash01(seed, sx, sz, 0xF15409L + i) * 360.0), 0.0f);
+            groupData = mob.finalizeSpawn(level, level.getCurrentDifficultyAt(bp),
+                net.minecraft.world.entity.MobSpawnType.CHUNK_GENERATION, groupData);
+            level.addFreshEntityWithPassengers(mob);
+        }
     }
 
     @Override

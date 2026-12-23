@@ -45,8 +45,7 @@
       "wegener:patch_feather_grass",
       "minecraft:patch_tall_grass_2",
       "minecraft:flower_plains",
-      "minecraft:patch_grass_plain",
-      "minecraft:patch_dead_bush"
+      "minecraft:patch_grass_plain"
     ],
     [
       "minecraft:freeze_top_layer"

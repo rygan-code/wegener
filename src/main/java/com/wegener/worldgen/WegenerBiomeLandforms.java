@@ -86,8 +86,8 @@ public final class WegenerBiomeLandforms {
         decorateCenotes(seed, level, chunk, x0, z0, bp);
         decorateNurseLogs(seed, level, chunk, x0, z0, bp);
         WegenerFloraClusterer.decorate(seed, level, chunk, x0, z0, bp);
+        WegenerAquaticFloraDecorator.decorate(seed, level, chunk, x0, z0, bp);
         decorateBorealBog(seed, level, chunk, x0, z0, bp);
-        decorateGreatMarsh(seed, level, chunk, x0, z0, bp);
     }
 
     // ---------- 1. 新群系表层 + 泛洪沼泽丛生泥炭土丘 ----------
@@ -778,35 +778,17 @@ public final class WegenerBiomeLandforms {
         BlockState mossCarpet = Blocks.MOSS_CARPET.defaultBlockState();
         BlockState cottongrass = WegenerBlocks.COTTONGRASS.get().defaultBlockState();
         BlockState fern = Blocks.FERN.defaultBlockState();
-        BlockState seagrass = Blocks.SEAGRASS.defaultBlockState();
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
                 if (!bogQ[lz >> 2][lx >> 2]) continue;
                 int x = x0 + lx;
                 int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                if (y0 < 58 || y0 > 104 || WaterFill.top(x, z) != WaterFill.NONE) continue;
+                if (y0 < 62 || y0 > 104 || WaterFill.top(x, z) != WaterFill.NONE) continue;
                 if (VolcanicLavaFlows.sample(seed, x, z) != null) continue;
                 BlockState floor = chunk.getBlockState(bp.set(x, y0, z));
-                if (chunk.getBlockState(bp.set(x, y0 + 1, z)).is(Blocks.WATER)) {
-                    if (y0 < 61 && !floor.is(Blocks.MUD) && !floor.is(peat.getBlock())) continue;
-                    if (chunk.getBlockState(bp.set(x, y0 + 2, z)).is(Blocks.WATER)
-                            && hash01(seed, x, z, 0xB0634BL) < 0.24) {
-                        chunk.setBlockState(bp.set(x, y0 + 1, z), seagrass, false);
-                    }
-                    double padPatch = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xB0633AL, x, z, 14.0, 2, 0.5);
-                    if (hash01(seed, x, z, 0xB0632DL) < 0.14 + 0.18 * padPatch) {
-                        for (int wy = y0 + 1; wy <= y0 + 3; wy++) {
-                            if (chunk.getBlockState(bp.set(x, wy, z)).is(Blocks.WATER)
-                                    && chunk.getBlockState(bp.set(x, wy + 1, z)).isAir()) {
-                                chunk.setBlockState(bp.set(x, wy + 1, z), Blocks.LILY_PAD.defaultBlockState(), false);
-                                break;
-                            }
-                        }
-                    }
-                } else if (y0 >= 62
-                        && (floor.is(peat.getBlock()) || floor.is(Blocks.PODZOL)
-                            || floor.is(Blocks.MOSS_BLOCK) || floor.is(Blocks.MUD))
+                if ((floor.is(peat.getBlock()) || floor.is(Blocks.PODZOL)
+                        || floor.is(Blocks.MOSS_BLOCK) || floor.is(Blocks.MUD))
                         && chunk.getBlockState(bp.set(x, y0 + 1, z)).isAir()) {
                     boolean nearWater = isWaterState(readBlock(level, chunk, x0, z0, bp.set(x - 1, y0, z)))
                         || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x + 1, y0, z)))
@@ -816,153 +798,20 @@ public final class WegenerBiomeLandforms {
                         || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x + 1, y0 - 1, z)))
                         || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x, y0 - 1, z - 1)))
                         || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x, y0 - 1, z + 1)));
-                    if (nearWater) {
+                    double bogPatch = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xB0635AL, x, z, 14.0, 2, 0.5);
+                    if (nearWater && bogPatch > 0.50) {
                         double roll = hash01(seed, x, z, 0xB0635CL);
-                        if (roll < 0.045) {
+                        if (roll < 0.06) {
                             chunk.setBlockState(bp.set(x, y0 + 1, z), cottongrass, false);
-                        } else if (roll < 0.085) {
+                        } else if (roll < 0.11) {
                             chunk.setBlockState(bp.set(x, y0 + 1, z), fern, false);
-                        } else if (roll < 0.12) {
+                        } else if (roll < 0.15) {
                             chunk.setBlockState(bp.set(x, y0 + 1, z), mossCarpet, false);
                         }
-                    } else if (!floor.is(Blocks.MUD)) {
+                    } else if (!floor.is(Blocks.MUD) && bogPatch > 0.56) {
                         double roll = hash01(seed, x, z, 0xB0631CL);
-                        if (roll < 0.05) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), (roll < 0.03 ? mossCarpet : lichen), false);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private static void decorateGreatMarsh(long seed, WorldGenLevel level, ChunkAccess chunk,
-                                           int x0, int z0, BlockPos.MutableBlockPos bp) {
-        int minBuildY = chunk.getMinBuildHeight();
-        int maxBuildY = chunk.getMaxBuildHeight();
-        boolean[][] marshQ = new boolean[4][4];
-        boolean hasMarsh = false;
-        for (int qz = 0; qz < 4; qz++) {
-            for (int qx = 0; qx < 4; qx++) {
-                int sy = Math.max(minBuildY, chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, qx << 2, qz << 2));
-                if (chunk.getNoiseBiome((x0 >> 2) + qx, sy >> 2, (z0 >> 2) + qz).is(K_GREAT_MARSH)) {
-                    marshQ[qz][qx] = true;
-                    hasMarsh = true;
-                }
-            }
-        }
-        if (!hasMarsh) return;
-
-        Block cattail = WegenerBlocks.CATTAIL.get();
-        Block marshReed = WegenerBlocks.MARSH_REED.get();
-        final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        for (int lz = 0; lz < 16; lz++) {
-            int z = z0 + lz;
-            for (int lx = 0; lx < 16; lx++) {
-                if (!marshQ[lz >> 2][lx >> 2]) continue;
-                int x = x0 + lx;
-                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                if (y0 < 54 || y0 > 118) continue;
-                if (VolcanicLavaFlows.sample(seed, x, z) != null) continue;
-                BlockState floor = chunk.getBlockState(bp.set(x, y0, z));
-                BlockState atY1 = y0 + 1 < maxBuildY ? chunk.getBlockState(bp.set(x, y0 + 1, z)) : Blocks.AIR.defaultBlockState();
-                BlockState atY2 = y0 + 2 < maxBuildY ? chunk.getBlockState(bp.set(x, y0 + 2, z)) : Blocks.AIR.defaultBlockState();
-
-                if (atY1.is(Blocks.WATER)) {
-                    if (!floor.is(Blocks.MUD) && !floor.is(Blocks.CLAY)
-                            && !floor.is(Blocks.SAND) && !floor.is(Blocks.GRASS_BLOCK)) continue;
-                    double rWater = hash01(seed, x, z, 0x94A74BL);
-                    boolean deep2 = y0 + 2 < maxBuildY && atY2.is(Blocks.WATER);
-                    if (!deep2 && atY2.isAir() && MacroHydro.riverEdgeDistance(x, z) > 1.5) {
-                        // 1 格浅水挺水苇荡带：成团缀生水淹香蒲与泽苇，保留开阔水面（Wave 4F 回调密度对齐原版舒朗风格）
-                        double beltFbm = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A761L, x, z, 18.0, 2, 0.5);
-                        if (beltFbm > 0.60 && rWater < 0.14 * Math.min(1.0, (beltFbm - 0.54) * 2.2)) {
-                            double kindFbm = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A762L, x, z, 28.0, 2, 0.5);
-                            Block reed = kindFbm < 0.62 ? marshReed : cattail;
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), reed.defaultBlockState()
-                                .setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
-                                .setValue(BlockStateProperties.WATERLOGGED, true), false);
-                            chunk.setBlockState(bp.set(x, y0 + 2, z), reed.defaultBlockState()
-                                .setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER)
-                                .setValue(BlockStateProperties.WATERLOGGED, false), false);
-                            continue;
-                        }
-                    }
-                    if (deep2) {
-                        if (rWater < 0.14) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.TALL_SEAGRASS.defaultBlockState()
-                                .setValue(TallSeagrassBlock.HALF, DoubleBlockHalf.LOWER), false);
-                            chunk.setBlockState(bp.set(x, y0 + 2, z), Blocks.TALL_SEAGRASS.defaultBlockState()
-                                .setValue(TallSeagrassBlock.HALF, DoubleBlockHalf.UPPER), false);
-                        } else if (rWater < 0.38) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.SEAGRASS.defaultBlockState(), false);
-                        }
-                    } else if (rWater < 0.26) {
-                        chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.SEAGRASS.defaultBlockState(), false);
-                    }
-                    double padPatch = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A73AL, x, z, 16.0, 2, 0.5);
-                    if (!deep2 && padPatch > 0.60 && hash01(seed, x, z, 0x94A72DL) < 0.08 + 0.06 * padPatch) {
-                        for (int wy = y0 + 1; wy <= Math.min(maxBuildY - 2, y0 + 2); wy++) {
-                            if (chunk.getBlockState(bp.set(x, wy, z)).is(Blocks.WATER)
-                                    && chunk.getBlockState(bp.set(x, wy + 1, z)).isAir()) {
-                                chunk.setBlockState(bp.set(x, wy + 1, z), Blocks.LILY_PAD.defaultBlockState(), false);
-                                break;
-                            }
-                        }
-                    }
-                } else if (y0 >= 62 && y0 + 2 < maxBuildY && atY1.isAir() && atY2.isAir()) {
-                    boolean sameWater = false;
-                    boolean lowWater = false;
-                    for (int[] d : dirs4) {
-                        if (isWaterState(readBlock(level, chunk, x0, z0, bp.set(x + d[0], y0, z + d[1])))) {
-                            sameWater = true;
-                        }
-                        if (isWaterState(readBlock(level, chunk, x0, z0, bp.set(x + d[0], y0 - 1, z + d[1])))) {
-                            lowWater = true;
-                        }
-                    }
-                    boolean marshSoil = floor.is(Blocks.GRASS_BLOCK) || floor.is(Blocks.DIRT)
-                        || floor.is(Blocks.COARSE_DIRT) || floor.is(Blocks.MUD)
-                        || floor.is(Blocks.CLAY) || floor.is(Blocks.SAND);
-                    if (sameWater && marshSoil) {
-                        double caneFbm = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A75CL, x, z, 14.0, 2, 0.5);
-                        if (caneFbm > 0.62 && hash01(seed, x, z, 0x94A75DL) < 0.08) {
-                            int ch = hash01(seed, x, z, 0x94A75AL) < 0.45 ? 2 : 3;
-                            boolean clear = true;
-                            for (int dy = 1; dy <= ch && y0 + dy < maxBuildY; dy++) {
-                                if (!chunk.getBlockState(bp.set(x, y0 + dy, z)).isAir()) {
-                                    clear = false;
-                                    break;
-                                }
-                            }
-                            if (clear && y0 + ch < maxBuildY) {
-                                for (int dy = 1; dy <= ch; dy++) {
-                                    chunk.setBlockState(bp.set(x, y0 + dy, z), Blocks.SUGAR_CANE.defaultBlockState(), false);
-                                }
-                                continue;
-                            }
-                        }
-                    }
-                    if ((lowWater || floor.is(Blocks.GRASS_BLOCK) || floor.is(Blocks.MUD) || floor.is(Blocks.CLAY))
-                            && !floor.is(Blocks.SAND)) {
-                        double strandFbm = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A765L, x, z, 20.0, 2, 0.5);
-                        double roll = hash01(seed, x, z, 0x94A75EL);
-                        double density = lowWater ? 0.06 : 0.025;
-                        if (strandFbm > 0.58 && roll < density) {
-                            double kindFbm = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A766L, x, z, 26.0, 2, 0.5);
-                            Block tall = kindFbm < 0.44 ? marshReed : (kindFbm < 0.72 ? cattail : Blocks.TALL_GRASS);
-                            BlockState lower = tall.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER);
-                            if (lower.hasProperty(BlockStateProperties.WATERLOGGED)) {
-                                lower = lower.setValue(BlockStateProperties.WATERLOGGED, false);
-                            }
-                            BlockState upper = tall.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER);
-                            if (upper.hasProperty(BlockStateProperties.WATERLOGGED)) {
-                                upper = upper.setValue(BlockStateProperties.WATERLOGGED, false);
-                            }
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), lower, false);
-                            chunk.setBlockState(bp.set(x, y0 + 2, z), upper, false);
-                        } else if (roll > 0.94 && (lowWater || floor.is(Blocks.GRASS_BLOCK))) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.BLUE_ORCHID.defaultBlockState(), false);
+                        if (roll < 0.08) {
+                            chunk.setBlockState(bp.set(x, y0 + 1, z), (roll < 0.048 ? mossCarpet : lichen), false);
                         }
                     }
                 }

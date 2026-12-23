@@ -89,7 +89,6 @@ public final class WegenerSurfaceFeatures {
         int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
         decorateHamada(chunk, x0, z0, bp);
         decorateCoralAtoll(chunk, x0, z0, bp);
-        decorateCoastalLagoons(chunk, x0, z0, bp);
         decorateHeadwaters(level, chunk, x0, z0, bp);
         decoratePiedmontSprings(level, chunk, x0, z0, bp);
         activateHydrothermalBubbles(level, chunk, x0, z0, bp);
@@ -406,7 +405,7 @@ public final class WegenerSurfaceFeatures {
                     continue;
                 }
                 double clump = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3ABL, x, z, 22.0, 2, 0.5);
-                if (colHash01(seed, x, z, 0x4A3ACL) < 0.020 * (0.4 + 1.2 * clump)) {
+                if (clump >= 0.58 && colHash01(seed, x, z, 0x4A3ACL) < 0.045 * ((clump - 0.56) / 0.44)) {
                     chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.DEAD_BUSH.defaultBlockState(), false);
                 }
             }
@@ -627,10 +626,6 @@ public final class WegenerSurfaceFeatures {
                     Block sub = baseSt.getBlock();
                     boolean turbid = CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25;
                     if (sub == Blocks.SAND || turbid) {
-                        if ((sub == Blocks.SAND || sub == Blocks.MUD || sub == Blocks.CLAY)
-                                && colHash01(seed, x, z, 0xC02A4L) < 0.22) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.SEAGRASS.defaultBlockState(), false);
-                        }
                         continue;
                     }
                     int sp = coralColonySpecies(seed, x, z);
@@ -676,22 +671,6 @@ public final class WegenerSurfaceFeatures {
                     } else if (roll < 0.22) {
                         chunk.setBlockState(bp.set(x, y0 + 1, z), coralPlantForSpecies(sp).defaultBlockState()
                             .setValue(BaseCoralPlantTypeBlock.WATERLOGGED, true), false);
-                    }
-                } else if (zone == 3 && y0 >= 52 && y0 <= 60) {
-                    bp.set(x, y0 + 1, z);
-                    if (!chunk.getBlockState(bp).is(Blocks.WATER)) continue;
-                    BlockState baseSt = chunk.getBlockState(bp.set(x, y0, z));
-                    if (!baseSt.isFaceSturdy(chunk, bp, Direction.UP) || baseSt.is(Blocks.MAGMA_BLOCK)) continue;
-                    double meadow = Relief.fbmPublic(seed ^ 0xC02B3L, x, z, 18.0, 2, 0.5);
-                    if (meadow <= 0.08) continue;
-                    double roll = colHash01(seed, x, z, 0xC02B7L);
-                    if (roll < 0.08 && y0 + 2 <= 61 && chunk.getBlockState(bp.set(x, y0 + 2, z)).is(Blocks.WATER)) {
-                        chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.TALL_SEAGRASS.defaultBlockState()
-                            .setValue(TallSeagrassBlock.HALF, DoubleBlockHalf.LOWER), false);
-                        chunk.setBlockState(bp.set(x, y0 + 2, z), Blocks.TALL_SEAGRASS.defaultBlockState()
-                            .setValue(TallSeagrassBlock.HALF, DoubleBlockHalf.UPPER), false);
-                    } else if (roll < 0.32) {
-                        chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.SEAGRASS.defaultBlockState(), false);
                     }
                 }
             }
@@ -1886,7 +1865,9 @@ public final class WegenerSurfaceFeatures {
                         chunk.setBlockState(bp.set(x, y0 + 1, z), b.defaultBlockState(), false);
                     }
                 } else if (kind == Drainage.HEAD_SPRING) {
-                    boolean dryOrBad = isBadlandsBlock(baseSt) || base == Blocks.SAND || MacroClimate.precipitation(x, z) < 0.26;
+                    double[] lc = new double[5];
+                    MacroClimate.localClimateAt(x, z, y0, lc);
+                    boolean dryOrBad = isBadlandsBlock(baseSt) || base == Blocks.SAND || lc[1] < 0.26;
                     if (dryOrBad) {
                         if (d >= poolR + 0.6 && d <= poolR + 4.4 && y0 <= yCeil + 3 && r1 < 0.032
                                 && (base == Blocks.SAND || base == Blocks.RED_SAND || base == Blocks.COARSE_DIRT)
@@ -1895,11 +1876,11 @@ public final class WegenerSurfaceFeatures {
                         }
                     } else if (solidBoulderBase && d >= poolR + 0.6 && d <= poolR + 4.8 && y0 <= yCeil + 4 && r1 < 0.062
                             && noAdjacentWater(chunk, bp, x, z, y0)) {
-                        Block b = MacroClimate.temperature(x, z) < 0.0
+                        Block b = lc[0] < 0.0
                             ? (r2 < 0.55 ? Blocks.ANDESITE : Blocks.GRAVEL)
                             : (r2 < 0.55 ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE);
                         chunk.setBlockState(bp.set(x, y0 + 1, z), b.defaultBlockState(), false);
-                        if (r2 < 0.45 && MacroClimate.temperature(x, z) >= 0.0 && chunk.getBlockState(bp.set(x, y0 + 2, z)).isAir()) {
+                        if (r2 < 0.45 && lc[0] >= 0.0 && chunk.getBlockState(bp.set(x, y0 + 2, z)).isAir()) {
                             chunk.setBlockState(bp, Blocks.MOSS_CARPET.defaultBlockState(), false);
                         }
                     } else if (r1 < 0.16 && isHeadSoilOrMoss(base)) {
@@ -1971,21 +1952,7 @@ public final class WegenerSurfaceFeatures {
                 double r2 = colHash01(seed, x, z, 0x594D2L);
 
                 if (chunk.getBlockState(bp.set(x, y0 + 1, z)).is(Blocks.WATER)) {
-                    if (si[1] > 0.1 || si[2] > 0.1) {
-                        BlockState bedSt = chunk.getBlockState(bp.set(x, y0, z));
-                        if (bedSt.isFaceSturdy(chunk, bp, Direction.UP)
-                                && r1 < 0.22 && chunk.getBlockState(bp.set(x, y0 + 2, z)).is(Blocks.WATER)) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.SEAGRASS.defaultBlockState(), false);
-                        } else if (fanToe && si[1] > 0.2 && colHash01(seed, x, z, 0x594C1AL) < 0.12) {
-                            for (int wy = y0 + 1; wy <= y0 + 5; wy++) {
-                                if (chunk.getBlockState(bp.set(x, wy, z)).is(Blocks.WATER)
-                                        && chunk.getBlockState(bp.set(x, wy + 1, z)).isAir()) {
-                                    chunk.setBlockState(bp.set(x, wy + 1, z), Blocks.LILY_PAD.defaultBlockState(), false);
-                                    break;
-                                }
-                            }
-                        }
-                    }
+                    // 泉池水下海草与静水睡莲已统一交由 WegenerAquaticFloraDecorator 团簇生成
                     continue;
                 }
 
@@ -2792,8 +2759,6 @@ public final class WegenerSurfaceFeatures {
                                 chunk.setBlockState(bp, Blocks.SEA_PICKLE.defaultBlockState()
                                     .setValue(SeaPickleBlock.PICKLES, cnt)
                                     .setValue(SeaPickleBlock.WATERLOGGED, true), false);
-                            } else if (r < 0.16 && baseB != Blocks.DEAD_BRAIN_CORAL_BLOCK && baseB != Blocks.MAGMA_BLOCK) {
-                                chunk.setBlockState(bp, Blocks.SEAGRASS.defaultBlockState(), false);
                             }
                         } else if (r < 0.05 && baseB != Blocks.SAND && baseB != Blocks.GRAVEL) {
                             chunk.setBlockState(bp, Blocks.GLOW_LICHEN.defaultBlockState()
@@ -2811,38 +2776,14 @@ public final class WegenerSurfaceFeatures {
                 }
 
                 if (anyKelp && isKelpQ[qz][qx] && baseSturdy && y0 >= 24 && y0 <= 57) {
-                    boolean reef = OceanLandforms.isKelpReefPatch(seed, x, z);
-                    double r = colHash01(seed, x, z, 0x4E19FC1L);
-                    if (reef) {
-                        if (r < 0.24 && y0 <= 56 && baseB != Blocks.MAGMA_BLOCK) {
-                            int wantH = 6 + (int) (16 * colHash01(seed, x, z, 0x4E19FC2L));
-                            int topK = Math.min(60, y0 + wantH);
-                            int actualTop = y0;
-                            for (int y = y0 + 1; y <= topK; y++) {
-                                bp.set(x, y, z);
-                                if (!chunk.getBlockState(bp).is(Blocks.WATER)) break;
-                                actualTop = y;
-                            }
-                            if (actualTop > y0) {
-                                for (int y = y0 + 1; y < actualTop; y++) {
-                                    chunk.setBlockState(bp.set(x, y, z), Blocks.KELP_PLANT.defaultBlockState(), false);
-                                }
-                                int age = 20 + (int) (5 * colHash01(seed, x, z, 0x4E19FC3L));
-                                chunk.setBlockState(bp.set(x, actualTop, z), Blocks.KELP.defaultBlockState()
-                                    .setValue(KelpBlock.AGE, age), false);
-                            }
-                        } else if (r >= 0.24 && r < 0.29 && baseB != Blocks.GRAVEL) {
+                    if (OceanLandforms.isKelpReefPatch(seed, x, z)) {
+                        double r = colHash01(seed, x, z, 0x4E19FC1L);
+                        if (r >= 0.24 && r < 0.29 && baseB != Blocks.GRAVEL) {
                             int cnt = 1 + (int) (2 * colHash01(seed, x, z, 0x4E19FC4L));
                             chunk.setBlockState(bp, Blocks.SEA_PICKLE.defaultBlockState()
                                 .setValue(SeaPickleBlock.PICKLES, cnt)
                                 .setValue(SeaPickleBlock.WATERLOGGED, true), false);
                         }
-                    } else if (r < 0.10 && baseB != Blocks.MAGMA_BLOCK && y0 + 2 <= 60
-                            && chunk.getBlockState(bp.set(x, y0 + 2, z)).is(Blocks.WATER)) {
-                        chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.TALL_SEAGRASS.defaultBlockState()
-                            .setValue(TallSeagrassBlock.HALF, DoubleBlockHalf.LOWER), false);
-                        chunk.setBlockState(bp.set(x, y0 + 2, z), Blocks.TALL_SEAGRASS.defaultBlockState()
-                            .setValue(TallSeagrassBlock.HALF, DoubleBlockHalf.UPPER), false);
                     }
                 }
             }
@@ -2876,42 +2817,6 @@ public final class WegenerSurfaceFeatures {
                 double pn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x9103EL, x, z, 20.0, 2, 0.5);
                 Block b = pn < 0.48 ? Blocks.MUD : (pn < 0.78 ? Blocks.CLAY : Blocks.SAND);
                 chunk.setBlockState(bp, b.defaultBlockState(), false);
-            }
-        }
-    }
-
-    /** 0.5.0 浅水障壁潟湖底栖海草装饰（5 点极速早退）。 */
-    private static void decorateCoastalLagoons(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
-        if (CoastalDynamics.lagoonWeight(x0 + 8.0, z0 + 8.0) < 0.25
-                && CoastalDynamics.lagoonWeight(x0, z0) < 0.25
-                && CoastalDynamics.lagoonWeight(x0 + 15.0, z0) < 0.25
-                && CoastalDynamics.lagoonWeight(x0, z0 + 15.0) < 0.25
-                && CoastalDynamics.lagoonWeight(x0 + 15.0, z0 + 15.0) < 0.25) {
-            return;
-        }
-        long seed = MacroClimate.seed();
-        for (int lz = 0; lz < 16; lz++) {
-            int z = z0 + lz;
-            for (int lx = 0; lx < 16; lx++) {
-                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                if (y0 < 57 || y0 > 61) continue;
-                int x = x0 + lx;
-                if (CoastalDynamics.lagoonWeight(x, z) < 0.25) continue;
-                if (!chunk.getBlockState(bp.set(x, y0 + 1, z)).is(Blocks.WATER)) continue;
-                BlockState baseSt = chunk.getBlockState(bp.set(x, y0, z));
-                if (!baseSt.isFaceSturdy(chunk, bp, Direction.UP) || baseSt.is(Blocks.MAGMA_BLOCK)) continue;
-                if (!isNaturalSoilOrSand(baseSt)) continue;
-                double meadow = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x1A607L, x, z, 16.0, 2, 0.5);
-                if (meadow < 0.32) continue;
-                double r = colHash01(seed, x, z, 0x1A608L);
-                if (r < 0.16 && y0 + 2 <= 62 && chunk.getBlockState(bp.set(x, y0 + 2, z)).is(Blocks.WATER)) {
-                    chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.TALL_SEAGRASS.defaultBlockState()
-                        .setValue(TallSeagrassBlock.HALF, DoubleBlockHalf.LOWER), false);
-                    chunk.setBlockState(bp.set(x, y0 + 2, z), Blocks.TALL_SEAGRASS.defaultBlockState()
-                        .setValue(TallSeagrassBlock.HALF, DoubleBlockHalf.UPPER), false);
-                } else if (r < 0.52) {
-                    chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.SEAGRASS.defaultBlockState(), false);
-                }
             }
         }
     }

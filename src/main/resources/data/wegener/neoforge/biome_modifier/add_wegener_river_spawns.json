@@ -1,0 +1,27 @@
+{
+  "type": "neoforge:add_spawns",
+  "biomes": [
+    "minecraft:river",
+    "minecraft:frozen_river"
+  ],
+  "spawners": [
+    {
+      "type": "minecraft:cod",
+      "weight": 8,
+      "minCount": 3,
+      "maxCount": 6
+    },
+    {
+      "type": "minecraft:tropical_fish",
+      "weight": 8,
+      "minCount": 3,
+      "maxCount": 6
+    },
+    {
+      "type": "minecraft:squid",
+      "weight": 4,
+      "minCount": 1,
+      "maxCount": 3
+    }
+  ]
+}

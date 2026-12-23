@@ -131,7 +131,7 @@ public final class Geology {
         double[] rawD = new double[STRATA_LEN];
         double acc = 0.0;
         for (int j = 0; j < STRATA_LEN; j++) {
-            acc = acc * 0.87 + (smoothH[j] - 0.50) * 1.45;
+            acc = acc * 0.87 + (smoothH[j] - 0.50) * 1.95;
             rawD[j] = acc;
         }
         float[] smD = new float[STRATA_LEN];
@@ -140,14 +140,14 @@ public final class Geology {
             double d0 = rawD[j];
             double dp = rawD[Math.min(STRATA_LEN - 1, j + 1)];
             double v = 0.25 * dm + 0.50 * d0 + 0.25 * dp;
-            smD[j] = (float) Math.max(-3.2, Math.min(3.2, v));
+            smD[j] = (float) Math.max(-4.6, Math.min(4.6, v));
         }
         benchDelta[0] = smD[0];
         for (int j = 1; j < STRATA_LEN; j++) {
-            float minD = benchDelta[j - 1] - 0.70f;
-            float maxD = benchDelta[j - 1] + 0.95f;
+            float minD = benchDelta[j - 1] - 0.95f;
+            float maxD = benchDelta[j - 1] + 1.25f;
             float v = Math.max(minD, Math.min(maxD, smD[j]));
-            benchDelta[j] = Math.max(-3.2f, Math.min(3.2f, v));
+            benchDelta[j] = Math.max(-4.6f, Math.min(4.6f, v));
         }
     }
 

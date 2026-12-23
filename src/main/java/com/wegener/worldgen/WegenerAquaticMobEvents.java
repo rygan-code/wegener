@@ -49,17 +49,42 @@ public final class WegenerAquaticMobEvents {
         public static boolean allowAquatic(String species, int x, int y, int z) {
             boolean marine = isMarineWater(x, y, z);
             double tSea = MacroClimate.temperatureAtHeight(x, z, 63.0);
-            double tLoc = MacroClimate.temperatureAtHeight(x, z, y);
+            if (marine) {
+                return switch (species) {
+                    case "cod" -> tSea >= -2.5 && tSea <= 19.0;
+                    case "squid" -> tSea >= -3.5;
+                    case "tropical_fish", "pufferfish" -> tSea >= 17.5;
+                    case "dolphin" -> tSea >= 0.5;
+                    case "salmon" -> tSea >= -2.5 && tSea <= 15.5;
+                    default -> true;
+                };
+            }
+            // 内陆淡水河湖与大泽（Wave 4H 选项 B — 原版 MC 体验）：干盐滩卤水池一律无鱼；海豚与河豚严格海洋专属；
+            // 淡水按水温分区刷鲑鱼/鳕鱼/热带鱼，并在非严寒宽深河湖重新放行鱿鱼。
+            if (MacroErosion.saltPlayaInfo(x, z) != null) return false;
+            double tLoc = MacroClimate.localTemperature(x, z, y);
             return switch (species) {
-                case "cod" -> marine && tSea >= -2.5 && tSea <= 19.0;
-                case "squid" -> marine && tSea >= -3.5;
-                case "tropical_fish", "pufferfish" -> marine && tSea >= 17.5;
-                case "dolphin" -> marine && tSea >= 0.5;
-                case "salmon" -> marine
-                    ? (tSea >= -2.5 && tSea <= 15.5)
-                    : (tLoc >= -4.5 && tLoc <= 16.5 && MacroErosion.saltPlayaInfo(x, z) == null);
+                case "salmon" -> tLoc >= -4.5 && tLoc <= 18.0;
+                case "cod" -> tLoc >= 12.0 && tLoc <= 25.0;
+                case "tropical_fish" -> tLoc >= 20.0;
+                case "squid" -> tLoc >= -3.5;
+                case "dolphin", "pufferfish" -> false;
                 default -> true;
             };
+        }
+
+        /** 根据淡水河湖局地水温选择区块初始鱼群物种编码（无适温或干盐滩返回 null）。 */
+        public static String pickFreshwaterSchoolSpecies(int x, int y, int z, double roll) {
+            if (isMarineWater(x, y, z) || MacroErosion.saltPlayaInfo(x, z) != null) return null;
+            double tLoc = MacroClimate.localTemperature(x, z, y);
+            if (tLoc < -4.5) return null;
+            if (tLoc >= 20.0) {
+                return (tLoc <= 25.0 && roll < 0.35) ? "cod" : "tropical_fish";
+            }
+            if (tLoc >= 12.0) {
+                return (tLoc <= 18.0 && roll < 0.50) ? "salmon" : "cod";
+            }
+            return "salmon";
         }
     }
 
@@ -105,17 +130,19 @@ public final class WegenerAquaticMobEvents {
             return;
         }
 
-        if (type != EntityType.SALMON || !WegenerConfig.enableHighAltitudeWaterSpawns() || y <= sl.getSeaLevel()) {
+        // 高海拔河湖（y > seaLevel）：放行所有已通过温盐校验的淡水鱼类与鱿鱼，要求 >= 2 格水深即可生成
+        boolean isFreshAllowed = (type == EntityType.SALMON || type == EntityType.COD
+            || type == EntityType.TROPICAL_FISH || type == EntityType.SQUID);
+        if (!isFreshAllowed || !WegenerConfig.enableHighAltitudeWaterSpawns() || y <= sl.getSeaLevel()) {
             return;
         }
         if (!levelAcc.getBlockState(pos).is(Blocks.WATER)
-                || !levelAcc.getFluidState(pos).is(FluidTags.WATER)
-                || !levelAcc.getFluidState(pos.below()).is(FluidTags.WATER)) {
+                || !levelAcc.getFluidState(pos).is(FluidTags.WATER)) {
             return;
         }
-        boolean hasThreeDeepColumn = levelAcc.getFluidState(pos.above()).is(FluidTags.WATER)
-            || levelAcc.getFluidState(pos.below(2)).is(FluidTags.WATER);
-        if (!hasThreeDeepColumn) return;
+        boolean hasTwoDeepColumn = levelAcc.getFluidState(pos.below()).is(FluidTags.WATER)
+            || levelAcc.getFluidState(pos.above()).is(FluidTags.WATER);
+        if (!hasTwoDeepColumn) return;
 
         event.setResult(MobSpawnEvent.SpawnPlacementCheck.Result.SUCCEED);
     }

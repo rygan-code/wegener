@@ -1221,8 +1221,10 @@ public final class MacroErosion {
         double hFinal = finalHeight(x, z);
         double[] tg = com.wegener.terrain.macro.MacroTerrain.geology(x, z);
         double[] g = com.wegener.terrain.Geology.at(x, z);
-        double temp = com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, hFinal);
-        double precip = com.wegener.climate.MacroClimate.precipitation(x, z);
+        double[] lc = new double[5];
+        com.wegener.climate.MacroClimate.localClimateAt(x, z, hFinal, lc);
+        double temp = lc[0];
+        double precip = lc[1];
         double[] wind = com.wegener.climate.MacroClimate.windUpwindPublic(z);
         var zone = com.wegener.climate.MacroClimate.classify(x, z);
         int[] cave = com.wegener.climate.MacroClimate.caveSpecForHeight(x, z, hFinal);
@@ -1292,8 +1294,10 @@ public final class MacroErosion {
         int surfaceY = (int) Math.floor(hFinal);
         double[] tg = com.wegener.terrain.macro.MacroTerrain.geology(x, z);
         double[] g = com.wegener.terrain.Geology.at(x, z);
-        double temp = com.wegener.climate.MacroClimate.temperatureAtHeight(x, z, hFinal);
-        double precip = com.wegener.climate.MacroClimate.precipitation(x, z);
+        double[] lc = new double[5];
+        com.wegener.climate.MacroClimate.localClimateAt(x, z, hFinal, lc);
+        double temp = lc[0];
+        double precip = lc[1];
         var zone = com.wegener.climate.MacroClimate.classify(x, z);
 
         String tectonicCode = switch ((int) Math.round(tg[8])) {

@@ -56,8 +56,11 @@ public final class WegenerTreeEcology {
         if (VolcanicLavaFlows.sample(seed, x, z) != null) return 0.0;
         double slope = localSlope(x, z);
         if (slope >= 1.15) return 0.0;
-        double pLoc = MacroClimate.precipitation(x, z);
-        if (pLoc < 0.28 && MacroClimate.temperatureAtHeight(x, z, y) >= 20.0
+        double[] lc = new double[5];
+        MacroClimate.localClimateAt(x, z, y, lc);
+        double tLoc = lc[0];
+        double pLoc = lc[1];
+        if (pLoc < 0.28 && tLoc >= 20.0
                 && MacroErosion.greatMarshInfo(x, z) != null) {
             return 0.0;
         }
@@ -65,7 +68,7 @@ public final class WegenerTreeEcology {
         if (pLoc < 0.35 && isRiparianCorridor(x, z)) {
             return slopeKeep;
         }
-        double margin = treelineMarginC(x, y, z);
+        double margin = treelineMarginC(x, y, z, tLoc);
         double treeKeep = 1.0;
         if (y >= 70 && margin < 3.5) {
             treeKeep = 0.28 + 0.72 * smooth01(margin / 3.5);
@@ -90,9 +93,13 @@ public final class WegenerTreeEcology {
     }
 
     private static double treelineMarginC(int x, int y, int z) {
+        return treelineMarginC(x, y, z, MacroClimate.localTemperature(x, z, y));
+    }
+
+    private static double treelineMarginC(int x, int y, int z, double tLoc) {
         double cont = MacroClimate.continentality(x, z);
         double tl = -2.5 - 2.2 * (Math.max(0.0, Math.min(1.0, cont)) - 0.5);
-        return MacroClimate.temperatureAtHeight(x, z, y) - tl;
+        return tLoc - tl;
     }
 
     private static double smooth01(double t) {

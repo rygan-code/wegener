@@ -187,7 +187,7 @@ final class KarstTarns {
             if (rh < rimMin) rimMin = rh;
             if (rh > rimMax) rimMax = rh;
         }
-        if (rimMax - rimMin > 9.0) return null;
+        if (rimMax - rimMin > 12.0) return null;
         double rawDepth = 5.5 + 6.0 * hash01(s, gx, gz, 29);
         double depth = Math.min(rawDepth, Math.min(0.72 * r, rimMin - 65.0));
         if (depth < 3.0) return null;

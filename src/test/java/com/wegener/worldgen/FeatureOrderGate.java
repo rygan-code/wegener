@@ -130,6 +130,24 @@ public final class FeatureOrderGate {
             String modId = e.getKey();
             Map<String, Object> obj = e.getValue();
             String type = obj.get("type") instanceof String ts ? ts : "";
+            if ("neoforge:add_spawns".equals(type)) {
+                Set<String> targets = resolveBiomeSelector(obj.get("biomes"), biomeTags, biomes.keySet(), failures, modId);
+                if (targets.isEmpty()) {
+                    failures.add("biome_modifier " + modId + " 未匹配到任何已知群系");
+                }
+                Object spObj = obj.get("spawners");
+                List<?> spList = spObj instanceof List<?> l ? l : (spObj instanceof Map<?, ?> ? List.of(spObj) : List.of());
+                if (spList.isEmpty()) {
+                    failures.add("biome_modifier " + modId + " spawners 为空");
+                } else {
+                    for (Object item : spList) {
+                        if (!(item instanceof Map<?, ?> m) || !(m.get("type") instanceof String et) || et.isBlank()) {
+                            failures.add("biome_modifier " + modId + " 包含无效 spawner 条目: " + item);
+                        }
+                    }
+                }
+                continue;
+            }
             if (!"neoforge:add_features".equals(type)) {
                 failures.add("biome_modifier " + modId + " 包含未支持的 type: " + type);
                 continue;

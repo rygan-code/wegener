@@ -46,8 +46,7 @@
       "minecraft:flower_swamp",
       "minecraft:patch_grass_normal",
       "minecraft:brown_mushroom_normal",
-      "minecraft:red_mushroom_normal",
-      "minecraft:seagrass_swamp"
+      "minecraft:red_mushroom_normal"
     ],
     [
       "minecraft:freeze_top_layer"
@@ -83,9 +82,13 @@
       { "type": "minecraft:glow_squid", "maxCount": 6, "minCount": 4, "weight": 10 }
     ],
     "water_ambient": [
-      { "type": "minecraft:cod", "maxCount": 6, "minCount": 2, "weight": 8 }
+      { "type": "minecraft:cod", "maxCount": 6, "minCount": 2, "weight": 8 },
+      { "type": "minecraft:salmon", "maxCount": 5, "minCount": 2, "weight": 8 },
+      { "type": "minecraft:tropical_fish", "maxCount": 6, "minCount": 2, "weight": 8 }
     ],
-    "water_creature": []
+    "water_creature": [
+      { "type": "minecraft:squid", "maxCount": 3, "minCount": 1, "weight": 4 }
+    ]
   },
   "temperature": 0.75
 }

@@ -47,10 +47,8 @@
       "minecraft:flower_swamp",
       "wegener:patch_cottongrass",
       "minecraft:patch_grass_taiga_2",
-      "minecraft:patch_waterlily",
       "minecraft:brown_mushroom_taiga",
-      "minecraft:red_mushroom_taiga",
-      "minecraft:patch_berry_rare"
+      "minecraft:red_mushroom_taiga"
     ],
     [
       "minecraft:freeze_top_layer"
