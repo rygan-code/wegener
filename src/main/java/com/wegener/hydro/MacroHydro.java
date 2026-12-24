@@ -3943,7 +3943,30 @@ public final class MacroHydro {
             if (c != null && c.river && !c.wash) {
                 for (Piece pc : cellPieces(st, cx, cz)) {
                     if (pc.c != c || pc.mouth == null || (pc.taper != 0 && pc.taper != 3)) continue;   // 含独立入海口 taper=3
-                    v = new double[]{pc.mouth[0], pc.mouth[1], pc.mouth[2], pc.mouth[3], Math.max(0, c.q), cellSedFlux(cx, cz)};
+                    double qMouth = Math.max(0.0, c.q);
+                    double endX = pc.mouth[0], endZ = pc.mouth[1], endTx = pc.mouth[2], endTz = pc.mouth[3];
+                    double endHw = Discharge.halfWidth(qMouth);
+                    if (pc.pl != null && pc.pl.xs.length >= 2) {
+                        int nPl = pc.pl.xs.length;
+                        double[] rEnd = unwarp(st, pc.pl.xs[nPl - 1], pc.pl.zs[nPl - 1]);
+                        double[] rPrev = unwarp(st, pc.pl.xs[nPl - 2], pc.pl.zs[nPl - 2]);
+                        endX = rEnd[0];
+                        endZ = rEnd[1];
+                        double tdx = rEnd[0] - rPrev[0], tdz = rEnd[1] - rPrev[1];
+                        double tl = Math.hypot(tdx, tdz);
+                        if (tl > 1e-6) {
+                            endTx = tdx / tl;
+                            endTz = tdz / tl;
+                        }
+                        double qEnd = Math.max(0.0, qAt(1.0, pc.q0, pc.q1, pc.q2, pc.jn));
+                        double fwEnd = !Double.isNaN(pc.tMouth) ? (1.0 + pc.mouthEstScale) : (1.0 + pc.est);
+                        double lvEnd = Double.isFinite(pc.l2) ? pc.l2 : SEA;
+                        double[] wd = new double[3];
+                        evalPieceHydraulics(pc, 1.0, qEnd, 0.0, lvEnd, 1.0 - pc.pl.lw2, 0.0, 0.0, fwEnd, 0.0, true, wd);
+                        endHw = Math.max(1.5, wd[0] + (pc.island != null ? pc.island.scourAt(1.0) : 0.0));
+                    }
+                    v = new double[]{pc.mouth[0], pc.mouth[1], pc.mouth[2], pc.mouth[3], qMouth, cellSedFlux(cx, cz),
+                        endX, endZ, endTx, endTz, endHw};
                     break;
                 }
             }
@@ -15309,10 +15332,23 @@ public final class MacroHydro {
         for (int i = iEnter + 1; i <= iRunEnd; i++) {
             seaTailLen += Math.hypot(pl.xs[i] - pl.xs[i - 1], pl.zs[i] - pl.zs[i - 1]);
         }
-        if (!climbsBackToLand && (!mouthEst || seaTailLen <= 160.0)) return null;
+        double targetLen = 100.0;
+        if (!climbsBackToLand) {
+            if (!mouthEst) return null;
+            double qMo = Math.max(c.q, Math.max(q0, Math.max(q1, q2)));
+            double deltaSeaReach = 0.0;
+            if (qMo >= 6.0) {
+                double sf = cellSedFlux(selfCx, selfCz);
+                double baseScale = sf <= 1e-6 ? 0.38 : 0.38 + 1.02 * Math.pow(sf / (sf + 24.0), 0.45);
+                double scaleUb = Math.min(1.40, baseScale * 1.12);
+                double frUb = Math.min(360.0, (30.0 + 14.0 * Math.sqrt(qMo)) * scaleUb);
+                deltaSeaReach = 1.25 * frUb;
+            }
+            targetLen = Math.max(110.0, deltaSeaReach + 56.0);
+            if (seaTailLen <= targetLen + 50.0) return null;
+        }
 
         int iCut = iDeepest;
-        double targetLen = climbsBackToLand ? 100.0 : 110.0;
         double distFromEnter = 0.0;
         for (int i = iEnter + 1; i <= iRunEnd; i++) {
             distFromEnter += Math.hypot(pl.xs[i] - pl.xs[i - 1], pl.zs[i] - pl.zs[i - 1]);

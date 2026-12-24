@@ -1525,18 +1525,59 @@ public final class MacroErosion {
     }
 
     /**
+     * 三角洲穿扇主水道展宽半宽（含大河口宽高比阻尼，避免本已宽阔的干流河口在三角洲内无限膨胀成巨型圆湾）。
+     * {@code deposit()}、{@code mouthCap()} 与 {@code inDeltaWaterwayBuffer()} 共用同一口径（P3）。
+     */
+    private static double deltaMouthHalfWidth(double hw0, double fr, double uSea, double seaW, double estW) {
+        double widthDamp = 0.25 + 0.75 / (1.0 + Math.pow(Math.max(0.0, hw0) / 24.0, 1.5));
+        double flare = 1.0 + (1.5 + 1.2 * estW) * widthDamp * sstep(0.22, 0.95, uSea) * seaW;
+        double rawHw = hw0 * flare;
+        double maxHw = Math.max(hw0 * 1.15, (0.34 + 0.14 * estW) * fr);
+        return Math.min(rawHw, maxHw);
+    }
+
+    /**
+     * 求三角洲扇内点 {@code (x, z)} 相对穿扇主水道的有效几何 {@code {dEff, hw0Eff, jetWeight}}（无命中返回 {@code null}）：
+     * 在主河折线末端以前直接使用 {@code prof}；越过截断端点 {@code s > 0}（如窄湾提前裁剪或短尾河口）后，
+     * 沿折线末端真实切向量 {@code (endTx, endTz)} C¹ 连续延拓射流通道，并以原始海床高程门控保护真实岛屿/岬角。
+     */
+    private static double[] deltaChannelGeom(double[] mo, double[] prof, double x, double z,
+                                             double al, double seaW, double preBedOrNaN) {
+        boolean hasProf = prof != null && prof[4] < 0.5;
+        double dProf = hasProf ? prof[0] : Double.POSITIVE_INFINITY;
+        double hwProf = hasProf ? Math.max(1.5, prof[1]) : 0.0;
+        if (mo.length >= 12 && al > 0.0 && seaW > 1e-4) {
+            double ex = mo[7], ez = mo[8], tx = mo[9], tz = mo[10], endHw = Math.max(1.5, mo[11]);
+            double s = (x - ex) * tx + (z - ez) * tz;
+            if (s > 0.0) {
+                double dPerp = Math.abs(-(x - ex) * tz + (z - ez) * tx);
+                if (!hasProf || dPerp < dProf) {
+                    double preBed = Double.isNaN(preBedOrNaN) ? MacroHydro.finalHeight(x, z) : preBedOrNaN;
+                    double jetW = 1.0 - sstep(61.2, 62.0, preBed);
+                    if (jetW > 1e-4) {
+                        return new double[]{dPerp, endHw, jetW, 1.0};
+                    }
+                }
+            }
+        }
+        return hasProf ? new double[]{dProf, hwProf, 1.0, 0.0} : null;
+    }
+
+    /**
      * 0089 河口展宽水道（喇叭口内、沙洲岛外）的地面上限 61.95（顶层实心 ≤ y61，y62 有海水），否则 +∞。
      * 在碎屑坡之后再压一次：扇面只在低于扇面处刻水道、碎屑坡又会把紧贴原河岸的展宽水道边缘垫出水面——两者都在展宽水道中间留下
      * 原河岸成 1–2 格宽的干条（实测 2115 河口干条 416 → 1267 → 1856）。
      */
     static double mouthCap(State st, double x, double z, double h) {
         if (h <= 61.80 || h > 63.6) return Double.POSITIVE_INFINITY;
+        java.util.List<double[]> fans = fansNear(st, (int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0));
+        if (fans.isEmpty()) return Double.POSITIVE_INFINITY;
         double[] prof = MacroHydro.channelGeom(x, z);
-        if (prof == null || prof[4] > 0.5 || prof[2] >= 63.25) return Double.POSITIVE_INFINITY;
-        double baseW = (1.0 - sstep(63.1, 63.6, h)) * (1.0 - sstep(63.02, 63.25, prof[2]));
-        if (baseW <= 1e-4) return Double.POSITIVE_INFINITY;
+        double hFade = 1.0 - sstep(63.1, 63.6, h);
+        if (hFade <= 1e-4) return Double.POSITIVE_INFINITY;
+        double profLvW = (prof != null && prof[4] < 0.5) ? (1.0 - sstep(63.02, 63.25, prof[2])) : 1.0;
         double bestCapW = 0.0;
-        for (double[] mo : fansNear(st, (int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0))) {
+        for (double[] mo : fans) {
             double u = fanU(mo, x, z);
             if (u >= 1.3) continue;
             double scale = mo.length > 5 ? mo[5] : 1.0;
@@ -1544,24 +1585,27 @@ public final class MacroErosion {
             double al = (x - mo[0]) * mo[2] + (z - mo[1]) * mo[3];
             double seaW = sstep(-0.08 * fr, 0.22 * fr, al);
             if (seaW <= 1e-4) continue;
+            double[] dg = deltaChannelGeom(mo, prof, x, z, al, seaW, Double.NaN);
+            if (dg == null) continue;
+            double lvW = dg[3] > 0.5 ? dg[2] : profLvW;
+            double baseW = hFade * lvW;
+            if (baseW <= 1e-4) continue;
+            double dEff = dg[0], hw0 = dg[1];
             double uSea = Math.max(0.0, al / (1.25 * fr));
             double uFade = 1.0 - sstep(1.15, 1.30, u);
-            double hw = Math.max(1.5, prof[1]) * (1 + 1.5 * sstep(0.22, 0.95, uSea) * seaW);
-            double bankFade = 1.0 - sstep(hw * 0.82, hw * 1.18, prof[0]);
-            if (bankFade <= 0.0) continue;
+            double estW = mo.length > 6 ? mo[6] : 0.0;
+            double hw = deltaMouthHalfWidth(hw0, fr, uSea, seaW, 0.0);
+            double bankFade = 1.0 - sstep(hw * 0.82, hw * 1.18, dEff);
+            double hwEst = estW > 0.01 ? deltaMouthHalfWidth(hw0, fr, uSea, seaW, estW) : hw;
+            double bankFadeEst = estW > 0.01 ? (1.0 - sstep(hwEst * 0.82, hwEst * 1.18, dEff)) : bankFade;
+            double effBank = estW > 0.01 ? Math.max(bankFade, bankFadeEst * estW) : bankFade;
+            if (effBank <= 0.0) continue;
             double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4]))
                 * sstep(0.60, 0.80, uSea) * (1 - sstep(1.02, 1.18, uSea)) * seaW;
             double barClear = barW > 0.5
-                ? (1.0 - sstep(0.5, 1.5, barW) * (1.0 - sstep(barW * 0.75, barW * 1.15, prof[0])))
+                ? (1.0 - sstep(0.5, 1.5, barW) * (1.0 - sstep(barW * 0.75, barW * 1.15, dEff)))
                 : 1.0;
-            double estW = mo.length > 6 ? mo[6] : 0.0;
-            if (estW > 0.01) {
-                double hwEst = Math.max(1.5, prof[1]) * (1.0 + (1.5 + 1.2 * estW) * sstep(0.22, 0.95, uSea) * seaW);
-                double bankFadeEst = 1.0 - sstep(hwEst * 0.82, hwEst * 1.18, prof[0]);
-                bestCapW = Math.max(bestCapW, baseW * uFade * seaW * Math.max(bankFade, bankFadeEst * estW) * barClear);
-            } else {
-                bestCapW = Math.max(bestCapW, baseW * uFade * seaW * bankFade * barClear);
-            }
+            bestCapW = Math.max(bestCapW, baseW * uFade * seaW * effBank * barClear);
         }
         return bestCapW > 0.0 ? h + (61.80 - h) * bestCapW : Double.POSITIVE_INFINITY;
     }
@@ -1677,7 +1721,12 @@ public final class MacroErosion {
                     double scale = Math.max(0.32 * cliffScale, Math.min(MAX_SED_SCALE, baseScale * (1.12 - 0.56 * estuaryW)) * cliffScale);
                     double exactReach = 1.8 * 1.25 * 1.15 * fanRadius(mo[4], scale);
                     if (d2m < exactReach * exactReach) {
-                        v.add(new double[]{mo[0], mo[1], mo[2], mo[3], mo[4], scale, estuaryW});
+                        double endX = mo.length > 10 ? mo[6] : mo[0];
+                        double endZ = mo.length > 10 ? mo[7] : mo[1];
+                        double endTx = mo.length > 10 ? mo[8] : mo[2];
+                        double endTz = mo.length > 10 ? mo[9] : mo[3];
+                        double endHw = mo.length > 10 ? mo[10] : com.wegener.hydro.Discharge.halfWidth(mo[4]);
+                        v.add(new double[]{mo[0], mo[1], mo[2], mo[3], mo[4], scale, estuaryW, endX, endZ, endTx, endTz, endHw});
                     }
                 }
             }
@@ -1809,12 +1858,13 @@ public final class MacroErosion {
             double al = (x - mo[0]) * mo[2] + (z - mo[1]) * mo[3];
             double seaW = sstep(-0.08 * fr, 0.22 * fr, al);
             double uSea = Math.max(0.0, al / (1.25 * fr));
-            if (prof != null && prof[4] < 0.5) {
+            double[] dg = deltaChannelGeom(mo, prof, x, z, al, seaW, Double.NaN);
+            if (dg != null) {
                 double estW = mo.length > 6 ? mo[6] : 0.0;
-                double hw = Math.max(1.5, prof[1]) * (1 + (1.5 + 1.2 * estW) * sstep(0.22, 0.95, uSea) * seaW);
+                double hw = deltaMouthHalfWidth(dg[1], fr, uSea, seaW, estW);
                 double barW = 0.38 * hw * sstep(6, 10, mo[4]) * (1 - sstep(24, 30, mo[4]))
                     * sstep(0.60, 0.80, uSea) * (1 - sstep(1.02, 1.18, uSea)) * seaW;
-                if (!(barW > 2.5 && prof[0] < barW - 2.0) && prof[0] <= hw + buf) return true;
+                if (!(barW > 2.5 && dg[0] < barW - 2.0) && dg[0] <= hw + buf) return true;
             }
             if (seaW > 0.15 && mo[4] >= 12.0 && u > 0.10 && u < 1.16) {
                 double[] vn = deltaTidalNoise(s, x, z, mo[4]);
@@ -2071,10 +2121,12 @@ public final class MacroErosion {
                 double fdep = (1 - sstep(32, 48, 63.0 - h3Orig)) * (1 - sstep(1.25, 1.8, u)) * fwdW * threadFade;
                 if (land > h3) {
                     double nh = h3 + (land - h3) * fdep;
-                    if (prof != null && prof[4] < 0.5 && u < 1.3) {
-                        double hw0 = Math.max(1.5, prof[1]), d = prof[0];
-                        double flare = 1 + (1.5 + 1.2 * estW) * sstep(0.22, 0.95, uSea) * seaW;
-                        double hw = hw0 * flare;
+                    double[] dg = u < 1.3 ? deltaChannelGeom(mo, prof, x, z, al, seaW, h3Orig) : null;
+                    if (dg != null) {
+                        double hw0 = dg[1], d = dg[0], jetW = dg[2];
+                        boolean isJetExt = dg[3] > 0.5;
+                        double hw = deltaMouthHalfWidth(hw0, fr, uSea, seaW, estW);
+                        double flare = Math.max(1.0, hw / hw0);
                         double depth = (1.2 + 0.15 * Math.sqrt(mo[4]) + 1.1 * estW) * (1 - sstep(0.65, 1.20, uSea) * seaW) / Math.sqrt(flare);   // 中线水深：仅向海前缘渐浅
                         double rb = 1.45 * hw + 1.5;                                                   // 岸坡外缘：水边线约在 hw
                         double bed = 63.0 - depth + (depth + 1.2) * Math.min(1, (d / rb) * (d / rb));   // 碟形：中线最深，向两岸抛物线抬升
@@ -2084,7 +2136,8 @@ public final class MacroErosion {
                             * (1 - sstep(0.15, 0.35, u)) * (1.0 - 0.85 * estW) * seaW;
                         double chanW = 1.0 - sstep(0.85 * hw, 1.15 * hw, d);
                         double clampedBed = bed + (Math.min(bed, 61.80) - bed) * chanW;
-                        double sideBed = Math.min(nh + levee * fdep, clampedBed);
+                        double rawSideBed = Math.min(nh + levee * fdep, clampedBed);
+                        double sideBed = isJetExt ? nh + (Math.max(h3Orig, rawSideBed) - nh) * jetW : rawSideBed;
                         if (barW > 1.0 && d < barW) {
                             double t = d / barW;
                             double barFrac = (1 - t * t) * sstep(1.0, 2.5, barW) * fdep;
