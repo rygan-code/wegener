@@ -1798,8 +1798,17 @@ final class Creeks {
         return false;
     }
 
-    /** 离水缘 ed>0 格的 C1 连续缓坡岸曲线（平地 18° 起步，陡切段随 vW 平滑过渡为 V 型下切谷坡）。 */
+    /** 离水缘 ed>0 格的 C1 连续缓坡岸曲线（近水缘 1–2 格平缓起步免 +2 陡坎，再平滑过渡为自然溪谷坡）。 */
     private static double creekBankRise(double ed, double vW) {
+        if (ed <= 0.0) return 0.0;
+        double s0 = 0.12 + 0.10 * vW;
+        double s1 = WALL + 0.25 * vW;
+        return ed <= 7.0 ? ed * (s0 + (s1 - s0) * (ed / 14.0)) : 3.5 * (s0 + s1) + (ed - 7.0) * s1;
+    }
+
+    /** 喀斯特暗河涌泉洞口（HEAD_KARST_CAVE）专属基岩陡坎护顶曲线（维持溶洞出口岩壁与深洞顶板连续连通）。 */
+    private static double karstHeadWallRise(double ed, double vW) {
+        if (ed <= 0.0) return 0.0;
         double s0 = 0.32 + 0.33 * vW;
         double s1 = WALL + 0.25 * vW;
         return ed <= 6.0 ? ed * (s0 + (s1 - s0) * (ed / 12.0)) : 3.0 * (s0 + s1) + (ed - 6.0) * s1;
@@ -1888,8 +1897,14 @@ final class Creeks {
                                 double sIncB = c.slopeIncAt(0, 0.0) * seaR;
                                 double steepB = sstep01((c.waterSlopeAt(0, 0.0) - 0.08) / 0.24) * seaR;
                                 double depB = hm.kind == Drainage.HEAD_KARST_CAVE ? 2.6 : (hm.kind == Drainage.HEAD_MARSH ? 1.15 : 1.75);
-                                double bankLiftB = hm.kind == Drainage.HEAD_MARSH ? 0.20 * seaR : Math.max(0.35 * seaR, 0.80 * sIncB + 0.55 * steepB);
-                                double wallRise = hm.kind == Drainage.HEAD_MARSH ? (dB - rEff) * 0.45 : creekBankRise(dB - rEff, Math.max(sIncB, steepB));
+                                double bankLiftB = hm.kind == Drainage.HEAD_MARSH ? 0.10 * seaR
+                                    : (hm.kind == Drainage.HEAD_KARST_CAVE
+                                        ? Math.max(0.35 * seaR, 0.80 * sIncB + 0.55 * steepB)
+                                        : (0.12 + 0.18 * sIncB + 0.20 * steepB) * seaR);
+                                double wallRise = hm.kind == Drainage.HEAD_MARSH ? (dB - rEff) * 0.45
+                                    : (hm.kind == Drainage.HEAD_KARST_CAVE
+                                        ? karstHeadWallRise(dB - rEff, Math.max(sIncB, steepB))
+                                        : creekBankRise(dB - rEff, Math.max(sIncB, steepB)));
                                 double skB = dB <= rEff
                                     ? Drainage.carveBed(dB, rEff, hm.lv0, depB)
                                     : hm.lv0 + bankLiftB + wallRise;
@@ -1970,7 +1985,7 @@ final class Creeks {
                         double seaZeroC = Math.abs(lv - SEA) <= 1e-4 ? 1.0 : 0.0;
                         double sInc = c.slopeIncAt(i, t) * seaR;
                         double steepC = sstep01((c.waterSlopeAt(i, t) - 0.08) / 0.24) * seaR;
-                        double bankLift = 0.80 * sInc + 0.55 * steepC;
+                        double bankLift = (0.04 + 0.14 * sInc + 0.18 * steepC) * seaR;
                         double sk = d <= w ? Drainage.carveBed(d, w, lv, dep)
                             : (lv - 0.55 * seaZeroC) + bankLift + creekBankRise(d - w, Math.max(sInc, steepC));
                         double segWin;

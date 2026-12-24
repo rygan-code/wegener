@@ -2,6 +2,8 @@ package com.wegener.worldgen;
 
 import com.wegener.block.WegenerBlocks;
 import com.wegener.climate.MacroClimate;
+import com.wegener.erosion.MacroErosion;
+import com.wegener.hydro.MacroHydro;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
@@ -60,6 +62,9 @@ public final class WegenerFloraClusterer {
         GREAT_MARSH(0.56),
         BOREAL_BOG(0.56),
         SPARSE_HILLS(0.61),
+        WOODED_BADLANDS(0.61),
+        BADLANDS_ARID(0.66),
+        ERODED_BADLANDS_ARID(0.70),
         DESERT_SCRUB(0.66);
 
         final double threshold;
@@ -86,9 +91,10 @@ public final class WegenerFloraClusterer {
             }
         }
         boolean mayHaveRiparian = MacroClimate.precipitation(x0 + 8.0, z0 + 8.0) < 0.40 && maxQ >= 62;
-        if (!anyActive && !mayHaveRiparian) return;
+        boolean mayHaveRiverIsland = maxQ >= 63 && chunkMayHaveRiverIsland(x0, z0);
+        if (!anyActive && !mayHaveRiparian && !mayHaveRiverIsland) return;
 
-        if (!anyActive) {
+        if (!anyActive && !mayHaveRiverIsland) {
             decorateRiparianOnly(seed, level, chunk, x0, z0, minBuildY, maxBuildY, bp);
             return;
         }
@@ -120,6 +126,9 @@ public final class WegenerFloraClusterer {
         if (mayHaveRiparian) {
             decorateRiparianTrees(seed, level, chunk, x0, z0, surfH, hasWater, minBuildY, maxBuildY, bp);
         }
+        if (mayHaveRiverIsland) {
+            decorateRiverIslandTrees(seed, level, chunk, x0, z0, surfH, hasWater, minBuildY, maxBuildY, bp);
+        }
 
         double[] wind = MacroClimate.windUpwindPublic(z0 + 8.0);
         double poleSignZ = MacroClimate.poleSignZ(z0 + 8.0);
@@ -135,10 +144,17 @@ public final class WegenerFloraClusterer {
             int wz = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
                 Profile prof = qProf[lz >> 2][lx >> 2];
-                if (prof == Profile.NONE) continue;
                 int y0 = surfH[lz + 1][lx + 1];
                 if (y0 <= minBuildY + 1 || y0 >= maxBuildY - 3 || hasWater[lz + 2][lx + 2]) continue;
                 int wx = x0 + lx;
+                boolean onRiverIslandCore = false;
+                if (mayHaveRiverIsland) {
+                    double[] rmc = MacroHydro.riverMicroContext(wx, wz);
+                    if (rmc != null && rmc.length > 6 && rmc[6] >= 0.45 && y0 >= (int) Math.floor(rmc[2]) + 1) {
+                        onRiverIslandCore = true;
+                    }
+                }
+                if (prof == Profile.NONE && !onRiverIslandCore) continue;
                 if (hasActiveVolcano && VolcanicLavaFlows.sample(seed, wx, wz) != null) continue;
 
                 BlockState ground = chunk.getBlockState(bp.set(wx, y0, wz));
@@ -148,7 +164,7 @@ public final class WegenerFloraClusterer {
                 boolean adjacentSameWater = isSameLevelWaterNeighbor(level, chunk, x0, z0, wx, y0, wz, bp);
                 if (adjacentSameWater && isSugarCaneSoil(ground) && y0 >= 62 && y0 + 3 < maxBuildY) {
                     MacroClimate.localClimateAt(wx, wz, y0, lc);
-                    if (lc[0] >= 14.0 && com.wegener.erosion.MacroErosion.saltPlayaInfo(wx, wz) == null) {
+                    if (lc[0] >= 14.0 && MacroErosion.saltPlayaInfo(wx, wz) == null) {
                         double caneMacro = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xCA4E01L, wx, wz, 22.0, 2, 0.5);
                         double caneMicro = 0.5 + 0.5 * com.wegener.terrain.Relief.fbmPublic(seed ^ 0xCA4E02L, wx, wz, 7.5, 2, 0.5);
                         double caneScore = 0.55 * caneMacro + 0.45 * caneMicro;
@@ -171,7 +187,10 @@ public final class WegenerFloraClusterer {
                     }
                 }
 
-                if (!isSupportedSoil(ground, prof, peatBlock)) continue;
+                if (onRiverIslandCore && !isGrassGround(ground)) {
+                    onRiverIslandCore = false;
+                }
+                if (!onRiverIslandCore && (prof == Profile.NONE || !isSupportedSoil(ground, prof, peatBlock))) continue;
 
                 int xm = surfH[lz + 1][lx];
                 int xp = surfH[lz + 1][lx + 2];
@@ -197,6 +216,39 @@ public final class WegenerFloraClusterer {
                 double moistureBoost = nearWater(hasWater, lx, lz) ? 1.0 : 0.0;
                 boolean shaded = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, lx, lz) > y0 + 2;
 
+                // 1b) 低地植被河心洲核部（islandCore >= 0.45）：丰茂河岸草甸与蕨类
+                if (onRiverIslandCore) {
+                    if (slope < 0.45) {
+                        double iScore = FloraClusterField.clusterScore(
+                            seed ^ 0x151F01L, wx, wz, wind[0], wind[1], concavity, 0.85, slope, aspectEffect);
+                        int iZone = FloraClusterField.clusterZone(seed ^ 0x151F02L, wx, wz, iScore, 0.47);
+                        if (iZone > 0) {
+                            MacroClimate.localClimateAt(wx, wz, y0, lc);
+                            double r = FloraClusterField.hash01(seed, wx, wz, 0x151F03L);
+                            Block plant;
+                            if (iZone == 3) {
+                                if (lc[0] >= 18.0 && lc[1] >= 0.52) {
+                                    plant = r < 0.34 ? Blocks.LARGE_FERN : (r < 0.68 ? Blocks.TALL_GRASS : Blocks.FERN);
+                                } else if (lc[0] < 8.0) {
+                                    plant = r < 0.48 ? Blocks.FERN : Blocks.SHORT_GRASS;
+                                } else {
+                                    plant = r < 0.48 ? Blocks.TALL_GRASS : Blocks.SHORT_GRASS;
+                                }
+                            } else if (iZone == 2) {
+                                if (lc[0] < 8.0 || (lc[0] >= 18.0 && lc[1] >= 0.52)) {
+                                    plant = r < 0.38 ? Blocks.FERN : Blocks.SHORT_GRASS;
+                                } else {
+                                    plant = r < 0.20 ? Blocks.TALL_GRASS : Blocks.SHORT_GRASS;
+                                }
+                            } else {
+                                plant = Blocks.SHORT_GRASS;
+                            }
+                            placePlant(chunk, bp, wx, y0, wz, maxBuildY, plant);
+                        }
+                    }
+                    continue;
+                }
+
                 // 2) 寒温带针叶林/红木林边缘团簇甜浆果丛（替代原版随机 patch_berry）
                 if ((prof == Profile.TAIGA || prof == Profile.REDWOOD || prof == Profile.BOREAL_BOG)
                         && (ground.is(Blocks.GRASS_BLOCK) || ground.is(Blocks.PODZOL) || ground.is(Blocks.DIRT))
@@ -212,10 +264,10 @@ public final class WegenerFloraClusterer {
                     }
                 }
 
-                // 3) 干旱荒漠/恶地干沟洼地团簇枯死灌木（沿干河床/凹洼成簇，避开裸露流动沙丘脊）
+                // 3) 干旱荒漠干沟洼地团簇枯死灌木（沿干河床/凹洼成簇，避开裸露流动沙丘脊）
                 if (prof == Profile.DESERT_SCRUB) {
                     double washBonus = 0.0;
-                    double[] chp = com.wegener.hydro.MacroHydro.channelProfile(wx, wz);
+                    double[] chp = MacroHydro.channelProfile(wx, wz);
                     if (chp != null && chp[4] >= 0.5 && chp[0] <= chp[1] + 18.0) {
                         washBonus = 0.22;
                     }
@@ -224,6 +276,81 @@ public final class WegenerFloraClusterer {
                     int dZone = FloraClusterField.clusterZone(seed ^ 0xDEAD02L, wx, wz, dScore, prof.threshold);
                     if (dZone >= 2 && FloraClusterField.hash01(seed, wx, wz, 0xDEAD03L) < (dZone == 3 ? 0.16 : 0.07)) {
                         chunk.setBlockState(bp.set(wx, y0 + 1, wz), Blocks.DEAD_BUSH.defaultBlockState(), false);
+                    }
+                    continue;
+                }
+
+                // 3b) 侵蚀恶地：陡壁裸岩 0% 植被（slope > 0.28 全清），仅平坦凹洼红沙兜极稀疏（<=1.5%）点缀枯灌木，河谷绿洲水缘允许稀草
+                if (prof == Profile.ERODED_BADLANDS_ARID) {
+                    if (slope > 0.28) continue;
+                    if (moistureBoost > 0.5 && isGrassGround(ground)) {
+                        double oScore = FloraClusterField.clusterScore(
+                            seed ^ 0xE20D11L, wx, wz, wind[0], wind[1], concavity, moistureBoost, slope, aspectEffect);
+                        int oZone = FloraClusterField.clusterZone(seed ^ 0xE20D12L, wx, wz, oScore, 0.60);
+                        if (oZone >= 1 && FloraClusterField.hash01(seed, wx, wz, 0xE20D13L) < 0.28) {
+                            chunk.setBlockState(bp.set(wx, y0 + 1, wz), Blocks.SHORT_GRASS.defaultBlockState(), false);
+                        }
+                        continue;
+                    }
+                    if ((ground.is(Blocks.RED_SAND) || ground.is(Blocks.SAND) || ground.is(Blocks.COARSE_DIRT))
+                            && concavity > 0.04) {
+                        double dScore = FloraClusterField.clusterScore(
+                            seed ^ 0xE20D01L, wx, wz, wind[0], wind[1], concavity, moistureBoost * 0.4, slope, aspectEffect);
+                        int dZone = FloraClusterField.clusterZone(seed ^ 0xE20D02L, wx, wz, dScore, prof.threshold);
+                        if (dZone >= 2 && FloraClusterField.hash01(seed, wx, wz, 0xE20D03L) < 0.015) {
+                            chunk.setBlockState(bp.set(wx, y0 + 1, wz), Blocks.DEAD_BUSH.defaultBlockState(), false);
+                        }
+                    }
+                    continue;
+                }
+
+                // 3c) 常规恶地与疏林恶地下方红沙/陶土坡：slope > 0.32 零植被；仅凹洼干沟/坡麓极稀疏枯灌木，平坦红沙谷底稀疏仙人掌，常流绿洲水缘稀短草
+                if (prof == Profile.BADLANDS_ARID || (prof == Profile.WOODED_BADLANDS && !isGrassGround(ground))) {
+                    if (slope > 0.32) continue;
+                    if (prof == Profile.BADLANDS_ARID && moistureBoost > 0.5 && isGrassGround(ground)) {
+                        double oScore = FloraClusterField.clusterScore(
+                            seed ^ 0xBAD511L, wx, wz, wind[0], wind[1], concavity, moistureBoost, slope, aspectEffect);
+                        int oZone = FloraClusterField.clusterZone(seed ^ 0xBAD512L, wx, wz, oScore, 0.58);
+                        if (oZone >= 1 && FloraClusterField.hash01(seed, wx, wz, 0xBAD513L) < 0.34) {
+                            chunk.setBlockState(bp.set(wx, y0 + 1, wz), Blocks.SHORT_GRASS.defaultBlockState(), false);
+                        }
+                        continue;
+                    }
+                    if (prof == Profile.BADLANDS_ARID && ground.is(Blocks.RED_SAND)
+                            && slope < 0.25 && concavity >= 0.0
+                            && FloraClusterField.hash01(seed, wx, wz, 0xCAC701L) < 0.018) {
+                        double hC = MacroErosion.finalHeight(wx, wz);
+                        double hRing4 = 0.25 * (MacroErosion.finalHeight(wx - 4, wz) + MacroErosion.finalHeight(wx + 4, wz)
+                            + MacroErosion.finalHeight(wx, wz - 4) + MacroErosion.finalHeight(wx, wz + 4));
+                        if (hRing4 - hC >= -0.05) {
+                            int cactusH = FloraClusterField.hash01(seed, wx, wz, 0xCAC702L) < 0.58 ? 1 : 2;
+                            if (y0 + cactusH < maxBuildY
+                                    && canPlaceCactus(level, chunk, x0, z0, wx, y0, wz, cactusH, bp)) {
+                                for (int dy = 1; dy <= cactusH; dy++) {
+                                    chunk.setBlockState(bp.set(wx, y0 + dy, wz), Blocks.CACTUS.defaultBlockState(), false);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    if (isDeadBushGround(ground)) {
+                        double washBonus = 0.0;
+                        double[] chp = MacroHydro.channelProfile(wx, wz);
+                        if (chp != null && chp[4] >= 0.5 && chp[0] <= chp[1] + 18.0) {
+                            washBonus = 0.24;
+                        }
+                        if (concavity > 0.0 || washBonus > 0.0) {
+                            double dScore = FloraClusterField.clusterScore(
+                                seed ^ 0xBAD501L, wx, wz, wind[0], wind[1], concavity,
+                                Math.min(1.0, moistureBoost * 0.5 + washBonus), slope, aspectEffect);
+                            int dZone = FloraClusterField.clusterZone(
+                                seed ^ 0xBAD502L, wx, wz, dScore, Profile.BADLANDS_ARID.threshold);
+                            if (dZone >= 2
+                                    && FloraClusterField.hash01(seed, wx, wz, 0xBAD503L) < (dZone == 3 ? 0.075 : 0.035)
+                                    && !hasAdjacentCactus(level, chunk, x0, z0, wx, y0 + 1, wz, bp)) {
+                                chunk.setBlockState(bp.set(wx, y0 + 1, wz), Blocks.DEAD_BUSH.defaultBlockState(), false);
+                            }
+                        }
                     }
                     continue;
                 }
@@ -267,10 +394,12 @@ public final class WegenerFloraClusterer {
         if (bh.is(Biomes.DESERT) || bh.is(K_PERIGLACIAL_BARRENS)) {
             return Profile.DESERT_SCRUB;
         }
+        if (bh.is(Biomes.ERODED_BADLANDS)) return Profile.ERODED_BADLANDS_ARID;
+        if (bh.is(Biomes.BADLANDS)) return Profile.BADLANDS_ARID;
+        if (bh.is(Biomes.WOODED_BADLANDS)) return Profile.WOODED_BADLANDS;
         if (bh.is(K_EXTINCT_VOLCANO) || bh.is(K_VOLCANIC_ISLAND)
                 || bh.is(Biomes.WINDSWEPT_HILLS) || bh.is(Biomes.WINDSWEPT_GRAVELLY_HILLS)
-                || bh.is(Biomes.WINDSWEPT_FOREST) || bh.is(Biomes.BADLANDS)
-                || bh.is(Biomes.WOODED_BADLANDS) || bh.is(Biomes.ERODED_BADLANDS)) {
+                || bh.is(Biomes.WINDSWEPT_FOREST)) {
             return Profile.SPARSE_HILLS;
         }
         return Profile.NONE;
@@ -445,6 +574,199 @@ public final class WegenerFloraClusterer {
         }
     }
 
+    private static boolean chunkMayHaveRiverIsland(int x0, int z0) {
+        if (MacroHydro.valleyNorm(x0 + 8.0, z0 + 8.0) >= 1.65
+                && MacroHydro.valleyNorm(x0, z0) >= 1.65
+                && MacroHydro.valleyNorm(x0 + 15.0, z0) >= 1.65
+                && MacroHydro.valleyNorm(x0, z0 + 15.0) >= 1.65
+                && MacroHydro.valleyNorm(x0 + 15.0, z0 + 15.0) >= 1.65) {
+            return false;
+        }
+        final int[] pts = {0, 8, 15};
+        for (int pz : pts) {
+            for (int px : pts) {
+                double[] rmc = MacroHydro.riverMicroContext(x0 + px, z0 + pz);
+                if (rmc != null && rmc.length > 6 && rmc[6] > 0.0) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 在低地植被河心洲核部（islandCore >= 0.45，平坦干地且距水 >= 2 格）点缀气候匹配乔木。 */
+    private static void decorateRiverIslandTrees(long seed, WorldGenLevel level, ChunkAccess chunk,
+                                                 int x0, int z0, int[][] surfH, boolean[][] hasWater,
+                                                 int minBuildY, int maxBuildY, BlockPos.MutableBlockPos bp) {
+        double[] lc = new double[5];
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = z0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = x0 + lx;
+                double roll = FloraClusterField.hash01(seed, wx, wz, 0x1517E1L);
+                if (roll >= 0.028) continue;
+                if (nearWater(hasWater, lx, lz)) continue;
+                double[] rmc = MacroHydro.riverMicroContext(wx, wz);
+                if (rmc == null || rmc.length < 7 || rmc[6] < 0.45) continue;
+                double coreW = Math.min(1.0, (rmc[6] - 0.40) / 0.55);
+                if (roll >= 0.026 * coreW) continue;
+
+                int y0 = surfH[lz + 1][lx + 1];
+                if (y0 < 63 || y0 < (int) Math.floor(rmc[2]) + 1 || y0 + 10 >= maxBuildY || y0 <= minBuildY + 1) continue;
+                if (VolcanicLavaFlows.sample(seed, wx, wz) != null) continue;
+
+                double slope = 0.5 * Math.hypot(
+                    surfH[lz + 1][lx + 2] - surfH[lz + 1][lx],
+                    surfH[lz + 2][lx + 1] - surfH[lz][lx + 1]);
+                if (slope >= 0.35) continue;
+
+                BlockState ground = chunk.getBlockState(bp.set(wx, y0, wz));
+                if (!ground.getFluidState().isEmpty() || !isGrassGround(ground)) continue;
+
+                if (hasNearbyLog(level, chunk, x0, z0, wx, y0, wz, bp)) continue;
+
+                MacroClimate.localClimateAt(wx, wz, y0, lc);
+                double tempLoc = lc[0];
+                double precLoc = lc[1];
+                if (tempLoc < -2.0) continue;
+
+                tryPlaceRiverIslandTree(seed, level, chunk, wx, wz, y0, tempLoc, precLoc, bp);
+            }
+        }
+    }
+
+    private static boolean hasNearbyLog(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
+                                        int wx, int y0, int wz, BlockPos.MutableBlockPos bp) {
+        for (int dz = -3; dz <= 3; dz++) {
+            for (int dx = -3; dx <= 3; dx++) {
+                if (dx == 0 && dz == 0) continue;
+                for (int dy = 1; dy <= 3; dy++) {
+                    if (readState(level, chunk, x0, z0, bp.set(wx + dx, y0 + dy, wz + dz)).is(BlockTags.LOGS)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void tryPlaceRiverIslandTree(long seed, WorldGenLevel level, ChunkAccess chunk,
+                                                int wx, int wz, int y0, double tempLoc, double precLoc,
+                                                BlockPos.MutableBlockPos bp) {
+        boolean isSpruce = tempLoc < 6.0;
+        boolean isBirch = !isSpruce && tempLoc < 12.0;
+        boolean isJungle = tempLoc >= 20.0 && precLoc >= 0.52;
+        boolean isAcacia = tempLoc >= 20.0 && !isJungle;
+
+        int trunkH = (isSpruce || isJungle ? 5 : 4) + (int) (FloraClusterField.hash01(seed, wx, wz, 0x1517E2L) * 3.0);
+        for (int dy = 1; dy <= trunkH + 2; dy++) {
+            BlockState cur = chunk.getBlockState(bp.set(wx, y0 + dy, wz));
+            if (!cur.getFluidState().isEmpty()) return;
+            if (!cur.isAir() && !cur.canBeReplaced() && !cur.is(BlockTags.LEAVES)) return;
+        }
+
+        BlockState log = (isSpruce ? Blocks.SPRUCE_LOG
+            : isBirch ? Blocks.BIRCH_LOG
+            : isJungle ? Blocks.JUNGLE_LOG
+            : isAcacia ? Blocks.ACACIA_LOG : Blocks.OAK_LOG).defaultBlockState();
+        BlockState leafBase = (isSpruce ? Blocks.SPRUCE_LEAVES
+            : isBirch ? Blocks.BIRCH_LEAVES
+            : isJungle ? Blocks.JUNGLE_LEAVES
+            : isAcacia ? Blocks.ACACIA_LEAVES : Blocks.OAK_LEAVES)
+            .defaultBlockState().setValue(LeavesBlock.PERSISTENT, false);
+
+        for (int dy = 1; dy <= trunkH; dy++) {
+            chunk.setBlockState(bp.set(wx, y0 + dy, wz), log, false);
+        }
+
+        if (isSpruce) {
+            for (int dy = 2; dy <= trunkH + 2; dy++) {
+                int rad = dy == trunkH + 2 ? 0 : (dy >= trunkH ? 1 : (dy >= trunkH - 2 ? 2 : 1));
+                for (int dz = -rad; dz <= rad; dz++) {
+                    for (int dx = -rad; dx <= rad; dx++) {
+                        if (rad == 2 && Math.abs(dx) == 2 && Math.abs(dz) == 2) continue;
+                        if (dx == 0 && dz == 0 && dy <= trunkH) continue;
+                        placeIslandLeaf(level, bp, wx + dx, y0 + dy, wz + dz, leafBase,
+                            Math.min(6, Math.max(1, Math.abs(dx) + Math.abs(dz) + Math.max(0, dy - trunkH))));
+                    }
+                }
+            }
+            return;
+        }
+
+        if (isAcacia) {
+            for (int dy = trunkH; dy <= trunkH + 1; dy++) {
+                int rad = dy == trunkH ? 3 : 2;
+                for (int dz = -rad; dz <= rad; dz++) {
+                    for (int dx = -rad; dx <= rad; dx++) {
+                        if (Math.abs(dx) == rad && Math.abs(dz) == rad) continue;
+                        if (rad == 3 && Math.abs(dx) + Math.abs(dz) > 4) continue;
+                        if (dx == 0 && dz == 0 && dy <= trunkH) continue;
+                        placeIslandLeaf(level, bp, wx + dx, y0 + dy, wz + dz, leafBase,
+                            Math.min(6, Math.max(1, Math.abs(dx) + Math.abs(dz) + Math.max(0, dy - trunkH))));
+                    }
+                }
+            }
+            return;
+        }
+
+        for (int dy = trunkH - 1; dy <= trunkH + 1; dy++) {
+            int rad = dy == trunkH + 1 ? 1 : 2;
+            for (int dz = -rad; dz <= rad; dz++) {
+                for (int dx = -rad; dx <= rad; dx++) {
+                    if (rad == 2 && Math.abs(dx) == 2 && Math.abs(dz) == 2) continue;
+                    if (dx == 0 && dz == 0 && dy <= trunkH) continue;
+                    placeIslandLeaf(level, bp, wx + dx, y0 + dy, wz + dz, leafBase,
+                        Math.min(6, Math.max(1, Math.abs(dx) + Math.abs(dz) + Math.max(0, dy - trunkH))));
+                }
+            }
+        }
+    }
+
+    private static void placeIslandLeaf(WorldGenLevel level, BlockPos.MutableBlockPos bp,
+                                        int x, int y, int z, BlockState leafBase, int dist) {
+        bp.set(x, y, z);
+        if (level instanceof WorldGenRegion wgr && !wgr.ensureCanWrite(bp)) return;
+        BlockState cur = level.getBlockState(bp);
+        if (!cur.getFluidState().isEmpty()) return;
+        if (cur.isAir() || cur.canBeReplaced() || cur.is(Blocks.SNOW)) {
+            level.setBlock(bp, leafBase.setValue(LeavesBlock.DISTANCE, dist), 18);
+        }
+    }
+
+    private static boolean canPlaceCactus(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
+                                          int wx, int y0, int wz, int cactusH, BlockPos.MutableBlockPos bp) {
+        for (int dy = 1; dy <= cactusH; dy++) {
+            int y = y0 + dy;
+            if (!chunk.getBlockState(bp.set(wx, y, wz)).isAir()) return false;
+            if (!readState(level, chunk, x0, z0, bp.set(wx + 1, y, wz)).isAir()) return false;
+            if (!readState(level, chunk, x0, z0, bp.set(wx - 1, y, wz)).isAir()) return false;
+            if (!readState(level, chunk, x0, z0, bp.set(wx, y, wz + 1)).isAir()) return false;
+            if (!readState(level, chunk, x0, z0, bp.set(wx, y, wz - 1)).isAir()) return false;
+        }
+        return true;
+    }
+
+    private static boolean hasAdjacentCactus(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
+                                             int wx, int y, int wz, BlockPos.MutableBlockPos bp) {
+        return readState(level, chunk, x0, z0, bp.set(wx + 1, y, wz)).is(Blocks.CACTUS)
+            || readState(level, chunk, x0, z0, bp.set(wx - 1, y, wz)).is(Blocks.CACTUS)
+            || readState(level, chunk, x0, z0, bp.set(wx, y, wz + 1)).is(Blocks.CACTUS)
+            || readState(level, chunk, x0, z0, bp.set(wx, y, wz - 1)).is(Blocks.CACTUS);
+    }
+
+    private static boolean isGrassGround(BlockState st) {
+        return st.is(Blocks.GRASS_BLOCK) || st.is(Blocks.DIRT) || st.is(Blocks.COARSE_DIRT)
+            || st.is(Blocks.PODZOL) || st.is(Blocks.ROOTED_DIRT) || st.is(Blocks.MOSS_BLOCK);
+    }
+
+    private static boolean isDeadBushGround(BlockState st) {
+        return st.is(Blocks.RED_SAND) || st.is(Blocks.SAND)
+            || st.is(Blocks.TERRACOTTA) || st.is(Blocks.ORANGE_TERRACOTTA)
+            || st.is(Blocks.YELLOW_TERRACOTTA) || st.is(Blocks.BROWN_TERRACOTTA)
+            || st.is(Blocks.RED_TERRACOTTA) || st.is(Blocks.WHITE_TERRACOTTA)
+            || st.is(Blocks.LIGHT_GRAY_TERRACOTTA)
+            || st.is(Blocks.COARSE_DIRT) || st.is(Blocks.DIRT) || st.is(Blocks.MUD);
+    }
+
     private static boolean isSameLevelWaterNeighbor(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
                                                     int wx, int y0, int wz, BlockPos.MutableBlockPos bp) {
         return readState(level, chunk, x0, z0, bp.set(wx + 1, y0, wz)).is(Blocks.WATER)
@@ -465,12 +787,10 @@ public final class WegenerFloraClusterer {
                 || st.is(Blocks.DIRT) || st.is(Blocks.TERRACOTTA) || st.is(Blocks.LIGHT_GRAY_TERRACOTTA)
                 || st.is(Blocks.PACKED_MUD);
         }
-        if (st.is(Blocks.GRASS_BLOCK) || st.is(Blocks.DIRT) || st.is(Blocks.COARSE_DIRT)
-                || st.is(Blocks.PODZOL) || st.is(Blocks.ROOTED_DIRT) || st.is(Blocks.MOSS_BLOCK)) {
-            return true;
+        if (prof == Profile.BADLANDS_ARID || prof == Profile.ERODED_BADLANDS_ARID || prof == Profile.WOODED_BADLANDS) {
+            return isGrassGround(st) || isDeadBushGround(st);
         }
-        if (prof == Profile.SPARSE_HILLS && (st.is(Blocks.RED_SAND) || st.is(Blocks.TERRACOTTA)
-                || st.is(Blocks.ORANGE_TERRACOTTA) || st.is(Blocks.YELLOW_TERRACOTTA))) {
+        if (isGrassGround(st)) {
             return true;
         }
         if (prof == Profile.GREAT_MARSH && (st.is(Blocks.CLAY) || st.is(Blocks.SAND))) {
@@ -570,12 +890,10 @@ public final class WegenerFloraClusterer {
                         ? Blocks.MOSS_CARPET
                         : (r < 0.98 ? Blocks.BROWN_MUSHROOM : Blocks.RED_MUSHROOM))));
             }
+            case WOODED_BADLANDS:
+                return (shaded && r < 0.18) ? Blocks.FERN : Blocks.SHORT_GRASS;
             case SPARSE_HILLS:
             default:
-                if (ground.is(Blocks.RED_SAND) || ground.is(Blocks.TERRACOTTA)
-                        || ground.is(Blocks.ORANGE_TERRACOTTA) || ground.is(Blocks.YELLOW_TERRACOTTA)) {
-                    return Blocks.DEAD_BUSH;
-                }
                 if (zone == 3) return r < 0.70 ? Blocks.SHORT_GRASS : Blocks.FERN;
                 return r < 0.78 ? Blocks.SHORT_GRASS : Blocks.FERN;
         }

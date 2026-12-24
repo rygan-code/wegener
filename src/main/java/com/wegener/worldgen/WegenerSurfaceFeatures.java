@@ -91,6 +91,7 @@ public final class WegenerSurfaceFeatures {
         decorateCoralAtoll(chunk, x0, z0, bp);
         decorateHeadwaters(level, chunk, x0, z0, bp);
         decoratePiedmontSprings(level, chunk, x0, z0, bp);
+        decorateRiverMarginBoulders(chunk, x0, z0, bp);
         activateHydrothermalBubbles(level, chunk, x0, z0, bp);
         decorateOceanLandforms(level, chunk, x0, z0, bp);
         WegenerBiomeLandforms.postDecoration(level, chunk, bp);
@@ -392,6 +393,7 @@ public final class WegenerSurfaceFeatures {
                 int x = x0 + lx;
                 double erg = Relief.aridErgFactor(x, z);
                 if (erg < 0.0 || erg > 0.45) continue;
+                if (Relief.badlands(x, z) > 0.35 || Relief.tablelandGate(x, z) > 0.15) continue;
                 if (WaterFill.top(x, z) != WaterFill.NONE) continue;
                 int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
                 if (y0 < 66) continue;
@@ -2020,6 +2022,164 @@ public final class WegenerSurfaceFeatures {
                 placeAtollPalmTree(chunk, x0, z0, px, py, pz, seed ^ (p * 59L + 0x594L), bp);
             }
         }
+    }
+
+    /**
+     * Shields 切应力门槛河缘岩砾簇：沿较陡河段（{@code segSlope >= 0.012}）或硬岩河谷（{@code rockHard >= 0.45}），
+     * 按局地岩性（{@code Geology.at}）仅在浅滩岸缘（{@code dist ∈ [0.72*ww, ww+3.5]}，{@code ww >= 4.0}）成小簇散置 1–2 格圆润河砾，
+     * 严禁侵占中央通航深泓（{@code dist < 0.65*ww}）或阻塞行船通道。
+     */
+    private static void decorateRiverMarginBoulders(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
+        if (MacroHydro.valleyNorm(x0 + 8.0, z0 + 8.0) >= 1.65
+                && MacroHydro.valleyNorm(x0, z0) >= 1.65
+                && MacroHydro.valleyNorm(x0 + 15.0, z0) >= 1.65
+                && MacroHydro.valleyNorm(x0, z0 + 15.0) >= 1.65
+                && MacroHydro.valleyNorm(x0 + 15.0, z0 + 15.0) >= 1.65) {
+            return;
+        }
+        boolean hasSteepOrHardReach = false;
+        final int[][] probes = {{8, 8}, {0, 0}, {15, 0}, {0, 15}, {15, 15}};
+        for (int[] p : probes) {
+            double[] ctx = MacroHydro.riverMicroContext(x0 + p[0], z0 + p[1]);
+            if (ctx != null && ctx.length >= 7 && ctx[1] >= 4.0 && (ctx[4] >= 0.012 || ctx[5] >= 0.45)) {
+                hasSteepOrHardReach = true;
+                break;
+            }
+        }
+        if (!hasSteepOrHardReach) return;
+
+        long seed = MacroClimate.seed();
+        int maxBuildY = chunk.getMaxBuildHeight();
+        final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
+        for (int lz = 1; lz <= 14; lz++) {
+            int z = z0 + lz;
+            for (int lx = 1; lx <= 14; lx++) {
+                int x = x0 + lx;
+                double[] rmc = MacroHydro.riverMicroContext(x, z);
+                if (rmc == null || rmc.length < 7) continue;
+                double dist = rmc[0];
+                double ww = rmc[1];
+                double lv = rmc[2];
+                double segSlope = rmc[4];
+                double rockHard = rmc[5];
+                double islandCore = rmc[6];
+                if (ww < 4.0 || (segSlope < 0.012 && rockHard < 0.45)) continue;
+                if (dist < 0.72 * ww || dist > ww + 3.5) continue;
+                if (islandCore > 0.25) continue;
+
+                double slopeW = sstep01((segSlope - 0.010) / 0.025);
+                double hardW = sstep01((rockHard - 0.42) / 0.35);
+                double w = Math.max(slopeW, 0.80 * hardW);
+                if (w <= 0.05) continue;
+
+                double clump = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xB01D01L, x, z, 14.0, 2, 0.5);
+                if (clump <= 0.52) continue;
+                if (colHash01(seed, x, z, 0xB01D02L) >= 0.036 * w * ((clump - 0.50) / 0.50)) continue;
+
+                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                int lvI = (int) Math.floor(lv);
+                if (y0 < lvI - 2 || y0 > lvI + 3 || y0 + 2 >= maxBuildY) continue;
+                if (WegenerChunkGenerator.isFallLip(x, z)) continue;
+
+                bp.set(x, y0, z);
+                BlockState baseSt = chunk.getBlockState(bp);
+                if (!isValidRiverBoulderBase(chunk, bp, baseSt)) continue;
+
+                BlockState up1 = chunk.getBlockState(bp.set(x, y0 + 1, z));
+                boolean isWet = up1.is(Blocks.WATER);
+                if (!up1.isAir() && !isWet) continue;
+                if (isWet) {
+                    // 湿浅缘再加宽通航护道并限浅水（<=2 格），绝不阻挡行船
+                    if (dist < 0.78 * ww) continue;
+                    BlockState up2 = chunk.getBlockState(bp.set(x, y0 + 2, z));
+                    if (!up2.isAir() && !(up2.is(Blocks.WATER) && y0 + 3 < maxBuildY
+                            && chunk.getBlockState(bp.set(x, y0 + 3, z)).isAir())) {
+                        continue;
+                    }
+                }
+
+                double[] g = Geology.at(x, z);
+                double tLoc = MacroClimate.temperatureAtHeight(x, z, y0);
+                double pLoc = MacroClimate.precipitation(x, z);
+                Block boulder = riverBoulderBlock(seed, x, z, g, tLoc, pLoc, y0 <= lvI + 1);
+                chunk.setBlockState(bp.set(x, y0 + 1, z), boulder.defaultBlockState(), false);
+
+                if (!isWet && dist >= ww + 0.5 && colHash01(seed, x, z, 0xB01D04L) < 0.28) {
+                    bp.set(x, y0 + 2, z);
+                    if (chunk.getBlockState(bp).isAir()) {
+                        Block cap = riverBoulderBlock(seed ^ 0x17L, x, z, g, tLoc, pLoc, false);
+                        chunk.setBlockState(bp, cap.defaultBlockState(), false);
+                    }
+                }
+
+                // 55% 概率沿岸缘伴生 1 格相邻卵石形成自然小岩簇（同样严守岸缘与通航护道）
+                if (colHash01(seed, x, z, 0xB01D05L) < 0.55) {
+                    int di = (int) (4 * colHash01(seed, x, z, 0xB01D06L)) & 3;
+                    int nx = x + dirs4[di][0], nz = z + dirs4[di][1];
+                    int nlx = nx - x0, nlz = nz - z0;
+                    if (nlx >= 1 && nlx <= 14 && nlz >= 1 && nlz <= 14) {
+                        double[] nRmc = MacroHydro.riverMicroContext(nx, nz);
+                        if (nRmc != null && nRmc.length >= 7 && nRmc[1] >= 4.0
+                                && nRmc[0] >= 0.72 * nRmc[1] && nRmc[0] <= nRmc[1] + 3.5
+                                && nRmc[6] <= 0.25 && !WegenerChunkGenerator.isFallLip(nx, nz)) {
+                            int ny0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, nlx, nlz);
+                            if (Math.abs(ny0 - y0) <= 1 && ny0 + 2 < maxBuildY) {
+                                bp.set(nx, ny0, nz);
+                                BlockState nBase = chunk.getBlockState(bp);
+                                if (isValidRiverBoulderBase(chunk, bp, nBase)) {
+                                    BlockState nUp1 = chunk.getBlockState(bp.set(nx, ny0 + 1, nz));
+                                    boolean nWet = nUp1.is(Blocks.WATER);
+                                    boolean nOk = nUp1.isAir()
+                                        || (nWet && nRmc[0] >= 0.78 * nRmc[1]
+                                            && (chunk.getBlockState(bp.set(nx, ny0 + 2, nz)).isAir()
+                                                || (chunk.getBlockState(bp).is(Blocks.WATER) && ny0 + 3 < maxBuildY
+                                                    && chunk.getBlockState(bp.set(nx, ny0 + 3, nz)).isAir())));
+                                    if (nOk) {
+                                        Block sat = riverBoulderBlock(seed ^ 0x31L, nx, nz, g, tLoc, pLoc, ny0 <= lvI + 1);
+                                        chunk.setBlockState(bp.set(nx, ny0 + 1, nz), sat.defaultBlockState(), false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isValidRiverBoulderBase(ChunkAccess chunk, BlockPos bp, BlockState st) {
+        if (st.isAir() || !st.getFluidState().isEmpty() || st.is(Blocks.BEDROCK)) return false;
+        if (st.is(Blocks.SNOW) || st.is(Blocks.POWDER_SNOW) || st.is(Blocks.ICE)
+                || st.is(Blocks.PACKED_ICE) || st.is(Blocks.BLUE_ICE)
+                || st.is(BlockTags.LEAVES) || st.is(BlockTags.LOGS)) {
+            return false;
+        }
+        return st.isFaceSturdy(chunk, bp, Direction.UP);
+    }
+
+    private static Block riverBoulderBlock(long seed, int x, int z, double[] g, double tLoc, double pLoc, boolean nearWaterLine) {
+        boolean mossy = nearWaterLine && tLoc >= 2.0 && pLoc >= 0.35;
+        double r = colHash01(seed, x, z, 0xB01D03L);
+        if (g[Geology.VOLC] >= 0.35) {
+            return r < 0.56 ? Blocks.BASALT
+                : r < 0.82 ? Blocks.ANDESITE
+                : (mossy ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE);
+        }
+        if (g[Geology.CARBONATE] >= 0.35) {
+            return r < 0.52 ? Blocks.CALCITE
+                : r < 0.80 ? Blocks.ANDESITE
+                : (mossy ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE);
+        }
+        if (g[Geology.BASEMENT] >= 0.35 && g[Geology.SED] < 0.35) {
+            return r < 0.52 ? Blocks.GRANITE
+                : r < 0.80 ? Blocks.ANDESITE
+                : (mossy ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE);
+        }
+        if (mossy) {
+            return r < 0.42 ? Blocks.ANDESITE : (r < 0.78 ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE);
+        }
+        return r < 0.52 ? Blocks.ANDESITE : Blocks.COBBLESTONE;
     }
 
     private static boolean noAdjacentWater(ChunkAccess chunk, BlockPos.MutableBlockPos bp, int x, int z, int y0) {

@@ -3,7 +3,7 @@ package com.wegener.hydro;
 /**
  * 0123 水系统一 + 完整 Manning 明渠连续性定律：河流与小溪共用的"流量、坡度、糙率、岩性/沙/植被 → 宽、深"定律。
  *
- * <p>基础幂律（Leopold–Maddock 低底宽尺度代理）：半宽 {@code HW0 + HWK·q^HWE}（1.2 + 2.95·q^0.48），
+ * <p>基础幂律（Leopold–Maddock 低底宽尺度代理）：半宽 {@code HW0 + HWK·q^HWE}（1.4 + 3.45·q^0.48），
  * 均深 {@code baseMeanDepth(q)}（1.15 + 0.62·q^0.30，带大河缓封顶），经完整 Manning 明渠连续性
  * {@code Q = (1/n) · W · D̄^(5/3) · S_eff^(1/2)} 调制（{@code α=0.25, β=0.15, α + 5/3·β = 0.50}），
  * 并由岩性/产沙/植被共同控制宽深比 {@code r_W}（严格保持 {@code W · D̄^(5/3)} 不变）。</p>
@@ -14,7 +14,7 @@ package com.wegener.hydro;
 public final class Discharge {
     private Discharge() {}
 
-    public static final double HW0 = 1.2, HWK = 2.95, HWE = 0.48;
+    public static final double HW0 = 1.4, HWK = 3.45, HWE = 0.48;
     public static final double D0 = 1.15, DK = 0.62, DE = 0.30;
     public static final double S_REF = 0.008, S_MIN = 0.0015, S_MAX = 0.06;
     public static final double N_REF = 0.035, N_MIN = 0.022, N_MAX = 0.060;
