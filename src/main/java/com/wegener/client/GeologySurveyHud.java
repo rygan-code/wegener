@@ -76,6 +76,7 @@ public final class GeologySurveyHud {
         if (alphaByte <= 8) return;
 
         boolean hasLandform = !"standard".equals(p.landformCode());
+        boolean hasCave = p.caveCode() != null && !p.caveCode().isEmpty();
         Component title = Component.translatable("wegener.hud.title", p.x(), p.z(), p.sampleY());
         Component tecClimate = Component.translatable(
             "wegener.hud.climate",
@@ -110,13 +111,18 @@ public final class GeologySurveyHud {
             }
             lfLine = Component.translatable("wegener.hud.landform", lfText);
         }
+        Component caveLine = hasCave
+            ? Component.translatable("wegener.hud.cave", Component.translatable("wegener.cave." + p.caveCode()))
+            : null;
 
         Font font = mc.font;
         int maxW = Math.max(font.width(title), Math.max(font.width(tecClimate),
             Math.max(font.width(rockLine), Math.max(font.width(oreLine), font.width(oreDepthLine)))));
         if (lfLine != null) maxW = Math.max(maxW, font.width(lfLine));
+        if (caveLine != null) maxW = Math.max(maxW, font.width(caveLine));
         int cardW = Math.max(196, Math.min(340, maxW + 18));
-        int cardH = hasLandform ? 95 : 82;
+        int extraLines = (lfLine != null ? 1 : 0) + (caveLine != null ? 1 : 0);
+        int cardH = 82 + extraLines * 13;
         int baseX = mc.getWindow().getGuiScaledWidth() - cardW - 10;
         int slideOffset = (int) Math.round((1.0 - slideT) * (cardW + 16));
         int x0 = baseX + slideOffset;
@@ -160,8 +166,19 @@ public final class GeologySurveyHud {
             drawClippedLine(gg, font, rockLine, tx, ty + 26, maxTextW, textMuted);
             drawClippedLine(gg, font, oreLine, tx, ty + 39, maxTextW, oreColor);
             drawClippedLine(gg, font, oreDepthLine, tx, ty + 52, maxTextW, depthColor);
+            int nextY = ty + 65;
             if (lfLine != null) {
-                drawClippedLine(gg, font, lfLine, tx, ty + 65, maxTextW, (alphaByte << 24) | 0xFDE68A);
+                drawClippedLine(gg, font, lfLine, tx, nextY, maxTextW, (alphaByte << 24) | 0xFDE68A);
+                nextY += 13;
+            }
+            if (caveLine != null) {
+                int caveRgb = switch (p.caveCode()) {
+                    case "dripstone_caves" -> 0xE2C290;
+                    case "lush_caves" -> 0x86EFAC;
+                    case "deep_dark" -> 0x67E8F9;
+                    default -> 0xCBD5E1;
+                };
+                drawClippedLine(gg, font, caveLine, tx, nextY, maxTextW, (alphaByte << 24) | caveRgb);
             }
         } finally {
             gg.disableScissor();

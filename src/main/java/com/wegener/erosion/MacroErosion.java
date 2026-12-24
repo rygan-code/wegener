@@ -1118,6 +1118,11 @@ public final class MacroErosion {
         if (g[com.wegener.terrain.Geology.CARBONATE] >= 0.35 && !MacroHydro.karstConduitsNear(x - 18, z - 18, x + 18, z + 18).isEmpty()) {
             list.add("karst_conduit");
         }
+        String karstCave = com.wegener.worldgen.DeepCavernsPlanner.detectKarstCaveLandform(seed, x, y, z);
+        if (!karstCave.isEmpty()) {
+            if (y < (int) Math.floor(hFinal) - 3) list.add(0, karstCave);
+            else list.add(karstCave);
+        }
         if (alluvialFanInfo(x, z) != null) list.add("alluvial_fan");
         if (lacustrineDeltaInfo(x, z) != null) list.add("lacustrine_delta");
         else if (deltaU(x, z) <= 1.05 && hFinal >= 58.0 && hFinal <= 70.0) list.add("river_delta");
@@ -1185,6 +1190,8 @@ public final class MacroErosion {
             case "karst_tarn" -> "喀斯特岩溶溶潭";
             case "karst_sinkhole" -> "喀斯特落水洞(Doline)";
             case "karst_conduit" -> "喀斯特地下伏流暗河";
+            case "karst_dry_cave" -> "喀斯特山坡溶洞";
+            case "karst_resurgence" -> "喀斯特涌泉溶洞";
             case "alluvial_fan" -> "山前冲积扇";
             case "lacustrine_delta" -> "入湖三角洲";
             case "river_delta" -> "入海河口三角洲";
@@ -1262,13 +1269,19 @@ public final class MacroErosion {
         if (com.wegener.terrain.Geology.provinceScore("continental_bg", x, z) >= 0.50) ores.add("陆壳微量痕量矿(无煤)");
 
         java.util.List<String> features = new java.util.ArrayList<>();
-        for (String lf : detectVisibleLandforms(x, (int) Math.floor(hFinal), z, hFinal, tg, g, zone)) {
+        java.util.List<String> visForInfo = detectVisibleLandforms(x, (int) Math.floor(hFinal), z, hFinal, tg, g, zone);
+        for (String lf : visForInfo) {
             features.add(landformLabelZh(lf));
         }
         for (String bg : detectMacroBackground(tg)) {
             features.add(landformLabelZh(bg));
         }
         String caveCode = detectCaveCode(cave);
+        if (caveCode.isEmpty() && (visForInfo.contains("karst_dry_cave")
+                || visForInfo.contains("karst_resurgence")
+                || visForInfo.contains("karst_conduit"))) {
+            caveCode = "dripstone_caves";
+        }
         if (!caveCode.isEmpty()) features.add(landformLabelZh(caveCode));
 
         return String.format(
@@ -1405,6 +1418,11 @@ public final class MacroErosion {
         String macroContextCodes = macroBg.isEmpty() ? "" : String.join(",", macroBg);
         int[] cave = com.wegener.climate.MacroClimate.caveSpecForHeight(x, z, hFinal);
         String caveCode = detectCaveCode(cave);
+        if (caveCode.isEmpty() && (visLandforms.contains("karst_dry_cave")
+                || visLandforms.contains("karst_resurgence")
+                || visLandforms.contains("karst_conduit"))) {
+            caveCode = "dripstone_caves";
+        }
 
         return new GeologySurvey(
             x, z, surfaceY, y, temp, precip,
@@ -1458,35 +1476,9 @@ public final class MacroErosion {
         return applyStage2Denudation(x, z, hydroH, dep, fsBase);
     }
 
-    /** Stage 2 净负向（<= 0）桌山/恶地与克拉通深风化差异剥蚀，叠于 FastScape 之上并用局部基准面与河湖岸防低门槛连续兜底。 */
+    /** Stage 2 桌山/恶地与克拉通深风化剥蚀已统一并入 {@link MountainFastScape}，此处零开销直通。 */
     static double applyStage2Denudation(double x, double z, double hydroH, double dep, double fsBase) {
-        if (fsBase <= 64.25) return fsBase;
-        WorkMemo wm = workMemo(STATE);
-        double[] st2 = wm.st2;
-        if (!com.wegener.terrain.Relief.stage2DenudationInto(x, z, fsBase, st2)) return fsBase;
-        double insel = st2[1];
-        if (insel < -1e-6) {
-            insel *= MacroHydro.riverReliefFade(x, z);
-        }
-        double raw = st2[0] + insel;
-        if (raw >= -1e-6) return fsBase;
-        double prot = WaterMask.calderaFloor(x, z, 0.3) * WaterMask.youngVolcanoConeFade(x, z);
-        if (prot <= 1e-5) return fsBase;
-        if (fsBase < 76.0) {
-            double du = deltaU(x, z);
-            if (du < 1.35) prot *= sstep(1.05, 1.35, du);
-        }
-        prot *= alluvialFanReliefFade(STATE, x, z);
-        if (prot <= 1e-5) return fsBase;
-        double localBase = MacroHydro.localBaseLevel(x, z);
-        double floor = Math.min(fsBase, Math.max(64.2, localBase));
-        double out = Math.min(fsBase, smoothFloor(fsBase + raw * prot, floor, 4.0));
-        if (out < fsBase) {
-            double rivLift = MacroHydro.riverBankFloorLift(x, z, fsBase, out);
-            double lakeLift = MacroHydro.lakeBankFloorLift(x, z, fsBase, out);
-            out = Math.min(fsBase, out + Math.max(rivLift, lakeLift));
-        }
-        return out;
+        return fsBase;
     }
 
     static double compute(State st, double x, double z) {
@@ -1499,6 +1491,8 @@ public final class MacroErosion {
         // 改为按河谷几何连续减弱：河谷内（≤0.6 倍谷宽）不做、0.6–1.0 倍谷宽渐变、谷外照常
         double vwt = MacroHydro.valleyWeight(x, z);
         if (vwt >= 1) return Math.min(h, mouthCap(st, x, z, h));
+        double fsReg = h >= 63.5 ? MountainFastScape.regimeWeight(x, z) : 0.0;
+        double talusYield = 1.0 - 0.85 * fsReg;
         // 0065：撤第二轮迭代（0062b 的递归轮）——邻域网是密度热路径大头（116µs/列）；talus裙门禁下限 30% 余量重标定
         // 0066：原 `round<1` 单圈 + 恒真三元的写法已摊平（另一半是死分支）
         double lift = 0, drop = 0;
@@ -1515,7 +1509,7 @@ public final class MacroErosion {
                 drop = Math.max(drop, (raw * TALUS_MAX_LIFT) / (TALUS_MAX_LIFT + raw));
             }
         }
-        h += lift * (1 - vwt);
+        h += lift * (1 - vwt) * talusYield;
         if (drop > 0.0 && h < 210.0) {
             double[] g = com.wegener.terrain.Geology.at(x, z);
             double softRetreat = sstep(0.45, 0.85, g[com.wegener.terrain.Geology.SOFT])
@@ -1523,7 +1517,7 @@ public final class MacroErosion {
                 * (1.0 - sstep(160.0, 210.0, h));
             double subaerial = sstep(64.0, 66.5, h);
             if (softRetreat > 1e-4 && subaerial > 0.0) {
-                double cut = 0.38 * drop * softRetreat * (1 - vwt) * subaerial;
+                double cut = 0.38 * drop * softRetreat * (1 - vwt) * subaerial * talusYield;
                 h = Math.max(64.0, h - cut);
             }
         }

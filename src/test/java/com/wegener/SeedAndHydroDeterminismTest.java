@@ -75,6 +75,11 @@ public final class SeedAndHydroDeterminismTest {
                 System.out.println("River Confluence & Single-Mouth Test #34 [PASS]");
                 return;
             }
+            if (args.length == 1 && "ocean".equals(args[0])) {
+                t.oceanCurrentsOxbowAndInlandSeaInvariants();
+                System.out.println("Ocean Currents, Oxbow & Inland Sea Test #35 [PASS]");
+                return;
+            }
             if (args.length == 1 && "hydro".equals(args[0])) {
                 com.wegener.hydro.HydroConservationProbeTest.verifyAll();
                 System.out.println("Hydro Conservation Probe Test #36 [PASS]");
@@ -6743,8 +6748,9 @@ public final class SeedAndHydroDeterminismTest {
         java.lang.reflect.Field fShR = shCls.getDeclaredField("r");
         fShR.setAccessible(true);
         int sinkChecked = 0;
-        for (int gz = -30; gz <= 30 && sinkChecked < 4; gz++) {
-            for (int gx = -30; gx <= 30 && sinkChecked < 4; gx++) {
+        // 0.8.0 共轭节理海岸沉溺喀斯特将原 (-2967,-90) 格溶为海下水道，[-30..30] 内余下 3 处碳酸盐格皆位于大断崖带；放宽至 [-50..50] 采样内陆碳酸盐台地落水洞
+        for (int gz = -50; gz <= 50 && sinkChecked < 4; gz++) {
+            for (int gx = -50; gx <= 50 && sinkChecked < 4; gx++) {
                 long m = (Long) mCellMix.invoke(null, 2115L ^ 0x51A4L, gx, gz);
                 if ((m & 0xFFFFL) * (1.0 / 65536.0) >= 0.68) continue;
                 double uX = ((m >>> 16) & 0xFFFFL) * (1.0 / 65536.0);

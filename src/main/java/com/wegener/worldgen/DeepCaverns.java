@@ -5,16 +5,21 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -217,7 +222,7 @@ public final class DeepCaverns {
     private static void carveKarstPlan(WorldGenLevel level, long seed, ChunkAccess chunk, int[] surfFloor,
                                        DeepCavernsPlanner.ChunkPlan resPlan, boolean allowPoolMouth,
                                        List<com.wegener.hydro.MacroHydro.KarstConduit> conduitsForLight) {
-        if (resPlan == null || resPlan.ySpan == 0) return;
+        if (resPlan == null || resPlan.ySpan <= 0) return;
 
         int x0 = chunk.getPos().getMinBlockX();
         int z0 = chunk.getPos().getMinBlockZ();
@@ -468,6 +473,104 @@ public final class DeepCaverns {
                 }
             }
         }
+
+        stampKarstDripstoneBiomes(level, chunk, surfFloor, resPlan);
+    }
+
+    /**
+     * 将本区块内已雕刻喀斯特洞腔/洞壁/边石/浅滩/水体所在的 4×4×4 群系体素直接标定为 {@code minecraft:dripstone_caves}，
+     * 并严格保留地表 4 格屏蔽层（{@code quartTopY <= minSurfTopIn4x4 - 4}），确保洞口上方地表草木绝不串色。
+     */
+    private static void stampKarstDripstoneBiomes(WorldGenLevel level, ChunkAccess chunk, int[] surfFloor,
+                                                  DeepCavernsPlanner.ChunkPlan resPlan) {
+        if (level == null || resPlan == null || resPlan.ySpan <= 0) return;
+        Holder<Biome> dripHolder = level.registryAccess()
+            .registryOrThrow(Registries.BIOME)
+            .getHolder(Biomes.DRIPSTONE_CAVES)
+            .orElse(null);
+        if (dripHolder == null) return;
+
+        int planMinY = Math.max(chunk.getMinBuildHeight(), resPlan.minY);
+        int planMaxY = Math.min(chunk.getMaxBuildHeight() - 1, resPlan.minY + resPlan.ySpan - 1);
+        if (planMinY > planMaxY) return;
+
+        int minSecIdx = Math.max(0, chunk.getSectionIndex(planMinY));
+        int maxSecIdx = Math.min(chunk.getSectionsCount() - 1, chunk.getSectionIndex(planMaxY));
+        if (minSecIdx > maxSecIdx) return;
+
+        int[] minSurf4x4 = new int[16];
+        for (int lqz = 0; lqz < 4; lqz++) {
+            int lz0 = lqz << 2;
+            for (int lqx = 0; lqx < 4; lqx++) {
+                int lx0 = lqx << 2;
+                int minS = Integer.MAX_VALUE;
+                for (int dz = 0; dz < 4; dz++) {
+                    int row = (lz0 + dz) << 4;
+                    for (int dx = 0; dx < 4; dx++) {
+                        int s = surfFloor[row | (lx0 + dx)];
+                        if (s < minS) minS = s;
+                    }
+                }
+                minSurf4x4[(lqz << 2) | lqx] = minS;
+            }
+        }
+
+        int ySpan = resPlan.ySpan;
+        int resMinY = resPlan.minY;
+        byte[] actions = resPlan.actions;
+
+        for (int secIdx = minSecIdx; secIdx <= maxSecIdx; secIdx++) {
+            LevelChunkSection section = chunk.getSection(secIdx);
+            if (!(section.getBiomes() instanceof PalettedContainer<Holder<Biome>> pc)) continue;
+            int secY = chunk.getSectionYFromSectionIndex(secIdx);
+            int secBaseY = secY << 4;
+
+            for (int lqy = 0; lqy < 4; lqy++) {
+                int quartBotY = secBaseY + (lqy << 2);
+                int quartTopY = quartBotY + 3;
+                if (quartTopY < planMinY || quartBotY > planMaxY) continue;
+                int yLo = Math.max(planMinY, quartBotY);
+                int yHi = Math.min(planMaxY, quartTopY);
+
+                for (int lqz = 0; lqz < 4; lqz++) {
+                    int lz0 = lqz << 2;
+                    for (int lqx = 0; lqx < 4; lqx++) {
+                        if (quartTopY > minSurf4x4[(lqz << 2) | lqx] - 4) continue;
+                        int lx0 = lqx << 2;
+                        boolean hasKarstVoxel = false;
+                        scanQuart:
+                        for (int dz = 0; dz < 4; dz++) {
+                            int row = (lz0 + dz) << 4;
+                            for (int dx = 0; dx < 4; dx++) {
+                                int baseOff = (row | (lx0 + dx)) * ySpan;
+                                for (int y = yLo; y <= yHi; y++) {
+                                    byte act = actions[baseOff + (y - resMinY)];
+                                    if (isKarstCaveBiomeAction(act)) {
+                                        hasKarstVoxel = true;
+                                        break scanQuart;
+                                    }
+                                }
+                            }
+                        }
+                        if (hasKarstVoxel) {
+                            Holder<Biome> cur = pc.get(lqx, lqy, lqz);
+                            if (cur == null || !cur.is(Biomes.DRIPSTONE_CAVES)) {
+                                pc.set(lqx, lqy, lqz, dripHolder);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isKarstCaveBiomeAction(byte act) {
+        return act == DeepCavernsPlanner.ACT_AIR
+            || act == DeepCavernsPlanner.ACT_KARST_WALL
+            || act == DeepCavernsPlanner.ACT_KARST_RIMSTONE
+            || act == DeepCavernsPlanner.ACT_KARST_SHOAL
+            || act == DeepCavernsPlanner.ACT_KARST_MOSS_FLOOR
+            || act == DeepCavernsPlanner.ACT_WATER;
     }
 
     private static boolean hasChunkNeighborFluid(WorldGenLevel level, ChunkAccess chunk, int lx, int y, int lz,

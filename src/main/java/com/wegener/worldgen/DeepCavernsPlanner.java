@@ -2665,6 +2665,114 @@ public final class DeepCavernsPlanner {
         }
     }
 
+    /**
+     * 快速只读探测坐标 {@code (x, y, z)} 是否位于或紧邻干燥喀斯特山坡溶洞或喀斯特涌泉溶洞（纯 Java 线程安全，供地貌探测统一复用）。
+     *
+     * <p>非碳酸盐列凭 {@code CARBONATE < 0.25} 常数级快退；命中返回 {@code "karst_dry_cave"} 或 {@code "karst_resurgence"}，否则 {@code ""}。</p>
+     */
+    public static String detectKarstCaveLandform(long seed, int x, int y, int z) {
+        double carb = Geology.at(x, z)[Geology.CARBONATE];
+        State st = stateFor(seed);
+        if (carb >= 0.15) {
+            if (findDryKarstCaveNear(seed, x - 36, z - 36, x + 36, z + 36, -64) != null) {
+                return "karst_dry_cave";
+            }
+            if (hasKarstResurgenceNear(st, seed, x, y, z, 36.0, false)) {
+                return "karst_resurgence";
+            }
+        }
+
+        int surfY = (int) Math.floor(MacroErosion.finalHeight(x, z));
+        if (y < surfY - 3) {
+            if (isInsideDryKarstCave(st, seed, x, y, z)) {
+                return "karst_dry_cave";
+            }
+            if (hasKarstResurgenceNear(st, seed, x, y, z, 176.0, true)) {
+                return "karst_resurgence";
+            }
+        }
+        return "";
+    }
+
+    private static boolean isInsideDryKarstCave(State st, long seed, int x, int y, int z) {
+        int gx0 = Math.floorDiv(x - 176, DRY_KARST_CELL);
+        int gx1 = Math.floorDiv(x + 176, DRY_KARST_CELL);
+        int gz0 = Math.floorDiv(z - 176, DRY_KARST_CELL);
+        int gz1 = Math.floorDiv(z + 176, DRY_KARST_CELL);
+        for (int gz = gz0; gz <= gz1; gz++) {
+            for (int gx = gx0; gx <= gx1; gx++) {
+                ResurgenceSpec sp = dryKarstSpec(st, seed, gx, gz, -64);
+                if (sp != null && isInsideResurgenceSpec(sp, x, y, z)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasKarstResurgenceNear(State st, long seed, int x, int y, int z,
+                                                  double radius, boolean checkInterior) {
+        double queryMargin = radius + 4.0;
+        java.util.List<double[]> creekHeads = Drainage.karstHeadwatersNear(x, z, x, z, queryMargin);
+        if (matchesKarstResurgenceHead(st, seed, creekHeads, x, y, z, radius, checkInterior)) {
+            return true;
+        }
+        java.util.List<double[]> riverHeads = MacroHydro.karstRiverHeadwatersNear(x, z, x, z, queryMargin);
+        return matchesKarstResurgenceHead(st, seed, riverHeads, x, y, z, radius, checkInterior);
+    }
+
+    private static boolean matchesKarstResurgenceHead(State st, long seed, java.util.List<double[]> heads,
+                                                      int x, int y, int z, double radius, boolean checkInterior) {
+        if (heads == null || heads.isEmpty()) return false;
+        double r2 = radius * radius;
+        for (double[] hw : heads) {
+            if ((int) Math.round(hw[5]) != Drainage.HEAD_KARST_CAVE) continue;
+            double dx = x - hw[0], dz = z - hw[1];
+            double d2 = dx * dx + dz * dz;
+            if (d2 > r2) continue;
+            double pR = Math.max(3.5, hw[6]);
+            ResurgenceSpec sp = resurgenceSpec(st, seed, hw[0], hw[1], hw[2], hw[3], hw[4], pR, -64);
+            if (sp == null) continue;
+            if (!checkInterior || d2 <= 36.0 * 36.0 || isInsideResurgenceSpec(sp, x, y, z)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isInsideResurgenceSpec(ResurgenceSpec sp, int x, int y, int z) {
+        if (x < sp.minX || x > sp.maxX || z < sp.minZ || z > sp.maxZ
+                || y < sp.minY - 2 || y > sp.maxY + 2) {
+            return false;
+        }
+        double dxH = x - sp.hx, dzH = z - sp.hz;
+        double s = dxH * sp.ux + dzH * sp.uz;
+        double lat = dxH * sp.nx + dzH * sp.nz;
+        double dLat = Math.abs(lat - 1.4 * Math.sin(s * 0.20 + sp.phase));
+        if (s >= -6.0 && s <= sp.sMax + 6.0 && dLat <= sp.hwHall + 5.0
+                && y >= sp.waterY - 8 && y <= sp.waterY + (int) Math.ceil(sp.hallPeakH) + 5) {
+            return true;
+        }
+        if (sp.gx != null && sp.gx.length >= 2) {
+            double maxR2 = (sp.galleryRW + 4.0) * (sp.galleryRW + 4.0);
+            int mPts = sp.gx.length - 1;
+            for (int k = 0; k < mPts; k++) {
+                double ax = sp.gx[k], az = sp.gz[k];
+                double ex = sp.gx[k + 1] - ax, ez = sp.gz[k + 1] - az;
+                double l2 = ex * ex + ez * ez;
+                double t = l2 <= 1e-9 ? 0.0 : Math.max(0.0, Math.min(1.0, ((x - ax) * ex + (z - az) * ez) / l2));
+                double px = ax + ex * t - x, pz = az + ez * t - z;
+                if (px * px + pz * pz <= maxR2) {
+                    double fy = sp.gy[k] + (sp.gy[k + 1] - sp.gy[k]) * t;
+                    if (y >= fy - 3.0 && y <= fy + sp.galleryArchH + 4.0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     /** 查询范围内首个直通深层洞系的干燥喀斯特山坡大洞坐标 {@code {hx, entryY, hz, tx, tyFloor, tz}}，无则返回 null。 */
     public static double[] findDryKarstCaveNear(long seed, int minX, int minZ, int maxX, int maxZ, int minBuildY) {
         State st = stateFor(seed);

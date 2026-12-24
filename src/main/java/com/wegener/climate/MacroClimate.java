@@ -2099,13 +2099,19 @@ public final class MacroClimate {
         if (t >= 16 && t <= 28 && p >= 0.64 && hL >= 68 && hL < 165
                 && (vMicro > 0.58 || coastMon > 0.12)
                 && valueNoise(s ^ 0xBA4B0L, x, z, 280) > 0.42) return ClimateZone.BAMBOO_JUNGLE;
-        // 0088 恶地省（层状台地峡谷型，见 Relief.badlands）：台面=badlands，湿润台地=wooded_badlands，陡壁深谷=eroded_badlands（原版丑柱由 Mixin 屏蔽）
+        // 0088 恶地省（统一由 FastScape Stage-1 3D 地层峡谷演化驱动，见 Relief.badlands；零 Stage-2 瓦片风暴）：台面=badlands，湿润平顶=wooded_badlands，真实峡谷陡壁/深谷=eroded_badlands（原版丑柱由 Mixin 屏蔽）
         if (hL < 220) {
             double bw = com.wegener.terrain.Relief.badlands(x, z);
             if (bw > 0.5) {
-                if (p >= 0.20 && valueNoise(s ^ 0xBAD2L, x, z, 300) > 0.45) return ClimateZone.WOODED_BADLANDS;
+                double[] fs4 = new double[4];
+                boolean hasFs = com.wegener.erosion.MountainFastScape.sampleMacroDissectionInto(x, z, fs4);
+                double fsInc = hasFs ? Math.max(0.0, -fs4[0]) : 0.0;
+                double fsSlC = hasFs ? fs4[1] : 0.0;
+                if (p >= 0.20 && fsSlC < 0.14 && valueNoise(s ^ 0xBAD2L, x, z, 300) > 0.45) return ClimateZone.WOODED_BADLANDS;
                 double incDepth = com.wegener.terrain.Relief.dissectionIndex(x, z);
-                if (slopeL > 0.35 || (mc[3] < -0.25 && incDepth >= 16.0) || incDepth >= 19.0) return ClimateZone.ERODED_BADLANDS;
+                if (slopeL > 0.35 || fsSlC > 0.14 || fsInc >= 13.0 || (mc[3] < -0.25 && incDepth >= 16.0) || incDepth >= 19.0) {
+                    return ClimateZone.ERODED_BADLANDS;
+                }
                 return ClimateZone.BADLANDS;
             }
         }

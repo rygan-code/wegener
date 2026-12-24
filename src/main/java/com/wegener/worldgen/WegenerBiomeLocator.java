@@ -1310,13 +1310,7 @@ public final class WegenerBiomeLocator {
                             && MacroClimate.woodedBadlandsNoise(wx, wz) > 0.45) {
                         candidate = true;
                     } else if (wantEroded) {
-                        double nh = Relief.noHydroAt(wx, wz, hM);
-                        double dh = Math.max(
-                            Math.abs(Relief.noHydroAt(wx + 8.0, wz, hM) - Relief.noHydroAt(wx - 8.0, wz, hM)),
-                            Math.abs(Relief.noHydroAt(wx, wz + 8.0, hM) - Relief.noHydroAt(wx, wz - 8.0, hM)));
-                        if (nh < -0.5 || dh >= 4.0) {
-                            candidate = true;
-                        }
+                        candidate = true;
                     }
                 }
             }

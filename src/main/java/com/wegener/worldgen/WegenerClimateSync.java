@@ -54,7 +54,7 @@ public final class WegenerClimateSync {
         String tectonicCode,
         String primaryRockCode, String secondaryRockCode, String depthRockCode,
         String oreProvinceCode, String extraOreCodes, byte oreTier, int oreAccentRgb,
-        String landformCode, String secondaryLandformCode, String biomeId
+        String landformCode, String secondaryLandformCode, String caveCode, String biomeId
     ) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<GeologySurveyPayload> TYPE =
             new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(Wegener.MODID, "geology_survey"));
@@ -78,6 +78,7 @@ public final class WegenerClimateSync {
                     buf.writeInt(p.oreAccentRgb());
                     buf.writeUtf(p.landformCode());
                     buf.writeUtf(p.secondaryLandformCode());
+                    buf.writeUtf(p.caveCode());
                     buf.writeUtf(p.biomeId());
                 },
                 buf -> new GeologySurveyPayload(
@@ -97,6 +98,7 @@ public final class WegenerClimateSync {
                     buf.readInt(),
                     buf.readUtf(),
                     buf.readUtf(),
+                    buf.readUtf(),
                     buf.readUtf()
                 )
             );
@@ -108,7 +110,7 @@ public final class WegenerClimateSync {
     }
 
     public static void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("2").optional();
+        var registrar = event.registrar("3").optional();
         registrar.playToClient(
             ClimateSeedPayload.TYPE,
             ClimateSeedPayload.STREAM_CODEC,
@@ -150,7 +152,9 @@ public final class WegenerClimateSync {
             s.tectonicCode(),
             s.primaryRockCode(), s.secondaryRockCode(), s.depthRockCode(),
             s.oreProvinceCode(), s.extraOreCodes(), (byte) s.oreTier(), s.oreAccentRgb(),
-            s.landformCode(), s.secondaryLandformCode(), s.biomeId()
+            s.landformCode(), s.secondaryLandformCode(),
+            s.caveCode() != null ? s.caveCode() : "",
+            s.biomeId()
         ));
     }
 
