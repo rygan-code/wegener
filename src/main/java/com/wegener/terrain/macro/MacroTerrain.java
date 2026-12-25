@@ -279,12 +279,118 @@ public final class MacroTerrain {
     static final int KIND_COLLISION = 0, KIND_SUBDUCTION = 1, KIND_RIDGE = 2, KIND_TRANSFORM = 3,
         KIND_REMNANT = 4, KIND_RIFT = 5, KIND_PASSIVE = 6, KIND_ARC = 7;
 
+    private static final long GRID4_NAN_XOR = Double.doubleToRawLongBits(Double.NaN);
+
+    private static final class Grid4Tile {
+        final long key;
+        final int tx, tz;
+        final java.util.concurrent.atomic.AtomicLongArray bits = new java.util.concurrent.atomic.AtomicLongArray(256);
+        volatile byte volcState; // 0=unchecked, 1=clear of volcano AABBs, 2=intersects volcano AABB
+
+        Grid4Tile(long key, int tx, int tz) {
+            this.key = key;
+            this.tx = tx;
+            this.tz = tz;
+        }
+    }
+
+    private static final class Grid4Gen {
+        static final int CAP = 4096;
+        static final int MASK = CAP - 1;
+        static final int GEN_MAX = 2048;
+        final java.util.concurrent.atomic.AtomicReferenceArray<Grid4Tile> slots =
+            new java.util.concurrent.atomic.AtomicReferenceArray<>(CAP);
+        final java.util.concurrent.atomic.AtomicInteger count = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        Grid4Tile get(long key) {
+            int idx = (int) (key ^ (key >>> 32)) & MASK;
+            for (int p = 0; p < 16; p++) {
+                Grid4Tile t = slots.get((idx + p) & MASK);
+                if (t == null) return null;
+                if (t.key == key) return t;
+            }
+            return null;
+        }
+
+        Grid4Tile putIfAbsent(Grid4Tile cand) {
+            long key = cand.key;
+            int idx = (int) (key ^ (key >>> 32)) & MASK;
+            for (int p = 0; p < 16; p++) {
+                int slot = (idx + p) & MASK;
+                Grid4Tile cur = slots.get(slot);
+                if (cur == null) {
+                    if (slots.compareAndSet(slot, null, cand)) {
+                        count.incrementAndGet();
+                        return cand;
+                    }
+                    cur = slots.get(slot);
+                }
+                if (cur != null && cur.key == key) {
+                    return cur;
+                }
+            }
+            return null;
+        }
+    }
+
+    private static final class Grid4Pair {
+        final Grid4Gen hot;
+        final Grid4Gen prev;
+        Grid4Pair(Grid4Gen hot, Grid4Gen prev) {
+            this.hot = hot;
+            this.prev = prev;
+        }
+    }
+
+    private static final class Grid4Cache {
+        final java.util.concurrent.atomic.AtomicReference<Grid4Pair> pair =
+            new java.util.concurrent.atomic.AtomicReference<>(new Grid4Pair(new Grid4Gen(), null));
+
+        Grid4Tile getIfPresent(int tx, int tz) {
+            long key = com.wegener.util.HashKeys.of(tx, tz);
+            Grid4Pair p = pair.get();
+            Grid4Tile t = p.hot.get(key);
+            if (t != null) return t;
+            return p.prev != null ? p.prev.get(key) : null;
+        }
+
+        Grid4Tile getOrCreate(int tx, int tz) {
+            long key = com.wegener.util.HashKeys.of(tx, tz);
+            for (int attempt = 0; attempt < 3; attempt++) {
+                Grid4Pair p = pair.get();
+                Grid4Tile t = p.hot.get(key);
+                if (t != null) return t;
+                if (p.prev != null) {
+                    t = p.prev.get(key);
+                    if (t != null) {
+                        if (p.hot.count.get() < Grid4Gen.GEN_MAX) {
+                            Grid4Tile promoted = p.hot.putIfAbsent(t);
+                            if (promoted != null) return promoted;
+                        }
+                        return t;
+                    }
+                }
+                if (p.hot.count.get() >= Grid4Gen.GEN_MAX) {
+                    pair.compareAndSet(p, new Grid4Pair(new Grid4Gen(), p.hot));
+                    continue;
+                }
+                Grid4Tile fresh = new Grid4Tile(key, tx, tz);
+                Grid4Tile installed = p.hot.putIfAbsent(fresh);
+                if (installed != null) return installed;
+                pair.compareAndSet(p, new Grid4Pair(new Grid4Gen(), p.hot));
+            }
+            return new Grid4Tile(key, tx, tz);
+        }
+    }
+
     private static final class State {
         final long seed, epoch;
         final java.util.concurrent.ConcurrentHashMap<Long, double[]> calGeo = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.ConcurrentHashMap<Long, double[][]> volcSites = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.ConcurrentHashMap<Long, double[]> arcSites = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.ConcurrentHashMap<Long, Double> volcBase = new java.util.concurrent.ConcurrentHashMap<>();
+        final Grid4Cache grid4Fine = new Grid4Cache();
+        final Grid4Cache grid4Macro = new Grid4Cache();
         State(long seed, long epoch) {
             this.seed = seed;
             this.epoch = epoch;
@@ -303,6 +409,11 @@ public final class MacroTerrain {
     public static void clearState() {
         STATE = null;
         com.wegener.util.SeedEpoch.nextTerrain();
+    }
+
+    /** {@link #clearState()} 兼容别名。 */
+    public static void clearCache() {
+        clearState();
     }
 
     public static boolean isBoundTo(long seed) {
@@ -325,17 +436,7 @@ public final class MacroTerrain {
     // ===== 公开查询 =====
 
     public static double height(double x, double z) {
-        State st = requireState();
-        long seed = st.seed, epoch = st.epoch;
-        // 精确坐标结果记忆（线程本地直接映射；纯函数，命中与否不影响结果）：气候/水文/侵蚀
-        // 各自在相同坐标上重复查询（格心、列心、温度点）
-        Work w = WORK.get();
-        long kx = Double.doubleToLongBits(x), kz = Double.doubleToLongBits(z);
-        int slot = (int) (mix(mix(seed, kx), kz) & (MEMO - 1));
-        if (w.memoEpoch[slot] == epoch && w.memoX[slot] == kx && w.memoZ[slot] == kz) return w.memoH[slot];
-        double h = eval(seed, x, z, null, true);
-        w.memoX[slot] = kx; w.memoZ[slot] = kz; w.memoEpoch[slot] = epoch; w.memoH[slot] = h;
-        return h;
+        return evalGrid4(requireState(), x, z, true);
     }
 
     private static final int MEMO = 32768;
@@ -345,16 +446,287 @@ public final class MacroTerrain {
      *  （气候水汽行进、水文 512 格 D8、湖岸平滑链、A3 节点坡度）——它们不需要也不应该看到百格级纹理，
      *  且每次只需约一半的求值成本（W5 冷区块预算）。落块与灌水仍用 {@link #height}。 */
     public static double heightMacro(double x, double z) {
-        State st = requireState();
-        long seed = st.seed, epoch = st.epoch;
-        Work w = WORK.get();
-        long kx = Double.doubleToLongBits(x), kz = Double.doubleToLongBits(z);
-        long ms = seed ^ 0x3AC50L;   // 与 height 的记忆分开
-        int slot = (int) (mix(mix(ms, kx), kz) & (MEMO - 1));
-        if (w.memoEpoch2[slot] == epoch && w.memoX2[slot] == kx && w.memoZ2[slot] == kz) return w.memoH2[slot];
-        double h = eval(seed, x, z, null, false);
-        w.memoX2[slot] = kx; w.memoZ2[slot] = kz; w.memoEpoch2[slot] = epoch; w.memoH2[slot] = h;
+        return evalGrid4(requireState(), x, z, false);
+    }
+
+    private static Grid4Tile getGrid4Tile(Work w, State st, int tx, int tz, boolean fine) {
+        long epoch = st.epoch;
+        int slot = ((tx & 3) << 2) | (tz & 3);
+        long key = (((long) tx) << 32) | (tz & 0xFFFFFFFFL);
+        if (fine) {
+            if (w.g4FineEpoch != epoch) {
+                java.util.Arrays.fill(w.g4FineV, null);
+                w.g4FineEpoch = epoch;
+            }
+            Grid4Tile t = w.g4FineV[slot];
+            if (t != null && w.g4FineK[slot] == key) return t;
+            t = st.grid4Fine.getOrCreate(tx, tz);
+            w.g4FineK[slot] = key;
+            w.g4FineV[slot] = t;
+            return t;
+        } else {
+            if (w.g4MacroEpoch != epoch) {
+                java.util.Arrays.fill(w.g4MacroV, null);
+                w.g4MacroEpoch = epoch;
+            }
+            Grid4Tile t = w.g4MacroV[slot];
+            if (t != null && w.g4MacroK[slot] == key) return t;
+            t = st.grid4Macro.getOrCreate(tx, tz);
+            w.g4MacroK[slot] = key;
+            w.g4MacroV[slot] = t;
+            return t;
+        }
+    }
+
+    private static double grid4Node(Work w, State st, Grid4Tile tile, int gx, int gz, boolean fine) {
+        int li = ((gz & 15) << 4) | (gx & 15);
+        long raw = tile.bits.getOpaque(li);
+        if (raw != 0L) {
+            return Double.longBitsToDouble(raw ^ GRID4_NAN_XOR);
+        }
+        double h = eval(st.seed, gx * 4.0, gz * 4.0, null, fine);
+        if (Double.isFinite(h)) {
+            tile.bits.setOpaque(li, Double.doubleToRawLongBits(h) ^ GRID4_NAN_XOR);
+        }
         return h;
+    }
+
+    private static double evalExactMemo(Work w, State st, double x, double z, boolean fine) {
+        long seed = st.seed, epoch = st.epoch;
+        long kx = Double.doubleToLongBits(x), kz = Double.doubleToLongBits(z);
+        if (fine) {
+            int slot = (int) (mix(mix(seed, kx), kz) & (MEMO - 1));
+            if (w.memoEpoch[slot] == epoch && w.memoX[slot] == kx && w.memoZ[slot] == kz) return w.memoH[slot];
+            double h = eval(seed, x, z, null, true);
+            w.memoX[slot] = kx; w.memoZ[slot] = kz; w.memoEpoch[slot] = epoch; w.memoH[slot] = h;
+            return h;
+        } else {
+            long ms = seed ^ 0x3AC50L;
+            int slot = (int) (mix(mix(ms, kx), kz) & (MEMO - 1));
+            if (w.memoEpoch2[slot] == epoch && w.memoX2[slot] == kx && w.memoZ2[slot] == kz) return w.memoH2[slot];
+            double h = eval(seed, x, z, null, false);
+            w.memoX2[slot] = kx; w.memoZ2[slot] = kz; w.memoEpoch2[slot] = epoch; w.memoH2[slot] = h;
+            return h;
+        }
+    }
+
+    private static Grid4Tile getExistingGrid4Tile(Work w, State st, int tx, int tz, boolean fine) {
+        long epoch = st.epoch;
+        int slot = ((tx & 3) << 2) | (tz & 3);
+        long key = (((long) tx) << 32) | (tz & 0xFFFFFFFFL);
+        if (fine) {
+            if (w.g4FineEpoch != epoch) {
+                java.util.Arrays.fill(w.g4FineV, null);
+                w.g4FineEpoch = epoch;
+            }
+            Grid4Tile t = w.g4FineV[slot];
+            if (t != null && w.g4FineK[slot] == key) return t;
+            t = st.grid4Fine.getIfPresent(tx, tz);
+            if (t != null) {
+                w.g4FineK[slot] = key;
+                w.g4FineV[slot] = t;
+            }
+            return t;
+        } else {
+            if (w.g4MacroEpoch != epoch) {
+                java.util.Arrays.fill(w.g4MacroV, null);
+                w.g4MacroEpoch = epoch;
+            }
+            Grid4Tile t = w.g4MacroV[slot];
+            if (t != null && w.g4MacroK[slot] == key) return t;
+            t = st.grid4Macro.getIfPresent(tx, tz);
+            if (t != null) {
+                w.g4MacroK[slot] = key;
+                w.g4MacroV[slot] = t;
+            }
+            return t;
+        }
+    }
+
+    /**
+     * 0.9.0 世界对齐 4×4 混合双线性插值（火山包围盒外双线性插值，所有火山锥/破火山口/大洋热点与岛弧海山内严格 1m 精确求值）。
+     * 世界网格对齐 + 无锁 2 代分块原语缓存，严格满足 P6 区块生成序无关性；
+     * 稀疏 4m 整格查询（如气候 256m/水文 512m/地质 64m 节点）零分配复用已有瓦片或线程本地 MEMO，绝不触发瓦片池抖动。
+     */
+    private static double evalGrid4(State st, double x, double z, boolean fine) {
+        long seed = st.seed;
+        if (!(x >= -2e8 && x <= 2e8 && z >= -2e8 && z <= 2e8)) {
+            return eval(seed, x, z, null, fine);
+        }
+        Work w = WORK.get();
+        // 离散非整格探针（溪流追踪、FastScape 抖动节点、极坐标湖缘、海岸 8 向射线等）彼此间距 ≫ 4 格，
+        // 走 4×4 角点反而会触发 4× eval 与稀疏瓦片分配；按纯坐标谓词直走零分配精确 MEMO（100% P6 序无关），
+        // 全部整格区块列/LOD/地表查询则走世界对齐 4×4 混合双线性网格（15× 提速）。
+        if (x != Math.floor(x) || z != Math.floor(z)) {
+            return evalExactMemo(w, st, x, z, fine);
+        }
+        double fx = x * 0.25, fz = z * 0.25;
+        int gx = (int) Math.floor(fx), gz = (int) Math.floor(fz);
+        double tx = fx - gx, tz = fz - gz;
+        int tileX = gx >> 4, tileZ = gz >> 4;
+        if (tx == 0.0 && tz == 0.0) {
+            long epoch = st.epoch;
+            long kx = Double.doubleToLongBits(x), kz = Double.doubleToLongBits(z);
+            if (fine) {
+                int slot = (int) (mix(mix(seed, kx), kz) & (MEMO - 1));
+                if (w.memoEpoch[slot] == epoch && w.memoX[slot] == kx && w.memoZ[slot] == kz) return w.memoH[slot];
+                Grid4Tile existing = getExistingGrid4Tile(w, st, tileX, tileZ, true);
+                double h = existing != null ? grid4Node(w, st, existing, gx, gz, true) : eval(seed, x, z, null, true);
+                w.memoX[slot] = kx; w.memoZ[slot] = kz; w.memoEpoch[slot] = epoch; w.memoH[slot] = h;
+                return h;
+            } else {
+                long ms = seed ^ 0x3AC50L;
+                int slot = (int) (mix(mix(ms, kx), kz) & (MEMO - 1));
+                if (w.memoEpoch2[slot] == epoch && w.memoX2[slot] == kx && w.memoZ2[slot] == kz) return w.memoH2[slot];
+                Grid4Tile existing = getExistingGrid4Tile(w, st, tileX, tileZ, false);
+                double h = existing != null ? grid4Node(w, st, existing, gx, gz, false) : eval(seed, x, z, null, false);
+                w.memoX2[slot] = kx; w.memoZ2[slot] = kz; w.memoEpoch2[slot] = epoch; w.memoH2[slot] = h;
+                return h;
+            }
+        }
+        Grid4Tile t00 = getGrid4Tile(w, st, tileX, tileZ, fine);
+        byte vs = t00.volcState;
+        if (vs == 0) {
+            vs = (byte) (tileOverlapsVolcano(w, st, tileX, tileZ) ? 2 : 1);
+            t00.volcState = vs;
+        }
+        if (vs == 2 && inVolcanoAABB(w, st, x, z)) {
+            return evalExactMemo(w, st, x, z, fine);
+        }
+        int lx = gx & 15, lz = gz & 15;
+        double h00 = grid4Node(w, st, t00, gx, gz, fine);
+        if (tz == 0.0) {
+            Grid4Tile t10 = (lx < 15) ? t00 : getGrid4Tile(w, st, tileX + 1, tileZ, fine);
+            double h10 = grid4Node(w, st, t10, gx + 1, gz, fine);
+            return h00 + (h10 - h00) * tx;
+        }
+        if (tx == 0.0) {
+            Grid4Tile t01 = (lz < 15) ? t00 : getGrid4Tile(w, st, tileX, tileZ + 1, fine);
+            double h01 = grid4Node(w, st, t01, gx, gz + 1, fine);
+            return h00 + (h01 - h00) * tz;
+        }
+        Grid4Tile t10 = (lx < 15) ? t00 : getGrid4Tile(w, st, tileX + 1, tileZ, fine);
+        Grid4Tile t01 = (lz < 15) ? t00 : getGrid4Tile(w, st, tileX, tileZ + 1, fine);
+        Grid4Tile t11 = (lx < 15 && lz < 15) ? t00
+            : (lx < 15 ? t01 : (lz < 15 ? t10 : getGrid4Tile(w, st, tileX + 1, tileZ + 1, fine)));
+        double h10 = grid4Node(w, st, t10, gx + 1, gz, fine);
+        double h01 = grid4Node(w, st, t01, gx, gz + 1, fine);
+        double h11 = grid4Node(w, st, t11, gx + 1, gz + 1, fine);
+        double h0 = h00 + (h10 - h00) * tx;
+        double h1 = h01 + (h11 - h01) * tx;
+        return h0 + (h1 - h0) * tz;
+    }
+
+    private static void storeGrid4IfAligned(Work w, State st, double x, double z, double h, boolean fine) {
+        if (!Double.isFinite(h) || !(x >= -2e8 && x <= 2e8 && z >= -2e8 && z <= 2e8)) return;
+        double fx = x * 0.25, fz = z * 0.25;
+        int gx = (int) Math.floor(fx), gz = (int) Math.floor(fz);
+        if (fx != gx || fz != gz) return;
+        Grid4Tile tile = getExistingGrid4Tile(w, st, gx >> 4, gz >> 4, fine);
+        if (tile != null) {
+            int li = ((gz & 15) << 4) | (gx & 15);
+            tile.bits.setOpaque(li, Double.doubleToRawLongBits(h) ^ GRID4_NAN_XOR);
+        }
+        long seed = st.seed, epoch = st.epoch;
+        long kx = Double.doubleToLongBits(x), kz = Double.doubleToLongBits(z);
+        if (fine) {
+            int slot = (int) (mix(mix(seed, kx), kz) & (MEMO - 1));
+            w.memoX[slot] = kx; w.memoZ[slot] = kz; w.memoEpoch[slot] = epoch; w.memoH[slot] = h;
+        } else {
+            long ms = seed ^ 0x3AC50L;
+            int slot = (int) (mix(mix(ms, kx), kz) & (MEMO - 1));
+            w.memoX2[slot] = kx; w.memoZ2[slot] = kz; w.memoEpoch2[slot] = epoch; w.memoH2[slot] = h;
+        }
+    }
+
+    /** 检查 64×64 网格瓦片 {@code [tx*64..tx*64+64] × [tz*64..tz*64+64]} 是否与任意火山/破火山口/热点海山/岛弧锥的 +8m 扩展 AABB 相交。 */
+    private static boolean tileOverlapsVolcano(Work w, State st, int tx, int tz) {
+        double x0 = tx * 64.0, x1 = x0 + 64.0;
+        double z0 = tz * 64.0, z1 = z0 + 64.0;
+        return boxOverlapsVolcano(w, st, x0, x1, z0, z1);
+    }
+
+    /** 精确判定点 {@code (x, z)} 是否落入任意热点火山/破火山口/大洋热点海山或岛弧/裂谷火山的 +8m 扩展 AABB 内。 */
+    private static boolean inVolcanoAABB(Work w, State st, double x, double z) {
+        return boxOverlapsVolcano(w, st, x, x, z, z);
+    }
+
+    private static boolean boxOverlapsVolcano(Work w, State st, double x0, double x1, double z0, double z1) {
+        long seed = st.seed;
+        double cxBox = 0.5 * (x0 + x1), czBox = 0.5 * (z0 + z1);
+        double halfBox = 0.5 * (x1 - x0);
+        // 1. 热点链（陆上锥 / 破火山口 / 大洋火山岛与海山）
+        double maxRScale = Math.max(HS_LAND_WIDEN * CAL_W, HS_ISL_W);
+        double maxRm = 1.19 * HS_R * maxRScale + 8.0;
+        double reach = HS_TRAIL * SPEED_MAX * 1.45 + maxRm + halfBox;
+        int rad = (int) Math.ceil(reach / HS_GRID) + 1;
+        long gx0 = (long) Math.floor(cxBox / HS_GRID), gz0 = (long) Math.floor(czBox / HS_GRID);
+        double[][] activeSites;
+        long[] activeVkeys;
+        int activeN;
+        if (rad <= 5) {
+            activeN = ensureHotspotGrid(w, seed, gx0, gz0, rad);
+            activeSites = w.hsActive[0];
+            activeVkeys = w.hsActiveVkey[0];
+        } else {
+            int cap = (2 * rad + 1) * (2 * rad + 1);
+            activeSites = new double[cap][];
+            activeVkeys = new long[cap];
+            activeN = collectHotspotSites(w, seed, gx0, gz0, rad, activeSites, activeVkeys);
+        }
+        for (int si = 0; si < activeN; si++) {
+            double[] hsr = activeSites[si];
+            double ox = cxBox - hsr[0], oz = czBox - hsr[1];
+            double siteReach = hsr[3 + 2 * HS_VOLCANOES] + maxRm + halfBox + 1.0;
+            if (ox * ox + oz * oz > siteReach * siteReach) continue;
+            long vkey = activeVkeys[si];
+            for (int j = 0; j < HS_VOLCANOES; j++) {
+                double vx = hsr[3 + 2 * j], vz = hsr[3 + 2 * j + 1];
+                if (Double.isNaN(vx)) break;
+                double dx = vx < x0 ? x0 - vx : (vx > x1 ? vx - x1 : 0.0);
+                double dz = vz < z0 ? z0 - vz : (vz > z1 ? vz - z1 : 0.0);
+                double t = j / (double) (HS_VOLCANOES - 1);
+                double rbMax = HS_R * (1.0 - 0.3 * t);
+                double maxScaleJ = Math.max(j <= 3 ? HS_ISL_W : 1.0, HS_LAND_WIDEN * CAL_W);
+                double limUpper = rbMax * 1.19 * maxScaleJ + 8.0;
+                if (dx > limUpper || dz > limUpper) continue;
+                double sz = volcSize(vkey, j);
+                double limSz = rbMax * Math.sqrt(sz) * maxScaleJ + 8.0;
+                if (dx > limSz || dz > limSz) continue;
+                double[] cg = calGeo(seed, mix(vkey, 0xC6E0L + j), vx, vz);
+                boolean isOcean = 1.0 - smoothstep(0.30, 0.50, cg[0]) > 0.5;
+                double widen = isOcean ? 1.0 : HS_LAND_WIDEN;
+                boolean oceanIsl = isOcean && j <= 3;
+                boolean isCal = !isOcean && calderaKindFromGeo(vkey, cg) >= 0;
+                double rmFactor = isCal ? CAL_W : (oceanIsl ? HS_ISL_W : 1.0);
+                double halfR = rbMax * widen * Math.sqrt(sz) * rmFactor + 8.0;
+                if (dx <= halfR && dz <= halfR) return true;
+            }
+        }
+        // 2. 俯冲岛弧层状火山 / 大洋岛弧基座 / 裂谷玄武岩盾（惰性查询 arcSite，零额外开销）
+        long ax0 = (long) Math.floor(cxBox / ARC_GRID), az0 = (long) Math.floor(czBox / ARC_GRID);
+        int aslot = ensureArcCell(w, st, seed, ax0, az0);
+        int cn = w.arcCandN[aslot];
+        double[] cxArr = w.arcCandX[aslot];
+        double[] czArr = w.arcCandZ[aslot];
+        long[] cgxArr = w.arcCandGx[aslot];
+        long[] cgzArr = w.arcCandGz[aslot];
+        double[][] csArr = w.arcCandSite[aslot];
+        for (int ci = 0; ci < cn; ci++) {
+            double sx = cxArr[ci], sz = czArr[ci];
+            double dx = sx < x0 ? x0 - sx : (sx > x1 ? sx - x1 : 0.0);
+            double dz = sz < z0 ? z0 - sz : (sz > z1 ? sz - z1 : 0.0);
+            if (dx > 598.0 || dz > 598.0) continue;
+            double[] v = csArr[ci];
+            if (v == null) {
+                v = arcSite(seed, cgxArr[ci], cgzArr[ci]);
+                csArr[ci] = v;
+            }
+            if (v.length <= 1) continue;
+            double halfR = (v[5] > 0.5 ? 2.45 * v[2] : v[2]) + 8.0;
+            if (dx <= halfR && dz <= halfR) return true;
+        }
+        return false;
     }
 
     /** 有效地壳值（0=洋 … 1=厚陆壳；海岸约 0.53）。 */
@@ -464,10 +836,7 @@ public final class MacroTerrain {
         long seed = st.seed;
         Diag d = new Diag();
         double h = eval(seed, x, z, d, true);
-        Work w = WORK.get();
-        long kx = Double.doubleToLongBits(x), kz = Double.doubleToLongBits(z);
-        int slot = (int) (mix(mix(seed, kx), kz) & (MEMO - 1));
-        w.memoX[slot] = kx; w.memoZ[slot] = kz; w.memoEpoch[slot] = st.epoch; w.memoH[slot] = h;
+        storeGrid4IfAligned(WORK.get(), st, x, z, h, true);
         return new double[] {d.mountain, d.crat, d.sed, d.hillProv, d.plateau, d.basinRange, d.crust, d.e1, d.kind, d.hotspot, d.fold, d.conv, d.dome, d.domeW, d.rift, d.core, d.arcVolc, d.marineSed, d.suture, d.foldEnv, d.accrW, d.backArcW, d.transRidgeW, d.lipW, d.microW, d.plateAge, d.base, d.accrShift, d.landLipW, d.microM1W, d.microM2W, d.iceLipW};
     }
 
@@ -477,11 +846,7 @@ public final class MacroTerrain {
         long seed = st.seed;
         Diag d = new Diag();
         double h = eval(seed, x, z, d, false);
-        Work w = WORK.get();
-        long kx = Double.doubleToLongBits(x), kz = Double.doubleToLongBits(z);
-        long ms = seed ^ 0x3AC50L;
-        int slot = (int) (mix(mix(ms, kx), kz) & (MEMO - 1));
-        w.memoX2[slot] = kx; w.memoZ2[slot] = kz; w.memoEpoch2[slot] = st.epoch; w.memoH2[slot] = h;
+        storeGrid4IfAligned(WORK.get(), st, x, z, h, false);
         return new double[] {d.mountain, d.crat, d.sed, d.hillProv, d.plateau, d.basinRange, d.crust, d.e1, d.kind, d.hotspot, d.fold, d.conv, d.dome, d.domeW, d.rift, d.core, d.arcVolc, d.marineSed, d.suture, d.foldEnv, d.accrW, d.backArcW, d.transRidgeW, d.lipW, d.microW, d.plateAge, d.base, d.accrShift, d.landLipW, d.microM1W, d.microM2W, d.iceLipW};
     }
 
@@ -609,7 +974,8 @@ public final class MacroTerrain {
         final long[] rPid = new long[FINE_N];
         final double[][] rPr = new double[FINE_N][];
         int ridgeSegN;
-        final long[] rsPid1 = new long[MAX_RIDGE_SEGS], rsPid2 = new long[MAX_RIDGE_SEGS];
+        final int[] rsPlateOff = new int[FINE_N + 1];
+        final int[] rsByPlate = new int[MAX_RIDGE_SEGS * 2];
         final double[] rsMx = new double[MAX_RIDGE_SEGS], rsMz = new double[MAX_RIDGE_SEGS];
         final double[] rsTx = new double[MAX_RIDGE_SEGS], rsTz = new double[MAX_RIDGE_SEGS];
         final double[] rsHalfL = new double[MAX_RIDGE_SEGS], rsInvRate = new double[MAX_RIDGE_SEGS];
@@ -693,6 +1059,8 @@ public final class MacroTerrain {
         final double[] bLim2 = new double[FINE_N];
         final int[] bSlot = new int[FINE_N];
         final double[] bS = new double[FINE_N];
+        final int[] rsSegB1 = new int[MAX_RIDGE_SEGS], rsSegB2 = new int[MAX_RIDGE_SEGS];
+        final int[] rsPlateCnt = new int[FINE_N];
         final double[] lobeV = new double[MAX_CBLK_LOBES];
         final int[] subOrd = new int[MAX_CBLK_LOBES];
         final double[] cblkTmp = new double[MAX_CBLK_LOBES * CBLK_STRIDE];
@@ -723,6 +1091,9 @@ public final class MacroTerrain {
         final double[] memoH;
         final long[] memoX2, memoZ2, memoEpoch2;
         final double[] memoH2;
+        long g4FineEpoch = -1L, g4MacroEpoch = -1L;
+        final long[] g4FineK, g4MacroK;
+        final Grid4Tile[] g4FineV, g4MacroV;
         final long[] hsKey;
         final double[][] hsVal;
         final long[] fineKeyC;
@@ -739,9 +1110,13 @@ public final class MacroTerrain {
                 this.memoH = new double[MEMO];
                 this.memoX2 = new long[MEMO]; this.memoZ2 = new long[MEMO]; this.memoEpoch2 = new long[MEMO];
                 this.memoH2 = new double[MEMO];
+                this.g4FineK = new long[16]; this.g4FineV = new Grid4Tile[16];
+                this.g4MacroK = new long[16]; this.g4MacroV = new Grid4Tile[16];
             } else {
                 this.memoX = null; this.memoZ = null; this.memoEpoch = null; this.memoH = null;
                 this.memoX2 = null; this.memoZ2 = null; this.memoEpoch2 = null; this.memoH2 = null;
+                this.g4FineK = null; this.g4FineV = null;
+                this.g4MacroK = null; this.g4MacroV = null;
             }
             this.hsKey = sites.hsKey;
             this.hsVal = sites.hsVal;
@@ -794,11 +1169,14 @@ public final class MacroTerrain {
         out2[1] = rvz * vsat;
     }
 
-    /** 0.7.0 提取 Block B（11×11 细胞网格）内部所有真实发散洋中脊 Voronoi 边段（按行主序构建，严格 P6 确定性）。 */
+    /** 0.7.0 提取 Block B（11×11 细胞网格）内部所有真实发散洋中脊 Voronoi 边段（按行主序构建并按板块 CSR 分区，严格 P6 确定性）。 */
     private static void extractRidgeSegments(Block B, Work w) {
         int bw = 2 * FINE_SEARCH + 1;
+        int bn = B.bn;
+        int[] plateCnt = w.rsPlateCnt;
+        for (int b = 0; b < bn; b++) plateCnt[b] = 0;
+        int[] segB1 = w.rsSegB1, segB2 = w.rsSegB2;
         double[] v1 = w.sc;
-        double[] v2 = w.fd;
         double vx2 = 0.0, vz2 = 0.0;
         int segN = 0;
         final int[] drs = {0, 1, 1, 1};
@@ -839,10 +1217,11 @@ public final class MacroTerrain {
                     double div = -((vx1 - vx2) * nx + (vz1 - vz2) * nz);
                     if (div <= 0.05) continue;
                     if (segN >= MAX_RIDGE_SEGS) break;
-                    long p1 = Math.min(f1.plate, f2.plate);
-                    long p2 = Math.max(f1.plate, f2.plate);
-                    B.rsPid1[segN] = p1;
-                    B.rsPid2[segN] = p2;
+                    int b1 = B.fineB[idx1], b2 = B.fineB[idx2];
+                    segB1[segN] = b1;
+                    segB2[segN] = b2;
+                    plateCnt[b1]++;
+                    plateCnt[b2]++;
                     B.rsMx[segN] = mx;
                     B.rsMz[segN] = mz;
                     B.rsTx[segN] = -nz;
@@ -858,30 +1237,52 @@ public final class MacroTerrain {
             }
         }
         B.ridgeSegN = segN;
+        int off = 0;
+        for (int b = 0; b < bn; b++) {
+            B.rsPlateOff[b] = off;
+            off += plateCnt[b];
+            plateCnt[b] = B.rsPlateOff[b];
+        }
+        B.rsPlateOff[bn] = off;
+        for (int i = 0; i < segN; i++) {
+            B.rsByPlate[plateCnt[segB1[i]]++] = i;
+            B.rsByPlate[plateCnt[segB2[i]]++] = i;
+        }
     }
 
     /** 0.7.0 连续 O(1) 空间洋壳年龄场 ∈ [0, 1]（C∞ 加权超额对数汇聚至 180 Ma，距窗口渐隐）。 */
     private static double oceanAgeNorm(Work w, Block B, long pid, int plateSlot, double wx, double wz, int m) {
-        int segN = B.ridgeSegN;
         double sum = 0.0;
-        for (int i = 0; i < segN; i++) {
-            if (B.rsPid1[i] != pid && B.rsPid2[i] != pid) continue;
-            double dx = wx - B.rsMx[i], dz = wz - B.rsMz[i];
-            double proj = dx * B.rsTx[i] + dz * B.rsTz[i];
-            double hl = B.rsHalfL[i];
-            if (proj > hl) proj = hl;
-            else if (proj < -hl) proj = -hl;
-            double px = dx - proj * B.rsTx[i], pz = dz - proj * B.rsTz[i];
-            double d2 = px * px + pz * pz;
-            if (d2 >= B.rsMaxD2[i] + 1e-6) continue;
-            double d = Math.sqrt(d2 + 3600.0) - 60.0;
-            if (d >= AGE_WIN_HI) continue;
-            double tRaw = d * B.rsInvRate[i];
-            if (tRaw >= OCEAN_AGE_MAX_MA) continue;
-            double winFade = 1.0 - smoothstep(AGE_WIN_LO, AGE_WIN_HI, d);
-            double wCand = B.rsDivW[i] * winFade;
-            if (wCand > 0.0) {
-                sum += wCand * fastExpm1((OCEAN_AGE_MAX_MA - tRaw) / OCEAN_AGE_SOFT_TAU);
+        if (B.ridgeSegN > 0) {
+            int pb = -1;
+            int bn = B.bn;
+            long[] bPid = B.bPid;
+            for (int b = 0; b < bn; b++) {
+                if (bPid[b] == pid) { pb = b; break; }
+            }
+            if (pb >= 0) {
+                int start = B.rsPlateOff[pb], end = B.rsPlateOff[pb + 1];
+                int[] byPlate = B.rsByPlate;
+                for (int p = start; p < end; p++) {
+                    int i = byPlate[p];
+                    double dx = wx - B.rsMx[i], dz = wz - B.rsMz[i];
+                    double proj = dx * B.rsTx[i] + dz * B.rsTz[i];
+                    double hl = B.rsHalfL[i];
+                    if (proj > hl) proj = hl;
+                    else if (proj < -hl) proj = -hl;
+                    double px = dx - proj * B.rsTx[i], pz = dz - proj * B.rsTz[i];
+                    double d2 = px * px + pz * pz;
+                    if (d2 >= B.rsMaxD2[i] + 1e-6) continue;
+                    double d = Math.sqrt(d2 + 3600.0) - 60.0;
+                    if (d >= AGE_WIN_HI) continue;
+                    double tRaw = d * B.rsInvRate[i];
+                    if (tRaw >= OCEAN_AGE_MAX_MA) continue;
+                    double winFade = 1.0 - smoothstep(AGE_WIN_LO, AGE_WIN_HI, d);
+                    double wCand = B.rsDivW[i] * winFade;
+                    if (wCand > 0.0) {
+                        sum += wCand * fastExpm1((OCEAN_AGE_MAX_MA - tRaw) / OCEAN_AGE_SOFT_TAU);
+                    }
+                }
             }
         }
         if (plateSlot >= 0 && m > 1) {
@@ -3222,7 +3623,7 @@ public final class MacroTerrain {
     public static boolean isPorousActiveVolcanoUpper(double x, double z) {
         for (double[] vo : volcanoCandidates(x, z)) {
             if (vo[5] > 0.5 || (vo.length > 7 && vo[7] == 2)) continue;
-            double dx = x - vo[0], dz = z - vo[1], q = Math.hypot(dx, dz) / vo[2];
+            double dx = x - vo[0], dz = z - vo[1], q = Math.sqrt(dx * dx + dz * dz) / vo[2];
             if (vo[4] <= 0.5) {
                 if (q < 0.52) return true;
             } else if (vo[4] <= 2.5) {
@@ -3242,7 +3643,7 @@ public final class MacroTerrain {
         double best = 0.0;
         for (double[] vo : volcanoCandidates(x, z)) {
             if (vo[4] > 0.5 || vo[5] > 0.5 || (vo.length > 7 && vo[7] == 2)) continue;
-            double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
+            double dx = x - vo[0], dz = z - vo[1], q = Math.sqrt(dx * dx + dz * dz) / vo[2];
             if (q < 0.72) {
                 best = Math.max(best, 1.0 - smoothstep(0.50, 0.72, q));
             }
@@ -3283,7 +3684,7 @@ public final class MacroTerrain {
         double sumB = 0.0, sumW2 = 0.0, invProd = 1.0;
         for (double[] vo : volcanoCandidates(x, z)) {
             if (vo[4] > 1.5 || vo[5] > 0.5 || (vo.length > 7 && vo[7] == 2) || vo[3] < 45.0) continue;
-            double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
+            double dx = x - vo[0], dz = z - vo[1], q = Math.sqrt(dx * dx + dz * dz) / vo[2];
             if (q >= 0.72) continue;
             double ageW = vo[4] <= 0.5 ? 1.0 : 0.70;
             double wv = ageW * smoothstep(0.72, 0.14, q);
@@ -3423,7 +3824,8 @@ public final class MacroTerrain {
         if (type == CAL_CONES && ageJ <= 2) {
             for (int i = 0; i < 3; i++) {
                 double a = 2 * Math.PI * u01(mix(key, 0xC0E0L + i)), r0 = 0.12 + 0.18 * u01(mix(key, 0xC0F0L + i));
-                double d = Math.hypot(lx - r0 * Math.cos(a), lz - r0 * Math.sin(a)) / (0.055 * (0.8 + 0.4 * u01(mix(key, 0xC100L + i))));
+                double cdx = lx - r0 * Math.cos(a), cdz = lz - r0 * Math.sin(a);
+                double d = Math.sqrt(cdx * cdx + cdz * cdz) / (0.055 * (0.8 + 0.4 * u01(mix(key, 0xC100L + i))));
                 if (d < 1) cones = Math.max(cones, ageDep * 0.4 * CAL_D * Math.pow(1 - d, 1.4));
             }
         }
@@ -3745,7 +4147,7 @@ public final class MacroTerrain {
             nx = fOther.pr[PR_CX] - basePr[PR_CX];
             nz = fOther.pr[PR_CZ] - basePr[PR_CZ];
         }
-        double nl = Math.hypot(nx, nz);
+        double nl = Math.sqrt(nx * nx + nz * nz);
         if (nl < 1e-6) return false;
         nx /= nl;
         nz /= nl;
@@ -3808,7 +4210,7 @@ public final class MacroTerrain {
                 double cx = tx, cz = tz;
                 if (j > 0) {
                     double ddx = tx - hx, ddz = tz - hz;
-                    double cdBase = Math.hypot(ddx, ddz);
+                    double cdBase = Math.sqrt(ddx * ddx + ddz * ddz);
                     double ux, uz;
                     if (cdBase > 1e-3) {
                         ux = ddx / cdBase;
@@ -3852,7 +4254,7 @@ public final class MacroTerrain {
                 int last = validN - 1;
                 double oxLast = v[3 + 2 * last], ozLast = v[3 + 2 * last + 1];
                 double dirX = oxLast - hx, dirZ = ozLast - hz;
-                double dirL = Math.hypot(dirX, dirZ);
+                double dirL = Math.sqrt(dirX * dirX + dirZ * dirZ);
                 double px = oxLast + (dirL > 200.0 ? 0.16 * dirX : 0.0);
                 double pz = ozLast + (dirL > 200.0 ? 0.16 * dirZ : 0.0);
                 Fine fLip = nearestFineSite(w, seed, px, pz);
@@ -4984,14 +5386,11 @@ public final class MacroTerrain {
         return v;
     }
 
-    /** 岛弧层状火山高度：凹形锥 (1−q)^1.8（山坡陡、山顶尖），顶上火山口（轮廓不规则）。 */
-    private static double arcVolcanoes(Work w, long seed, double x, double z) {
-        long gx0 = (long) Math.floor(x / ARC_GRID), gz0 = (long) Math.floor(z / ARC_GRID);
+    private static int ensureArcCell(Work w, State st, long seed, long gx0, long gz0) {
         long ck = mix(mix(seed ^ 0xA2C1L, gx0), gz0);
-        State st = STATE;
         long ep = st != null ? st.epoch : 0L;
         int aslot = (((int) gx0 & 3) << 2) | ((int) gz0 & 3);
-        if (w.arcCellEp[aslot] != ep || w.arcCellK[aslot] != ck) {   // 线程内：只记录 3×3 候选格坐标，到逐点距离 < 590 时才惰性调用 arcSite
+        if (w.arcCellEp[aslot] != ep || w.arcCellK[aslot] != ck) {   // 线程内：只记录 3×3 候选格坐标，到逐点距离达阈值时才惰性调用 arcSite
             double xMin = gx0 * ARC_GRID, xMax = xMin + ARC_GRID;
             double zMin = gz0 * ARC_GRID, zMax = zMin + ARC_GRID;
             double[] cxArr = w.arcCandX[aslot];
@@ -5009,7 +5408,7 @@ public final class MacroTerrain {
                     if (gx != gx0 || gz != gz0) {
                         double ddx = Math.max(0.0, Math.max(xMin - sx, sx - xMax));
                         double ddz = Math.max(0.0, Math.max(zMin - sz, sz - zMax));
-                        if (ddx * ddx + ddz * ddz >= 590.0 * 590.0) continue; // max active radius: ocean 2.45*240=588, land 270
+                        if (ddx * ddx + ddz * ddz >= 640.0 * 640.0) continue; // 覆盖 2.45*240 + 8m AABB + 32m 瓦片半宽
                     }
                     cxArr[cn] = sx;
                     czArr[cn] = sz;
@@ -5023,6 +5422,13 @@ public final class MacroTerrain {
             w.arcCellK[aslot] = ck;
             w.arcCellEp[aslot] = ep;
         }
+        return aslot;
+    }
+
+    /** 岛弧层状火山高度：凹形锥 (1−q)^1.8（山坡陡、山顶尖），顶上火山口（轮廓不规则）。 */
+    private static double arcVolcanoes(Work w, long seed, double x, double z) {
+        long gx0 = (long) Math.floor(x / ARC_GRID), gz0 = (long) Math.floor(z / ARC_GRID);
+        int aslot = ensureArcCell(w, STATE, seed, gx0, gz0);
         double coneSum4 = 0.0;
         double pedSum4 = 0.0;
         double[] crat = null;
@@ -5136,7 +5542,8 @@ public final class MacroTerrain {
         for (double[] vo : volcanoCandidates(cx, cz)) {
             if (vo[4] > 2) continue;   // 老火山（沉没/侵蚀）不挡河
             double px = Math.max(x0, Math.min(x1, vo[0])), pz = Math.max(z0, Math.min(z1, vo[1]));
-            if (Math.hypot(px - vo[0], pz - vo[1]) >= 0.7 * vo[2]) continue;
+            double vdx = px - vo[0], vdz = pz - vo[1];
+            if (Math.sqrt(vdx * vdx + vdz * vdz) >= 0.7 * vo[2]) continue;
             double h = heightMacro(px, pz);
             if (Double.isNaN(best) || h > best) best = h;
         }
@@ -5155,7 +5562,8 @@ public final class MacroTerrain {
         for (long gz = gz0 - 2; gz <= gz0 + 2; gz++) {
             for (long gx = gx0 - 2; gx <= gx0 + 2; gx++) {
                 for (double[] o : volcanoChain(gx, gz)) {
-                    double qo = Math.hypot(vo[0] - o[0], vo[1] - o[1]) / o[2];
+                    double odx = vo[0] - o[0], odz = vo[1] - o[1];
+                    double qo = Math.sqrt(odx * odx + odz * odz) / o[2];
                     if (qo < 1.0) {
                         double c = o[3] * hsShape(qo, o[5] > 0.5 ? 1.0 : HS_LAND_WIDEN);
                         double c2 = c * c;
@@ -5178,14 +5586,20 @@ public final class MacroTerrain {
         long ax0 = (long) Math.floor(x / ARC_GRID), az0 = (long) Math.floor(z / ARC_GRID);
         for (long gz = az0 - span; gz <= az0 + span; gz++) for (long gx = ax0 - span; gx <= ax0 + span; gx++) {
             double[] vo = arcSite(seed, gx, gz);
-            if (vo.length > 1 && vo[4] == 0 && Math.hypot(x - vo[0], z - vo[1]) < rad + vo[2]) return true;
+            if (vo.length > 1 && vo[4] == 0) {
+                double adx = x - vo[0], adz = z - vo[1];
+                if (Math.sqrt(adx * adx + adz * adz) < rad + vo[2]) return true;
+            }
         }
         int hsSpan = 1 + (int) Math.ceil((rad + HS_R * HS_LAND_WIDEN * CAL_W) / HS_GRID);
         long gx0 = (long) Math.floor(x / HS_GRID), gz0 = (long) Math.floor(z / HS_GRID);
         for (long gz = gz0 - hsSpan; gz <= gz0 + hsSpan; gz++) {
             for (long gx = gx0 - hsSpan; gx <= gx0 + hsSpan; gx++) {
                 for (double[] vo : volcanoChain(gx, gz)) {
-                    if (vo[4] == 0 && Math.hypot(x - vo[0], z - vo[1]) < rad + vo[2]) return true;
+                    if (vo[4] == 0) {
+                        double hdx = x - vo[0], hdz = z - vo[1];
+                        if (Math.sqrt(hdx * hdx + hdz * hdz) < rad + vo[2]) return true;
+                    }
                 }
             }
         }
@@ -5232,7 +5646,8 @@ public final class MacroTerrain {
         for (double[] vo : volcanoCandidates(x, z)) {
             if (!isActiveVolcanoCone(vo)) continue;
             double rCore = activeVolcanoCoreRadius(vo) + extraPad;
-            if (Math.hypot(x - vo[0], z - vo[1]) < rCore) return true;
+            double vdx = x - vo[0], vdz = z - vo[1];
+            if (Math.sqrt(vdx * vdx + vdz * vdz) < rCore) return true;
         }
         return false;
     }
@@ -5278,7 +5693,8 @@ public final class MacroTerrain {
                 double rc = craterRadius(vk, 0) * vo[2];
                 double rCh = activeVolcanoChamberRadius(vo);
                 double reach = Math.max(rCh + 8.0, 26.0) + halfDiag;
-                double d = Math.hypot(cx - vo[0], cz - vo[1]);
+                double ddx = cx - vo[0], ddz = cz - vo[1];
+                double d = Math.sqrt(ddx * ddx + ddz * ddz);
                 if (d < reach) {
                     double norm = d / reach;
                     if (norm < bestNorm) {
@@ -5289,7 +5705,8 @@ public final class MacroTerrain {
             } else if (isActiveThermalCaldera(vo)) {
                 double maxBasinR = CAL_RC * vo[2] * 1.35 * 0.78;
                 double reach = maxBasinR + halfDiag;
-                double d = Math.hypot(cx - vo[0], cz - vo[1]);
+                double ddx = cx - vo[0], ddz = cz - vo[1];
+                double d = Math.sqrt(ddx * ddx + ddz * ddz);
                 if (d < reach) {
                     double norm = d / reach;
                     if (norm < bestNorm) {

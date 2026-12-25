@@ -1,6 +1,7 @@
 package com.wegener.client;
 
 import com.wegener.WegenerConfig;
+import com.wegener.worldgen.SurveyTextFormatter;
 import com.wegener.worldgen.WegenerClimateSync;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -80,39 +81,30 @@ public final class GeologySurveyHud {
         Component title = Component.translatable("wegener.hud.title", p.x(), p.z(), p.sampleY());
         Component tecClimate = Component.translatable(
             "wegener.hud.climate",
-            Component.translatable("wegener.tectonic." + p.tectonicCode()),
-            String.format(java.util.Locale.ROOT, "%.1f", p.temperatureC()),
-            String.format(java.util.Locale.ROOT, "%d", Math.round(p.precipitation() * 100.0f))
+            SurveyTextFormatter.formatTectonic(p.tectonicCode()),
+            SurveyTextFormatter.formatTempC(p.temperatureC()),
+            String.valueOf(SurveyTextFormatter.formatPrecipPercent(p.precipitation()))
         );
-        Component rockName = p.secondaryRockCode().isEmpty()
-            ? Component.translatable("wegener.rock." + p.primaryRockCode())
-            : Component.translatable("wegener.rock." + p.primaryRockCode())
-                .append(" / ")
-                .append(Component.translatable("wegener.rock." + p.secondaryRockCode()));
-        if (!p.depthRockCode().isEmpty()) {
-            rockName = rockName.copy().append(" (").append(Component.translatable("wegener.subrock." + p.depthRockCode())).append(")");
-        }
-        Component rockLine = Component.translatable("wegener.hud.rock", rockName);
-        Component oreText = Component.translatable("wegener.ore." + p.oreProvinceCode());
-        if (!p.extraOreCodes().isEmpty()) {
-            for (String extra : p.extraOreCodes().split(",")) {
-                if (!extra.isEmpty()) {
-                    oreText = oreText.copy().append(" + ").append(Component.translatable("wegener.ore." + extra));
-                }
-            }
-        }
-        Component oreLine = Component.translatable("wegener.hud.ore", oreText);
-        Component oreDepthLine = Component.translatable("wegener.hud.ore_depth", Component.translatable("wegener.ore_depth." + p.oreProvinceCode()));
-        Component lfLine = null;
-        if (hasLandform) {
-            Component lfText = Component.translatable("wegener.landform." + p.landformCode());
-            if (!p.secondaryLandformCode().isEmpty()) {
-                lfText = lfText.copy().append(" + ").append(Component.translatable("wegener.landform." + p.secondaryLandformCode()));
-            }
-            lfLine = Component.translatable("wegener.hud.landform", lfText);
-        }
+        Component rockLine = Component.translatable(
+            "wegener.hud.rock",
+            SurveyTextFormatter.formatRock(p.primaryRockCode(), p.secondaryRockCode(), p.depthRockCode())
+        );
+        Component oreLine = Component.translatable(
+            "wegener.hud.ore",
+            SurveyTextFormatter.formatOre(p.oreProvinceCode(), p.extraOreCodes())
+        );
+        Component oreDepthLine = Component.translatable(
+            "wegener.hud.ore_depth",
+            SurveyTextFormatter.formatOreDepth(p.oreProvinceCode())
+        );
+        Component lfLine = hasLandform
+            ? Component.translatable(
+                "wegener.hud.landform",
+                SurveyTextFormatter.formatLandform(p.landformCode(), p.secondaryLandformCode())
+            )
+            : null;
         Component caveLine = hasCave
-            ? Component.translatable("wegener.hud.cave", Component.translatable("wegener.cave." + p.caveCode()))
+            ? Component.translatable("wegener.hud.cave", SurveyTextFormatter.formatCave(p.caveCode()))
             : null;
 
         Font font = mc.font;

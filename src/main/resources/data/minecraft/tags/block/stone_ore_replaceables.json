@@ -5,6 +5,10 @@
     "minecraft:sandstone",
     "minecraft:red_sandstone",
     "minecraft:basalt",
-    "minecraft:smooth_basalt"
+    "minecraft:smooth_basalt",
+    "minecraft:dripstone_block",
+    "minecraft:packed_mud",
+    "minecraft:terracotta",
+    "minecraft:light_gray_terracotta"
   ]
 }

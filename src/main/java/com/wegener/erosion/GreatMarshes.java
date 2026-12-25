@@ -5,10 +5,12 @@ import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.util.HashKeys;
+import com.wegener.util.IntMinHeap;
 import com.wegener.util.SeedEpoch;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -46,15 +48,21 @@ public final class GreatMarshes {
     private static final class State {
         final long seed, epoch;
         final ConcurrentHashMap<Long, Object> basins = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, CompletableFuture<Object>> basinsInFlight = new ConcurrentHashMap<>();
         State(long seed, long epoch) {
             this.seed = seed;
             this.epoch = epoch;
         }
     }
 
+    private static double hypotFast(double a, double b) {
+        return Math.sqrt(a * a + b * b);
+    }
+
     private static final AtomicLong EPOCH = new AtomicLong(1L);
     private static volatile State STATE = new State(0L, EPOCH.get());
     private static final ThreadLocal<double[]> SAMPLE_OUT = ThreadLocal.withInitial(() -> new double[8]);
+    private static final ThreadLocal<double[]> CHAN_SCRATCH = ThreadLocal.withInitial(() -> new double[4]);
     private static final class LastHit {
         long epoch = -1L;
         Basin basin;
@@ -425,7 +433,7 @@ public final class GreatMarshes {
         if (dChan <= 0.0) {
             wetChan = 1.0;
         } else if (dChan <= 7.0 && Double.isFinite(chanLv)) {
-            double aboveChan = Math.max(0.0, MacroHydro.finalHeight(x, z) - chanLv);
+            double aboveChan = Math.max(0.0, MacroHydro.finalHeightProbe(x, z) - chanLv);
             double aboveChanAdj = aboveChan + 0.45 * Relief.fbmPublic(s ^ 0x6A32L, x, z, 22.0, 2, 0.5);
             double capChan = 1.0 - sstep(0.5, 2.2, aboveChanAdj);
             wetChan = (1.0 - sstep(0.0, 7.0, dChan)) * capChan;
@@ -528,13 +536,32 @@ public final class GreatMarshes {
         long key = HashKeys.of(cx, cz);
         Object cached = st.basins.get(key);
         if (cached != null) return cached == NO_BASIN ? null : (Basin) cached;
-        MacroHydro.MarshCell mc = MacroHydro.marshCellAt(cx, cz);
-        Basin built = mc != null ? buildBasin(st, cx, cz, mc) : null;
-        Object val = built != null ? built : NO_BASIN;
-        if (st.basins.size() > CACHE_MAX) st.basins.clear();
-        Object prev = st.basins.putIfAbsent(key, val);
-        Object chosen = prev != null ? prev : val;
-        return chosen == NO_BASIN ? null : (Basin) chosen;
+        CompletableFuture<Object> mine = new CompletableFuture<>();
+        CompletableFuture<Object> existing = st.basinsInFlight.putIfAbsent(key, mine);
+        if (existing != null) {
+            Object res = existing.join();
+            return res == NO_BASIN ? null : (Basin) res;
+        }
+        try {
+            Object again = st.basins.get(key);
+            if (again != null) {
+                mine.complete(again);
+                return again == NO_BASIN ? null : (Basin) again;
+            }
+            MacroHydro.MarshCell mc = MacroHydro.marshCellAt(cx, cz);
+            Basin built = mc != null ? buildBasin(st, cx, cz, mc) : null;
+            Object val = built != null ? built : NO_BASIN;
+            if (st.basins.size() > CACHE_MAX) st.basins.clear();
+            Object prev = st.basins.putIfAbsent(key, val);
+            Object chosen = prev != null ? prev : val;
+            mine.complete(chosen);
+            return chosen == NO_BASIN ? null : (Basin) chosen;
+        } catch (Throwable t) {
+            mine.completeExceptionally(t);
+            throw t;
+        } finally {
+            st.basinsInFlight.remove(key, mine);
+        }
     }
 
     private static Basin buildBasin(State st, int cx, int cz, MacroHydro.MarshCell mc) {
@@ -554,7 +581,7 @@ public final class GreatMarshes {
         if (!terminal && spX != null && spX.length >= 13) {
             int iA = 2, iB = spX.length - 3;
             double dx = spX[iB] - spX[iA], dz = spZ[iB] - spZ[iA];
-            double dl = Math.hypot(dx, dz);
+            double dl = hypotFast(dx, dz);
             if (dl <= 1e-6) { axisX = mc.flowDx(); axisZ = mc.flowDz(); }
             else { axisX = dx / dl; axisZ = dz / dl; }
 
@@ -576,7 +603,7 @@ public final class GreatMarshes {
                     double gx = baseX + nX * sc[1];
                     double gz = baseZ + nZ * sc[1];
                     double dxC = gx - ccX, dzC = gz - ccZ;
-                    double dC = Math.hypot(dxC, dzC);
+                    double dC = hypotFast(dxC, dzC);
                     if (dC > 220.0) {
                         gx = ccX + dxC * (220.0 / dC);
                         gz = ccZ + dzC * (220.0 / dC);
@@ -602,7 +629,7 @@ public final class GreatMarshes {
                         double gx = baseX + nX * off;
                         double gz = baseZ + nZ * off;
                         double dxC = gx - ccX, dzC = gz - ccZ;
-                        double dC = Math.hypot(dxC, dzC);
+                        double dC = hypotFast(dxC, dzC);
                         if (dC > 260.0) {
                             gx = ccX + dxC * (260.0 / dC);
                             gz = ccZ + dzC * (260.0 / dC);
@@ -621,7 +648,7 @@ public final class GreatMarshes {
             MacroHydro.TermInflow[] termIns = host.termInflows();
             axisX = host.termInTx();
             axisZ = host.termInTz();
-            double dl = Math.hypot(axisX, axisZ);
+            double dl = hypotFast(axisX, axisZ);
             if (dl <= 1e-6) { axisX = mc.flowDx(); axisZ = mc.flowDz(); }
             else { axisX /= dl; axisZ /= dl; }
             double rivW = 2.0 * host.termInHW();
@@ -668,7 +695,7 @@ public final class GreatMarshes {
             for (double[] cand : cands) {
                 double gx = cand[0], gz = cand[1];
                 double dxC = gx - ccX, dzC = gz - ccZ;
-                double dC = Math.hypot(dxC, dzC);
+                double dC = hypotFast(dxC, dzC);
                 if (dC > 220.0) {
                     gx = ccX + dxC * (220.0 / dC);
                     gz = ccZ + dzC * (220.0 / dC);
@@ -700,7 +727,7 @@ public final class GreatMarshes {
         int seaCnt = 0;
         double hSum = 0.0;
         for (double[] pp : probePts) {
-            double ph = MacroHydro.finalHeight(pp[0], pp[1]);
+            double ph = MacroHydro.finalHeightProbe(pp[0], pp[1]);
             if (ph < SEA - 0.5 && MacroHydro.nearestRiverEdgeWithin(pp[0], pp[1], 24.0, true) > 6.0) seaCnt++;
             hSum += ph;
         }
@@ -746,7 +773,7 @@ public final class GreatMarshes {
             for (int i = 0; i < GN; i++) {
                 int idx = j * GN + i;
                 double wx = originX + i * STEP;
-                double hm = MacroHydro.finalHeight(wx, wz);
+                double hm = MacroHydro.finalHeightProbe(wx, wz);
                 hMacroArr[idx] = hm;
                 h0[idx] = MacroErosion.preTalusForMarsh(wx, wz, hm);
 
@@ -781,7 +808,7 @@ public final class GreatMarshes {
                 boolean isRiv = Double.isFinite(nwl);
                 onRiver[idx] = isRiv;
 
-                if (!forb && !isRiv && Math.hypot(wx - centerGx, wz - centerGz) <= 210.0) {
+                if (!forb && !isRiv && hypotFast(wx - centerGx, wz - centerGz) <= 210.0) {
                     coreBuf[coreCnt++] = h0[idx];
                 }
             }
@@ -807,14 +834,14 @@ public final class GreatMarshes {
                     boolean seed = false;
                     if (termIns != null && termIns.length > 0) {
                         for (MacroHydro.TermInflow inf : termIns) {
-                            if (Math.hypot(wx - inf.x(), wz - inf.z()) <= Math.max(24.0, inf.hw() + 20.0)
+                            if (hypotFast(wx - inf.x(), wz - inf.z()) <= Math.max(24.0, inf.hw() + 20.0)
                                     || isNearTermInflowRay(wx, wz, inf.x(), inf.z(), inf.tx(), inf.tz(), inf.hw())) {
                                 seed = true;
                                 break;
                             }
                         }
                     } else {
-                        seed = Math.hypot(wx - host.termInX(), wz - host.termInZ()) <= Math.max(24.0, host.termInHW() + 20.0)
+                        seed = hypotFast(wx - host.termInX(), wz - host.termInZ()) <= Math.max(24.0, host.termInHW() + 20.0)
                             || isNearTermInflowRay(wx, wz, host.termInX(), host.termInZ(),
                                 host.termInTx(), host.termInTz(), host.termInHW());
                     }
@@ -888,7 +915,7 @@ public final class GreatMarshes {
             for (int i = 0; i < GN; i++) {
                 int idx = j * GN + i;
                 double wx = originX + i * STEP;
-                double rCenter = Math.hypot(wx - centerGx, wz - centerGz);
+                double rCenter = hypotFast(wx - centerGx, wz - centerGz);
                 double boxFade = 1.0 - sstep(462.0, 494.0, rCenter);
                 boxFadeArr[idx] = boxFade;
                 double forbNear = forbidden[idx] ? 0.0 : sstep(4.0, 16.0, forbDist[idx]);
@@ -905,7 +932,7 @@ public final class GreatMarshes {
                 double uA = (dx * axisX + dz * axisZ) / halfLen;
                 double uC = (-dx * axisZ + dz * axisX) / halfWid;
                 double shapeN = Relief.fbmPublic(s ^ 0x6A17L, qx, qz, 132.0, 2, 0.5);
-                double rWarped = Math.hypot(uA, uC) * (0.88 + 0.34 * shapeN);
+                double rWarped = hypotFast(uA, uC) * (0.88 + 0.34 * shapeN);
                 double rBox = Math.max(0.0, (rCenter - 275.0) / 145.0);
                 double rForb = Math.max(0.0, (148.0 - forbDist[idx]) / 104.0);
                 double rForeign = Math.max(0.0, (96.0 - foreignDist[idx]) / 68.0);
@@ -1258,7 +1285,7 @@ public final class GreatMarshes {
             for (int k = 2; k <= 4; k++) {
                 int hit = nearestAccepted(accepted, originX, originZ, spX[k], spZ[k]);
                 if (hit >= 0) {
-                    double d = Math.hypot(originX + (hit % GN) * STEP - spX[k], originZ + (hit / GN) * STEP - spZ[k]);
+                    double d = hypotFast(originX + (hit % GN) * STEP - spX[k], originZ + (hit / GN) * STEP - spZ[k]);
                     if (d < dInBest) dInBest = d;
                 }
             }
@@ -1266,7 +1293,7 @@ public final class GreatMarshes {
             for (int k = 8; k <= 10; k++) {
                 int hit = nearestAccepted(accepted, originX, originZ, spX[k], spZ[k]);
                 if (hit >= 0) {
-                    double d = Math.hypot(originX + (hit % GN) * STEP - spX[k], originZ + (hit / GN) * STEP - spZ[k]);
+                    double d = hypotFast(originX + (hit % GN) * STEP - spX[k], originZ + (hit / GN) * STEP - spZ[k]);
                     if (d < dOutBest) dOutBest = d;
                 }
             }
@@ -1276,7 +1303,7 @@ public final class GreatMarshes {
             List<double[]> inCands = new ArrayList<>(5);
             for (int k = 1; k <= inMaxK; k++) {
                 double rtx = spX[k + 1] - spX[k - 1], rtz = spZ[k + 1] - spZ[k - 1];
-                double rtl = Math.hypot(rtx, rtz);
+                double rtl = hypotFast(rtx, rtz);
                 double utx = rtl > 1e-6 ? rtx / rtl : axisX;
                 double utz = rtl > 1e-6 ? rtz / rtl : axisZ;
                 double[] pk = pickAcuteAnchorForK(accepted, originX, originZ, spX[k], spZ[k], utx, utz, true, 0.50, 420.0, -1);
@@ -1318,7 +1345,7 @@ public final class GreatMarshes {
                 List<double[]> outCands = new ArrayList<>(6);
                 for (int ok = outMinK; ok <= outMaxK; ok++) {
                     double rtx = spX[ok + 1] - spX[ok - 1], rtz = spZ[ok + 1] - spZ[ok - 1];
-                    double rtl = Math.hypot(rtx, rtz);
+                    double rtl = hypotFast(rtx, rtz);
                     double outUtx = rtl > 1e-6 ? rtx / rtl : axisX;
                     double outUtz = rtl > 1e-6 ? rtz / rtl : axisZ;
                     double[] pk = pickAcuteAnchorForK(accepted, originX, originZ, spX[ok], spZ[ok], outUtx, outUtz, false, 0.50, 420.0, deep);
@@ -1374,9 +1401,9 @@ public final class GreatMarshes {
             if (mc.qIn() >= 22.0) {
                 List<double[]> in2Cands = new ArrayList<>(4);
                 for (int k = 1; k <= inMaxK; k++) {
-                    if (Math.hypot(spX[k] - spX[bestInK], spZ[k] - spZ[bestInK]) < 45.0) continue;
+                    if (hypotFast(spX[k] - spX[bestInK], spZ[k] - spZ[bestInK]) < 45.0) continue;
                     double rtx = spX[k + 1] - spX[k - 1], rtz = spZ[k + 1] - spZ[k - 1];
-                    double rtl = Math.hypot(rtx, rtz);
+                    double rtl = hypotFast(rtx, rtz);
                     double utx = rtl > 1e-6 ? rtx / rtl : axisX;
                     double utz = rtl > 1e-6 ? rtz / rtl : axisZ;
                     double[] pk = pickAcuteAnchorForK(accepted, originX, originZ, spX[k], spZ[k], utx, utz, true, 0.50, 340.0, deepIn1);
@@ -1390,7 +1417,7 @@ public final class GreatMarshes {
                     int hitIn2 = (int) cand[1];
                     double utx = cand[5], utz = cand[6];
                     int deepIn2 = deepenIntoAccepted(accepted, distToWet, hitIn2);
-                    if (Math.hypot((deepIn2 % GN - deepIn1 % GN) * STEP, (deepIn2 / GN - deepIn1 / GN) * STEP) < 55.0) continue;
+                    if (hypotFast((deepIn2 % GN - deepIn1 % GN) * STEP, (deepIn2 / GN - deepIn1 / GN) * STEP) < 55.0) continue;
                     double wlIn2End = hWtArr[deepIn2];
                     double hwIn2 = Math.max(3.6, Math.min(8.5, spHW[k] * 0.44));
                     ChannelArc in2 = buildRiverToMarshChannelToNode(st.seed, spX[k], spZ[k], utx, utz,
@@ -1418,21 +1445,21 @@ public final class GreatMarshes {
                     host.termInHW(), host.termInLv(), mc.qIn())};
             for (int k = 0; k < ins.length; k++) {
                 MacroHydro.TermInflow inf = ins[k];
-                double tl = Math.hypot(inf.tx(), inf.tz());
+                double tl = hypotFast(inf.tx(), inf.tz());
                 double utx, utz;
                 if (tl > 1e-6) {
                     utx = inf.tx() / tl;
                     utz = inf.tz() / tl;
                 } else {
                     double dcx = centerGx - inf.x(), dcz = centerGz - inf.z();
-                    double dcl = Math.hypot(dcx, dcz);
+                    double dcl = hypotFast(dcx, dcz);
                     utx = dcl > 1e-6 ? dcx / dcl : axisX;
                     utz = dcl > 1e-6 ? dcz / dcl : axisZ;
                 }
                 double maxDist = (k == 0) ? 260.0 : 340.0;
                 int nearIdx = nearestAccepted(accepted, originX, originZ, inf.x(), inf.z());
                 double dNear = nearIdx >= 0
-                    ? Math.hypot(originX + (nearIdx % GN) * STEP - inf.x(), originZ + (nearIdx / GN) * STEP - inf.z())
+                    ? hypotFast(originX + (nearIdx % GN) * STEP - inf.x(), originZ + (nearIdx / GN) * STEP - inf.z())
                     : Double.POSITIVE_INFINITY;
                 if (termEngulf && dNear <= Math.min(10.0, inf.hw() + 1.5)) continue;
 
@@ -1444,13 +1471,13 @@ public final class GreatMarshes {
                 int deepEntry = deepenIntoAccepted(accepted, distToWet, entryIdx);
                 double lx = originX + (deepEntry % GN) * STEP;
                 double lz = originZ + (deepEntry / GN) * STEP;
-                double distIn = Math.hypot(lx - inf.x(), lz - inf.z());
+                double distIn = hypotFast(lx - inf.x(), lz - inf.z());
                 if (distIn <= 4.0) continue;
 
                 double s1 = Math.min(48.0, 0.38 * distIn);
                 double p1x = inf.x() + utx * s1, p1z = inf.z() + utz * s1;
                 double p2x = lx - 0.30 * (lx - inf.x()), p2z = lz - 0.30 * (lz - inf.z());
-                double hm0 = MacroHydro.finalHeight(inf.x(), inf.z());
+                double hm0 = MacroHydro.finalHeightProbe(inf.x(), inf.z());
                 double hPre0 = MacroErosion.preTalusForMarsh(inf.x(), inf.z(), hm0);
                 double directLv = MacroHydro.waterLevelForBed(inf.x(), inf.z(), hPre0);
                 double lvStart;
@@ -1760,9 +1787,7 @@ public final class GreatMarshes {
                                                  double[] spillRelOut) {
         Arrays.fill(spillRelOut, Double.POSITIVE_INFINITY);
         boolean[] closed = new boolean[GNN];
-        double[] heapV = new double[GNN * 2];
-        int[] heapI = new int[GNN * 2];
-        int[] heapLen = {0};
+        IntMinHeap heap = new IntMinHeap(GNN);
 
         for (int j = 0; j < GN; j++) {
             for (int i = 0; i < GN; i++) {
@@ -1773,7 +1798,7 @@ public final class GreatMarshes {
                     double vRel = forbFloor[idx] - wTop;
                     spillRelOut[idx] = vRel;
                     closed[idx] = true;
-                    heapPush(heapV, heapI, heapLen, vRel, idx);
+                    heap.push(idx, vRel);
                 } else if (riverPortal[idx]) {
                     spillRelOut[idx] = SPILL_MARGIN + 0.5;
                     closed[idx] = true;
@@ -1783,15 +1808,14 @@ public final class GreatMarshes {
                         : Math.min(hDep[idx] - wTop, -0.1);
                     spillRelOut[idx] = vRel;
                     closed[idx] = true;
-                    heapPush(heapV, heapI, heapLen, vRel, idx);
+                    heap.push(idx, vRel);
                 }
             }
         }
 
-        while (heapLen[0] > 0) {
-            int topIdx = heapI[0];
-            double topSpillRel = heapV[0];
-            heapPop(heapV, heapI, heapLen);
+        while (!heap.isEmpty()) {
+            int topIdx = heap.popIndex();
+            double topSpillRel = heap.lastPoppedKey();
             int ui = topIdx % GN, uj = topIdx / GN;
             for (int k = 0; k < 8; k++) {
                 int vi = ui + NB8_DX[k], vj = uj + NB8_DZ[k];
@@ -1801,7 +1825,7 @@ public final class GreatMarshes {
                 double cand = Math.max(topSpillRel, hDep[v] - voxelWaterTop(hWtArr[v]));
                 spillRelOut[v] = cand;
                 closed[v] = true;
-                heapPush(heapV, heapI, heapLen, cand, v);
+                heap.push(v, cand);
             }
         }
     }
@@ -1819,38 +1843,6 @@ public final class GreatMarshes {
         return c;
     }
 
-    private static void heapPush(double[] hv, int[] hi, int[] len, double v, int idx) {
-        int k = len[0]++;
-        while (k > 0) {
-            int p = (k - 1) >>> 1;
-            if (hv[p] < v || (hv[p] == v && hi[p] < idx)) break;
-            hv[k] = hv[p];
-            hi[k] = hi[p];
-            k = p;
-        }
-        hv[k] = v;
-        hi[k] = idx;
-    }
-
-    private static void heapPop(double[] hv, int[] hi, int[] len) {
-        int n = --len[0];
-        if (n <= 0) return;
-        double lv = hv[n];
-        int li = hi[n];
-        int k = 0, half = n >>> 1;
-        while (k < half) {
-            int c = (k << 1) + 1;
-            int r = c + 1;
-            if (r < n && (hv[r] < hv[c] || (hv[r] == hv[c] && hi[r] < hi[c]))) c = r;
-            if (lv < hv[c] || (lv == hv[c] && li < hi[c])) break;
-            hv[k] = hv[c];
-            hi[k] = hi[c];
-            k = c;
-        }
-        hv[k] = lv;
-        hi[k] = li;
-    }
-
     private static ChannelArc buildSaddleChannel(long seed, int satStart, int primaryComp, int[] compId,
                                                  double[] hDep, double[] hWtArr, boolean[] forbidden, boolean[] onRiver,
                                                  double originX, double originZ,
@@ -1859,18 +1851,15 @@ public final class GreatMarshes {
         int[] parent = new int[GNN];
         Arrays.fill(cost, Double.POSITIVE_INFINITY);
         Arrays.fill(parent, -1);
-        double[] heapV = new double[GNN * 4];
-        int[] heapI = new int[GNN * 4];
-        int[] heapLen = {0};
+        IntMinHeap heap = new IntMinHeap(GNN);
 
         cost[satStart] = 0.0;
-        heapPush(heapV, heapI, heapLen, 0.0, satStart);
+        heap.push(satStart, 0.0);
         int goal = -1;
 
-        while (heapLen[0] > 0) {
-            int u = heapI[0];
-            double cu = heapV[0];
-            heapPop(heapV, heapI, heapLen);
+        while (!heap.isEmpty()) {
+            int u = heap.popIndex();
+            double cu = heap.lastPoppedKey();
             if (cu > cost[u] + 1e-9) continue;
             if (compId[u] == primaryComp) {
                 goal = u;
@@ -1891,8 +1880,8 @@ public final class GreatMarshes {
                 if (nc < cost[v]) {
                     cost[v] = nc;
                     parent[v] = u;
-                    if (heapLen[0] < heapV.length) {
-                        heapPush(heapV, heapI, heapLen, nc, v);
+                    if (heap.size() < GNN * 4) {
+                        heap.push(v, nc);
                     }
                 }
             }
@@ -1938,7 +1927,7 @@ public final class GreatMarshes {
         int fn = xs.length;
         double[] lvs = new double[fn], hws = new double[fn], deps = new double[fn];
         double dxC = xs[fn - 1] - xs[0], dzC = zs[fn - 1] - zs[0];
-        double dC = Math.hypot(dxC, dzC);
+        double dC = hypotFast(dxC, dzC);
         double nx = dC > 1e-6 ? -dzC / dC : 0.0;
         double nz = dC > 1e-6 ? dxC / dC : 0.0;
         double lv0 = hWtArr[satStart], lv1 = hWtArr[goal];
@@ -2051,9 +2040,9 @@ public final class GreatMarshes {
 
     private static boolean isNearTermInflowRay(double wx, double wz, double ix, double iz,
                                                double rtx, double rtz, double hw) {
-        double tl = Math.hypot(rtx, rtz);
+        double tl = hypotFast(rtx, rtz);
         if (tl <= 1e-6) {
-            return Math.hypot(wx - ix, wz - iz) <= hw + 14.0;
+            return hypotFast(wx - ix, wz - iz) <= hw + 14.0;
         }
         double utx = rtx / tl, utz = rtz / tl;
         double dx = wx - ix, dz = wz - iz;
@@ -2072,7 +2061,7 @@ public final class GreatMarshes {
             double l2 = vx * vx + vz * vz;
             double t = l2 > 1e-9 ? Math.max(0.0, Math.min(1.0, ((wx - ax) * vx + (wz - az) * vz) / l2)) : 0.0;
             double px = ax + vx * t, pz = az + vz * t;
-            double d = Math.hypot(wx - px, wz - pz);
+            double d = hypotFast(wx - px, wz - pz);
             double hw = (spHW != null && i + 1 < spHW.length)
                 ? (spHW[i] + (spHW[i + 1] - spHW[i]) * t)
                 : 0.0;
@@ -2097,9 +2086,9 @@ public final class GreatMarshes {
             if (!accepted[idx]) continue;
             double wx = originX + (idx % GN) * STEP;
             double wz = originZ + (idx / GN) * STEP;
-            if (excludeNode >= 0 && Math.hypot(wx - exX, wz - exZ) < 55.0) continue;
+            if (excludeNode >= 0 && hypotFast(wx - exX, wz - exZ) < 55.0) continue;
             double dx = wx - rx, dz = wz - rz;
-            double dist = Math.hypot(dx, dz);
+            double dist = hypotFast(dx, dz);
             if (dist <= 4.0 || dist > maxDist) continue;
             double cos = isInlet
                 ? (dx * utx + dz * utz) / dist
@@ -2137,11 +2126,7 @@ public final class GreatMarshes {
     }
 
     private static double pointSegDist2(double px, double pz, double ax, double az, double bx, double bz) {
-        double vx = bx - ax, vz = bz - az;
-        double l2 = vx * vx + vz * vz;
-        double t = l2 > 1e-9 ? Math.max(0.0, Math.min(1.0, ((px - ax) * vx + (pz - az) * vz) / l2)) : 0.0;
-        double dx = px - (ax + vx * t), dz = pz - (az + vz * t);
-        return dx * dx + dz * dz;
+        return ChannelProfile.pointSegDist2(px, pz, ax, az, bx, bz);
     }
 
     private static ChannelArc buildRiverToMarshChannelToNode(long seed, double rx, double rz, double rTx, double rTz,
@@ -2150,8 +2135,8 @@ public final class GreatMarshes {
         double lx = originX + (hitIdx % GN) * STEP;
         double lz = originZ + (hitIdx / GN) * STEP;
         double dxC = lx - rx, dzC = lz - rz;
-        double dist = Math.hypot(dxC, dzC);
-        double tl = Math.hypot(rTx, rTz);
+        double dist = hypotFast(dxC, dzC);
+        double tl = hypotFast(rTx, rTz);
         double utx = tl > 1e-6 ? rTx / tl : dxC / dist;
         double utz = tl > 1e-6 ? rTz / tl : dzC / dist;
         double side = ((-utz) * dxC + utx * dzC) >= 0.0 ? 1.0 : -1.0;
@@ -2186,7 +2171,7 @@ public final class GreatMarshes {
                 int i = i0 + di;
                 if (i >= 0 && i < GN && accepted[j * GN + i]) {
                     double gx = originX + i * STEP, gz = originZ + j * STEP;
-                    if (Math.hypot(x - gx, z - gz) <= STEP * 1.1) return true;
+                    if (hypotFast(x - gx, z - gz) <= STEP * 1.1) return true;
                 }
             }
         }
@@ -2201,7 +2186,7 @@ public final class GreatMarshes {
         if (arc == null || arc.xs.length < 2) return false;
         double[] cumS = new double[arc.xs.length];
         for (int i = 1; i < arc.xs.length; i++) {
-            cumS[i] = cumS[i - 1] + Math.hypot(arc.xs[i] - arc.xs[i - 1], arc.zs[i] - arc.zs[i - 1]);
+            cumS[i] = cumS[i - 1] + hypotFast(arc.xs[i] - arc.xs[i - 1], arc.zs[i] - arc.zs[i - 1]);
         }
         double totalLen = cumS[arc.xs.length - 1];
         double rEndX = riverAtStart ? arc.xs[0] : arc.xs[arc.xs.length - 1];
@@ -2217,7 +2202,7 @@ public final class GreatMarshes {
                 double sEnd = totalLen - sStart;
                 double dRiverEnd = Math.min(riverAtStart ? sStart : 1e9, riverAtEnd ? sEnd : 1e9);
 
-                double hm = MacroHydro.finalHeight(px, pz);
+                double hm = MacroHydro.finalHeightProbe(px, pz);
                 double hPre = MacroErosion.preTalusForMarsh(px, pz, hm);
                 if (hPre > lv + maxCutHill) return false;
                 double dep = sub == 0 ? arc.depths[i] : 0.5 * (arc.depths[i] + arc.depths[i + 1]);
@@ -2240,7 +2225,7 @@ public final class GreatMarshes {
                         if (dRiverEnd <= 28.0) {
                             if (re <= 4.0 && hostEd > 14.0) return false;
                             inHostMouth = true;
-                        } else if (Math.hypot(px - rEndX, pz - rEndZ) <= 90.0 && hostEd <= 8.0) {
+                        } else if (hypotFast(px - rEndX, pz - rEndZ) <= 90.0 && hostEd <= 8.0) {
                             if (re <= 4.0 && hostEd > 14.0) return false;
                             inHostMouth = true;
                         }
@@ -2255,18 +2240,18 @@ public final class GreatMarshes {
                     // 自然岸堤高度自洽检查：禁止在低矮无岸处强筑高堤，要求湿域外的两岸自然地形距水面余量在 1.2 格内
                     if (i + 1 < arc.xs.length) {
                         double sx = arc.xs[i + 1] - arc.xs[i], sz = arc.zs[i + 1] - arc.zs[i];
-                        double sl = Math.hypot(sx, sz);
+                        double sl = hypotFast(sx, sz);
                         if (sl > 1e-6) {
                             double nx = -sz / sl, nz = sx / sl;
                             double bankOff = hw + 3.0;
                             double lx = px + nx * bankOff, lz = pz + nz * bankOff;
                             double rx = px - nx * bankOff, rz = pz - nz * bankOff;
                             if (!isInOrNearAccepted(accepted, originX, originZ, lx, lz)) {
-                                double hL = MacroErosion.preTalusForMarsh(lx, lz, MacroHydro.finalHeight(lx, lz));
+                                double hL = MacroErosion.preTalusForMarsh(lx, lz, MacroHydro.finalHeightProbe(lx, lz));
                                 if (hL < containFloor(lv) - MAX_LEVEE_LIFT) return false;
                             }
                             if (!isInOrNearAccepted(accepted, originX, originZ, rx, rz)) {
-                                double hR = MacroErosion.preTalusForMarsh(rx, rz, MacroHydro.finalHeight(rx, rz));
+                                double hR = MacroErosion.preTalusForMarsh(rx, rz, MacroHydro.finalHeightProbe(rx, rz));
                                 if (hR < containFloor(lv) - MAX_LEVEE_LIFT) return false;
                             }
                         }
@@ -2296,9 +2281,9 @@ public final class GreatMarshes {
                                                            double lvStart, double lvEnd, double hwStart, double hwEnd,
                                                            double depth, double maxCutHill, List<ChannelArc> existingChans) {
         double dxGoal = lx - rx, dzGoal = lz - rz;
-        double dGoal = Math.hypot(dxGoal, dzGoal);
+        double dGoal = hypotFast(dxGoal, dzGoal);
         if (dGoal <= 1e-6) return null;
-        double tl = Math.hypot(rTx, rTz);
+        double tl = hypotFast(rTx, rTz);
         double utx = tl > 1e-6 ? rTx / tl : dxGoal / dGoal;
         double utz = tl > 1e-6 ? rTz / tl : dzGoal / dGoal;
         double dirX, dirZ;
@@ -2331,19 +2316,16 @@ public final class GreatMarshes {
         int[] parent = new int[GNN];
         Arrays.fill(cost, Double.POSITIVE_INFINITY);
         Arrays.fill(parent, -1);
-        double[] heapV = new double[GNN * 4];
-        int[] heapI = new int[GNN * 4];
-        int[] heapLen = {0};
+        IntMinHeap heap = new IntMinHeap(GNN);
 
         cost[startIdx] = 0.0;
-        heapPush(heapV, heapI, heapLen, 0.0, startIdx);
+        heap.push(startIdx, 0.0);
         boolean found = false;
         boolean hasExisting = existingChans != null && !existingChans.isEmpty();
 
-        while (heapLen[0] > 0) {
-            int u = heapI[0];
-            double cu = heapV[0];
-            heapPop(heapV, heapI, heapLen);
+        while (!heap.isEmpty()) {
+            int u = heap.popIndex();
+            double cu = heap.lastPoppedKey();
             if (cu > cost[u] + 1e-9) continue;
             if (u == goalIdx) {
                 found = true;
@@ -2379,8 +2361,8 @@ public final class GreatMarshes {
                 if (nc < cost[v]) {
                     cost[v] = nc;
                     parent[v] = u;
-                    if (heapLen[0] < heapV.length) {
-                        heapPush(heapV, heapI, heapLen, nc, v);
+                    if (heap.size() < GNN * 4) {
+                        heap.push(v, nc);
                     }
                 }
             }
@@ -2439,7 +2421,7 @@ public final class GreatMarshes {
 
         double[] cumS = new double[pxs.length];
         for (int i = 1; i < pxs.length; i++) {
-            cumS[i] = cumS[i - 1] + Math.hypot(pxs[i] - pxs[i - 1], pzs[i] - pzs[i - 1]);
+            cumS[i] = cumS[i - 1] + hypotFast(pxs[i] - pxs[i - 1], pzs[i] - pzs[i - 1]);
         }
         double totalLen = cumS[pxs.length - 1];
         if (totalLen <= 1e-6) return null;
@@ -2480,7 +2462,7 @@ public final class GreatMarshes {
                                             double x2, double z2, double x3, double z3,
                                             double lv0, double lv1, double hw0, double hw1, double depth0, double depth1) {
         double dxC = x3 - x0, dzC = z3 - z0;
-        double dC = Math.hypot(dxC, dzC);
+        double dC = hypotFast(dxC, dzC);
         int n = Math.max(16, Math.min(32, (int) Math.ceil(dC / 10.0) + 1));
         double[] xs = new double[n], zs = new double[n], lvs = new double[n], hws = new double[n], deps = new double[n];
         double nx = dC > 1e-6 ? -dzC / dC : 0.0;
@@ -2540,31 +2522,18 @@ public final class GreatMarshes {
         double bestDChan = Double.POSITIVE_INFINITY;
         double bestChanBed = Double.NaN;
         double bestChanLv = Double.NaN;
+        double[] cs = CHAN_SCRATCH.get();
         for (ChannelArc arc : b.channels) {
             if (x < arc.minX || x > arc.maxX || z < arc.minZ || z > arc.maxZ) continue;
-            double bestD2 = Double.POSITIVE_INFINITY;
-            double lv = localWL, hw = 5.0, dep = 2.0;
-            for (int i = 0; i + 1 < arc.xs.length; i++) {
-                double ax = arc.xs[i], az = arc.zs[i];
-                double vx = arc.xs[i + 1] - ax, vz = arc.zs[i + 1] - az;
-                double l2 = vx * vx + vz * vz;
-                double t = l2 > 1e-9 ? Math.max(0.0, Math.min(1.0, ((x - ax) * vx + (z - az) * vz) / l2)) : 0.0;
-                double px = ax + vx * t, pz = az + vz * t;
-                double d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
-                if (d2 < bestD2) {
-                    bestD2 = d2;
-                    lv = arc.lvs[i] + (arc.lvs[i + 1] - arc.lvs[i]) * t;
-                    hw = arc.hws[i] + (arc.hws[i + 1] - arc.hws[i]) * t;
-                    dep = arc.depths[i] + (arc.depths[i + 1] - arc.depths[i]) * t;
-                }
-            }
-            double dc = Math.sqrt(bestD2) - hw;
+            ChannelProfile.samplePolylineChannelInto(x, z, arc.xs, arc.zs, arc.lvs, arc.hws, arc.depths, localWL, cs);
+            double bestDist = Math.sqrt(cs[0]);
+            double lv = cs[1], hw = cs[2], dep = cs[3];
+            double dc = bestDist - hw;
             if (dc < bestDChan) {
                 bestDChan = dc;
                 bestChanLv = lv;
                 if (dc < 0.0) {
-                    double u = Math.min(1.0, Math.sqrt(bestD2) / Math.max(0.5, hw));
-                    bestChanBed = lv - Math.max(1.05, dep * (1.0 - Math.pow(u, 1.8)));
+                    bestChanBed = ChannelProfile.parabolicBed(bestDist, hw, lv, dep, 1.8, 1.05);
                 } else {
                     bestChanBed = lv + 0.35;
                 }
@@ -2600,14 +2569,14 @@ public final class GreatMarshes {
         int n = arc.xs.length;
         double[] cumS = new double[n];
         for (int i = 1; i < n; i++) {
-            cumS[i] = cumS[i - 1] + Math.hypot(arc.xs[i] - arc.xs[i - 1], arc.zs[i] - arc.zs[i - 1]);
+            cumS[i] = cumS[i - 1] + hypotFast(arc.xs[i] - arc.xs[i - 1], arc.zs[i] - arc.zs[i - 1]);
         }
         double totalLen = cumS[n - 1];
         if (totalLen <= 1e-6) return;
         arc.lvs[0] = lvStart;
         arc.lvs[n - 1] = effectiveWL;
         for (int i = 1; i <= n - 2; i++) {
-            double hm = MacroHydro.finalHeight(arc.xs[i], arc.zs[i]);
+            double hm = MacroHydro.finalHeightProbe(arc.xs[i], arc.zs[i]);
             double hPre = MacroErosion.preTalusForMarsh(arc.xs[i], arc.zs[i], hm);
             double lvLin = lvStart + (effectiveWL - lvStart) * (cumS[i] / totalLen);
             double lvTarget = Math.max(effectiveWL, Math.min(lvLin, hPre - 0.45));
@@ -2632,7 +2601,7 @@ public final class GreatMarshes {
             double[] dWet = new double[n];
             double[] locWt = new double[n];
             for (int i = 0; i < n; i++) {
-                if (i > 0) cumS[i] = cumS[i - 1] + Math.hypot(arc.xs[i] - arc.xs[i - 1], arc.zs[i] - arc.zs[i - 1]);
+                if (i > 0) cumS[i] = cumS[i - 1] + hypotFast(arc.xs[i] - arc.xs[i - 1], arc.zs[i] - arc.zs[i - 1]);
                 dWet[i] = sampleGridBilinear(distToWet, originX, originZ, arc.xs[i], arc.zs[i]);
                 double w = sampleGridBilinear(hWtArr, originX, originZ, arc.xs[i], arc.zs[i]);
                 locWt[i] = (stepped && w < 150.0) ? (Math.floor(w) + 0.99) : effectiveWL;

@@ -4,6 +4,7 @@ import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import com.wegener.climate.ClimateZone;
+import java.lang.ref.WeakReference;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -41,9 +42,11 @@ public final class WegenerBiomeSource extends BiomeSource {
         ).apply(instance, instance.stable(WegenerBiomeSource::fromCodec))
     );
 
+    private static volatile WeakReference<Biome> FROZEN_RIVER_REF;
+
     private final HolderSet<Biome> biomes;
     private final Map<ClimateZone, Holder<Biome>> byZone = new EnumMap<>(ClimateZone.class);
-    private final Map<ClimateZone, Holder<Biome>> resolvedByZone = new EnumMap<>(ClimateZone.class);
+    private final Holder<Biome>[] resolvedByOrdinal;
     private final Holder<Biome> lushCaves;
     private final Holder<Biome> dripstoneCaves;
     private final Holder<Biome> deepDark;
@@ -94,9 +97,23 @@ public final class WegenerBiomeSource extends BiomeSource {
         this.dripstoneCaves = drip;
         this.deepDark = deep;
         this.fallback = byZone.getOrDefault(ClimateZone.PLAINS, biomes.iterator().next());
-        for (ClimateZone zone : ClimateZone.values()) {
-            resolvedByZone.put(zone, resolveHolder(zone));
+        ClimateZone[] zones = ClimateZone.values();
+        @SuppressWarnings("unchecked")
+        Holder<Biome>[] byOrd = (Holder<Biome>[]) new Holder[zones.length];
+        for (ClimateZone zone : zones) {
+            byOrd[zone.ordinal()] = resolveHolder(zone);
         }
+        this.resolvedByOrdinal = byOrd;
+        Holder<Biome> fr = byZone.get(ClimateZone.FROZEN_RIVER);
+        if (fr != null && fr.isBound()) {
+            FROZEN_RIVER_REF = new WeakReference<>(fr.value());
+        }
+    }
+
+    /** 以对象引用标识判定是否为 {@code minecraft:frozen_river}（免依赖硬编码水色魔数，抗数据包修改水色）。 */
+    public static boolean isFrozenRiverBiome(Biome biome) {
+        WeakReference<Biome> ref = FROZEN_RIVER_REF;
+        return ref != null && ref.get() == biome;
     }
 
     private Holder<Biome> resolveHolder(ClimateZone zone) {
@@ -112,7 +129,7 @@ public final class WegenerBiomeSource extends BiomeSource {
             case GREAT_MARSH -> new ClimateZone[]{ClimateZone.SWAMP, ClimateZone.PLAINS};
             case REDWOOD_FOREST -> new ClimateZone[]{ClimateZone.OLD_GROWTH_SPRUCE_TAIGA, ClimateZone.TAIGA};
             case ACTIVE_VOLCANO, EXTINCT_VOLCANO, GEOTHERMAL_CALDERA, VOLCANIC_ISLAND -> new ClimateZone[]{ClimateZone.STONY_PEAKS};
-            default -> WegenerBiomeLocator.isOceanZone(zone) ? new ClimateZone[]{ClimateZone.OCEAN} : new ClimateZone[0];
+            default -> zone.isOcean() ? new ClimateZone[]{ClimateZone.OCEAN} : new ClimateZone[0];
         };
         for (ClimateZone alt : alts) {
             Holder<Biome> h = byZone.get(alt);
@@ -122,7 +139,9 @@ public final class WegenerBiomeSource extends BiomeSource {
     }
 
     public Holder<Biome> holderForZone(ClimateZone zone) {
-        return resolvedByZone.getOrDefault(zone, fallback);
+        if (zone == null) return fallback;
+        Holder<Biome> h = resolvedByOrdinal[zone.ordinal()];
+        return h != null ? h : fallback;
     }
 
     @Override
@@ -131,6 +150,7 @@ public final class WegenerBiomeSource extends BiomeSource {
     }
 
     public static void clearState() {
+        FROZEN_RIVER_REF = null;
         WegenerBiomeLocator.clearState();
     }
 
@@ -195,13 +215,10 @@ public final class WegenerBiomeSource extends BiomeSource {
             if (tz != null) targetZones.add(tz);
             else hasUnknownSurface = true;
             String id = h.unwrapKey().map(k -> k.location().toString()).orElse("");
-            boolean isOcean = id.contains("ocean");
+            boolean isOcean = tz != null ? tz.isOcean() : id.contains("ocean");
             if (!isOcean) allOcean = false;
-            if (isOcean || id.contains("river")) allLand = false;
-            boolean isVolc = "wegener:active_volcano".equals(id)
-                || "wegener:extinct_volcano".equals(id)
-                || "wegener:geothermal_caldera".equals(id)
-                || "wegener:volcanic_island".equals(id);
+            if (isOcean || tz == ClimateZone.RIVER || tz == ClimateZone.FROZEN_RIVER || (tz == null && id.contains("river"))) allLand = false;
+            boolean isVolc = tz != null && tz.isVolcano();
             if (!isVolc) allVolcano = false;
         }
 
@@ -250,10 +267,10 @@ public final class WegenerBiomeSource extends BiomeSource {
 
     private ClimateZone zoneForHolder(Holder<Biome> holder) {
         String id = holder.unwrapKey().map(k -> k.location().toString()).orElse("");
+        ClimateZone direct = ClimateZone.byBiomeKey(id);
+        if (direct != null) return direct;
         for (var e : byZone.entrySet()) {
             if (e.getValue().equals(holder)) return e.getKey();
-            String zid = e.getKey().biomeKey;
-            if (zid.equals(id)) return e.getKey();
         }
         return null;
     }

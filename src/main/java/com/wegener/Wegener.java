@@ -8,6 +8,7 @@ import com.wegener.worldgen.WegenerClimateSync;
 import com.wegener.worldgen.WegenerStructureRules;
 import com.wegener.worldgen.WegenerTreeEvents;
 import com.wegener.worldgen.WegenerWorldGen;
+import com.wegener.worldgen.WegenerWorldLifecycle;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -62,28 +63,19 @@ public final class Wegener {
         if (FMLEnvironment.dist == Dist.CLIENT) {
             WegenerClientEvents.register(modEventBus, modContainer);
         }
+        WegenerWorldLifecycle.setRuntimeCacheHook(() -> {
+            WegenerStructureRules.onServerStopped();
+            com.wegener.worldgen.WegenerFeatureFilters.clearCache();
+            com.wegener.worldgen.WegenerBiomeSource.clearState();
+            com.wegener.worldgen.WegenerBiomeLandforms.clearState();
+        });
         NeoForge.EVENT_BUS.addListener((ServerAboutToStartEvent event) ->
             WegenerClimateSync.setLocalServerRunning(true)
         );
         NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> {
             try {
                 WegenerClimateSync.setServerActive(false);
-                WegenerStructureRules.onServerStopped();
-                com.wegener.worldgen.WegenerFeatureFilters.clearCache();
-                com.wegener.worldgen.WegenerBiomeSource.clearState();
-                com.wegener.worldgen.DeepCavernsPlanner.clearState();
-                com.wegener.worldgen.CoastalCarverPlanner.clearState();
-                com.wegener.worldgen.FrozenOceanPlanner.clearState();
-                com.wegener.worldgen.BlueIcePlanner.clearState();
-                com.wegener.worldgen.WegenerBiomeLandforms.clearState();
-                com.wegener.worldgen.VolcanicLavaFlows.clearState();
-                com.wegener.erosion.MacroErosion.clearState();
-                com.wegener.hydro.MacroHydro.clearState();
-                com.wegener.climate.MacroClimate.clearState();
-                com.wegener.terrain.Relief.clearState();
-                com.wegener.terrain.Geology.clearState();
-                com.wegener.terrain.Geothermal.clearState();
-                com.wegener.terrain.macro.MacroTerrain.clearState();
+                WegenerWorldLifecycle.clearAllCaches();
             } finally {
                 WegenerClimateSync.setLocalServerRunning(false);
             }

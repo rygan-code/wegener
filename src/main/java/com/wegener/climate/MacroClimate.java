@@ -1,6 +1,7 @@
 package com.wegener.climate;
 
 import com.wegener.terrain.macro.MacroTerrain;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -134,7 +135,7 @@ public final class MacroClimate {
             sAbsPhi[i] = (1.0 - alpha) * qMeanPhi[i];
             EBM_SABS[i] = sAbsPhi[i];
             double qSemiEq = 24.0 * cosP * cosP;
-            EBM_QABS1[i] = (1.0 - alpha) * Math.hypot(qHarm1Phi[i], qSemiEq);
+            EBM_QABS1[i] = (1.0 - alpha) * Math.sqrt(qHarm1Phi[i] * qHarm1Phi[i] + qSemiEq * qSemiEq);
         }
         // 在 x = sin(phi) ∈ [0,1] 上投影至 Legendre 偶数阶模态 P0, P2, P4 并解析求解 North 能量平衡方程
         double s0Hat = 0.0, s2Hat = 0.0, s4Hat = 0.0;
@@ -183,13 +184,105 @@ public final class MacroClimate {
         return interpLut(EBM_SABS, g);
     }
 
+    private static final int TOPO16_STEP = 16;
+
+    private static final class Topo16Tile {
+        final long key;
+        final java.util.concurrent.atomic.AtomicReferenceArray<double[]> nodes =
+            new java.util.concurrent.atomic.AtomicReferenceArray<>(64);
+        Topo16Tile(long key) { this.key = key; }
+    }
+
+    private static final class Topo16Gen {
+        static final int CAP = 2048;
+        static final int MASK = CAP - 1;
+        static final int GEN_MAX = 1024;
+        final java.util.concurrent.atomic.AtomicReferenceArray<Topo16Tile> slots =
+            new java.util.concurrent.atomic.AtomicReferenceArray<>(CAP);
+        final java.util.concurrent.atomic.AtomicInteger count = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        Topo16Tile get(long key) {
+            int idx = (int) (key ^ (key >>> 32)) & MASK;
+            for (int p = 0; p < 16; p++) {
+                Topo16Tile t = slots.get((idx + p) & MASK);
+                if (t == null) return null;
+                if (t.key == key) return t;
+            }
+            return null;
+        }
+
+        Topo16Tile putIfAbsent(Topo16Tile cand) {
+            long key = cand.key;
+            int idx = (int) (key ^ (key >>> 32)) & MASK;
+            for (int p = 0; p < 16; p++) {
+                int slot = (idx + p) & MASK;
+                Topo16Tile cur = slots.get(slot);
+                if (cur == null) {
+                    if (slots.compareAndSet(slot, null, cand)) {
+                        count.incrementAndGet();
+                        return cand;
+                    }
+                    cur = slots.get(slot);
+                }
+                if (cur != null && cur.key == key) {
+                    return cur;
+                }
+            }
+            return null;
+        }
+    }
+
+    private static final class Topo16Pair {
+        final Topo16Gen hot;
+        final Topo16Gen prev;
+        Topo16Pair(Topo16Gen hot, Topo16Gen prev) {
+            this.hot = hot;
+            this.prev = prev;
+        }
+    }
+
+    private static final class Topo16Cache {
+        final java.util.concurrent.atomic.AtomicReference<Topo16Pair> pair =
+            new java.util.concurrent.atomic.AtomicReference<>(new Topo16Pair(new Topo16Gen(), null));
+
+        Topo16Tile getOrCreate(int tx, int tz) {
+            long key = com.wegener.util.HashKeys.of(tx, tz);
+            for (int attempt = 0; attempt < 3; attempt++) {
+                Topo16Pair p = pair.get();
+                Topo16Tile t = p.hot.get(key);
+                if (t != null) return t;
+                if (p.prev != null) {
+                    t = p.prev.get(key);
+                    if (t != null) {
+                        if (p.hot.count.get() < Topo16Gen.GEN_MAX) {
+                            Topo16Tile promoted = p.hot.putIfAbsent(t);
+                            if (promoted != null) return promoted;
+                        }
+                        return t;
+                    }
+                }
+                if (p.hot.count.get() >= Topo16Gen.GEN_MAX) {
+                    pair.compareAndSet(p, new Topo16Pair(new Topo16Gen(), p.hot));
+                    continue;
+                }
+                Topo16Tile fresh = new Topo16Tile(key);
+                Topo16Tile installed = p.hot.putIfAbsent(fresh);
+                if (installed != null) return installed;
+                pair.compareAndSet(p, new Topo16Pair(new Topo16Gen(), p.hot));
+            }
+            return new Topo16Tile(key);
+        }
+    }
+
     private static final class State {
         final long seed, epoch;
         final double phase;
         final ConcurrentHashMap<Long, Cell> cells = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, CompletableFuture<Cell>> cellsInFlight = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> hcells = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> realm = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> coast = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, CompletableFuture<double[]>> coastInFlight = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> landFrac512 = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> landElev1024 = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, double[]> landElevSmooth1024 = new ConcurrentHashMap<>();
@@ -199,6 +292,7 @@ public final class MacroClimate {
         final ConcurrentHashMap<Long, Double> oceanDt = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Double> oceanDtSmooth = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Boolean> enclosedSubSea256 = new ConcurrentHashMap<>();
+        final Topo16Cache topo16 = new Topo16Cache();
         State(long seed, long epoch, double phase) {
             this.seed = seed;
             this.epoch = epoch;
@@ -231,6 +325,11 @@ public final class MacroClimate {
     public static void clearState() {
         STATE = null;
         com.wegener.util.SeedEpoch.nextClimate();
+    }
+
+    /** {@link #clearState()} 兼容别名。 */
+    public static void clearCache() {
+        clearState();
     }
 
     private static State requireState() {
@@ -342,12 +441,13 @@ public final class MacroClimate {
     private static void windUpwindGInto(double g, double poleSign, double[] out2) {
         double pGradPole = zonalSlpGradPoleward(g, 0) + 14.0 * Math.exp(-Math.pow(g / 0.09, 2));
         double f = Math.sin(0.5 * Math.PI * g);
-        double fEff = Math.hypot(f, 0.32 * Math.exp(-Math.pow(g / 0.12, 2)));
+        double fReg = 0.32 * Math.exp(-Math.pow(g / 0.12, 2));
+        double fEff = Math.sqrt(f * f + fReg * fReg);
         double gam = 0.22 * smooth01(g / 0.12) * (1.0 - smooth01((g - 0.86) / 0.14));
         double denom = fEff * fEff + gam * gam;
         double u = (-fEff * pGradPole) / Math.max(1e-6, denom);
         double vp = (-gam * pGradPole) / Math.max(1e-6, denom);
-        double spd = Math.hypot(u, vp);
+        double spd = Math.sqrt(u * u + vp * vp);
         if (spd < 1e-9) {
             out2[0] = 1.0; out2[1] = 0.0;
         } else {
@@ -444,7 +544,7 @@ public final class MacroClimate {
     private static double seasonalAmplitudeFrom(double g, double cont) {
         double c = clamp01(cont);
         double omegaC = OMEGA_C_LAND + (OMEGA_C_OCEAN - OMEGA_C_LAND) * Math.pow(1.0 - c, 1.8);
-        return ebmQabs1(g) / Math.hypot(B_EFF_SEASON, omegaC);
+        return ebmQabs1(g) / Math.sqrt(B_EFF_SEASON * B_EFF_SEASON + omegaC * omegaC);
     }
 
     /** 地表年均温度（°C；P3 单一真相，含 EBM 纬向平衡温、湿干递减率、洋流平流、高原质量增温与背风焚风）。 */
@@ -549,7 +649,7 @@ public final class MacroClimate {
 
     /** 解析年正积温 PDD（K·day/yr；含 σ_d = 3 °C 日际天气扰动）。 */
     public static double annualPdd(double tMean, double amp) {
-        double aEff = Math.hypot(amp, PDD_SIGMA_EFF);
+        double aEff = Math.sqrt(amp * amp + PDD_SIGMA_EFF * PDD_SIGMA_EFF);
         if (tMean + aEff <= 0.0) return 0.0;
         if (tMean - aEff >= 0.0) return 365.0 * tMean;
         double th0 = Math.acos(Math.max(-1.0, Math.min(1.0, -tMean / aEff)));
@@ -560,7 +660,7 @@ public final class MacroClimate {
     public static double annualSnowfallMm(double tMean, double amp, double pSumMm, double pWinMm, double tSnowThresh) {
         double pMean = 0.5 * (pSumMm + pWinMm);
         double dP = 0.5 * (pSumMm - pWinMm);
-        double aEff = Math.hypot(amp, PDD_SIGMA_EFF);
+        double aEff = Math.sqrt(amp * amp + PDD_SIGMA_EFF * PDD_SIGMA_EFF);
         double u = Math.max(-1.0, Math.min(1.0, (tSnowThresh - tMean) / aEff));
         double thS = Math.acos(u);
         return Math.max(0.0, pMean * (1.0 - thS / Math.PI) - (dP / Math.PI) * Math.sin(thS));
@@ -787,13 +887,13 @@ public final class MacroClimate {
             r14[k] = h0 + (h1 - h0) * tz;
         }
         // 双线性后重归一双季风场及双季 700 hPa 水汽平流上风向量
-        double sLen = Math.hypot(r14[4], r14[5]);
+        double sLen = Math.sqrt(r14[4] * r14[4] + r14[5] * r14[5]);
         if (sLen > 1e-6) { r14[4] /= sLen; r14[5] /= sLen; }
-        double wLen = Math.hypot(r14[6], r14[7]);
+        double wLen = Math.sqrt(r14[6] * r14[6] + r14[7] * r14[7]);
         if (wLen > 1e-6) { r14[6] /= wLen; r14[7] /= wLen; }
-        double s7Len = Math.hypot(r14[10], r14[11]);
+        double s7Len = Math.sqrt(r14[10] * r14[10] + r14[11] * r14[11]);
         if (s7Len > 1e-6) { r14[10] /= s7Len; r14[11] /= s7Len; }
-        double w7Len = Math.hypot(r14[12], r14[13]);
+        double w7Len = Math.sqrt(r14[12] * r14[12] + r14[13] * r14[13]);
         if (w7Len > 1e-6) { r14[12] /= w7Len; r14[13] /= w7Len; }
     }
 
@@ -1117,7 +1217,7 @@ public final class MacroClimate {
         double[] u1 = m.curUv1, u2 = m.curUv2;
         for (int kStep = 1; kStep <= CUR_ADVECT_STEPS; kStep++) {
             oceanVelBilinearInto(st, m, x, z, u1);
-            double s1 = Math.hypot(u1[0], u1[1]);
+            double s1 = Math.sqrt(u1[0] * u1[0] + u1[1] * u1[1]);
             if (s1 > 1.8) {
                 double sc = 1.8 / s1;
                 u1[0] *= sc;
@@ -1126,7 +1226,7 @@ public final class MacroClimate {
             double midX = x - 0.5 * CUR_DT * u1[0];
             double midZ = z - 0.5 * CUR_DT * u1[1];
             oceanVelBilinearInto(st, m, midX, midZ, u2);
-            double s2 = Math.hypot(u2[0], u2[1]);
+            double s2 = Math.sqrt(u2[0] * u2[0] + u2[1] * u2[1]);
             if (s2 > 1.8) {
                 double sc = 1.8 / s2;
                 u2[0] *= sc;
@@ -1202,13 +1302,14 @@ public final class MacroClimate {
         double pzWave = (0.5 * (-lsW + pLandMid) * lPz + 0.5 * pRossbyScale * rPz) * poleSign;
         double pzPole = pzWave + pZonal;
         double f = Math.sin(0.5 * Math.PI * g);
-        double fEff = Math.hypot(f, 0.32 * Math.exp(-Math.pow(g / 0.12, 2)));
+        double fReg = 0.32 * Math.exp(-Math.pow(g / 0.12, 2));
+        double fEff = Math.sqrt(f * f + fReg * fReg);
         double gam = GEOSTROPHIC_GAMMA * smooth01(g / 0.08) * (1.0 - 0.5 * smooth01((g - 0.88) / 0.12));
         double denom = Math.max(1e-6, fEff * fEff + gam * gam);
         double u = (-gam * px - fEff * pzPole) / denom;
         double vp = (fEff * px - gam * pzPole) / denom;
         double vz = vp * poleSign;
-        double spd = Math.hypot(u, vz);
+        double spd = Math.sqrt(u * u + vz * vz);
         if (spd < 1e-8) {
             out6[0] = 1.0; out6[1] = 0.0; out6[2] = -1.0; out6[3] = 0.0;
         } else {
@@ -1230,7 +1331,7 @@ public final class MacroClimate {
             double u7 = (-gam700 * px - fEff * pz700) / denom700;
             double vp7 = (fEff * px - gam700 * pz700) / denom700;
             double vz7 = vp7 * poleSign;
-            double spd7 = Math.hypot(u7, vz7);
+            double spd7 = Math.sqrt(u7 * u7 + vz7 * vz7);
             if (spd7 < 1e-8) {
                 out6[4] = -1.0; out6[5] = 0.0;
             } else {
@@ -1252,6 +1353,38 @@ public final class MacroClimate {
         long k = key(ox, oz);
         double[] v = st.coast.get(k);
         if (v == null) {
+            v = computeCoastCellSingleFlight(st, m, ox, oz, k);
+        }
+        m.cok[slot] = kk;
+        m.cov[slot] = v;
+        return v;
+    }
+
+    private static double[] computeCoastCellSingleFlight(State st, HMemo m, int ox, int oz, long k) {
+        CompletableFuture<double[]> mine = new CompletableFuture<>();
+        CompletableFuture<double[]> existing = st.coastInFlight.putIfAbsent(k, mine);
+        if (existing != null) {
+            return existing.join();
+        }
+        try {
+            double[] v = st.coast.get(k);
+            if (v == null) {
+                v = evalCoastCell(st, m, ox, oz);
+                if (st.coast.size() > CACHE_MAX) st.coast.clear();
+                double[] prev = st.coast.putIfAbsent(k, v);
+                if (prev != null) v = prev;
+            }
+            mine.complete(v);
+            return v;
+        } catch (Throwable t) {
+            mine.completeExceptionally(t);
+            throw t;
+        } finally {
+            st.coastInFlight.remove(k, mine);
+        }
+    }
+
+    private static double[] evalCoastCell(State st, HMemo m, int ox, int oz) {
             double landHere = landFrac512(st, m, ox, oz);
             double landSmooth = landSmoothPlanetary(st, m, ox, oz);
             double landNear = 0.20 * (landHere
@@ -1270,10 +1403,11 @@ public final class MacroClimate {
             // 海岸法向（指向洋面离岸方向）与 Ekman 离岸上升流（无纬向硬编码，适用于任意南北半球西岸）
             double mGx = 0.5 * ((1.0 - landSmoothPlanetary(st, m, ox + 1, oz)) - (1.0 - landSmoothPlanetary(st, m, ox - 1, oz)));
             double mGz = 0.5 * ((1.0 - landSmoothPlanetary(st, m, ox, oz + 1)) - (1.0 - landSmoothPlanetary(st, m, ox, oz - 1)));
-            double mGradLen = Math.hypot(mGx, mGz);
+            double mGradLen = Math.sqrt(mGx * mGx + mGz * mGz);
             double meanWindX = 0.5 * (wSum[2] + wWin[2]);
             double meanWindPole = 0.5 * (wSum[3] + wWin[3]) * pole;
-            double fCor = Math.hypot(Math.sin(0.5 * Math.PI * gLat), 0.18);
+            double sinLat = Math.sin(0.5 * Math.PI * gLat);
+            double fCor = Math.sqrt(sinLat * sinLat + 0.18 * 0.18);
             double ekmanX = meanWindPole / fCor;
             double ekmanZ = (-meanWindX / fCor) * pole;
             double ekmanOffshore = Math.max(0.0, ekmanX * mGx + ekmanZ * mGz);
@@ -1286,7 +1420,7 @@ public final class MacroClimate {
             } else {
                 double upX = 0.5 * (wSum[0] + wWin[0]);
                 double upZ = 0.5 * (wSum[1] + wWin[1]);
-                double upLen = Math.hypot(upX, upZ);
+                double upLen = Math.sqrt(upX * upX + upZ * upZ);
                 if (upLen > 1e-6) { upX /= upLen; upZ /= upLen; } else { upX = 1.0; upZ = 0.0; }
                 double elevHere = elevSmoothPlanetary(st, m, ox, oz);
                 double trans = Math.exp(-0.10 * landHere - 0.60 * landHere * smooth01((elevHere - 45.0) / 110.0));
@@ -1326,14 +1460,7 @@ public final class MacroClimate {
                 + 0.25 * (landSmoothPlanetary(st, m, ox + 10, oz) - landSmoothPlanetary(st, m, ox - 10, oz))));
             double subHighAsym = Math.max(-1.0, Math.min(1.0, westCoastIdx + 0.45 * upwellRaw - 0.08 * dTMarine));
 
-            v = new double[] {dT, pMulMarine, monsoonIdx, cont, wSum[0], wSum[1], wWin[0], wWin[1], rossby, subHighAsym, wSum[4], wSum[5], wWin[4], wWin[5]};
-            if (st.coast.size() > CACHE_MAX) st.coast.clear();
-            double[] prev = st.coast.putIfAbsent(k, v);
-            if (prev != null) v = prev;
-        }
-        m.cok[slot] = kk;
-        m.cov[slot] = v;
-        return v;
+            return new double[] {dT, pMulMarine, monsoonIdx, cont, wSum[0], wSum[1], wWin[0], wWin[1], rossby, subHighAsym, wSum[4], wSum[5], wWin[4], wWin[5]};
     }
 
     /** 降水（0..1，夏/冬双季 Clausius–Clapeyron 水汽平流–凝结 ODE，无兜底与外挂累加器）。 */
@@ -1401,7 +1528,8 @@ public final class MacroClimate {
         double activeVentQ = Double.MAX_VALUE;
         double calderaVentQ = Double.MAX_VALUE;
         for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
-            double q = Math.hypot(x - vo[0], z - vo[1]) / vo[2];
+            double vdx = x - vo[0], vdz = z - vo[1];
+            double q = Math.sqrt(vdx * vdx + vdz * vdz) / vo[2];
             if (q >= 1.55) continue;
             if (vo.length > 7 && vo[7] == 2) {
                 if (vo[4] <= 0.5 && q < 0.92 && bestRank <= 2) {
@@ -1515,16 +1643,15 @@ public final class MacroClimate {
     }
 
     private static boolean hasAnyVolcanoTarget(java.util.EnumSet<ClimateZone> targetZones) {
-        return targetZones.contains(ClimateZone.ACTIVE_VOLCANO)
-            || targetZones.contains(ClimateZone.EXTINCT_VOLCANO)
-            || targetZones.contains(ClimateZone.GEOTHERMAL_CALDERA)
-            || targetZones.contains(ClimateZone.VOLCANIC_ISLAND)
-            || targetZones.contains(ClimateZone.SNOWY_SLOPES);
+        for (ClimateZone z : targetZones) {
+            if (z.isVolcano() || z == ClimateZone.SNOWY_SLOPES) return true;
+        }
+        return false;
     }
 
     private static boolean hasAnyOceanZone(java.util.EnumSet<ClimateZone> targetZones) {
         for (ClimateZone z : targetZones) {
-            if (ClimateZone.isOcean(z)) return true;
+            if (z.isOcean()) return true;
         }
         return false;
     }
@@ -1532,8 +1659,7 @@ public final class MacroClimate {
     private static boolean allRequireHighland120(java.util.EnumSet<ClimateZone> targetZones) {
         if (targetZones.isEmpty()) return false;
         for (ClimateZone z : targetZones) {
-            if (z != ClimateZone.FROZEN_PEAKS && z != ClimateZone.JAGGED_PEAKS
-                    && z != ClimateZone.STONY_PEAKS && z != ClimateZone.GROVE) {
+            if (z.minHeight() < 120.0) {
                 return false;
             }
         }
@@ -1544,14 +1670,7 @@ public final class MacroClimate {
         if (targetZones.isEmpty()) return Double.POSITIVE_INFINITY;
         double maxT = Double.NEGATIVE_INFINITY;
         for (ClimateZone z : targetZones) {
-            double zMax = switch (z) {
-                case ICE_SPIKES -> -14.0;
-                case FROZEN_PEAKS -> -10.0;
-                case JAGGED_PEAKS -> -5.0;
-                case GROVE -> -2.0;
-                case SNOWY_SLOPES -> -1.5;
-                default -> Double.POSITIVE_INFINITY;
-            };
+            double zMax = z.maxTemp();
             if (zMax > maxT) maxT = zMax;
             if (maxT >= 1e9) return Double.POSITIVE_INFINITY;
         }
@@ -1850,12 +1969,12 @@ public final class MacroClimate {
                 ? (coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z) : com.wegener.erosion.MacroErosion.finalHeight(x, z))
                 : hKnown;
             if (hF >= 63) {
-                if (vz == ClimateZone.VOLCANIC_ISLAND && hF < SHORE_TOP) return climateZoneInternal(x, z, oxHint, hF, coarse);
-                return volcanoSnow(vz, climateZoneInternal(x, z, oxHint, hF, coarse), x, z, hF, ventQ);
+                if (vz == ClimateZone.VOLCANIC_ISLAND && hF < SHORE_TOP) return climateZoneInternal(x, z, oxHint, hF, coarse, mh);
+                return volcanoSnow(vz, climateZoneInternal(x, z, oxHint, hF, coarse, mh), x, z, hF, ventQ);
             }
-            return climateZoneInternal(x, z, oxHint, hF, coarse);
+            return climateZoneInternal(x, z, oxHint, hF, coarse, mh);
         }
-        return climateZoneInternal(x, z, oxHint, hKnown, coarse);
+        return climateZoneInternal(x, z, oxHint, hKnown, coarse, mh);
     }
 
     static final double VENT_Q = 0.12;   // 0124 火山口地热区（≈2–3 倍活火山口半径 0.035–0.06）
@@ -1870,10 +1989,7 @@ public final class MacroClimate {
         if (vz == ClimateZone.ACTIVE_VOLCANO) {
             if (ventQ < VENT_Q) return vz;   // 火山口地热区：周围积雪，口内裸岩
             // 冷的锥体：气候分出的若是无树的高山冰雪群系就用它，否则用雪坡——活火山锥上不长林
-            switch (base) {
-                case SNOWY_SLOPES: case JAGGED_PEAKS: case FROZEN_PEAKS: case ICE_SPIKES: return base;
-                default: return ClimateZone.SNOWY_SLOPES;
-            }
+            return base.isVolcanoTreelessSnow() ? base : ClimateZone.SNOWY_SLOPES;
         }
         return base;
     }
@@ -1882,15 +1998,15 @@ public final class MacroClimate {
     static ClimateZone climateZone(double x, double z) {
         double mh = MacroTerrain.height(x, z);
         int oxHint = mh >= 63 && mh <= 150 ? com.wegener.erosion.MacroErosion.oxbowBiomeHint(x, z) : 0;
-        return climateZone(x, z, oxHint, Double.NaN);
+        return climateZoneInternal(x, z, oxHint, Double.NaN, false, mh);
     }
 
     static ClimateZone climateZone(double x, double z, int oxHint) {
-        return climateZone(x, z, oxHint, Double.NaN);
+        return climateZoneInternal(x, z, oxHint, Double.NaN, false, Double.NaN);
     }
 
     static ClimateZone climateZone(double x, double z, int oxHint, double hKnown) {
-        return climateZoneInternal(x, z, oxHint, hKnown, false);
+        return climateZoneInternal(x, z, oxHint, hKnown, false, Double.NaN);
     }
 
     private static final ThreadLocal<double[]> BASIN_EQ_SCRATCH = ThreadLocal.withInitial(() -> new double[1]);
@@ -1914,13 +2030,14 @@ public final class MacroClimate {
         return true;
     }
 
-    private static ClimateZone climateZoneInternal(double x, double z, int oxHint, double hKnown, boolean coarse) {
-        double[] sm = smoothedClassification(x, z);
+    private static ClimateZone climateZoneInternal(double x, double z, int oxHint, double hKnown, boolean coarse, double mhKnown) {
+        double sm0 = smoothedHeight(x, z);
         double hL = Double.isNaN(hKnown)
             ? (coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z) : com.wegener.erosion.MacroErosion.finalHeight(x, z))
             : hKnown;
+        double mh = Double.isNaN(mhKnown) ? MacroTerrain.height(x, z) : mhKnown;
         // 0080y 三角洲湿地：优先判红树/沼泽及 4 格无根缓冲航道（不因平滑场偏高而在陡岸三角洲跳过）
-        if (hL >= 60.0 && hL < 67.0 && sm[0] < 95.0 && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.0
+        if (hL >= 60.0 && hL < 67.0 && sm0 < 95.0 && com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.0
                 && (hL > 62.0 || !com.wegener.hydro.MacroHydro.inlandSea(x, z) || isWetInlandSubSea(x, z, hL, coarse))) {
             double td = temperatureAtHeight(x, z, hL);
             if (inMangroveClearChannel(x, z, 4.0, coarse)) {
@@ -1932,9 +2049,9 @@ public final class MacroClimate {
                         || (!coarse && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5);
                     boolean actualWaterway = riverOrCreekWet
                         || (!coarse && com.wegener.erosion.MacroErosion.inDeltaWaterwayBuffer(x, z, 0.0)
-                            && com.wegener.erosion.CoastalDynamics.info(x, z)[0] <= 0.35);
-                    if (!actualWaterway || MacroTerrain.height(x, z) < 61.2) {
-                        ClimateZone oz = ClimateZone.ocean(td, Math.min(sm[0], MacroTerrain.height(x, z)));
+                            && com.wegener.erosion.CoastalDynamics.infoInto(x, z, hMemo(requireState().epoch).cd15)[0] <= 0.35);
+                    if (!actualWaterway || mh < 61.2) {
+                        ClimateZone oz = ClimateZone.ocean(td, Math.min(sm0, mh));
                         return oz == ClimateZone.WARM_OCEAN ? ClimateZone.LUKEWARM_OCEAN : oz;
                     }
                     return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
@@ -1946,7 +2063,7 @@ public final class MacroClimate {
             }
         }
         boolean skipShore = false;
-        // 0080t/陡崖海脚修复：真海水（hL <= 62）不再受 sm[0] < 72 限制，干涸/露出内陆盆地归陆地分类
+        // 0080t/陡崖海脚修复：真海水（hL <= 62）不再受 sm0 < 72 限制，干涸/露出内陆盆地归陆地分类
         if (hL <= 62.0) {
             if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) {
                 if (isWetInlandSubSea(x, z, hL, coarse)) {
@@ -1954,27 +2071,26 @@ public final class MacroClimate {
                 }
             } else {
                 double td = temperatureAtHeight(x, z, hL);
-                double mhLand = com.wegener.terrain.macro.MacroTerrain.height(x, z);
-                if (mhLand >= 62.6
+                if (mh >= 62.6
                         && ((!coarse && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5)
                             || com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z))) {
                     return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
                 }
                 boolean inlandFreshBypass = false;
-                if (!coarse && mhLand >= 62.6) {
+                if (!coarse && mh >= 62.6) {
                     double fw = com.wegener.erosion.Drainage.surfaceWaterForBed(x, z, hL);
                     if (Double.isFinite(fw) && fw >= 62.5 && isVoxelSubmerged(hL, fw)) {
                         hL = fw;
                         inlandFreshBypass = true;
                         skipShore = true;
                     } else if (com.wegener.erosion.MacroErosion.karstSinkholeInfo(x, z) != null) {
-                        hL = Math.max(hL, mhLand);
+                        hL = Math.max(hL, mh);
                         inlandFreshBypass = true;
                         skipShore = true;
                     }
                 }
                 if (!inlandFreshBypass) {
-                    double hOcean = Math.min(sm[0], mhLand);
+                    double hOcean = Math.min(sm0, mh);
                     ClimateZone oz = classifyOceanAt(x, z, td, hOcean);
                     if (oz == ClimateZone.WARM_OCEAN
                             && (com.wegener.erosion.MacroErosion.deltaU(x, z) < 1.15
@@ -1990,12 +2106,15 @@ public final class MacroClimate {
                 }
             }
         }
-        if (!skipShore && sm[0] < 72.0 && hL >= 64.2 && isIsolatedOceanIsland(x, z)) return ClimateZone.MUSHROOM_FIELDS;
+        if (!skipShore && sm0 < 72.0 && hL >= 64.2 && isIsolatedOceanIsland(x, z)) return ClimateZone.MUSHROOM_FIELDS;
         double[] cd = null;
-        double shoreTop = sm[0] < 72.0 ? 64.2 : SHORE_TOP;
-        boolean nearMacroSea = sm[0] < 72.0;
+        double shoreTop = sm0 < 72.0 ? 64.2 : SHORE_TOP;
+        boolean nearMacroSea = sm0 < 72.0;
         if (!skipShore && hL < 210.0 && hL > 62.0) {
-            cd = coarse ? com.wegener.erosion.CoastalDynamics.infoCoarse(x, z) : com.wegener.erosion.CoastalDynamics.info(x, z);
+            double[] cdBuf = hMemo(requireState().epoch).cd15;
+            cd = coarse
+                ? com.wegener.erosion.CoastalDynamics.infoCoarseInto(x, z, cdBuf)
+                : com.wegener.erosion.CoastalDynamics.infoInto(x, z, cdBuf);
             if (cd[0] > 0.35) {
                 shoreTop = Math.max(shoreTop, 210.0);
                 nearMacroSea = true;
@@ -2017,16 +2136,16 @@ public final class MacroClimate {
         if (!skipShore && hL < shoreTop) {
             double preDSea = Double.NaN;
             if (!nearMacroSea) {
-                preDSea = approxSeaDistance(x, z);
+                preDSea = approxSeaDistance(x, z, mh);
                 nearMacroSea = preDSea <= SHORE_REACH;
             }
             if (nearMacroSea) {
-                ClimateZone sh = shore(x, z, hL, sm, cd, preDSea, coarse);
+                ClimateZone sh = shore(x, z, hL, mh, cd, preDSea, coarse);
                 if (sh != null) return sh;
             }
         }
-        if (sm[0] < 72.0) {
-            sm = new double[]{Math.max(sm[0], 66), sm.length > 1 ? sm[1] : 0};
+        if (sm0 < 72.0) {
+            sm0 = Math.max(sm0, 66.0);
         }
         // 0085 气温与热力特征已统一由 temperatureAtHeight / tempAndPrecip 给出（含高原质量增温与焚风）
         State st = requireState();
@@ -2043,7 +2162,7 @@ public final class MacroClimate {
         for (int d = 0; d < 4; d++) {
             double dx = d == 0 ? CELL : d == 1 ? -CELL : 0;
             double dz = d == 2 ? CELL : d == 3 ? -CELL : 0;
-            steep = Math.max(steep, Math.abs(sm[0] - heightBilinear(st, m, x + dx, z + dz)));
+            steep = Math.max(steep, Math.abs(sm0 - heightBilinear(st, m, x + dx, z + dz)));
         }
         double p = tp[1];
         // 亚格土壤/局地微扰代理：控制在 ≤ ±0.6 °C / ±0.025 P，防止绝对平坦内陆出现直尺切线
@@ -2066,14 +2185,15 @@ public final class MacroClimate {
         pSumMm = wb[3];
         pWinMm = wb[4];
         // 0081c 局部小气候（地形位置/坡向、离水远近、土壤与岩性）：只改群系选择用的 t/p/区系变体，不进气温/降水场（水系不变）
-        double[] mc = microclimate(x, z, prox, pPreOasis, t, coarse);
+        double[] mc = m.mcOut;
+        microclimateInto(x, z, prox, pPreOasis, t, coarse, mh, m.ts3, mc);
         double slopeL = mc[4];   // 本地坡度用小气候里已算的梯度（起伏层 + 宏观面）——原另取 4 点最终面，冷启动群系 3→17 ms/chunk
         t += mc[0];
         p = Math.max(0.02, Math.min(1.0, p + mc[1]));
         double vMicro = clamp01(regionVariant(x, z) + mc[2]);
         // 0080y 河漫滩湿地：湿润温暖、低平（256 格内高差 <5）的低地河边（河宽 2 倍以内）判沼泽，按 λ300 噪声成片而非整条河岸。
         // 原湿地只有"降水 ≥0.8 的低地"一条，沼泽只占陆地 0.39%（地球湿地约 6%）
-        if (prox < 2 && sm[0] < 76 && steep < 5 && p >= 0.55 && t >= 6 && t <= 24
+        if (prox < 2 && sm0 < 76 && steep < 5 && p >= 0.55 && t >= 6 && t <= 24
                 && valueNoise(s ^ 0xC13F9L, x, z, 300) > 0.0) {
             return ClimateZone.SWAMP;
         }
@@ -2089,7 +2209,7 @@ public final class MacroClimate {
             return ClimateZone.GREAT_MARSH;
         }
         if (tClim >= 4.0 && tClim <= 28.0 && t >= 4.0 && t <= 28.0 && p >= 0.36
-                && hL >= 62.2 && hL <= 98.0 && sm[0] < 98.0 && slopeL < 0.16 && steep < 7.5) {
+                && hL >= 62.2 && hL <= 98.0 && sm0 < 98.0 && slopeL < 0.16 && steep < 7.5) {
             double[] ldi = com.wegener.erosion.MacroErosion.lacustrineDeltaInfo(x, z);
             if (ldi != null && ldi[0] < 1.15 && hL >= ldi[1] - 0.8 && hL <= ldi[1] + 3.0) {
                 return ClimateZone.GREAT_MARSH;
@@ -2124,7 +2244,7 @@ public final class MacroClimate {
                 return ClimateZone.BADLANDS;
             }
         }
-        return classifyFullAt(t, p, sm[0], Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL, amp, gLat, pSumMm, pWinMm);
+        return classifyFullAt(t, p, sm0, Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL, amp, gLat, pSumMm, pWinMm);
     }
 
     /**
@@ -2388,12 +2508,87 @@ public final class MacroClimate {
     }
 
     /**
-     * 物理地形位置指数（TPI）与局地坡度：低地（h<=104）沿用中尺度基岩起伏 + 宏观面梯度；
-     * 山地（h>104，随 sstep(104,148,h) 平滑入场）叠加真实 MacroTerrain.height 64 格 TPI 与坡度包络，
-     * 使冰封山峰/尖峭山峰/裸岩峰严格锚定真实山脊角峰而非合成噪声，同时保持 NoHydro 与 WithHydro 同口径。
+     * 物理地形位置指数（TPI）与局地坡度（0.9.0 世界对齐 16m 网格无锁 2 代分块缓存 + 双线性插值，100% P6 序无关）：
+     * 低地（h<=104）沿用中尺度基岩起伏 + 宏观面梯度；山地（h>104，随 sstep(104,148,h) 平滑入场）
+     * 叠加真实 MacroTerrain.height 64 格 TPI 与坡度包络，使冰封山峰/尖峭山峰/裸岩峰严格锚定真实山脊角峰。
      * out3 = {k ∈ [-1,1], slope, gzMacroForAspect}
      */
     private static void topoAndSlopeInto(double x, double z, double h, boolean coarse, double[] out3) {
+        if (!(x >= -2e8 && x <= 2e8 && z >= -2e8 && z <= 2e8)) {
+            evalTopoAndSlopeExact(x, z, h, coarse, out3);
+            return;
+        }
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        double fx = x * (1.0 / TOPO16_STEP), fz = z * (1.0 / TOPO16_STEP);
+        int gx = (int) Math.floor(fx), gz = (int) Math.floor(fz);
+        double tx = fx - gx, tz = fz - gz;
+        int tileX = gx >> 3, tileZ = gz >> 3;
+        Topo16Tile t00 = getTopo16Tile(st, m, tileX, tileZ);
+        double[] n00 = topo16Node(t00, gx, gz, coarse);
+        if (tx == 0.0 && tz == 0.0) {
+            out3[0] = n00[0];
+            out3[1] = n00[1];
+            out3[2] = n00[2];
+            return;
+        }
+        int lx = gx & 7, lz = gz & 7;
+        if (tz == 0.0) {
+            Topo16Tile t10 = (lx < 7) ? t00 : getTopo16Tile(st, m, tileX + 1, tileZ);
+            double[] n10 = topo16Node(t10, gx + 1, gz, coarse);
+            out3[0] = n00[0] + (n10[0] - n00[0]) * tx;
+            out3[1] = n00[1] + (n10[1] - n00[1]) * tx;
+            out3[2] = n00[2] + (n10[2] - n00[2]) * tx;
+            return;
+        }
+        if (tx == 0.0) {
+            Topo16Tile t01 = (lz < 7) ? t00 : getTopo16Tile(st, m, tileX, tileZ + 1);
+            double[] n01 = topo16Node(t01, gx, gz + 1, coarse);
+            out3[0] = n00[0] + (n01[0] - n00[0]) * tz;
+            out3[1] = n00[1] + (n01[1] - n00[1]) * tz;
+            out3[2] = n00[2] + (n01[2] - n00[2]) * tz;
+            return;
+        }
+        Topo16Tile t10 = (lx < 7) ? t00 : getTopo16Tile(st, m, tileX + 1, tileZ);
+        Topo16Tile t01 = (lz < 7) ? t00 : getTopo16Tile(st, m, tileX, tileZ + 1);
+        Topo16Tile t11 = (lx < 7 && lz < 7) ? t00
+            : (lx < 7 ? t01 : (lz < 7 ? t10 : getTopo16Tile(st, m, tileX + 1, tileZ + 1)));
+        double[] n10 = topo16Node(t10, gx + 1, gz, coarse);
+        double[] n01 = topo16Node(t01, gx, gz + 1, coarse);
+        double[] n11 = topo16Node(t11, gx + 1, gz + 1, coarse);
+        for (int i = 0; i < 3; i++) {
+            double v0 = n00[i] + (n10[i] - n00[i]) * tx;
+            double v1 = n01[i] + (n11[i] - n01[i]) * tx;
+            out3[i] = v0 + (v1 - v0) * tz;
+        }
+    }
+
+    private static Topo16Tile getTopo16Tile(State st, HMemo m, int tx, int tz) {
+        int slot = ((tx & 3) << 2) | (tz & 3);
+        long key = (((long) tx) << 32) | (tz & 0xFFFFFFFFL);
+        Topo16Tile t = m.topo16V[slot];
+        if (t != null && m.topo16K[slot] == key) return t;
+        t = st.topo16.getOrCreate(tx, tz);
+        m.topo16K[slot] = key;
+        m.topo16V[slot] = t;
+        return t;
+    }
+
+    private static double[] topo16Node(Topo16Tile tile, int gx, int gz, boolean coarse) {
+        int li = ((gz & 7) << 3) | (gx & 7);
+        double[] cached = tile.nodes.get(li);
+        if (cached != null) return cached;
+        double nx = gx * (double) TOPO16_STEP;
+        double nz = gz * (double) TOPO16_STEP;
+        double nh = MacroTerrain.height(nx, nz);
+        double[] fresh = new double[3];
+        evalTopoAndSlopeExact(nx, nz, nh, coarse, fresh);
+        if (tile.nodes.compareAndSet(li, null, fresh)) return fresh;
+        double[] existing = tile.nodes.get(li);
+        return existing != null ? existing : fresh;
+    }
+
+    private static void evalTopoAndSlopeExact(double x, double z, double h, boolean coarse, double[] out3) {
         double r0 = com.wegener.terrain.Relief.climateMesoAt(x, z, h, coarse);
         double gxMeso = (com.wegener.terrain.Relief.climateMesoAt(x + 12.0, z, h, coarse)
                        - com.wegener.terrain.Relief.climateMesoAt(x - 12.0, z, h, coarse)) / 24.0;
@@ -2401,7 +2596,7 @@ public final class MacroClimate {
                        - com.wegener.terrain.Relief.climateMesoAt(x, z - 12.0, h, coarse)) / 24.0;
         double gx = gxMeso + (MacroTerrain.heightMacro(x + 32.0, z) - MacroTerrain.heightMacro(x - 32.0, z)) / 64.0;
         double gz = gzMeso + (MacroTerrain.heightMacro(x, z + 32.0) - MacroTerrain.heightMacro(x, z - 32.0)) / 64.0;
-        double slope = Math.hypot(gx, gz);
+        double slope = Math.sqrt(gx * gx + gz * gz);
         if (h > 104.0) {
             double alpW = sstep(104.0, 148.0, h);
             double hxP = MacroTerrain.height(x + 64.0, z);
@@ -2410,7 +2605,9 @@ public final class MacroClimate {
             double hzM = MacroTerrain.height(x, z - 64.0);
             double tpi64 = h - 0.25 * (hxP + hxM + hzP + hzM);
             r0 += alpW * tpi64;
-            double slopeT = Math.hypot(gxMeso + (hxP - hxM) / 128.0, gzMeso + (hzP - hzM) / 128.0);
+            double sxT = gxMeso + (hxP - hxM) / 128.0;
+            double szT = gzMeso + (hzP - hzM) / 128.0;
+            double slopeT = Math.sqrt(sxT * sxT + szT * szT);
             if (slopeT > slope) {
                 slope += alpW * (slopeT - slope);
             }
@@ -2421,8 +2618,13 @@ public final class MacroClimate {
     }
 
     static double[] microclimate(double x, double z, double prox, double baseP, double baseT, boolean coarse) {
-        double h = MacroTerrain.height(x, z);
-        double[] ts = new double[3];
+        double[] out = new double[6];
+        microclimateInto(x, z, prox, baseP, baseT, coarse, MacroTerrain.height(x, z), new double[3], out);
+        return out;
+    }
+
+    private static void microclimateInto(double x, double z, double prox, double baseP, double baseT,
+                                         boolean coarse, double h, double[] ts, double[] out6) {
         topoAndSlopeInto(x, z, h, coarse, ts);
         double k = ts[0];
         boolean isDrySteppe = baseT >= 1.5 && baseT < 15.5 && baseP < 0.24;
@@ -2458,7 +2660,12 @@ public final class MacroClimate {
         double dp = (0.05 - 0.07 * k - 0.04 * asp - 0.07 * crat + 0.04 * sed) * soilScale
                   + 0.15 * Math.max(0.0, wet - 1.0 / 3.0);
         double dv = 0.25 * (crat - 0.5 * sed) + 0.08 * k;
-        return new double[] {dt, dp, dv, k, slope, pr};
+        out6[0] = dt;
+        out6[1] = dp;
+        out6[2] = dv;
+        out6[3] = k;
+        out6[4] = slope;
+        out6[5] = pr;
     }
 
     /**
@@ -2500,7 +2707,11 @@ public final class MacroClimate {
 
     /** 计算列到真淹没海床 (<=62.0，对应 solidTop<=61、y=62 存在海水) 的渐近距离（>24 返回 25.0）：先用 12/24 两圈早退，命中海后细化插值。 */
     private static double approxSeaDistance(double x, double z) {
-        if (MacroTerrain.height(x, z) <= 62.0) return 0.5;
+        return approxSeaDistance(x, z, MacroTerrain.height(x, z));
+    }
+
+    private static double approxSeaDistance(double x, double z, double mh) {
+        if (mh <= 62.0) return 0.5;
         boolean h24 = false, h12 = false;
         for (int k = 0; k < 8; k++) {
             double a = k * (Math.PI * 0.25), c = Math.cos(a), s = Math.sin(a);
@@ -2534,7 +2745,7 @@ public final class MacroClimate {
         if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return new double[]{0.0, 1.0, 25.0};
         double dSea = approxSeaDistance(x, z);
         if (dSea > SHORE_REACH) return new double[]{0.0, 1.0, dSea};
-        double[] cd = com.wegener.erosion.CoastalDynamics.info(x, z);
+        double[] cd = com.wegener.erosion.CoastalDynamics.infoInto(x, z, hMemo(requireState().epoch).cd15);
         double beachSuit = (cd != null && cd.length >= 14) ? cd[12] : 0.0;
         double stonySuit = (cd != null && cd.length >= 14) ? cd[13] : 0.0;
         double vSpit = com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x, z);
@@ -2551,7 +2762,7 @@ public final class MacroClimate {
         return new double[]{bInt, stonySuit - beachSuit, dSea};
     }
 
-    private static ClimateZone shore(double x, double z, double ha, double[] sm, double[] cd, double preDSea, boolean coarse) {
+    private static ClimateZone shore(double x, double z, double ha, double mh, double[] cd, double preDSea, boolean coarse) {
         if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return null;
         double t = temperatureAtHeight(x, z, ha);
         if (ha >= 62.0 && ha <= 69.0 && com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x, z) > 0.22) {
@@ -2570,7 +2781,8 @@ public final class MacroClimate {
                     double hXm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x - 2.0, z) : com.wegener.erosion.MacroErosion.finalHeight(x - 2.0, z);
                     double hZp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z + 2.0) : com.wegener.erosion.MacroErosion.finalHeight(x, z + 2.0);
                     double hZm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z - 2.0) : com.wegener.erosion.MacroErosion.finalHeight(x, z - 2.0);
-                    double cliffSlope = 0.25 * Math.hypot(hXp - hXm, hZp - hZm);
+                    double dxC = hXp - hXm, dzC = hZp - hZm;
+                    double cliffSlope = 0.25 * Math.sqrt(dxC * dxC + dzC * dzC);
                     if (cliffSlope >= 0.72 || dEff <= 8.0 + 0.28 * (ha - 63.0)) {
                         return ClimateZone.STONY_SHORE;
                     }
@@ -2580,7 +2792,7 @@ public final class MacroClimate {
             if (cd[4] > 0.35 && ha >= 62.2 && ha <= 65.5 && t >= 1.0) {
                 if (t >= 22.0 && p >= 0.26) {
                     if (inMangroveClearChannel(x, z, 4.0, coarse)
-                            || com.wegener.erosion.CoastalDynamics.tidalCreekMask(x, z) > 0.55) {
+                            || com.wegener.erosion.CoastalDynamics.tidalCreekMask(x, z, 4.0) > 0.35) {
                         int wf = coarse
                             ? com.wegener.worldgen.WaterFill.topCoarseForBed((int) Math.floor(x), (int) Math.floor(z), ha, true)
                             : com.wegener.worldgen.WaterFill.top((int) Math.floor(x), (int) Math.floor(z));
@@ -2597,7 +2809,7 @@ public final class MacroClimate {
                 return t < -2.0 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
             }
         }
-        double dSea = Double.isNaN(preDSea) ? approxSeaDistance(x, z) : preDSea;
+        double dSea = Double.isNaN(preDSea) ? approxSeaDistance(x, z, mh) : preDSea;
         if (dSea > SHORE_REACH) {
             return null;
         }
@@ -2684,17 +2896,52 @@ public final class MacroClimate {
 
     static Cell cell(int cx, int cz) {
         State st = requireState();
-        HMemo m = hMemo(st.epoch);
+        return cell(st, hMemo(st.epoch), cx, cz);
+    }
+
+    private static Cell cell(State st, HMemo m, int cx, int cz) {
         long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
         int slot = (cx * 31 + cz) & 255;
-        if (m.cv[slot] != null && m.ck[slot] == kk) return m.cv[slot];
-        if (st.cells.size() > CACHE_MAX) {
-            st.cells.clear();   // 确定性重算
+        Cell c = m.cv[slot];
+        if (c != null && m.ck[slot] == kk) return c;
+        long k = key(cx, cz);
+        c = st.cells.get(k);
+        if (c == null) {
+            c = computeCellSingleFlight(st, m, cx, cz, k);
         }
-        Cell c = st.cells.computeIfAbsent(key(cx, cz), k -> computeCell(st, m, cx, cz));
         m.ck[slot] = kk;
         m.cv[slot] = c;
         return c;
+    }
+
+    /**
+     * 按键单飞计算 256 格气候单元：彻底脱离 ConcurrentHashMap.computeIfAbsent 哈希桶监视器锁，
+     * 消除 8 线程冷启动时的 9.2% BLOCKED 争用与同格重复 8× CPU 放大（依赖 DAG 严格无环，零死锁）。
+     */
+    private static Cell computeCellSingleFlight(State st, HMemo m, int cx, int cz, long k) {
+        CompletableFuture<Cell> mine = new CompletableFuture<>();
+        CompletableFuture<Cell> existing = st.cellsInFlight.putIfAbsent(k, mine);
+        if (existing != null) {
+            return existing.join();
+        }
+        try {
+            Cell c = st.cells.get(k);
+            if (c == null) {
+                c = computeCell(st, m, cx, cz);
+                if (st.cells.size() > CACHE_MAX) {
+                    st.cells.clear();   // 确定性重算
+                }
+                Cell prev = st.cells.putIfAbsent(k, c);
+                if (prev != null) c = prev;
+            }
+            mine.complete(c);
+            return c;
+        } catch (Throwable t) {
+            mine.completeExceptionally(t);
+            throw t;
+        } finally {
+            st.cellsInFlight.remove(k, mine);
+        }
     }
 
     /** 0059：分类专用高程——512 格帐篷滤波（4×bilinear 平均）。山地阈值带（130/220）在 256 尺度
@@ -2841,6 +3088,11 @@ public final class MacroClimate {
         final double[] lkMc = new double[4];
         final double[] fs4 = new double[4];
         final double[] parcelWin = new double[2];
+        final double[] ts3 = new double[3];
+        final double[] mcOut = new double[6];
+        final double[] cd15 = new double[15];
+        final long[] topo16K = new long[16];
+        final Topo16Tile[] topo16V = new Topo16Tile[16];
         long epoch = 0L;
     }
     private static final ThreadLocal<HMemo> HMEMO = ThreadLocal.withInitial(HMemo::new);
@@ -2859,6 +3111,7 @@ public final class MacroClimate {
             java.util.Arrays.fill(m.psikv, false);
             java.util.Arrays.fill(m.smkv, false);
             java.util.Arrays.fill(m.encV, (byte) 0);
+            java.util.Arrays.fill(m.topo16V, null);
             m.epoch = epoch;
         }
         return m;
@@ -2910,18 +3163,18 @@ public final class MacroClimate {
         double fx = x / CELL - 0.5, fz = z / CELL - 0.5;
         int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
         double tx = fx - cx, tz = fz - cz;
-        Cell c00 = cell(cx, cz);
+        Cell c00 = cell(st, m, cx, cz);
         double v00 = cellField(c00, fieldIdx);
         if (tx == 0.0 && tz == 0.0) return v00;
         if (tz == 0.0) {
-            return v00 + (cellField(cell(cx + 1, cz), fieldIdx) - v00) * tx;
+            return v00 + (cellField(cell(st, m, cx + 1, cz), fieldIdx) - v00) * tx;
         }
         if (tx == 0.0) {
-            return v00 + (cellField(cell(cx, cz + 1), fieldIdx) - v00) * tz;
+            return v00 + (cellField(cell(st, m, cx, cz + 1), fieldIdx) - v00) * tz;
         }
-        double v10 = cellField(cell(cx + 1, cz), fieldIdx);
-        double v01 = cellField(cell(cx, cz + 1), fieldIdx);
-        double v11 = cellField(cell(cx + 1, cz + 1), fieldIdx);
+        double v10 = cellField(cell(st, m, cx + 1, cz), fieldIdx);
+        double v01 = cellField(cell(st, m, cx, cz + 1), fieldIdx);
+        double v11 = cellField(cell(st, m, cx + 1, cz + 1), fieldIdx);
         double r0 = v00 + (v10 - v00) * tx, r1 = v01 + (v11 - v01) * tx;
         return r0 + (r1 - r0) * tz;
     }
@@ -2940,13 +3193,13 @@ public final class MacroClimate {
         double fx = x / CELL - 0.5, fz = z / CELL - 0.5;
         int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
         double tx = fx - cx, tz = fz - cz;
-        Cell c00 = cell(cx, cz);
+        Cell c00 = cell(st, m, cx, cz);
         if (tx == 0.0 && tz == 0.0) {
             out5[0] = c00.h; out5[1] = c00.p; out5[2] = c00.pSumMm; out5[3] = c00.pWinMm; out5[4] = c00.foehnDt;
             return;
         }
         if (tz == 0.0) {
-            Cell c10 = cell(cx + 1, cz);
+            Cell c10 = cell(st, m, cx + 1, cz);
             out5[0] = c00.h + (c10.h - c00.h) * tx;
             out5[1] = c00.p + (c10.p - c00.p) * tx;
             out5[2] = c00.pSumMm + (c10.pSumMm - c00.pSumMm) * tx;
@@ -2955,7 +3208,7 @@ public final class MacroClimate {
             return;
         }
         if (tx == 0.0) {
-            Cell c01 = cell(cx, cz + 1);
+            Cell c01 = cell(st, m, cx, cz + 1);
             out5[0] = c00.h + (c01.h - c00.h) * tz;
             out5[1] = c00.p + (c01.p - c00.p) * tz;
             out5[2] = c00.pSumMm + (c01.pSumMm - c00.pSumMm) * tz;
@@ -2963,7 +3216,7 @@ public final class MacroClimate {
             out5[4] = c00.foehnDt + (c01.foehnDt - c00.foehnDt) * tz;
             return;
         }
-        Cell c10 = cell(cx + 1, cz), c01 = cell(cx, cz + 1), c11 = cell(cx + 1, cz + 1);
+        Cell c10 = cell(st, m, cx + 1, cz), c01 = cell(st, m, cx, cz + 1), c11 = cell(st, m, cx + 1, cz + 1);
         for (int k = 0; k < 5; k++) {
             double v00 = cellField(c00, k), v10 = cellField(c10, k), v01 = cellField(c01, k), v11 = cellField(c11, k);
             double r0 = v00 + (v10 - v00) * tx, r1 = v01 + (v11 - v01) * tx;

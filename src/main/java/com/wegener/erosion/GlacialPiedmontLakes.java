@@ -74,28 +74,15 @@ public final class GlacialPiedmontLakes {
         }
 
         double shape(double th) {
-            return 1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2);
+            return PolarBasinUtil.harmonicShape(th, a1, p1, a2, p2);
         }
 
         double rho(double x, double z) {
-            double dx = x - cx, dz = z - cz;
-            double uAxis = dx * axisX + dz * axisZ;
-            double uCross = -dx * axisZ + dz * axisX;
-            double u = uAxis / halfLen, v = uCross / halfWid;
-            double dEll = Math.hypot(u, v);
-            if (dEll < 1e-9) return 0.0;
-            double th = Math.atan2(v, u);
-            return dEll / shape(th);
+            return PolarBasinUtil.ellipticRhoHypot(x, z, cx, cz, axisX, axisZ, halfLen, halfWid, a1, p1, a2, p2);
         }
 
         double[] pointAt(double rhoTarget, double th) {
-            double rr = rhoTarget * shape(th);
-            double uAxis = rr * Math.cos(th) * halfLen;
-            double uCross = rr * Math.sin(th) * halfWid;
-            return new double[] {
-                cx + uAxis * axisX - uCross * axisZ,
-                cz + uAxis * axisZ + uCross * axisX
-            };
+            return PolarBasinUtil.ellipticPoint(cx, cz, rhoTarget, th, axisX, axisZ, halfLen, halfWid, a1, p1, a2, p2);
         }
 
         double moraineLiftAt(double x, double z, double rho) {
@@ -181,8 +168,7 @@ public final class GlacialPiedmontLakes {
             r *= sstep(1.0, 1.35, rho);
         }
         if (r < 0.0 && rho <= 1.30) {
-            double limGp = Math.min(0.0, c.lakeLevel + 0.5 - h);
-            if (r < limGp) r = limGp;
+            r = PolarBasinUtil.clampShoreNegativeRelief(r, c.lakeLevel, 0.5, h);
         }
         return r;
     }
@@ -507,7 +493,6 @@ public final class GlacialPiedmontLakes {
     }
 
     private static double sstep(double edge0, double edge1, double x) {
-        double t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)));
-        return t * t * (3.0 - 2.0 * t);
+        return PolarBasinUtil.sstep(edge0, edge1, x);
     }
 }

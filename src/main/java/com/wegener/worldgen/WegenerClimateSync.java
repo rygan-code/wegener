@@ -1,15 +1,23 @@
 package com.wegener.worldgen;
 
 import com.wegener.Wegener;
+import com.wegener.WegenerConfig;
+import com.wegener.block.WegenerBlocks;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.terrain.macro.MacroTerrain;
 import java.util.function.Consumer;
+import net.minecraft.ChatFormatting;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -162,10 +170,36 @@ public final class WegenerClimateSync {
         return WegenerClimateState.isClientReady();
     }
 
+    private static final String STARTER_HANDBOOK_KEY = "wegener_starter_handbook";
+
     public static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer sp) {
             syncToPlayer(sp);
+            maybeGrantStarterHandbook(sp);
         }
+    }
+
+    private static void maybeGrantStarterHandbook(ServerPlayer sp) {
+        if (!WegenerConfig.giveStarterHandbook()) return;
+        ServerLevel overworld = sp.server.overworld();
+        if (overworld == null || !(overworld.getChunkSource().getGenerator() instanceof WegenerChunkGenerator)) {
+            return;
+        }
+        CompoundTag root = sp.getPersistentData();
+        CompoundTag persisted = root.getCompound(Player.PERSISTED_NBT_TAG);
+        if (persisted.getBoolean(STARTER_HANDBOOK_KEY)) {
+            return;
+        }
+        persisted.putBoolean(STARTER_HANDBOOK_KEY, true);
+        root.put(Player.PERSISTED_NBT_TAG, persisted);
+        ItemStack handbook = new ItemStack(WegenerBlocks.GEOLOGY_HANDBOOK.get());
+        if (!sp.getInventory().add(handbook)) {
+            sp.drop(handbook, false);
+        }
+        sp.displayClientMessage(
+            Component.translatable("message.wegener.starter_handbook").withStyle(ChatFormatting.GOLD),
+            true
+        );
     }
 
     public static void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {

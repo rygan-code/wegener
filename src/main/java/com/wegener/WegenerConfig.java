@@ -3,8 +3,8 @@ package com.wegener;
 /**
  * 魏格纳（Wegener）NeoForge 双端配置文件定义：
  * <ul>
- *   <li>{@link Specs#COMMON_SPEC}（{@code wegener-common.toml}）：DH Turbo 加速开关、粗尺度 LOD 切换层级、火山烈焰人与高海拔水生生物刷怪控制；</li>
- *   <li>{@link Specs#CLIENT_SPEC}（{@code wegener-client.toml}）：F3 地质气候调试行、地质锤采样卡片 HUD 与实验性世界弹窗控制。</li>
+ *   <li>{@link Specs#COMMON_SPEC}（{@code wegener-common.toml}）：DH Turbo 加速开关、粗尺度 LOD 切换层级、火山烈焰人与高海拔水生生物刷怪控制、开局赠予地质手册；</li>
+ *   <li>{@link Specs#CLIENT_SPEC}（{@code wegener-client.toml}）：F3 地质气候调试行、地质锤采样卡片 HUD、实验性世界弹窗控制与高世界云层高度。</li>
  * </ul>
  * 外层读写入口不直接引用 NeoForge {@code ModConfigSpec} 类型；配置尚未注册或离线门禁/早期 Mixin 阶段安全返回静态默认值。
  */
@@ -29,6 +29,10 @@ public final class WegenerConfig {
         return specsRegistered ? Specs.enableHighAltitudeWaterSpawns() : true;
     }
 
+    public static boolean giveStarterHandbook() {
+        return specsRegistered ? Specs.giveStarterHandbook() : true;
+    }
+
     public static boolean showF3GeologyOverlay() {
         return specsRegistered ? Specs.showF3GeologyOverlay() : true;
     }
@@ -41,6 +45,10 @@ public final class WegenerConfig {
         return specsRegistered ? Specs.suppressExperimentalWorldWarning() : true;
     }
 
+    public static int cloudHeight() {
+        return specsRegistered ? Specs.cloudHeight() : 344;
+    }
+
     /** 隔离持有 NeoForge {@code ModConfigSpec} 实例，仅在 NeoForge 运行期注册配置时加载。 */
     public static final class Specs {
         private Specs() {}
@@ -50,6 +58,7 @@ public final class WegenerConfig {
             public final net.neoforged.neoforge.common.ModConfigSpec.IntValue dhCoarseLodDetailLevel;
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue enableVolcanoBlazeSpawns;
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue enableHighAltitudeWaterSpawns;
+            public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue giveStarterHandbook;
 
             Common(net.neoforged.neoforge.common.ModConfigSpec.Builder builder) {
                 builder.push("distant_horizons");
@@ -69,6 +78,12 @@ public final class WegenerConfig {
                     .comment("Allow Squid, Salmon, and Cod to spawn naturally in deep Wegener rivers and lakes above vanilla sea level (y > 63).")
                     .define("enableHighAltitudeWaterSpawns", true);
                 builder.pop();
+
+                builder.push("gameplay");
+                this.giveStarterHandbook = builder
+                    .comment("Give each player a starter Geology Handbook once upon first joining a Wegener world.")
+                    .define("giveStarterHandbook", true);
+                builder.pop();
             }
         }
 
@@ -76,6 +91,7 @@ public final class WegenerConfig {
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue showF3GeologyOverlay;
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue showSurveyHudCard;
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue suppressExperimentalWorldWarning;
+            public final net.neoforged.neoforge.common.ModConfigSpec.IntValue cloudHeight;
 
             Client(net.neoforged.neoforge.common.ModConfigSpec.Builder builder) {
                 builder.push("ui");
@@ -88,6 +104,12 @@ public final class WegenerConfig {
                 this.suppressExperimentalWorldWarning = builder
                     .comment("Hide vanilla experimental worldgen confirmation dialogs and list warning icons for Wegener worlds.")
                     .define("suppressExperimentalWorldWarning", true);
+                builder.pop();
+
+                builder.push("visuals");
+                this.cloudHeight = builder
+                    .comment("Overworld cloud layer Y level for Wegener tall worlds (default: 344, range: 192..480).")
+                    .defineInRange("cloudHeight", 344, 192, 480);
                 builder.pop();
             }
         }
@@ -129,6 +151,10 @@ public final class WegenerConfig {
             return COMMON_SPEC.isLoaded() ? COMMON.enableHighAltitudeWaterSpawns.get() : true;
         }
 
+        static boolean giveStarterHandbook() {
+            return COMMON_SPEC.isLoaded() ? COMMON.giveStarterHandbook.get() : true;
+        }
+
         static boolean showF3GeologyOverlay() {
             return CLIENT_SPEC.isLoaded() ? CLIENT.showF3GeologyOverlay.get() : true;
         }
@@ -139,6 +165,10 @@ public final class WegenerConfig {
 
         static boolean suppressExperimentalWorldWarning() {
             return CLIENT_SPEC.isLoaded() ? CLIENT.suppressExperimentalWorldWarning.get() : true;
+        }
+
+        static int cloudHeight() {
+            return CLIENT_SPEC.isLoaded() ? CLIENT.cloudHeight.get() : 344;
         }
     }
 }

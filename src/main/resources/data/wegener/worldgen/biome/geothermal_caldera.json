@@ -2,6 +2,10 @@
   "carvers": {},
   "downfall": 0.6,
   "effects": {
+    "additions_sound": {
+      "sound": "minecraft:block.lava.ambient",
+      "tick_chance": 0.002
+    },
     "fog_color": 12638463,
     "mood_sound": {
       "block_search_extent": 8,
@@ -15,6 +19,12 @@
       "replace_current_music": false,
       "sound": "minecraft:music.overworld.stony_peaks"
     },
+    "particle": {
+      "options": {
+        "type": "minecraft:white_ash"
+      },
+      "probability": 0.004
+    },
     "sky_color": 8233983,
     "water_color": 4566780,
     "water_fog_color": 2381183
@@ -22,33 +32,23 @@
   "features": [
     [],
     [],
-    [
-      "minecraft:amethyst_geode"
-    ],
+    [],
     [
       "minecraft:monster_room",
       "minecraft:monster_room_deep"
     ],
     [],
     [],
-    [
-      "minecraft:underwater_magma"
-    ],
+    [],
+    [],
     [],
     [
-      "minecraft:spring_water"
-    ],
-    [
       "minecraft:glow_lichen",
-      "minecraft:patch_large_fern",
       "minecraft:trees_taiga",
       "minecraft:flower_default",
-      "minecraft:patch_grass_taiga_2",
       "minecraft:brown_mushroom_taiga",
       "minecraft:red_mushroom_taiga",
-      "minecraft:patch_sugar_cane",
-      "minecraft:patch_pumpkin",
-      "minecraft:patch_berry_common"
+      "minecraft:patch_pumpkin"
     ],
     [
       "minecraft:freeze_top_layer"
@@ -74,24 +74,6 @@
         "weight": 12
       },
       {
-        "type": "minecraft:pig",
-        "maxCount": 4,
-        "minCount": 4,
-        "weight": 10
-      },
-      {
-        "type": "minecraft:chicken",
-        "maxCount": 4,
-        "minCount": 4,
-        "weight": 10
-      },
-      {
-        "type": "minecraft:cow",
-        "maxCount": 4,
-        "minCount": 4,
-        "weight": 8
-      },
-      {
         "type": "minecraft:wolf",
         "maxCount": 4,
         "minCount": 4,
@@ -108,6 +90,12 @@
         "maxCount": 4,
         "minCount": 2,
         "weight": 8
+      },
+      {
+        "type": "minecraft:goat",
+        "maxCount": 3,
+        "minCount": 1,
+        "weight": 5
       }
     ],
     "misc": [],

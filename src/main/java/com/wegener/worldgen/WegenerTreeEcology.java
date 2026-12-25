@@ -4,6 +4,7 @@ import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.Drainage;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.hydro.MacroHydro;
+import com.wegener.util.GeoMath;
 
 /**
  * 纯 Java 树木生态过滤与林线矮化规则（零 {@code net.minecraft.*} 依赖，供运行期 Mixin/树生成器与离线单测共用）。
@@ -64,14 +65,14 @@ public final class WegenerTreeEcology {
                 && MacroErosion.greatMarshInfo(x, z) != null) {
             return 0.0;
         }
-        double slopeKeep = slope <= 0.78 ? 1.0 : (1.0 - smooth01((slope - 0.78) / 0.37));
+        double slopeKeep = slope <= 0.78 ? 1.0 : (1.0 - GeoMath.sstep01((slope - 0.78) / 0.37));
         if (pLoc < 0.35 && isRiparianCorridor(x, z)) {
             return slopeKeep;
         }
         double margin = treelineMarginC(x, y, z, tLoc);
         double treeKeep = 1.0;
         if (y >= 70 && margin < 3.5) {
-            treeKeep = 0.28 + 0.72 * smooth01(margin / 3.5);
+            treeKeep = 0.28 + 0.72 * GeoMath.sstep01(margin / 3.5);
         }
         return slopeKeep * treeKeep;
     }
@@ -81,8 +82,8 @@ public final class WegenerTreeEcology {
         if (y < 70) return 1.0f;
         double margin = treelineMarginC(x, y, z);
         if (margin >= 4.0) return 1.0f;
-        double scale = 0.58 + 0.42 * smooth01(margin / 4.0);
-        return (float) Math.max(0.58, Math.min(1.0, scale));
+        double scale = 0.58 + 0.42 * GeoMath.sstep01(margin / 4.0);
+        return (float) GeoMath.clamp(scale, 0.58, 1.0);
     }
 
     /** 按比例缩减树高并守住树冠/分枝结构安全下限。 */
@@ -98,12 +99,7 @@ public final class WegenerTreeEcology {
 
     private static double treelineMarginC(int x, int y, int z, double tLoc) {
         double cont = MacroClimate.continentality(x, z);
-        double tl = -2.5 - 2.2 * (Math.max(0.0, Math.min(1.0, cont)) - 0.5);
+        double tl = -2.5 - 2.2 * (GeoMath.clamp01(cont) - 0.5);
         return tLoc - tl;
-    }
-
-    private static double smooth01(double t) {
-        t = Math.max(0.0, Math.min(1.0, t));
-        return t * t * (3.0 - 2.0 * t);
     }
 }

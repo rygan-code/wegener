@@ -1,6 +1,7 @@
 package com.wegener.worldgen;
 
 import com.wegener.Wegener;
+import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.Drainage;
 import com.wegener.erosion.MacroErosion;
@@ -24,6 +25,7 @@ public final class WegenerSpawn {
     private WegenerSpawn() {}
 
     static final int STEP = 64, MAX_RING = 96;   // 最远 ~6000 格
+    static final int WOODED_PREF_MAX_RING = 24;  // ~1536 格内软偏好邻近 128 格有林地的温和出生点
 
     public static void onCreateSpawn(LevelEvent.CreateSpawnPosition event) {
         if (!(event.getLevel() instanceof ServerLevel level)) return;
@@ -53,12 +55,44 @@ public final class WegenerSpawn {
         {12, 0}, {-12, 0}, {0, 12}, {0, -12}
     };
 
+    private static final int[][] WOOD_RING = {
+        {128, 0}, {-128, 0}, {0, 128}, {0, -128},
+        {90, 90}, {90, -90}, {-90, 90}, {-90, -90}
+    };
+
+    /** 判断气候区是否属于可就近取材的林地/疏林群系。 */
+    public static boolean isWoodedZone(ClimateZone zone) {
+        if (zone == null) return false;
+        return switch (zone) {
+            case FOREST, FLOWER_FOREST, BIRCH_FOREST, OLD_GROWTH_BIRCH_FOREST, DARK_FOREST,
+                 TAIGA, OLD_GROWTH_PINE_TAIGA, OLD_GROWTH_SPRUCE_TAIGA, REDWOOD_FOREST,
+                 JUNGLE, SPARSE_JUNGLE, BAMBOO_JUNGLE, SAVANNA, CHERRY_GROVE,
+                 SWAMP, MANGROVE_SWAMP, FOREST_TUNDRA, WOODED_BADLANDS, GROVE -> true;
+            default -> false;
+        };
+    }
+
+    /** 检查 (x, z) 处或其 128 格 8 方位环上是否存在林地群系。 */
+    public static boolean hasNearbyWoodland(int x, int z) {
+        if (isWoodedZone(MacroClimate.classify(x, z))) return true;
+        for (int[] off : WOOD_RING) {
+            if (isWoodedZone(MacroClimate.classify(x + off[0], z + off[1]))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** {x, y, z}；找不到 null（纯函数，离线可测）。 */
     public static int[] find() {
-        int[] first = null;         // 兜底块合格陆地
-        int[] warmFallback = null;  // 无冰原低温次优陆地（≥ -2 °C）
+        int[] first = null;              // 兜底合格陆地
+        int[] warmFallback = null;       // 无冰原低温次优陆地（≥ -2 °C）
+        int[] temperateFallback = null;  // 温和湿润但 128 格内无林地的次优陆地
         int zc = 0;
         for (int ring = 0; ring <= MAX_RING; ring++) {
+            if (ring > WOODED_PREF_MAX_RING && temperateFallback != null) {
+                return temperateFallback;
+            }
             int n = Math.max(1, ring * 8);
             for (int k = 0; k < n; k++) {
                 int x, z;
@@ -76,11 +110,16 @@ public final class WegenerSpawn {
                 if (MacroTerrain.activeVolcanoWithin(x, z, 1000)) continue;   // 0082 出生点 1000 格内不要活火山
                 if (first == null) first = p;
                 double t = MacroClimate.temperature(x, z), pr = MacroClimate.precipitation(x, z);
-                if (t >= 3 && pr >= 0.15) return p;
-                if (warmFallback == null && t >= -2.0) warmFallback = p;
+                if (t >= 3 && pr >= 0.15) {
+                    if (ring > WOODED_PREF_MAX_RING) return p;
+                    if (hasNearbyWoodland(x, z)) return p;
+                    if (temperateFallback == null) temperateFallback = p;
+                } else if (warmFallback == null && t >= -2.0) {
+                    warmFallback = p;
+                }
             }
         }
-        return warmFallback != null ? warmFallback : first;
+        return temperateFallback != null ? temperateFallback : (warmFallback != null ? warmFallback : first);
     }
 
     private static int[] check(int x, int z) {

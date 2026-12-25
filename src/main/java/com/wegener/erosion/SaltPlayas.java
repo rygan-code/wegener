@@ -5,6 +5,7 @@ import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.util.HashKeys;
+import com.wegener.util.IntMinHeap;
 import com.wegener.util.SeedEpoch;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -788,32 +789,26 @@ public final class SaltPlayas {
         return ((long) kCrust << 32) | (kBrine & 0xFFFFFFFFL);
     }
 
-    /** 无 GC 原始堆 Priority-Flood（按高程升序、等高按格点索引破缺，保证 P6 严格确定性）。 */
+    /** 无 GC 4-ary 原始堆 Priority-Flood（按高程升序、等高按格点索引破缺，保证 P6 严格确定性）。 */
     private static void runPriorityFlood(double[] h, int dim, double[] spillOut) {
         int total = dim * dim;
         boolean[] vis = new boolean[total];
-        int[] heap = new int[total];
-        int heapSize = 0;
+        IntMinHeap heap = new IntMinHeap(total);
         for (int j = 0; j < dim; j++) {
             for (int i = 0; i < dim; i++) {
                 if (i == 0 || j == 0 || i == dim - 1 || j == dim - 1) {
                     int idx = j * dim + i;
                     spillOut[idx] = h[idx];
                     vis[idx] = true;
-                    heap[heapSize++] = idx;
+                    heap.push(idx, h[idx]);
                 }
             }
         }
-        for (int k = (heapSize >>> 1) - 1; k >= 0; k--) {
-            siftDown(heap, heapSize, k, spillOut);
-        }
         int[] dx4 = {1, -1, 0, 0};
         int[] dz4 = {0, 0, 1, -1};
-        while (heapSize > 0) {
-            int cur = heap[0];
-            heap[0] = heap[--heapSize];
-            if (heapSize > 0) siftDown(heap, heapSize, 0, spillOut);
-            double curSpill = spillOut[cur];
+        while (!heap.isEmpty()) {
+            int cur = heap.popIndex();
+            double curSpill = heap.lastPoppedKey();
             int ci = cur % dim, cj = cur / dim;
             for (int d = 0; d < 4; d++) {
                 int ni = ci + dx4[d], nj = cj + dz4[d];
@@ -823,36 +818,12 @@ public final class SaltPlayas {
                 vis[nidx] = true;
                 double ns = Math.max(curSpill, h[nidx]);
                 spillOut[nidx] = ns;
-                int pos = heapSize++;
-                heap[pos] = nidx;
-                while (pos > 0) {
-                    int par = (pos - 1) >>> 1;
-                    if (!lessNode(heap[pos], heap[par], spillOut)) break;
-                    int tmp = heap[pos]; heap[pos] = heap[par]; heap[par] = tmp;
-                    pos = par;
-                }
+                heap.push(nidx, ns);
             }
         }
     }
 
-    private static void siftDown(int[] heap, int size, int pos, double[] spill) {
-        int half = size >>> 1;
-        while (pos < half) {
-            int child = (pos << 1) + 1;
-            if (child + 1 < size && lessNode(heap[child + 1], heap[child], spill)) child++;
-            if (!lessNode(heap[child], heap[pos], spill)) break;
-            int tmp = heap[pos]; heap[pos] = heap[child]; heap[child] = tmp;
-            pos = child;
-        }
-    }
-
-    private static boolean lessNode(int idxA, int idxB, double[] spill) {
-        double ha = spill[idxA], hb = spill[idxB];
-        return ha < hb || (ha == hb && idxA < idxB);
-    }
-
     private static double sstep(double edge0, double edge1, double x) {
-        double t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)));
-        return t * t * (3.0 - 2.0 * t);
+        return PolarBasinUtil.sstep(edge0, edge1, x);
     }
 }

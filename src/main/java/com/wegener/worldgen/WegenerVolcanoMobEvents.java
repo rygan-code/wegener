@@ -1,13 +1,10 @@
 package com.wegener.worldgen;
 
-import com.wegener.Wegener;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.terrain.macro.MacroTerrain;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.EntityType;
@@ -32,8 +29,7 @@ import net.neoforged.neoforge.event.entity.living.MobSpawnEvent;
 public final class WegenerVolcanoMobEvents {
     private WegenerVolcanoMobEvents() {}
 
-    public static final ResourceKey<Biome> K_ACTIVE_VOLCANO = ResourceKey.create(
-        Registries.BIOME, ResourceLocation.fromNamespaceAndPath(Wegener.MODID, "active_volcano"));
+    public static final ResourceKey<Biome> K_ACTIVE_VOLCANO = WegenerBiomes.ACTIVE_VOLCANO;
 
     private static final int BLAZE_LOCAL_CAP = 3;
     private static final int MAGMA_LOCAL_CAP = 6;

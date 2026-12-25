@@ -49,6 +49,11 @@ public final class PiedmontSprings {
     }
     private static final ThreadLocal<LastSpring> LAST_MEMO = ThreadLocal.withInitial(LastSpring::new);
     private static final ThreadLocal<double[]> WB_SCRATCH = ThreadLocal.withInitial(() -> new double[5]);
+    private static final ThreadLocal<double[]> RS_SCRATCH = ThreadLocal.withInitial(() -> new double[3]);
+
+    private static double hypotFast(double a, double b) {
+        return Math.sqrt(a * a + b * b);
+    }
 
     static final class SpringSite {
         final int kind;
@@ -95,46 +100,16 @@ public final class PiedmontSprings {
         }
 
         double shape(double th) {
-            return 1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2);
+            return PolarBasinUtil.harmonicShape(th, a1, p1, a2, p2);
         }
 
         double poolRho(double x, double z) {
-            double dx = x - cx, dz = z - cz;
-            double d = Math.hypot(dx, dz);
-            if (d < 1e-9) return 0.0;
-            double th = Math.atan2(dz, dx) - ang;
-            return d / (r * shape(th));
+            return PolarBasinUtil.polarRhoSqrt(x, z, cx, cz, r, ang, a1, p1, a2, p2);
         }
 
         /** 计算点到溢出泉流段的最优参数 {normU = dist/w, segWaterLv, distBlocks}。 */
         void runnelSample(double x, double z, double[] out3) {
-            double bestU = Double.POSITIVE_INFINITY;
-            double bestLv = Double.NaN;
-            double bestDist = Double.POSITIVE_INFINITY;
-            int n = vx.length;
-            if (n >= 2) {
-                for (int i = 0; i < n - 1; i++) {
-                    double ax = vx[i], az = vz[i], bx = vx[i + 1], bz = vz[i + 1];
-                    double sx = bx - ax, sz = bz - az;
-                    double l2 = sx * sx + sz * sz;
-                    if (l2 < 1e-9) continue;
-                    double t = Math.max(0.0, Math.min(1.0, ((x - ax) * sx + (z - az) * sz) / l2));
-                    double px = ax + sx * t, pz = az + sz * t;
-                    double dist = Math.hypot(x - px, z - pz);
-                    double w = vw[i] + (vw[i + 1] - vw[i]) * t;
-                    double u = dist / Math.max(0.5, w);
-                    if (u < bestU) {
-                        bestU = u;
-                        bestLv = vl[i] + (vl[i + 1] - vl[i]) * t;
-                        bestDist = dist;
-                    } else if (dist < bestDist) {
-                        bestDist = dist;
-                    }
-                }
-            }
-            out3[0] = bestU;
-            out3[1] = bestLv;
-            out3[2] = bestDist;
+            ChannelProfile.sampleNormalizedRunnelInto(x, z, vx, vz, vl, vw, out3);
         }
     }
 
@@ -171,13 +146,13 @@ public final class PiedmontSprings {
             }
         }
         if (sp.vx.length >= 2) {
-            double[] rs = new double[3];
+            double[] rs = RS_SCRATCH.get();
             sp.runnelSample(x, z, rs);
             double u = rs[0], lv = rs[1];
             if (u < 1.35 && Double.isFinite(lv)) {
                 double w = u <= 0.82 ? 1.0 : sstep(1.35, 0.82, u);
                 double rDepth = sp.kind == KIND_FAN_TOE ? 1.55 : 1.85;
-                double bed = lv - rDepth * Math.max(0.0, 1.0 - Math.min(1.0, u) * Math.min(1.0, u));
+                double bed = ChannelProfile.unitParabolicBed(u, lv, rDepth);
                 double rTarget = h + (bed - h) * w;
                 if (u >= 0.94 || rTarget >= lv) {
                     rTarget = Math.max(rTarget, Math.min(h, Math.ceil(lv + 0.35) + 0.05));
@@ -209,7 +184,7 @@ public final class PiedmontSprings {
             if (rho >= 0.88) minLv = Math.min(minLv, sp.poolLevel);
         }
         if (out != 0.0 && sp.vx.length >= 2) {
-            double[] rs = new double[3];
+            double[] rs = RS_SCRATCH.get();
             sp.runnelSample(x, z, rs);
             if (rs[0] < 1.65 && Double.isFinite(rs[1])) {
                 out *= sstep(0.92, 1.65, rs[0]);
@@ -217,8 +192,7 @@ public final class PiedmontSprings {
             }
         }
         if (out < 0.0 && Double.isFinite(minLv)) {
-            double lim = Math.min(0.0, minLv + 0.5 - h);
-            if (out < lim) out = lim;
+            out = PolarBasinUtil.clampShoreNegativeRelief(out, minLv, 0.5, h);
         }
         return out;
     }
@@ -229,7 +203,7 @@ public final class PiedmontSprings {
         if (sp == null) return 1.0;
         if (sp.poolRho(x, z) < 1.15) return 0.0;
         if (sp.vx.length >= 2) {
-            double[] rs = new double[3];
+            double[] rs = RS_SCRATCH.get();
             sp.runnelSample(x, z, rs);
             if (rs[0] < 1.25) return 0.0;
         }
@@ -247,7 +221,7 @@ public final class PiedmontSprings {
             return sp.poolLevel;
         }
         if (sp.vx.length >= 2) {
-            double[] rs = new double[3];
+            double[] rs = RS_SCRATCH.get();
             sp.runnelSample(x, z, rs);
             if (rs[0] < 0.94 && Double.isFinite(rs[1]) && ground < rs[1]) {
                 return rs[1];
@@ -262,7 +236,7 @@ public final class PiedmontSprings {
         if (sp == null) return null;
         double rho = sp.poolRho(x, z);
         double poolW = rho < 1.0 ? sstep(1.0, 0.45, rho) : 0.0;
-        double[] rs = new double[3];
+        double[] rs = RS_SCRATCH.get();
         sp.runnelSample(x, z, rs);
         double runnelW = rs[0] < 1.0 ? sstep(1.0, 0.25, rs[0]) : 0.0;
 
@@ -340,6 +314,8 @@ public final class PiedmontSprings {
         for (double[] dc : deps) {
             if (!Double.isNaN(dc[5])) continue;
             double ax = dc[0], az = dc[1], rFan = Math.max(1.0, dc[3]), apexLv = dc[4], fx = dc[8], fz = dc[9];
+            double fanReach = 1.21 * rFan;
+            if (ax + fanReach < xMin || ax - fanReach > xMax || az + fanReach < zMin || az - fanReach > zMax) continue;
             double lx = -fz, lz = fx;
             double[] uFacs = {0.72, 0.90, 1.08};
             double[] latFacs = {-0.50, -0.25, 0.0, 0.25, 0.50};
@@ -365,29 +341,33 @@ public final class PiedmontSprings {
             }
         }
         if (nCand == 0) {
-            double[][] probes = {
-                {cxMid, czMid}, {xMin, zMin}, {xMax, zMin}, {xMin, zMax}, {xMax, zMax}
-            };
-            for (double[] pr : probes) {
-                double px = pr[0], pz = pr[1];
-                double p = MacroClimate.precipitation(px, pz);
-                double t = MacroClimate.temperature(px, pz);
-                double hm = MacroTerrain.height(px, pz);
-                if (p >= 0.44 || t < 4.0 || hm < 64.5 || hm > 155.0) continue;
-                if (MacroTerrain.inActiveVolcanoCore(px, pz, 80.0) || MacroTerrain.calderaAt(px, pz) != null) continue;
-                double[] wh = MacroHydro.nearestAridWashCell(px, pz);
-                if (wh == null) continue;
-                double upMax = hm;
-                for (double dist = 256.0; dist <= 512.0; dist += 128.0) {
-                    double uh = MacroTerrain.heightMacro(px - wh[2] * dist, pz - wh[3] * dist);
-                    if (uh > upMax) upMax = uh;
-                }
-                if (upMax >= hm + 14.0) {
-                    double hc = MacroErosion.baseFinal(px, pz);
-                    if (hc >= 64.5 && hc <= 155.0 && upMax - hc >= 14.0) {
-                        double sc = upMax - hc;
-                        nCand = insertTopCand(bestX, bestZ, bestScore, bestHead, bestKind, nCand,
-                            px, pz, sc, Math.min(28.0, sc), KIND_FAN_TOE);
+            // 512m 粗格级快速预门控：本 256m 单元内 5 个探点同属 (gx >> 1, gz >> 1)，无 3×3 干河床时整批跳过
+            double[][] washes = MacroHydro.aridWashCellsNear3x3(gx >> 1, gz >> 1);
+            if (washes.length > 0) {
+                double[][] probes = {
+                    {cxMid, czMid}, {xMin, zMin}, {xMax, zMin}, {xMin, zMax}, {xMax, zMax}
+                };
+                for (double[] pr : probes) {
+                    double px = pr[0], pz = pr[1];
+                    double p = MacroClimate.precipitation(px, pz);
+                    double t = MacroClimate.temperature(px, pz);
+                    double hm = MacroTerrain.height(px, pz);
+                    if (p >= 0.44 || t < 4.0 || hm < 64.5 || hm > 155.0) continue;
+                    if (MacroTerrain.inActiveVolcanoCore(px, pz, 80.0) || MacroTerrain.calderaAt(px, pz) != null) continue;
+                    double[] wh = nearestWash(washes, px, pz);
+                    if (wh == null) continue;
+                    double upMax = hm;
+                    for (double dist = 256.0; dist <= 512.0; dist += 128.0) {
+                        double uh = MacroTerrain.heightMacro(px - wh[2] * dist, pz - wh[3] * dist);
+                        if (uh > upMax) upMax = uh;
+                    }
+                    if (upMax >= hm + 14.0) {
+                        double hc = MacroErosion.baseFinal(px, pz);
+                        if (hc >= 64.5 && hc <= 155.0 && upMax - hc >= 14.0) {
+                            double sc = upMax - hc;
+                            nCand = insertTopCand(bestX, bestZ, bestScore, bestHead, bestKind, nCand,
+                                px, pz, sc, Math.min(28.0, sc), KIND_FAN_TOE);
+                        }
                     }
                 }
             }
@@ -468,6 +448,20 @@ public final class PiedmontSprings {
         return null;
     }
 
+    private static double[] nearestWash(double[][] washes, double x, double z) {
+        double bestD2 = Double.POSITIVE_INFINITY;
+        double[] best = null;
+        for (double[] w : washes) {
+            double dx = w[0] - x, dz = w[1] - z;
+            double d2 = dx * dx + dz * dz;
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                best = w;
+            }
+        }
+        return best;
+    }
+
     private static int insertTopCand(double[] xs, double[] zs, double[] scores, double[] heads, int[] kinds, int n,
                                      double px, double pz, double sc, double head, int kind) {
         int pos = -1;
@@ -519,19 +513,19 @@ public final class PiedmontSprings {
         double ang = 2.0 * Math.PI * hash01(s, gx, gz, 17);
 
         double rimMin = Double.POSITIVE_INFINITY, rimMax = Double.NEGATIVE_INFINITY;
-        double lowX = 1.0, lowZ = 0.0, lowH = Double.POSITIVE_INFINITY;
+        double maxRimSpan = kind == KIND_KARST_CONTACT ? 7.0 : 5.5;
+        double[] rimUx = new double[RIM_N], rimUz = new double[RIM_N], rimR165 = new double[RIM_N];
         for (int k = 0; k < RIM_N; k++) {
-            double th = (2.0 * Math.PI * k) / RIM_N;
-            double shp = 1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2);
+            double th = PolarBasinUtil.rimAngle(k, RIM_N);
+            double shp = PolarBasinUtil.harmonicShape(th, a1, p1, a2, p2);
             double rr = r * shp * 1.12;
             double ux = Math.cos(th + ang), uz = Math.sin(th + ang);
             double rx = cx + rr * ux, rz = cz + rr * uz;
-            double[] rpn = Ponds.nearWithin(rx, rz, 1.10);
             if (MacroHydro.nearestRiverEdgeWithin(rx, rz, 20.0, true) < 16.0
                     || Creeks.edgeDistance(rx, rz, 8, false) < 6.0
                     || !Double.isNaN(MacroHydro.lakeWaterLevel(rx, rz))
                     || !Double.isNaN(GreatMarshes.rawWaterLevel(rx, rz))
-                    || (rpn != null && rpn[0] < 1.10)
+                    || Ponds.hasPondWithin(rx, rz, 1.10)
                     || Oxbows.coastalFade(rx, rz) < 0.99) {
                 return null;
             }
@@ -545,17 +539,24 @@ public final class PiedmontSprings {
             }
             if (rh < rimMin) rimMin = rh;
             if (rh > rimMax) rimMax = rh;
-            double dh = MacroErosion.baseFinal(cx + (r * shp * 1.65) * ux, cz + (r * shp * 1.65) * uz);
-            if (dh < lowH) {
-                lowH = dh;
-                lowX = ux;
-                lowZ = uz;
-            }
+            if (rimMax - rimMin > maxRimSpan || hc > rimMin + 1.5) return null;
+            rimUx[k] = ux;
+            rimUz[k] = uz;
+            rimR165[k] = r * shp * 1.65;
         }
-        if (rimMax - rimMin > (kind == KIND_KARST_CONTACT ? 7.0 : 5.5)) return null;
-        if (hc > rimMin + 1.5 || hc < rimMin - 3.5) return null;
+        if (hc < rimMin - 3.5) return null;
         double poolLevel = Math.floor(rimMin - 1.2) + 0.5;
         if (poolLevel < 64.0) return null;
+
+        double lowX = 1.0, lowZ = 0.0, lowH = Double.POSITIVE_INFINITY;
+        for (int k = 0; k < RIM_N; k++) {
+            double dh = MacroErosion.baseFinal(cx + rimR165[k] * rimUx[k], cz + rimR165[k] * rimUz[k]);
+            if (dh < lowH) {
+                lowH = dh;
+                lowX = rimUx[k];
+                lowZ = rimUz[k];
+            }
+        }
 
         // 沿最平缓下坡出口生成严格单调短距溢出细流（受潜在蒸散 PET 传输损失约束）
         double[] wb = WB_SCRATCH.get();
@@ -606,12 +607,11 @@ public final class PiedmontSprings {
                 }
             }
             if (!foundCand) break;
-            double[] bpn = Ponds.nearWithin(bestNx, bestNz, 1.10);
             if (MacroHydro.nearestRiverEdgeWithin(bestNx, bestNz, 18.0, true) < 14.0
                     || Creeks.edgeDistance(bestNx, bestNz, 14, false) < 10.0
                     || !Double.isNaN(MacroHydro.lakeWaterLevel(bestNx, bestNz))
                     || !Double.isNaN(GreatMarshes.rawWaterLevel(bestNx, bestNz))
-                    || (bpn != null && bpn[0] < 1.10)
+                    || Ponds.hasPondWithin(bestNx, bestNz, 1.10)
                     || Oxbows.coastalFade(bestNx, bestNz) < 0.99) {
                 break;
             }
@@ -669,7 +669,6 @@ public final class PiedmontSprings {
     }
 
     private static double sstep(double edge0, double edge1, double x) {
-        double t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)));
-        return t * t * (3.0 - 2.0 * t);
+        return PolarBasinUtil.sstep(edge0, edge1, x);
     }
 }

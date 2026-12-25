@@ -17,8 +17,7 @@ import net.neoforged.neoforge.event.level.BlockGrowFeatureEvent;
 public final class WegenerTreeEvents {
     private WegenerTreeEvents() {}
 
-    public static final ResourceKey<Biome> REDWOOD_FOREST_KEY = ResourceKey.create(
-        Registries.BIOME, ResourceLocation.fromNamespaceAndPath(Wegener.MODID, "redwood_forest"));
+    public static final ResourceKey<Biome> REDWOOD_FOREST_KEY = WegenerBiomes.REDWOOD_FOREST;
 
     public static final ResourceKey<ConfiguredFeature<?, ?>> GIANT_REDWOOD_CF = ResourceKey.create(
         Registries.CONFIGURED_FEATURE, ResourceLocation.fromNamespaceAndPath(Wegener.MODID, "giant_redwood"));

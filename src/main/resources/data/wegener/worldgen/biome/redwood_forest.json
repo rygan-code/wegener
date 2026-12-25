@@ -25,30 +25,21 @@
   "features": [
     [],
     [],
-    [
-      "minecraft:amethyst_geode"
-    ],
+    [],
     [
       "minecraft:monster_room",
       "minecraft:monster_room_deep"
     ],
     [],
     [],
-    [
-      "minecraft:underwater_magma"
-    ],
+    [],
+    [],
     [],
     [
-      "minecraft:spring_water"
-    ],
-    [
-      "minecraft:patch_large_fern",
       "wegener:trees_redwood_giant",
       "wegener:trees_redwood_young",
-      "minecraft:patch_grass_taiga_2",
       "minecraft:brown_mushroom_taiga",
-      "minecraft:red_mushroom_taiga",
-      "minecraft:patch_berry_rare"
+      "minecraft:red_mushroom_taiga"
     ],
     [
       "minecraft:freeze_top_layer"

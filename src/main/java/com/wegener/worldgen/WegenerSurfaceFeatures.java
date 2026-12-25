@@ -1,7 +1,6 @@
 package com.wegener.worldgen;
 
 import com.wegener.block.WegenerBlocks;
-import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.CoastalDynamics;
 import com.wegener.erosion.Drainage;
@@ -12,31 +11,26 @@ import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.util.GeoMath;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.core.Holder;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.BaseCoralPlantTypeBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.BaseCoralPlantTypeBlock;
-import net.minecraft.world.level.block.KelpBlock;
-import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.MultifaceBlock;
 import net.minecraft.world.level.block.SeaPickleBlock;
 import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.SnowyDirtBlock;
-import net.minecraft.world.level.block.TallSeagrassBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.levelgen.Heightmap;
 
 /**
  * 写块级地球地貌表层修饰集合（由 {@link WegenerChunkGenerator} 在 {@code buildSurface} 与 {@code applyBiomeDecoration} 调用）：
@@ -51,51 +45,58 @@ import net.minecraft.world.level.levelgen.Heightmap;
 public final class WegenerSurfaceFeatures {
     private WegenerSurfaceFeatures() {}
 
-    private static final ResourceKey<Biome> K_KELP_FOREST_OCEAN =
-        ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wegener", "kelp_forest_ocean"));
-    private static final ResourceKey<Biome> K_HYDROTHERMAL_RIDGE_OCEAN =
-        ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wegener", "hydrothermal_ridge_ocean"));
-
-    /** {@code buildSurface} 末尾、灌水之前执行的表层方块涂装（复用预采高度阵并含极速区块级早退）。 */
+    /** {@code buildSurface} 末尾、灌水之前执行的表层方块涂装（兼容无缓存入口）。 */
     public static void applyAll(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                 int[][] floorH, int minFloor, int maxFloor,
                                 int[][] waterTop, boolean[][] lava) {
-        boolean hasSubSea = MacroHydro.chunkMayHaveSubSeaBasin(x0, z0);
+        applyAll(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava, null);
+    }
+
+    /** {@code buildSurface} 末尾、灌水之前执行的表层方块涂装（复用预采高度阵与只读 {@link ChunkAnalyticsCache.ChunkAnalytics}）。 */
+    public static void applyAll(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
+                                int[][] floorH, int minFloor, int maxFloor,
+                                int[][] waterTop, boolean[][] lava,
+                                ChunkAnalyticsCache.ChunkAnalytics analytics) {
+        boolean hasSubSea = analytics != null
+            ? analytics.hasSubSeaBasin
+            : MacroHydro.chunkMayHaveSubSeaBasin(x0, z0);
         if (maxFloor >= 62 || hasSubSea) {
             saltPlayaSurface(chunk, x0, z0, bp, floorH, hasSubSea);
-            aridHamadaSurface(chunk, x0, z0, bp, floorH, waterTop, lava, hasSubSea);
-            aridErgSurface(chunk, x0, z0, bp, floorH, waterTop, lava, hasSubSea);
+            aridHamadaSurface(chunk, x0, z0, bp, floorH, waterTop, lava, hasSubSea, analytics);
+            aridErgSurface(chunk, x0, z0, bp, floorH, waterTop, lava, hasSubSea, analytics);
         }
         coralAtollSurface(chunk, x0, z0, bp, floorH, minFloor);
-        oceanLandformsSurface(chunk, x0, z0, bp, floorH, minFloor);
+        oceanLandformsSurface(chunk, x0, z0, bp, floorH, minFloor, analytics);
         prodeltaPlumeSurface(chunk, x0, z0, bp, floorH, minFloor, waterTop, lava);
-        alpineGlacierSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
+        alpineGlacierSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, analytics);
         midOceanHydrothermalVents(chunk, x0, z0, bp, floorH, minFloor);
-        alluvialAndDeltaSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, hasSubSea);
-        lakeShoreSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, hasSubSea);
+        alluvialAndDeltaSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, hasSubSea, analytics);
+        lakeShoreSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, hasSubSea, analytics);
         piedmontMoraineSurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
-        piedmontSpringSurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
-        WegenerBiomeLandforms.applySurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
+        piedmontSpringSurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava, analytics);
+        WegenerBiomeLandforms.applySurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava, analytics);
         headwaterSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
-        biomeHardBorderFeather(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, hasSubSea);
+        biomeHardBorderFeather(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, hasSubSea, analytics);
         if (maxFloor >= 64) {
-            activeVolcanoLavaFlows(chunk, x0, z0, bp, floorH, waterTop, lava);
+            activeVolcanoLavaFlows(chunk, x0, z0, bp, floorH, waterTop, lava, analytics);
         }
     }
 
-    /** {@code applyBiomeDecoration} 末尾执行的生物微装饰与热液烟囱气泡柱激活（严格局限本区块内）。 */
+    /** 兼容入口：自动构造局域 {@link ChunkDecorationContext} 并委托主通道。 */
     public static void postDecoration(WorldGenLevel level, ChunkAccess chunk, BlockPos.MutableBlockPos bp) {
-        var pos = chunk.getPos();
-        int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
-        decorateHamada(chunk, x0, z0, bp);
-        decorateCoralAtoll(chunk, x0, z0, bp);
-        decorateHeadwaters(level, chunk, x0, z0, bp);
-        decoratePiedmontSprings(level, chunk, x0, z0, bp);
-        decorateRiverMarginBoulders(chunk, x0, z0, bp);
-        activateHydrothermalBubbles(level, chunk, x0, z0, bp);
-        decorateOceanLandforms(level, chunk, x0, z0, bp);
-        WegenerBiomeLandforms.postDecoration(level, chunk, bp);
-        clearLavaFlowOverhangs(level, chunk, x0, z0, bp);
+        postDecoration(ChunkDecorationContext.create(level, chunk, bp));
+    }
+
+    /** {@code applyBiomeDecoration} 末尾执行的生物微装饰、统一团簇植被与熔岩悬垂清理（共享 {@link ChunkDecorationContext}）。 */
+    public static void postDecoration(ChunkDecorationContext ctx) {
+        decorateCoralAtoll(ctx);
+        decorateHeadwaters(ctx);
+        decoratePiedmontSprings(ctx);
+        decorateRiverMarginBoulders(ctx);
+        activateHydrothermalBubbles(ctx);
+        decorateOceanLandforms(ctx);
+        WegenerBiomeLandforms.postDecoration(ctx);
+        clearLavaFlowOverhangs(ctx);
     }
 
     private static void saltPlayaSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp, int[][] floorH, boolean hasSubSea) {
@@ -146,8 +147,8 @@ public final class WegenerSurfaceFeatures {
                     double d1 = 1e9, d2 = 1e9;
                     for (long oz = cz0 - 1; oz <= cz0 + 1; oz++) {
                         for (long ox = cx0 - 1; ox <= cx0 + 1; ox++) {
-                            double px = (ox + 0.18 + 0.64 * colHash01(seed, ox, oz, 0x5A176L)) * polyCell;
-                            double pz = (oz + 0.18 + 0.64 * colHash01(seed, ox, oz, 0x5A177L)) * polyCell;
+                            double px = (ox + 0.18 + 0.64 * GeoMath.hash01(seed ^ 0x5A176L, ox, oz)) * polyCell;
+                            double pz = (oz + 0.18 + 0.64 * GeoMath.hash01(seed ^ 0x5A177L, ox, oz)) * polyCell;
                             double dSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
                             if (dSq < d1) { d2 = d1; d1 = dSq; } else if (dSq < d2) { d2 = dSq; }
                         }
@@ -186,7 +187,8 @@ public final class WegenerSurfaceFeatures {
     }
 
     private static void aridHamadaSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp, int[][] floorH,
-                                          int[][] waterTop, boolean[][] lava, boolean hasSubSea) {
+                                          int[][] waterTop, boolean[][] lava, boolean hasSubSea,
+                                          ChunkAnalyticsCache.ChunkAnalytics analytics) {
         double pMin = Math.min(MacroClimate.precipitation(x0 + 8.0, z0 + 8.0),
             Math.min(Math.min(MacroClimate.precipitation(x0, z0), MacroClimate.precipitation(x0 + 15.0, z0)),
                      Math.min(MacroClimate.precipitation(x0, z0 + 15.0), MacroClimate.precipitation(x0 + 15.0, z0 + 15.0))));
@@ -196,7 +198,9 @@ public final class WegenerSurfaceFeatures {
         if (pMin >= 0.24 || tMax < 8.0) return;
 
         long seed = MacroClimate.seed();
-        double chunkBase = Geology.at(x0 + 8.0, z0 + 8.0)[Geology.BASEMENT];
+        double chunkBase = (analytics != null && analytics.hasGeoTier())
+            ? analytics.geologyAt(8, 8, Geology.BASEMENT)
+            : Geology.at(x0 + 8.0, z0 + 8.0)[Geology.BASEMENT];
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -216,42 +220,12 @@ public final class WegenerSurfaceFeatures {
                 Block b = st.getBlock();
                 if (b != Blocks.SAND && b != Blocks.RED_SAND && b != Blocks.GRASS_BLOCK && b != Blocks.DIRT) continue;
 
-                double coastFade = y0 < 62 ? 1.0 : sstep01((y0 - 65.5) / 5.5);
-                double hamW = sstep01((0.45 - erg) / 0.14);
-                double effW = hamW * coastFade;
-                if (effW <= 0.04) continue;
-
-                double drift = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3A1L, x * 0.68, z * 1.12, 56.0, 2, 0.5);
-                double cover = effW * (0.35 + 0.95 * drift);
-                if (cover < 0.38) continue;
-
-                double matN = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3A2L, x * 0.78, z * 1.05, 26.0, 2, 0.5);
-                double detail = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3A3L, x, z, 9.0, 2, 0.5);
-                double jit = (colHash01(seed, x, z, 0x4A3A4L) - 0.5) * 0.07;
-                double m = Math.max(0.0, Math.min(1.0, 0.68 * matN + 0.32 * detail + jit));
-                double edgeBias = sstep01((cover - 0.38) / 0.32);
-                double v = m * (0.28 + 0.72 * edgeBias);
-
                 boolean isRed = b == Blocks.RED_SAND;
-                Block gBlock;
-                if (isRed) {
-                    gBlock = v < 0.24 ? Blocks.SMOOTH_RED_SANDSTONE
-                        : v < 0.46 ? Blocks.RED_SANDSTONE
-                        : v < 0.65 ? Blocks.ORANGE_TERRACOTTA
-                        : v < 0.82 ? Blocks.TERRACOTTA
-                        : v < 0.93 ? Blocks.PACKED_MUD
-                        : (y0 >= 70 ? Blocks.COARSE_DIRT : Blocks.BROWN_TERRACOTTA);
-                } else {
-                    gBlock = v < 0.24 ? Blocks.SMOOTH_SANDSTONE
-                        : v < 0.46 ? Blocks.SANDSTONE
-                        : v < 0.63 ? Blocks.LIGHT_GRAY_TERRACOTTA
-                        : v < 0.79 ? Blocks.PACKED_MUD
-                        : v < 0.89 ? (chunkBase > 0.55 ? Blocks.DRIPSTONE_BLOCK : Blocks.TERRACOTTA)
-                        : v < 0.95 ? (y0 >= 72 ? Blocks.COARSE_DIRT : Blocks.PACKED_MUD)
-                        : (y0 >= 82 && erg <= 0.32 ? Blocks.GRAVEL : Blocks.PACKED_MUD);
-                }
-                chunk.setBlockState(bp, gBlock.defaultBlockState(), false);
+                BlockState gSt = SurfaceMaterialResolver.resolveHamadaBlock(seed, x, y0, z, erg, chunkBase, isRed);
+                if (gSt == null) continue;
+                chunk.setBlockState(bp, gSt, false);
 
+                Block gBlock = gSt.getBlock();
                 if (gBlock == Blocks.SANDSTONE || gBlock == Blocks.SMOOTH_SANDSTONE
                         || gBlock == Blocks.DRIPSTONE_BLOCK
                         || gBlock == Blocks.RED_SANDSTONE || gBlock == Blocks.SMOOTH_RED_SANDSTONE) {
@@ -266,9 +240,9 @@ public final class WegenerSurfaceFeatures {
 
         // 每 ~5 个内陆高燥戈壁区块至多放置 1 处 2–3 格低矮风蚀基岩小露头，完全消除 1×1 散粒碎石
         int cx = x0 >> 4, cz = z0 >> 4;
-        if (colHash01(seed, cx, cz, 0x4A3A7L) < 0.20) {
-            int lx = 2 + (int) (12 * colHash01(seed, cx, cz, 0x4A3A8L));
-            int lz = 2 + (int) (12 * colHash01(seed, cx, cz, 0x4A3A9L));
+        if (GeoMath.hash01(seed ^ 0x4A3A7L, cx, cz) < 0.20) {
+            int lx = 2 + (int) (12 * GeoMath.hash01(seed ^ 0x4A3A8L, cx, cz));
+            int lz = 2 + (int) (12 * GeoMath.hash01(seed ^ 0x4A3A9L, cx, cz));
             int ox = x0 + lx, oz = z0 + lz;
             double erg = Relief.aridErgFactor(ox, oz);
             if (erg >= 0.0 && erg <= 0.36
@@ -293,7 +267,7 @@ public final class WegenerSurfaceFeatures {
                         Block rock1 = redCluster ? Blocks.RED_SANDSTONE : Blocks.SANDSTONE;
                         Block rock2 = redCluster ? Blocks.TERRACOTTA : Blocks.DRIPSTONE_BLOCK;
                         int[][] clOff = {{0, 0}, {1, 0}, {0, 1}};
-                        int nPut = 2 + (colHash01(seed, ox, oz, 0x4A3AAL) < 0.5 ? 1 : 0);
+                        int nPut = 2 + (GeoMath.hash01(seed ^ 0x4A3AAL, ox, oz) < 0.5 ? 1 : 0);
                         for (int k = 0; k < nPut; k++) {
                             int px = ox + clOff[k][0], pz = oz + clOff[k][1];
                             int py = floorH[lz + clOff[k][1]][lx + clOff[k][0]];
@@ -312,9 +286,10 @@ public final class WegenerSurfaceFeatures {
         }
     }
 
-    /** 撒哈拉式沙海表层净化：90%+ 保持纯净连贯沙面，仅在极少数平坦丘间风蚀硬底平滑露出同色系磨砂砂岩。 */
+    /** 撒哈拉式沙海表层净化：90%+ 保持纯净连贯沙面，仅在极少数平坦丘间风蚀硬底平滑露出同色系磨砂砂岩（复用缓存消除 9×/列 finalHeight）。 */
     private static void aridErgSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp, int[][] floorH,
-                                       int[][] waterTop, boolean[][] lava, boolean hasSubSea) {
+                                       int[][] waterTop, boolean[][] lava, boolean hasSubSea,
+                                       ChunkAnalyticsCache.ChunkAnalytics analytics) {
         double pMin = Math.min(MacroClimate.precipitation(x0 + 8.0, z0 + 8.0),
             Math.min(Math.min(MacroClimate.precipitation(x0, z0), MacroClimate.precipitation(x0 + 15.0, z0)),
                      Math.min(MacroClimate.precipitation(x0, z0 + 15.0), MacroClimate.precipitation(x0 + 15.0, z0 + 15.0))));
@@ -354,16 +329,19 @@ public final class WegenerSurfaceFeatures {
                 double floorPatch = Relief.fbmPublic(seed ^ 0xE26A1L, x, z, 34.0, 2, 0.5);
                 if (floorPatch <= 0.30) continue;
 
-                double hC = MacroErosion.finalHeight(x, z);
-                double hxP = MacroErosion.finalHeight(x + 1.0, z);
-                double hxM = MacroErosion.finalHeight(x - 1.0, z);
-                double hzP = MacroErosion.finalHeight(x, z + 1.0);
-                double hzM = MacroErosion.finalHeight(x, z - 1.0);
+                double hC = analytics != null ? analytics.fhAt(lx, lz) : MacroErosion.finalHeight(x, z);
+                double hxP = analytics != null ? analytics.fhWithHalo(lx + 1, lz) : MacroErosion.finalHeight(x + 1.0, z);
+                double hxM = analytics != null ? analytics.fhWithHalo(lx - 1, lz) : MacroErosion.finalHeight(x - 1.0, z);
+                double hzP = analytics != null ? analytics.fhWithHalo(lx, lz + 1) : MacroErosion.finalHeight(x, z + 1.0);
+                double hzM = analytics != null ? analytics.fhWithHalo(lx, lz - 1) : MacroErosion.finalHeight(x, z - 1.0);
                 double localSlope = 0.5 * Math.hypot(hxP - hxM, hzP - hzM);
                 if (localSlope >= 0.35) continue;
 
-                double hRing = 0.25 * (MacroErosion.finalHeight(x + 6.0, z) + MacroErosion.finalHeight(x - 6.0, z)
-                    + MacroErosion.finalHeight(x, z + 6.0) + MacroErosion.finalHeight(x, z - 6.0));
+                double hRing = 0.25 * (
+                    (analytics != null ? analytics.fhWithHalo(lx + 6, lz) : ChunkAnalyticsCache.fhAt(x + 6, z))
+                    + (analytics != null ? analytics.fhWithHalo(lx - 6, lz) : ChunkAnalyticsCache.fhAt(x - 6, z))
+                    + (analytics != null ? analytics.fhWithHalo(lx, lz + 6) : ChunkAnalyticsCache.fhAt(x, z + 6))
+                    + (analytics != null ? analytics.fhWithHalo(lx, lz - 6) : ChunkAnalyticsCache.fhAt(x, z - 6)));
                 if (hRing - hC < 1.8) continue;
 
                 Block hardPan = isRed ? Blocks.SMOOTH_RED_SANDSTONE : Blocks.SMOOTH_SANDSTONE;
@@ -377,43 +355,6 @@ public final class WegenerSurfaceFeatures {
         }
     }
 
-    private static void decorateHamada(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
-        double pMin = Math.min(MacroClimate.precipitation(x0 + 8.0, z0 + 8.0),
-            Math.min(Math.min(MacroClimate.precipitation(x0, z0), MacroClimate.precipitation(x0 + 15.0, z0)),
-                     Math.min(MacroClimate.precipitation(x0, z0 + 15.0), MacroClimate.precipitation(x0 + 15.0, z0 + 15.0))));
-        double tMax = Math.max(MacroClimate.temperature(x0 + 8.0, z0 + 8.0),
-            Math.max(Math.max(MacroClimate.temperature(x0, z0), MacroClimate.temperature(x0 + 15.0, z0)),
-                     Math.max(MacroClimate.temperature(x0, z0 + 15.0), MacroClimate.temperature(x0 + 15.0, z0 + 15.0))));
-        if (pMin >= 0.24 || tMax < 8.0) return;
-
-        long seed = MacroClimate.seed();
-        for (int lz = 0; lz < 16; lz++) {
-            int z = z0 + lz;
-            for (int lx = 0; lx < 16; lx++) {
-                int x = x0 + lx;
-                double erg = Relief.aridErgFactor(x, z);
-                if (erg < 0.0 || erg > 0.45) continue;
-                if (Relief.badlands(x, z) > 0.35 || Relief.tablelandGate(x, z) > 0.15) continue;
-                if (WaterFill.top(x, z) != WaterFill.NONE) continue;
-                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                if (y0 < 66) continue;
-                bp.set(x, y0 + 1, z);
-                if (!chunk.getBlockState(bp).isAir()) continue;
-                bp.set(x, y0, z);
-                Block base = chunk.getBlockState(bp).getBlock();
-                if (base != Blocks.SAND && base != Blocks.RED_SAND
-                        && base != Blocks.COARSE_DIRT && base != Blocks.TERRACOTTA
-                        && base != Blocks.LIGHT_GRAY_TERRACOTTA) {
-                    continue;
-                }
-                double clump = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4A3ABL, x, z, 22.0, 2, 0.5);
-                if (clump >= 0.58 && colHash01(seed, x, z, 0x4A3ACL) < 0.045 * ((clump - 0.56) / 0.44)) {
-                    chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.DEAD_BUSH.defaultBlockState(), false);
-                }
-            }
-        }
-    }
-
     private static boolean outsideWarmOceanChunk(int x0, int z0) {
         double hMin = Math.min(MacroTerrain.height(x0 + 8.0, z0 + 8.0),
             Math.min(Math.min(MacroTerrain.height(x0, z0), MacroTerrain.height(x0 + 15.0, z0)),
@@ -422,28 +363,6 @@ public final class WegenerSurfaceFeatures {
             Math.max(Math.max(MacroClimate.temperatureAtHeight(x0, z0, 63.0), MacroClimate.temperatureAtHeight(x0 + 15.0, z0, 63.0)),
                      Math.max(MacroClimate.temperatureAtHeight(x0, z0 + 15.0, 63.0), MacroClimate.temperatureAtHeight(x0 + 15.0, z0 + 15.0, 63.0))));
         return hMin >= 72.0 || tMax < 19.0;
-    }
-
-    private static int coralColonySpecies(long seed, int x, int z) {
-        final double cell = 11.0;
-        double wx = x + 1.5 * Relief.fbmPublic(seed ^ 0xC02C0L, x, z, 14.0, 2, 0.5);
-        double wz = z + 1.5 * Relief.fbmPublic(seed ^ 0xC02C1L, x, z, 14.0, 2, 0.5);
-        long cx0 = (long) Math.floor(wx / cell), cz0 = (long) Math.floor(wz / cell);
-        double dBest = 1e9;
-        long bestX = cx0, bestZ = cz0;
-        for (long oz = cz0 - 1; oz <= cz0 + 1; oz++) {
-            for (long ox = cx0 - 1; ox <= cx0 + 1; ox++) {
-                double px = (ox + 0.20 + 0.60 * colHash01(seed, ox, oz, 0xC02C2L)) * cell;
-                double pz = (oz + 0.20 + 0.60 * colHash01(seed, ox, oz, 0xC02C3L)) * cell;
-                double dSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
-                if (dSq < dBest) {
-                    dBest = dSq;
-                    bestX = ox;
-                    bestZ = oz;
-                }
-            }
-        }
-        return (int) (colHash01(seed, bestX, bestZ, 0xC02C4L) * 5.0) % 5;
     }
 
     private static Block coralBlockForSpecies(int sp, boolean dead) {
@@ -502,10 +421,13 @@ public final class WegenerSurfaceFeatures {
                 BlockState st = chunk.getBlockState(bp);
                 if (st.isAir() || !st.getFluidState().isEmpty()) continue;
 
+                boolean turbid = zone == 2 && CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25;
+                BlockState surf = SurfaceMaterialResolver.resolveCoralAtollSurfaceBlock(seed, x, y0, z, zone, turbid);
+                if (surf == null) continue;
+                chunk.setBlockState(bp, surf, false);
+
                 if (zone == 1 && y0 >= 63) {
-                    double green = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xC02B1L, x, z, 14.0, 2, 0.5);
-                    if (y0 >= 65 || (y0 == 64 && green > 0.44)) {
-                        chunk.setBlockState(bp, Blocks.GRASS_BLOCK.defaultBlockState(), false);
+                    if (surf.is(Blocks.GRASS_BLOCK)) {
                         bp.set(x, y0 - 1, z);
                         if (!chunk.getBlockState(bp).isAir() && !chunk.getBlockState(bp).is(Blocks.BEDROCK)) {
                             chunk.setBlockState(bp, Blocks.DIRT.defaultBlockState(), false);
@@ -515,7 +437,6 @@ public final class WegenerSurfaceFeatures {
                             chunk.setBlockState(bp, Blocks.SANDSTONE.defaultBlockState(), false);
                         }
                     } else {
-                        chunk.setBlockState(bp, Blocks.SAND.defaultBlockState(), false);
                         for (int dy = 1; dy <= 2; dy++) {
                             bp.set(x, y0 - dy, z);
                             if (!chunk.getBlockState(bp).isAir() && !chunk.getBlockState(bp).is(Blocks.BEDROCK)) {
@@ -523,78 +444,21 @@ public final class WegenerSurfaceFeatures {
                             }
                         }
                     }
-                } else if (zone == 2 && y0 >= 55 && y0 <= 62) {
-                    boolean turbid = CoastalDynamics.sedimentPlumeWeight(x, z) >= 0.25;
-                    double reefPatch = Relief.fbmPublic(seed ^ 0xC02A1L, x, z, 13.0, 2, 0.5);
-                    if (!turbid && reefPatch > -0.05) {
-                        int sp = coralColonySpecies(seed, x, z);
-                        Block coral = coralBlockForSpecies(sp, y0 >= 62);
-                        chunk.setBlockState(bp, coral.defaultBlockState(), false);
-                    } else {
-                        chunk.setBlockState(bp, (turbid ? Blocks.MUD : Blocks.SAND).defaultBlockState(), false);
-                    }
-                } else if (zone == 3 && y0 < 62) {
-                    double bar = Relief.fbmPublic(seed ^ 0xC02A3L, x, z, 22.0, 2, 0.5);
-                    Block lag = bar > 0.38 ? Blocks.CALCITE : Blocks.SAND;
-                    chunk.setBlockState(bp, lag.defaultBlockState(), false);
                 }
             }
         }
     }
 
-    private static void placeAtollPalmTree(ChunkAccess chunk, int x0, int z0, int rootX, int rootY, int rootZ,
-                                           long seed, BlockPos.MutableBlockPos bp) {
-        int h = 4 + (int) (3 * colHash01(seed, rootX, rootZ, 0xC02D1L));
-        for (int dy = 1; dy <= h; dy++) {
-            if (!chunk.getBlockState(bp.set(rootX, rootY + dy, rootZ)).isAir()) return;
-        }
-        int dirIdx = (int) (4 * colHash01(seed, rootX, rootZ, 0xC02D2L)) & 3;
-        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        int leanX = dirs[dirIdx][0], leanZ = dirs[dirIdx][1];
-        int topX = rootX + (h >= 5 ? 2 * leanX : leanX);
-        int topZ = rootZ + (h >= 5 ? 2 * leanZ : leanZ);
-        if (topX < x0 + 2 || topX > x0 + 13 || topZ < z0 + 2 || topZ > z0 + 13) return;
-
-        BlockState log = Blocks.JUNGLE_LOG.defaultBlockState();
-        BlockState leaf = Blocks.JUNGLE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
-
-        int cx = rootX, cz = rootZ;
-        for (int dy = 1; dy <= h; dy++) {
-            if (dy == 3 || (h >= 5 && dy == h)) {
-                cx += leanX;
-                cz += leanZ;
-            }
-            if (cx < x0 || cx > x0 + 15 || cz < z0 || cz > z0 + 15) break;
-            bp.set(cx, rootY + dy, cz);
-            BlockState cur = chunk.getBlockState(bp);
-            if (cur.isAir() || (cur.canBeReplaced() && cur.getFluidState().isEmpty())) {
-                chunk.setBlockState(bp, log, false);
-            }
-        }
-        int topY = rootY + h;
-        bp.set(cx, topY + 1, cz);
-        BlockState topCur = chunk.getBlockState(bp);
-        if (topCur.isAir() || (topCur.canBeReplaced() && topCur.getFluidState().isEmpty())) {
-            chunk.setBlockState(bp, leaf, false);
-        }
-        for (int[] d : dirs) {
-            for (int r = 1; r <= 3; r++) {
-                int lx = cx + d[0] * r, lz = cz + d[1] * r;
-                if (lx < x0 || lx > x0 + 15 || lz < z0 || lz > z0 + 15) break;
-                int ly = r == 3 ? topY - 1 : topY;
-                bp.set(lx, ly, lz);
-                BlockState cur = chunk.getBlockState(bp);
-                if (cur.isAir() || (cur.canBeReplaced() && cur.getFluidState().isEmpty())) {
-                    chunk.setBlockState(bp, leaf, false);
-                }
-            }
-        }
-    }
-
-    private static void decorateCoralAtoll(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
+    private static void decorateCoralAtoll(ChunkDecorationContext ctx) {
+        int x0 = ctx.x0(), z0 = ctx.z0();
         if (outsideWarmOceanChunk(x0, z0)) return;
 
-        long seed = MacroClimate.seed();
+        long seed = ctx.seed();
+        WorldGenLevel level = ctx.level();
+        ChunkAccess chunk = ctx.chunk();
+        BlockPos.MutableBlockPos bp = ctx.bp();
+        int[][] floorY = ctx.oceanFloorGrid();
+
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -602,14 +466,14 @@ public final class WegenerSurfaceFeatures {
                 double[] ci = MacroErosion.coralAtollInfo(x, z);
                 if (ci == null) continue;
                 int zone = (int) ci[0];
-                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                int y0 = floorY[lz][lx];
 
                 if (zone == 1 && y0 >= 64) {
                     bp.set(x, y0 + 1, z);
                     if (!chunk.getBlockState(bp).isAir()) continue;
                     bp.set(x, y0, z);
                     if (chunk.getBlockState(bp).is(Blocks.GRASS_BLOCK)) {
-                        double roll = colHash01(seed, x, z, 0xC02D3L);
+                        double roll = GeoMath.hash01(seed ^ 0xC02D3L, x, z);
                         if (roll < 0.30) {
                             chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.SHORT_GRASS.defaultBlockState(), false);
                         } else if (roll < 0.40) {
@@ -630,11 +494,11 @@ public final class WegenerSurfaceFeatures {
                     if (sub == Blocks.SAND || turbid) {
                         continue;
                     }
-                    int sp = coralColonySpecies(seed, x, z);
+                    int sp = SurfaceMaterialResolver.coralColonySpecies(seed, x, z);
                     if (lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13 && y0 <= 59
-                            && colHash01(seed, x, z, 0xC02B2L) < 0.045) {
+                            && GeoMath.hash01(seed ^ 0xC02B2L, x, z) < 0.045) {
                         Block colonyBlock = coralBlockForSpecies(sp, false);
-                        int headH = colHash01(seed, x, z, 0xC02B4L) < 0.45 ? 2 : 1;
+                        int headH = GeoMath.hash01(seed ^ 0xC02B4L, x, z) < 0.45 ? 2 : 1;
                         int placedTop = y0;
                         for (int dy = 1; dy <= headH && y0 + dy <= 61; dy++) {
                             bp.set(x, y0 + dy, z);
@@ -644,13 +508,13 @@ public final class WegenerSurfaceFeatures {
                             }
                         }
                         if (placedTop + 1 <= 61 && chunk.getBlockState(bp.set(x, placedTop + 1, z)).is(Blocks.WATER)) {
-                            Block crown = colHash01(seed, x, z, 0xC02B5L) < 0.55
+                            Block crown = GeoMath.hash01(seed ^ 0xC02B5L, x, z) < 0.55
                                 ? coralFanForSpecies(sp) : coralPlantForSpecies(sp);
                             chunk.setBlockState(bp, crown.defaultBlockState()
                                 .setValue(BaseCoralPlantTypeBlock.WATERLOGGED, true), false);
                         }
-                        int ax = x + (colHash01(seed, x, z, 0xC02B6L) < 0.5 ? 1 : -1);
-                        int ay = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, ax - x0, lz) + 1;
+                        int ax = x + (GeoMath.hash01(seed ^ 0xC02B6L, x, z) < 0.5 ? 1 : -1);
+                        int ay = floorY[lz][ax - x0] + 1;
                         if (ay <= 61 && chunk.getBlockState(bp.set(ax, ay - 1, z)).isFaceSturdy(chunk, bp, Direction.UP)
                                 && chunk.getBlockState(bp.set(ax, ay, z)).is(Blocks.WATER)) {
                             chunk.setBlockState(bp, colonyBlock.defaultBlockState(), false);
@@ -661,9 +525,9 @@ public final class WegenerSurfaceFeatures {
                         }
                         continue;
                     }
-                    double roll = colHash01(seed, x, z, 0xC02A4L);
+                    double roll = GeoMath.hash01(seed ^ 0xC02A4L, x, z);
                     if (roll < 0.06) {
-                        int count = 1 + (int) (3 * colHash01(seed, x, z, 0xC02A5L));
+                        int count = 1 + (int) (3 * GeoMath.hash01(seed ^ 0xC02A5L, x, z));
                         chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.SEA_PICKLE.defaultBlockState()
                             .setValue(SeaPickleBlock.PICKLES, count)
                             .setValue(SeaPickleBlock.WATERLOGGED, true), false);
@@ -678,33 +542,36 @@ public final class WegenerSurfaceFeatures {
             }
         }
 
-        // 出水白沙礁岛（Motu）稀疏斜倚热带棕榈树（树冠严格落在区块内部）
-        int cx = x0 >> 4, cz = z0 >> 4;
+        // 出水白沙礁岛（Motu）稀疏斜倚热带棕榈树（委托 WegenerTreeFeatures，BFS 叶距 + PERSISTENT=false）
+        int cx = ctx.cx(), cz = ctx.cz();
         for (int p = 0; p < 2; p++) {
-            if (colHash01(seed, cx, cz, 0xC02D8L + p) >= 0.42) continue;
-            int lx = 4 + (p * 4) + (int) (4 * colHash01(seed, cx, cz, 0xC02DAL + p));
-            int lz = 4 + (int) (8 * colHash01(seed, cx, cz, 0xC02DCL + p));
-            lx = Math.min(11, Math.max(4, lx));
-            lz = Math.min(11, Math.max(4, lz));
+            if (GeoMath.hash01(seed ^ (0xC02D8L + p), cx, cz) >= 0.42) continue;
+            int lx = 4 + (p * 4) + (int) (4 * GeoMath.hash01(seed ^ (0xC02DAL + p), cx, cz));
+            int lz = 4 + (int) (8 * GeoMath.hash01(seed ^ (0xC02DCL + p), cx, cz));
+            lx = GeoMath.clamp(lx, 4, 11);
+            lz = GeoMath.clamp(lz, 4, 11);
             int px = x0 + lx, pz = z0 + lz;
             double[] ci = MacroErosion.coralAtollInfo(px, pz);
             if (ci == null || (int) ci[0] != 1) continue;
-            int py = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+            int py = floorY[lz][lx];
             if (py < 64) continue;
             BlockState base = chunk.getBlockState(bp.set(px, py, pz));
             if (base.is(Blocks.GRASS_BLOCK) || base.is(Blocks.SAND)) {
-                placeAtollPalmTree(chunk, x0, z0, px, py, pz, seed ^ (p * 31L), bp);
+                WegenerTreeFeatures.placeAtollPalmTree(level, chunk, x0, z0, px, py, pz, seed ^ (p * 31L), bp);
             }
         }
     }
 
     private static void alpineGlacierSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                             int[][] h, int maxH, int[][] waterTop, boolean[][] lava) {
+                                             int[][] h, int maxH, int[][] waterTop, boolean[][] lava,
+                                             ChunkAnalyticsCache.ChunkAnalytics analytics) {
         if (maxH < 148) return;
-
         if (MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, maxH) > -2.5) return;
 
         long seed = MacroClimate.seed();
+        double[] gTmp = new double[12];
+        double[] rgTmp = new double[17];
+        int[] snowLayers = new int[1];
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -723,22 +590,19 @@ public final class WegenerSurfaceFeatures {
                 double pLoc = MacroClimate.precipitation(x, z);
                 double[] ci = MacroErosion.glacialCirqueInfo(x, z);
 
-                int ym = lx > 0 ? h[lz][lx - 1] : (int) Math.ceil(MacroErosion.finalHeight(x - 1, z)) - 1;
-                int yp = lx < 15 ? h[lz][lx + 1] : (int) Math.ceil(MacroErosion.finalHeight(x + 1, z)) - 1;
-                int zm = lz > 0 ? h[lz - 1][lx] : (int) Math.ceil(MacroErosion.finalHeight(x, z - 1)) - 1;
-                int zp = lz < 15 ? h[lz + 1][lx] : (int) Math.ceil(MacroErosion.finalHeight(x, z + 1)) - 1;
+                int ym = lx > 0 ? h[lz][lx - 1]
+                    : (analytics != null ? analytics.solidTopWithHalo(-1, lz) : (int) Math.ceil(MacroErosion.finalHeight(x - 1, z)) - 1);
+                int yp = lx < 15 ? h[lz][lx + 1]
+                    : (analytics != null ? analytics.solidTopWithHalo(16, lz) : (int) Math.ceil(MacroErosion.finalHeight(x + 1, z)) - 1);
+                int zm = lz > 0 ? h[lz - 1][lx]
+                    : (analytics != null ? analytics.solidTopWithHalo(lx, -1) : (int) Math.ceil(MacroErosion.finalHeight(x, z - 1)) - 1);
+                int zp = lz < 15 ? h[lz + 1][lx]
+                    : (analytics != null ? analytics.solidTopWithHalo(lx, 16) : (int) Math.ceil(MacroErosion.finalHeight(x, z + 1)) - 1);
                 double slope = Math.hypot(0.5 * (yp - ym), 0.5 * (zp - zm));
                 double concave = 0.25 * (ym + yp + zm + zp) - y0;
 
                 if (ci != null && ci[1] > 0.25) {
-                    // 成片冰碛岩带（高山页岩/安山岩/凝灰岩，缓凹洼地覆薄雪）
-                    double t = 0.5 + 0.34 * Relief.fbmPublic(seed ^ 0x61A31L, x, z, 20.0, 2, 0.5)
-                        + 0.16 * Relief.fbmPublic(seed ^ 0x61A39L, x, z, 9.0, 2, 0.5);
-                    Block till = t < 0.30 ? Blocks.STONE
-                        : t < 0.60 ? Blocks.ANDESITE
-                        : t < 0.82 ? Blocks.TUFF
-                        : Blocks.GRAVEL;
-                    chunk.setBlockState(bp, till.defaultBlockState(), false);
+                    chunk.setBlockState(bp, SurfaceMaterialResolver.resolveAlpineMoraineTillBlock(seed, x, z), false);
                     if (slope < 0.55 && tLoc < -6.5
                             && Relief.fbmPublic(seed ^ 0x61A3BL, x, z, 16.0, 2, 0.5) > 0.15) {
                         bp.set(x, y0 + 1, z);
@@ -751,98 +615,50 @@ public final class WegenerSurfaceFeatures {
                 }
 
                 if (ci != null && ci[0] >= 0.88 && ci[0] <= 1.05 && slope > 1.15) {
-                    // 陡峭冰斗后壁成带裸岩
-                    double[] g = Geology.at(x, z);
-                    if (g[Geology.VOLC] < 0.35 && g[Geology.CARBONATE] < 0.35) {
-                        chunk.setBlockState(bp, WegenerChunkGenerator.basementRockState(
-                            WaterFill.basementCliffRockId(seed, x, y0, z, false, true)), false);
+                    if (analytics != null && analytics.hasGeoTier()) {
+                        analytics.copyGeologyAt(lx, lz, gTmp);
+                        analytics.copyReliefGeoAt(lx, lz, rgTmp);
                     } else {
-                        double rw = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x61A32L, x, z, 12.0, 2, 0.5);
-                        Block wall = rw < 0.45 ? Blocks.STONE : rw < 0.78 ? Blocks.ANDESITE : Blocks.TUFF;
-                        chunk.setBlockState(bp, wall.defaultBlockState(), false);
+                        Geology.atInto(x, z, gTmp);
+                        Relief.geologyInto(x, z, rgTmp);
                     }
+                    chunk.setBlockState(bp, SurfaceMaterialResolver.resolveAlpineCirqueWallBlock(seed, x, y0, z, gTmp, rgTmp), false);
                     continue;
                 }
 
-                // 山谷冰川与冰斗内干冰舌（由 FastScape 16m 守恒冰通量 Q_ice 与 LGM 热力共同驱动，替代单一剖切代理）
                 boolean inCirqueGlacier = ci != null && ci[0] < 0.90 && ci[1] <= 0.25 && slope < 1.15;
                 double qIce16 = com.wegener.erosion.MountainFastScape.glacialIceFluxAt(x, z);
-                double tW = sstep01((-4.4 - tLoc) / 2.2);
-                double pW = sstep01((pLoc - 0.23) / 0.11);
-                double hW = sstep01((y0 - 146.0) / 14.0);
-                double slpW = 1.0 - sstep01((slope - 0.85) / 0.30);
-                double vW = sstep01((MacroHydro.valleyNorm(x, z) - 0.95) / 0.25)
-                    * sstep01((Drainage.creekSignedEdgeDistance(x, z) - 1.2) / 1.5);
-                double qIceW = sstep01((qIce16 - 1.5) / 8.5);
-                double concW = Math.max(qIceW, 0.65 * sstep01((concave - 0.15) / 0.45) * sstep01((qIce16 - 0.25) / 2.0));
+                double tW = GeoMath.sstep01((-4.4 - tLoc) / 2.2);
+                double pW = GeoMath.sstep01((pLoc - 0.23) / 0.11);
+                double hW = GeoMath.sstep01((y0 - 146.0) / 14.0);
+                double slpW = 1.0 - GeoMath.sstep01((slope - 0.85) / 0.30);
+                double vW = GeoMath.sstep01((MacroHydro.valleyNorm(x, z) - 0.95) / 0.25)
+                    * GeoMath.sstep01((Drainage.creekSignedEdgeDistance(x, z) - 1.2) / 1.5);
+                double qIceW = GeoMath.sstep01((qIce16 - 1.5) / 8.5);
+                double concW = Math.max(qIceW, 0.65 * GeoMath.sstep01((concave - 0.15) / 0.45) * GeoMath.sstep01((qIce16 - 0.25) / 2.0));
                 double gW = tW * pW * hW * slpW * vW * concW;
                 double edgeNoise = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x61A3AL, x, z, 22.0, 2, 0.5);
                 double gEff = gW + 0.24 * (edgeNoise - 0.5);
 
                 if (inCirqueGlacier || (gW > 0.04 && gEff >= 0.10)) {
-                    double firn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x61A36L, x, z, 26.0, 2, 0.5);
-                    if (!inCirqueGlacier && gEff < 0.72) {
-                        if (gEff < 0.42) {
-                            if (gEff > 0.28 && edgeNoise > 0.55) {
-                                chunk.setBlockState(bp, Blocks.SNOW_BLOCK.defaultBlockState(), false);
-                            } else {
-                                double morPatch = 0.5 + 0.45 * Relief.fbmPublic(seed ^ 0x61A33L, x, z, 12.0, 2, 0.5);
-                                Block mor = morPatch < 0.40 ? Blocks.ANDESITE : morPatch < 0.72 ? Blocks.TUFF : Blocks.GRAVEL;
-                                chunk.setBlockState(bp, mor.defaultBlockState(), false);
+                    BlockState glacSt = SurfaceMaterialResolver.resolveAlpineGlacierBlock(
+                        seed, x, y0, z, tLoc, slope, concave, ci, qIce16, gEff, inCirqueGlacier, edgeNoise, snowLayers);
+                    chunk.setBlockState(bp, glacSt, false);
+                    if (inCirqueGlacier || gEff >= 0.72) {
+                        for (int dy = 1; dy <= 2; dy++) {
+                            bp.set(x, y0 - dy, z);
+                            BlockState sub = chunk.getBlockState(bp);
+                            if (!sub.isAir() && sub.getFluidState().isEmpty() && !sub.is(Blocks.BEDROCK)) {
+                                chunk.setBlockState(bp, Blocks.PACKED_ICE.defaultBlockState(), false);
                             }
-                            bp.set(x, y0 + 1, z);
-                            if (chunk.getBlockState(bp).isAir() && (gEff > 0.20 || edgeNoise > 0.45)) {
-                                int layers = gEff > 0.30 ? 2 : 1;
-                                chunk.setBlockState(bp, Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, layers), false);
-                            }
-                        } else {
-                            Block midB = firn < 0.32 ? Blocks.PACKED_ICE : Blocks.SNOW_BLOCK;
-                            chunk.setBlockState(bp, midB.defaultBlockState(), false);
-                            bp.set(x, y0 + 1, z);
-                            if (midB == Blocks.SNOW_BLOCK) {
-                                if (chunk.getBlockState(bp).isAir()) {
-                                    int layers = tLoc < -9.0 ? 2 : 1;
-                                    chunk.setBlockState(bp, Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, layers), false);
-                                }
-                            } else if (chunk.getBlockState(bp).is(Blocks.SNOW)) {
-                                chunk.setBlockState(bp, Blocks.AIR.defaultBlockState(), false);
-                            }
-                        }
-                        continue;
-                    }
-                    double iceCore = (inCirqueGlacier && ci[0] < 0.58) || qIce16 >= 8.0 || concave >= 0.55 ? 1.0 : 0.4;
-                    double wx = x + 9.0 * Relief.fbmPublic(seed ^ 0x61A35L, x, z, 28.0, 2, 0.5);
-                    double wz = z + 9.0 * Relief.fbmPublic(seed ^ 0x61A37L, x, z, 28.0, 2, 0.5);
-                    double crevRidge = 1.0 - Math.abs(Relief.fbmPublic(seed ^ 0x61A38L, wx * 0.7, wz * 1.1, 18.0, 2, 0.5));
-
-                    Block iceB;
-                    boolean allowSnow;
-                    int layers = 1;
-                    if (crevRidge > 0.90 || (iceCore > 0.75 && firn < 0.36)) {
-                        iceB = Blocks.BLUE_ICE;
-                        allowSnow = false;
-                    } else if (crevRidge > 0.78 || firn < 0.46) {
-                        iceB = Blocks.PACKED_ICE;
-                        allowSnow = false;
-                    } else {
-                        iceB = Blocks.SNOW_BLOCK;
-                        allowSnow = true;
-                        layers = firn < 0.62 ? (tLoc < -9.0 ? 2 : 1) : (tLoc < -9.5 ? 3 : 2);
-                    }
-                    chunk.setBlockState(bp, iceB.defaultBlockState(), false);
-                    for (int dy = 1; dy <= 2; dy++) {
-                        bp.set(x, y0 - dy, z);
-                        BlockState sub = chunk.getBlockState(bp);
-                        if (!sub.isAir() && sub.getFluidState().isEmpty() && !sub.is(Blocks.BEDROCK)) {
-                            chunk.setBlockState(bp, Blocks.PACKED_ICE.defaultBlockState(), false);
                         }
                     }
                     bp.set(x, y0 + 1, z);
-                    if (allowSnow) {
+                    if (snowLayers[0] > 0) {
                         if (chunk.getBlockState(bp).isAir()) {
-                            chunk.setBlockState(bp, Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, layers), false);
+                            chunk.setBlockState(bp, Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, snowLayers[0]), false);
                         }
-                    } else if (chunk.getBlockState(bp).is(Blocks.SNOW)) {
+                    } else if ((inCirqueGlacier || gEff >= 0.42) && chunk.getBlockState(bp).is(Blocks.SNOW)) {
                         chunk.setBlockState(bp, Blocks.AIR.defaultBlockState(), false);
                     }
                 }
@@ -856,9 +672,9 @@ public final class WegenerSurfaceFeatures {
         // geo[8] == 2 为洋中脊边界，geo[7] 为 e1 距离
         if ((int) Math.round(geo[8]) != 2 || geo[7] > 180.0) return null;
         int cx = x0 >> 4, cz = z0 >> 4;
-        if (colHash01(seed, cx, cz, 0x21D6E0L) >= 0.34) return null;
-        int lx = Math.min(11, Math.max(4, 4 + (int) (8 * colHash01(seed, cx, cz, 0x21D6E1L))));
-        int lz = Math.min(11, Math.max(4, 4 + (int) (8 * colHash01(seed, cx, cz, 0x21D6E2L))));
+        if (GeoMath.hash01(seed ^ 0x21D6E0L, cx, cz) >= 0.34) return null;
+        int lx = GeoMath.clamp(4 + (int) (8 * GeoMath.hash01(seed ^ 0x21D6E1L, cx, cz)), 4, 11);
+        int lz = GeoMath.clamp(4 + (int) (8 * GeoMath.hash01(seed ^ 0x21D6E2L, cx, cz)), 4, 11);
         return new int[] {lx, lz};
     }
 
@@ -901,8 +717,8 @@ public final class WegenerSurfaceFeatures {
                 bp.set(px, py, pz);
                 double fMound = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x21D6E3L, px, pz, 6.0, 2, 0.5);
                 Block baseB;
-                if (d2 <= 5.0 && colHash01(seed, px, pz, 0x21D6E4L) < 0.05) {
-                    double ro = colHash01(seed, px, pz, 0x21D6E9L);
+                if (d2 <= 5.0 && GeoMath.hash01(seed ^ 0x21D6E4L, px, pz) < 0.05) {
+                    double ro = GeoMath.hash01(seed ^ 0x21D6E9L, px, pz);
                     baseB = ro < 0.55 ? Blocks.DEEPSLATE_COPPER_ORE
                         : ro < 0.85 ? Blocks.GILDED_BLACKSTONE : Blocks.DEEPSLATE_GOLD_ORE;
                 } else {
@@ -924,14 +740,14 @@ public final class WegenerSurfaceFeatures {
         }
 
         // 收分型主烟囱（底层 4 邻扶壁 + 上段细管 + 顶口岩浆喷口与锯齿石墙缘）
-        int hChimney = 5 + (int) (5 * colHash01(seed, vx, vz, 0x21D6E5L));
+        int hChimney = 5 + (int) (5 * GeoMath.hash01(seed ^ 0x21D6E5L, vx, vz));
         int topY = Math.min(54, yFloor + hChimney);
-        int buttressTop = Math.min(topY - 2, yFloor + 2 + (int) (2 * colHash01(seed, vx, vz, 0x21D6E6L)));
+        int buttressTop = Math.min(topY - 2, yFloor + 2 + (int) (2 * GeoMath.hash01(seed ^ 0x21D6E6L, vx, vz)));
         int[][] offs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         for (int k = 0; k < 4; k++) {
             int sx = vx + offs[k][0], sz = vz + offs[k][1];
             int syF = floorH[lz + offs[k][1]][lx + offs[k][0]];
-            int kTop = Math.min(buttressTop, syF + 2 + (colHash01(seed ^ k, sx, sz, 0x21D6E7L) < 0.5 ? 1 : 0));
+            int kTop = Math.min(buttressTop, syF + 2 + (GeoMath.hash01((seed ^ k) ^ 0x21D6E7L, sx, sz) < 0.5 ? 1 : 0));
             for (int y = syF + 1; y <= kTop; y++) {
                 bp.set(sx, y, sz);
                 if (chunk.getBlockState(bp).is(Blocks.WATER)) {
@@ -954,22 +770,22 @@ public final class WegenerSurfaceFeatures {
         if (chunk.getBlockState(bp).is(Blocks.WATER)) {
             chunk.setBlockState(bp, Blocks.MAGMA_BLOCK.defaultBlockState(), false);
         }
-        int rimPair = colHash01(seed, vx, vz, 0x21D6E8L) < 0.5 ? 0 : 2;
+        int rimPair = GeoMath.hash01(seed ^ 0x21D6E8L, vx, vz) < 0.5 ? 0 : 2;
         placeVentWallRim(chunk, vx + offs[rimPair][0], topY, vz + offs[rimPair][1], true, bp);
         placeVentWallRim(chunk, vx + offs[rimPair + 1][0], topY, vz + offs[rimPair + 1][1], false, bp);
 
         // 1–2 根伴生小黑烟囱
-        int nSat = 1 + (colHash01(seed, vx, vz, 0x21D6EAL) < 0.55 ? 1 : 0);
+        int nSat = 1 + (GeoMath.hash01(seed ^ 0x21D6EAL, vx, vz) < 0.55 ? 1 : 0);
         int[][] satOffs = {{2, 2}, {-2, 2}, {2, -2}, {-2, -2}};
-        int startIdx = (int) (4 * colHash01(seed, vx, vz, 0x21D6EBL)) & 3;
+        int startIdx = (int) (4 * GeoMath.hash01(seed ^ 0x21D6EBL, vx, vz)) & 3;
         for (int sIdx = 0; sIdx < nSat; sIdx++) {
             int[] so = satOffs[(startIdx + sIdx * 2) & 3];
-            int slx = Math.min(13, Math.max(2, lx + so[0]));
-            int slz = Math.min(13, Math.max(2, lz + so[1]));
+            int slx = GeoMath.clamp(lx + so[0], 2, 13);
+            int slz = GeoMath.clamp(lz + so[1], 2, 13);
             int svx = x0 + slx, svz = z0 + slz;
             int syF = floorH[slz][slx];
             if (syF >= 40) continue;
-            int sh = 2 + (int) (3 * colHash01(seed ^ sIdx, svx, svz, 0x21D6ECL));
+            int sh = 2 + (int) (3 * GeoMath.hash01((seed ^ sIdx) ^ 0x21D6ECL, svx, svz));
             int sTop = Math.min(topY - 1, syF + sh);
             for (int y = syF + 1; y < sTop; y++) {
                 bp.set(svx, y, svz);
@@ -981,7 +797,7 @@ public final class WegenerSurfaceFeatures {
             }
             bp.set(svx, sTop, svz);
             if (chunk.getBlockState(bp).is(Blocks.WATER)) {
-                if (sIdx == 0 && colHash01(seed, svx, svz, 0x21D6EDL) < 0.55) {
+                if (sIdx == 0 && GeoMath.hash01(seed ^ 0x21D6EDL, svx, svz) < 0.55) {
                     chunk.setBlockState(bp, Blocks.MAGMA_BLOCK.defaultBlockState(), false);
                 } else {
                     chunk.setBlockState(bp, Blocks.BLACKSTONE_WALL.defaultBlockState().setValue(WallBlock.WATERLOGGED, true), false);
@@ -990,19 +806,23 @@ public final class WegenerSurfaceFeatures {
         }
     }
 
-    private static void activateHydrothermalBubbles(WorldGenLevel level, ChunkAccess chunk,
-                                                    int x0, int z0, BlockPos.MutableBlockPos bp) {
-        long seed = MacroClimate.seed();
+    private static void activateHydrothermalBubbles(ChunkDecorationContext ctx) {
+        long seed = ctx.seed();
+        int x0 = ctx.x0(), z0 = ctx.z0();
         int[] loc = ridgeVentLocalOffset(seed, x0, z0);
         if (loc == null) return;
+        WorldGenLevel level = ctx.level();
+        ChunkAccess chunk = ctx.chunk();
+        BlockPos.MutableBlockPos bp = ctx.bp();
+        int minBuildY = ctx.minBuildY();
         int lx0 = loc[0], lz0 = loc[1];
         int minLx = Math.max(0, lx0 - 3), maxLx = Math.min(15, lx0 + 3);
         int minLz = Math.max(0, lz0 - 3), maxLz = Math.min(15, lz0 + 3);
         for (int lz = minLz; lz <= maxLz; lz++) {
             for (int lx = minLx; lx <= maxLx; lx++) {
                 int vx = x0 + lx, vz = z0 + lz;
-                int ySurf = resolveOceanFloorY(chunk, lx, lz, vx, vz, bp);
-                for (int y = Math.min(55, ySurf + 12); y >= Math.max(chunk.getMinBuildHeight(), ySurf - 2); y--) {
+                int ySurf = ctx.resolveOceanFloorY(lx, lz);
+                for (int y = Math.min(55, ySurf + 12); y >= Math.max(minBuildY, ySurf - 2); y--) {
                     bp.set(vx, y, vz);
                     if (chunk.getBlockState(bp).is(Blocks.MAGMA_BLOCK)) {
                         bp.set(vx, y + 1, vz);
@@ -1016,36 +836,17 @@ public final class WegenerSurfaceFeatures {
         }
     }
 
-    /** 解析穿透极地海冰/积雪覆层的真实海底固体顶 y（海冰抬高 {@code OCEAN_FLOOR_WG} 时回退宏观终面）。 */
-    private static int resolveOceanFloorY(ChunkAccess chunk, int lx, int lz, int x, int z, BlockPos.MutableBlockPos bp) {
-        int y = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-        if (y >= 62) {
-            BlockState st = chunk.getBlockState(bp.set(x, y, z));
-            if ((st.is(Blocks.ICE) || st.is(Blocks.PACKED_ICE) || st.is(Blocks.BLUE_ICE)
-                    || st.is(Blocks.SNOW_BLOCK) || st.is(Blocks.SNOW))
-                    && MacroTerrain.height(x, z) < 62.5) {
-                double fh = MacroErosion.finalHeight(x, z);
-                if (fh < 62.0) {
-                    return Math.min(60, (int) Math.ceil(fh) - 1);
-                }
-            }
-        }
-        return y;
-    }
-
-    private static boolean isNaturalSoilOrSand(BlockState st) {
-        return st.is(Blocks.GRASS_BLOCK) || st.is(Blocks.DIRT) || st.is(Blocks.COARSE_DIRT)
-            || st.is(Blocks.ROOTED_DIRT) || st.is(Blocks.PODZOL) || st.is(Blocks.SAND)
-            || st.is(Blocks.RED_SAND) || st.is(Blocks.GRAVEL) || st.is(Blocks.MUD)
-            || st.is(Blocks.CLAY) || st.is(Blocks.MYCELIUM);
-    }
-
-    private static int borderSafeFloorSlope(int[][] floorH, int x0, int z0, int lx, int lz, int y0) {
+    private static int borderSafeFloorSlope(int[][] floorH, int x0, int z0, int lx, int lz, int y0,
+                                            ChunkAnalyticsCache.ChunkAnalytics analytics) {
         int x = x0 + lx, z = z0 + lz;
-        int xL = lx > 0 ? floorH[lz][lx - 1] : (int) Math.ceil(MacroErosion.finalHeight(x - 1, z)) - 1;
-        int xR = lx < 15 ? floorH[lz][lx + 1] : (int) Math.ceil(MacroErosion.finalHeight(x + 1, z)) - 1;
-        int zD = lz > 0 ? floorH[lz - 1][lx] : (int) Math.ceil(MacroErosion.finalHeight(x, z - 1)) - 1;
-        int zU = lz < 15 ? floorH[lz + 1][lx] : (int) Math.ceil(MacroErosion.finalHeight(x, z + 1)) - 1;
+        int xL = lx > 0 ? floorH[lz][lx - 1]
+            : (analytics != null ? analytics.solidTopWithHalo(-1, lz) : (int) Math.ceil(MacroErosion.finalHeight(x - 1, z)) - 1);
+        int xR = lx < 15 ? floorH[lz][lx + 1]
+            : (analytics != null ? analytics.solidTopWithHalo(16, lz) : (int) Math.ceil(MacroErosion.finalHeight(x + 1, z)) - 1);
+        int zD = lz > 0 ? floorH[lz - 1][lx]
+            : (analytics != null ? analytics.solidTopWithHalo(lx, -1) : (int) Math.ceil(MacroErosion.finalHeight(x, z - 1)) - 1);
+        int zU = lz < 15 ? floorH[lz + 1][lx]
+            : (analytics != null ? analytics.solidTopWithHalo(lx, 16) : (int) Math.ceil(MacroErosion.finalHeight(x, z + 1)) - 1);
         return Math.max(Math.max(Math.abs(y0 - xL), Math.abs(y0 - xR)),
                         Math.max(Math.abs(y0 - zD), Math.abs(y0 - zU)));
     }
@@ -1053,7 +854,7 @@ public final class WegenerSurfaceFeatures {
     /** 冲积扇（扇顶粗砾→扇中卵石粗土）与三角洲泛滥平原（水道/低洼分选泥沙黏土）克制表层分选。 */
     private static void alluvialAndDeltaSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                                 int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava,
-                                                boolean hasSubSea) {
+                                                boolean hasSubSea, ChunkAnalyticsCache.ChunkAnalytics analytics) {
         if (maxFloor < 62 && !hasSubSea) return;
         double[] cFan = MacroErosion.alluvialFanInfo(x0 + 8.0, z0 + 8.0);
         double cDu = MacroErosion.deltaU(x0 + 8.0, z0 + 8.0);
@@ -1070,10 +871,10 @@ public final class WegenerSurfaceFeatures {
                 int x = x0 + lx;
                 if (y0 < 62 && (!hasSubSea || !chunk.getBlockState(bp.set(x, y0 + 1, z)).getFluidState().isEmpty())) continue;
                 if (waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]) continue;
-                if (borderSafeFloorSlope(floorH, x0, z0, lx, lz, y0) > 2) continue;
+                if (borderSafeFloorSlope(floorH, x0, z0, lx, lz, y0, analytics) > 2) continue;
                 bp.set(x, y0, z);
                 BlockState cur = chunk.getBlockState(bp);
-                if (!isNaturalSoilOrSand(cur)) continue;
+                if (!SurfaceBlockPredicates.isNaturalSoilOrSand(cur)) continue;
 
                 double[] fi = MacroErosion.alluvialFanInfo(x, z);
                 if (fi != null && fi[0] < 0.85 && (y0 >= 64 || y0 < 62)) {
@@ -1088,7 +889,7 @@ public final class WegenerSurfaceFeatures {
                             chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
                         }
                     } else {
-                        double w = 1.0 - sstep01((u - 0.35) / 0.50);
+                        double w = 1.0 - GeoMath.sstep01((u - 0.35) / 0.50);
                         if (m < 0.34 * w) {
                             chunk.setBlockState(bp, Blocks.GRAVEL.defaultBlockState(), false);
                         } else if (m < 0.58 * w) {
@@ -1105,7 +906,7 @@ public final class WegenerSurfaceFeatures {
                     boolean nearWay = MacroErosion.inDeltaWaterwayBuffer(x, z, 4.5)
                         || MacroHydro.channelDist(x, z) <= 14.0;
                     double dn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xDE175L, x, z, 18.0, 2, 0.5);
-                    double w = 1.0 - sstep01((du - 0.15) / 0.90);
+                    double w = 1.0 - GeoMath.sstep01((du - 0.15) / 0.90);
                     if (nearWay && y0 <= 64) {
                         if (dn < 0.22) {
                             chunk.setBlockState(bp, Blocks.CLAY.defaultBlockState(), false);
@@ -1127,7 +928,7 @@ public final class WegenerSurfaceFeatures {
                 double[] ld = MacroErosion.lacustrineDeltaInfo(x, z);
                 if (ld != null && ld[0] < 1.15 && y0 >= (int) Math.floor(ld[1]) - 1 && y0 <= (int) Math.ceil(ld[1]) + 2) {
                     double ldn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x1A4D3L, x, z, 14.0, 2, 0.5);
-                    double lw = 1.0 - sstep01((ld[0] - 0.18) / 0.97);
+                    double lw = 1.0 - GeoMath.sstep01((ld[0] - 0.18) / 0.97);
                     boolean nearChannel = MacroHydro.channelDist(x, z) <= 10.0;
                     if (ld[3] < 0.45) {
                         if (nearChannel || ldn < 0.48 * lw) {
@@ -1156,16 +957,10 @@ public final class WegenerSurfaceFeatures {
             || MacroErosion.pondShoreContext(x, z) != null;
     }
 
-    private static boolean isShoreReplaceable(BlockState st) {
-        return isNaturalSoilOrSand(st) || isBadlandsBlock(st)
-            || st.is(Blocks.STONE) || st.is(Blocks.DEEPSLATE)
-            || st.is(Blocks.ANDESITE) || st.is(Blocks.TUFF) || st.is(Blocks.SANDSTONE);
-    }
-
     /** 五类湖岸表层物理分异：退缩咸水蒸发岩带 / 基岩断崖 / 冰砾石滩 / 泥沙芦苇沼 / 沙质湖滩（含 5 点区块级极速早退）。 */
     private static void lakeShoreSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                          int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava,
-                                         boolean hasSubSea) {
+                                         boolean hasSubSea, ChunkAnalyticsCache.ChunkAnalytics analytics) {
         if (maxFloor < 60 && !hasSubSea) return;
         if (!hasLakeShoreHint(x0 + 8, z0 + 8, floorH[8][8])
                 && !hasLakeShoreHint(x0, z0, floorH[0][0])
@@ -1201,26 +996,23 @@ public final class WegenerSurfaceFeatures {
 
                 bp.set(x, y0, z);
                 BlockState cur = chunk.getBlockState(bp);
-                if (!isShoreReplaceable(cur)) continue;
+                if (!SurfaceBlockPredicates.isShoreReplaceable(cur)) continue;
 
-                int slope = borderSafeFloorSlope(floorH, x0, z0, lx, lz, y0);
+                int slope = borderSafeFloorSlope(floorH, x0, z0, lx, lz, y0, analytics);
                 double n1 = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A09E1L, x, z, 15.0, 2, 0.5);
                 double n2 = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A09E2L, x, z, 7.0, 2, 0.5);
                 double noise = 0.68 * n1 + 0.32 * n2;
 
                 boolean isGlacial = isMacro ? (gen == MacroHydro.LAKE_GENESIS_GLACIAL) : (gen == 3 || gen == 4);
                 boolean isRift = isMacro ? (gen == MacroHydro.LAKE_GENESIS_TECTONIC_RIFT) : (gen == 1);
-                boolean isRiftOrCrater = isMacro
-                    ? (gen == MacroHydro.LAKE_GENESIS_TECTONIC_RIFT)
-                    : (gen == 1);
                 boolean isKarst = !isMacro && gen == 2;
                 boolean isThermokarst = !isMacro && gen == 5;
                 boolean isAlluvialOrStd = isMacro
                     ? (gen == MacroHydro.LAKE_GENESIS_ALLUVIAL || gen == MacroHydro.LAKE_GENESIS_STANDARD)
                     : (gen == 0);
 
-                // 1) 基岩陡岸 / 裂谷断崖 / 喀斯特灰岩峭岸（Wave 4E Branch 5：前置优先于退缩盐滩，陡坡一律露基岩）
-                if (slope >= 3 || ((isRiftOrCrater || isKarst) && slope >= 2)) {
+                // 1) 基岩陡岸 / 裂谷断崖 / 喀斯特灰岩峭岸（前置优先于退缩盐滩，陡坡一律露基岩）
+                if (slope >= 3 || ((isRift || isKarst) && slope >= 2)) {
                     Block rock;
                     if (isKarst) {
                         rock = noise < 0.36 ? Blocks.CALCITE
@@ -1239,41 +1031,14 @@ public final class WegenerSurfaceFeatures {
                     continue;
                 }
 
-                // 2) 退缩咸水湖蒸发岩盐滩（Wave 4E Branch 5 + Wave 4F Branch 3：坡度<=2 + 严格暖干热力学/地球化学门控
-                //    AI < 0.28 + T >= 2..6 °C + PET >= 650..900 mm/yr，杜绝极地 -19 °C 冻湖与半湿润草原湖出现白盐壳）
+                double temp = MacroClimate.temperatureAtHeight(x, z, y0);
+                // 2) 退缩咸水湖蒸发岩盐滩（共享 SurfaceMaterialResolver 热力学单一真相）
                 if (shrinking && above >= -0.5 && slope <= 2) {
-                    double shoreTemp = MacroClimate.temperatureAtHeight(x, z, y0);
-                    MacroClimate.waterBalanceMmInto(x, z, y0, wb);
-                    double petMm = wb[1];
-                    double ai = wb[0] / Math.max(15.0, petMm);
-                    double aiT = Math.max(0.0, Math.min(1.0, (0.28 - ai) / 0.16));
-                    double tempT = Math.max(0.0, Math.min(1.0, (shoreTemp - 2.0) / 4.0));
-                    double petT = Math.max(0.0, Math.min(1.0, (petMm - 650.0) / 250.0));
-                    double evapW = (aiT * aiT * (3.0 - 2.0 * aiT))
-                        * (tempT * tempT * (3.0 - 2.0 * tempT))
-                        * (petT * petT * (3.0 - 2.0 * petT));
-                    double capH = Math.min(4.0, Math.max(0.0, paleoFill - eqLv)) * evapW;
-                    double outerEdge = capH + 0.75 * (noise - 0.5);
-                    if (evapW > 0.05 && above <= outerEdge) {
-                        double innerLim = 1.8 * evapW + 0.45 * (noise - 0.5);
-                        if (above <= innerLim && slope <= 1) {
-                            // 紧岸毛细卤水结晶盐壳：纯天然矿物 CALCITE（主盐壳）+ CLAY（浅灰湿盐泥）+ SAND
-                            double crustN = noise + 0.12 * (above / Math.max(0.5, innerLim));
-                            Block b = crustN < 0.64 ? Blocks.CALCITE
-                                : crustN < 0.86 ? Blocks.CLAY
-                                : Blocks.SAND;
-                            chunk.setBlockState(bp, b.defaultBlockState(), false);
-                            continue;
-                        }
-                        double outFrac = Math.max(0.0, Math.min(1.0, (above - innerLim) / Math.max(0.6, capH - innerLim)));
-                        // 外缘按噪声平滑退隐融入周边荒漠/草原地表
-                        if (noise > outFrac * 0.72) {
-                            Block b = outFrac < 0.35
-                                ? (noise < 0.45 ? Blocks.CLAY : (noise < 0.78 ? Blocks.SAND : Blocks.CALCITE))
-                                : (noise < 0.52 ? Blocks.SAND : Blocks.PACKED_MUD);
-                            chunk.setBlockState(bp, b.defaultBlockState(), false);
-                            continue;
-                        }
+                    BlockState evap = SurfaceMaterialResolver.resolveLakeShoreEvaporite(
+                        seed, x, y0, z, eqLv, paleoFill, slope, temp, noise, wb);
+                    if (evap != null) {
+                        chunk.setBlockState(bp, evap, false);
+                        continue;
                     }
                 }
 
@@ -1303,7 +1068,6 @@ public final class WegenerSurfaceFeatures {
                     continue;
                 }
 
-                double temp = MacroClimate.temperatureAtHeight(x, z, y0);
                 // 3) 冷区 / 冰川 / 砾石滩岸
                 if (slope <= 2 && above <= 2.6 && (temp < 7.5 || isGlacial || slope == 2)) {
                     if (noise < 0.52) {
@@ -1369,15 +1133,8 @@ public final class WegenerSurfaceFeatures {
                 if (pi == null || pi[1] <= 0.25) continue;
                 bp.set(x, y0, z);
                 BlockState cur = chunk.getBlockState(bp);
-                if (!isShoreReplaceable(cur)) continue;
-                double t = 0.5 + 0.34 * Relief.fbmPublic(seed ^ 0x91ED2L, x, z, 18.0, 2, 0.5)
-                    + 0.16 * Relief.fbmPublic(seed ^ 0x91ED3L, x, z, 8.0, 2, 0.5);
-                Block till = t < 0.28 ? Blocks.GRAVEL
-                    : t < 0.48 ? Blocks.COBBLESTONE
-                    : t < 0.70 ? Blocks.ANDESITE
-                    : t < 0.86 ? Blocks.TUFF
-                    : Blocks.COARSE_DIRT;
-                chunk.setBlockState(bp, till.defaultBlockState(), false);
+                if (!SurfaceBlockPredicates.isShoreReplaceable(cur)) continue;
+                chunk.setBlockState(bp, SurfaceMaterialResolver.resolvePiedmontMoraineBlock(seed, x, z), false);
             }
         }
     }
@@ -1385,7 +1142,8 @@ public final class WegenerSurfaceFeatures {
     /** 0.5.0 山前泉眼绿洲与岩溶接触泉地表介质分选涂装（含 5 点极速早退）。 */
     private static void piedmontSpringSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                               int[][] floorH, int minFloor, int maxFloor,
-                                              int[][] waterTop, boolean[][] lava) {
+                                              int[][] waterTop, boolean[][] lava,
+                                              ChunkAnalyticsCache.ChunkAnalytics analytics) {
         if (maxFloor < 63 || minFloor > 182) return;
         if (MacroErosion.piedmontSpringInfo(x0 + 8.0, z0 + 8.0) == null
                 && MacroErosion.piedmontSpringInfo(x0, z0) == null
@@ -1406,48 +1164,27 @@ public final class WegenerSurfaceFeatures {
                 if (si == null) continue;
                 bp.set(x, y0, z);
                 BlockState cur = chunk.getBlockState(bp);
-                if (!isShoreReplaceable(cur)) continue;
+                if (!SurfaceBlockPredicates.isShoreReplaceable(cur)) continue;
 
                 boolean fanToe = (int) si[0] == PiedmontSprings.KIND_FAN_TOE;
-                double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x594E51L, x, z, 11.0, 2, 0.5);
-                if (waterTop[lz][lx] != WaterFill.NONE && (si[1] > 0.05 || si[2] > 0.05)) {
-                    Block bed = fanToe
-                        ? (n < 0.48 ? Blocks.SAND : (n < 0.80 ? Blocks.CLAY : Blocks.GRAVEL))
-                        : (n < 0.44 ? Blocks.CALCITE : (n < 0.78 ? Blocks.GRAVEL : Blocks.COBBLESTONE));
-                    chunk.setBlockState(bp, bed.defaultBlockState(), false);
+                boolean submerged = waterTop[lz][lx] != WaterFill.NONE && (si[1] > 0.05 || si[2] > 0.05);
+                if (!submerged && (waterTop[lz][lx] != WaterFill.NONE || si[3] <= 0.15
+                        || borderSafeFloorSlope(floorH, x0, z0, lx, lz, y0, analytics) > 2)) {
                     continue;
                 }
-                if (waterTop[lz][lx] == WaterFill.NONE && si[3] > 0.15) {
-                    if (borderSafeFloorSlope(floorH, x0, z0, lx, lz, y0) > 2) continue;
-                    if (fanToe) {
-                        if (si[3] + 0.25 * (n - 0.5) > 0.22) {
-                            Block b = n < 0.52 ? Blocks.GRASS_BLOCK
-                                : n < 0.72 ? Blocks.MOSS_BLOCK
-                                : n < 0.88 ? Blocks.MUD : Blocks.COARSE_DIRT;
-                            chunk.setBlockState(bp, b.defaultBlockState(), false);
-                        }
-                    } else {
-                        Block b = n < 0.34 ? Blocks.CALCITE
-                            : n < 0.62 ? Blocks.MOSS_BLOCK
-                            : n < 0.84 ? Blocks.MOSSY_COBBLESTONE : Blocks.GRAVEL;
-                        chunk.setBlockState(bp, b.defaultBlockState(), false);
-                    }
+                BlockState springSt = SurfaceMaterialResolver.resolvePiedmontSpringBlock(
+                    seed, x, z, fanToe, submerged, si[3]);
+                if (springSt != null) {
+                    chunk.setBlockState(bp, springSt, false);
                 }
             }
         }
     }
 
-    private static boolean isBadlandsBlock(BlockState st) {
-        return st.is(Blocks.RED_SAND) || st.is(Blocks.TERRACOTTA) || st.is(Blocks.WHITE_TERRACOTTA)
-            || st.is(Blocks.ORANGE_TERRACOTTA) || st.is(Blocks.YELLOW_TERRACOTTA)
-            || st.is(Blocks.BROWN_TERRACOTTA) || st.is(Blocks.RED_TERRACOTTA)
-            || st.is(Blocks.LIGHT_GRAY_TERRACOTTA);
-    }
-
     /** Sand↔Grass、Badlands↔Grass/Sand、Snow↔Grass、Ice/Snow↔Barrens 的 3–5 格干燥缓坡边界跨区块 24×24 羽化（带极速同质区块早退）。 */
     private static void biomeHardBorderFeather(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                                int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava,
-                                               boolean hasSubSea) {
+                                               boolean hasSubSea, ChunkAnalyticsCache.ChunkAnalytics analytics) {
         if (maxFloor < 62 && !hasSubSea) return;
         byte[][] fam = new byte[24][24]; // 1=GRASS, 2=SAND, 3=BADLANDS, 4=SNOW, 5=BARRENS_ROCK, 6=ICE; -1=未解算外环
         int[][] haloH = new int[24][24];
@@ -1474,7 +1211,7 @@ public final class WegenerSurfaceFeatures {
                     f = 6;
                 } else if (st.is(Blocks.SAND)) {
                     f = 2;
-                } else if (isBadlandsBlock(st)) {
+                } else if (SurfaceBlockPredicates.isBadlandsBlock(st)) {
                     f = 3;
                 } else if (st.is(Blocks.GRASS_BLOCK)) {
                     bp.set(x, y0 + 1, z);
@@ -1497,14 +1234,14 @@ public final class WegenerSurfaceFeatures {
         if (Integer.bitCount(famMask) < 2) {
             final int[] ringIdx = {0, 3, 6, 9, 12, 15, 18, 21, 23};
             for (int r : ringIdx) {
-                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, r, 0);
-                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, r, 23);
-                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, 0, r);
-                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, 23, r);
-                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, r, 3);
-                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, r, 20);
-                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, 3, r);
-                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, 20, r);
+                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, r, 0, analytics);
+                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, r, 23, analytics);
+                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, 0, r, analytics);
+                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, 23, r, analytics);
+                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, r, 3, analytics);
+                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, r, 20, analytics);
+                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, 3, r, analytics);
+                famMask |= 1 << haloFamAt(fam, haloH, x0, z0, 20, r, analytics);
             }
             famMask &= ~1;
         }
@@ -1535,7 +1272,7 @@ public final class WegenerSurfaceFeatures {
                 if ((famMask & compMask) == 0) continue;
 
                 int y0 = floorH[lz][lx];
-                if (borderSafeFloorSlope(floorH, x0, z0, lx, lz, y0) > 2) continue;
+                if (borderSafeFloorSlope(floorH, x0, z0, lx, lz, y0, analytics) > 2) continue;
                 int x = x0 + lx;
                 if (waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]) continue;
                 if (MacroHydro.valleyNorm(x, z) < 1.35 || Drainage.creekSignedEdgeDistance(x, z) < 6.0) continue;
@@ -1550,7 +1287,7 @@ public final class WegenerSurfaceFeatures {
                         int dx = nx - hx;
                         int d2 = dx * dx + dz * dz;
                         if (d2 > 20 || d2 >= bestD2) continue;
-                        byte nf = haloFamAt(fam, haloH, x0, z0, nx, nz);
+                        byte nf = haloFamAt(fam, haloH, x0, z0, nx, nz, analytics);
                         if (nf == 0 || (compMask & (1 << nf)) == 0) continue;
                         if (Math.abs(haloH[nz][nx] - y0) <= 2) {
                             bestD2 = d2;
@@ -1561,7 +1298,7 @@ public final class WegenerSurfaceFeatures {
                 if (nearFam == 0) continue;
 
                 double d = Math.sqrt(bestD2);
-                double w = 0.62 * (1.0 - sstep01((d - 0.8) / 3.8));
+                double w = 0.62 * (1.0 - GeoMath.sstep01((d - 0.8) / 3.8));
                 double roll = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xF3A71L, x, z, 14.0, 2, 0.5);
                 if (roll >= w) continue;
 
@@ -1632,13 +1369,17 @@ public final class WegenerSurfaceFeatures {
         }
     }
 
-    private static byte haloFamAt(byte[][] fam, int[][] haloH, int x0, int z0, int hx, int hz) {
+    private static byte haloFamAt(byte[][] fam, int[][] haloH, int x0, int z0, int hx, int hz,
+                                  ChunkAnalyticsCache.ChunkAnalytics analytics) {
         byte cached = fam[hz][hx];
         if (cached >= 0) return cached;
-        int x = x0 + hx - 4, z = z0 + hz - 4;
-        int y0 = (int) Math.ceil(MacroErosion.finalHeight(x, z)) - 1;
+        int lx = hx - 4, lz = hz - 4;
+        int x = x0 + lx, z = z0 + lz;
+        int y0 = analytics != null
+            ? analytics.solidTopWithHalo(lx, lz)
+            : (int) Math.ceil(MacroErosion.finalHeight(x, z)) - 1;
         haloH[hz][hx] = y0;
-        byte f = WaterFill.predictHaloFamily(x, z, y0);
+        byte f = SurfaceMaterialResolver.predictHaloFamily(x, z, y0);
         fam[hz][hx] = f;
         return f;
     }
@@ -1741,7 +1482,7 @@ public final class WegenerSurfaceFeatures {
                         paint = (p1 > 0.22) ? Blocks.COBBLESTONE : Blocks.GRAVEL;
                     }
                 } else if (kind == Drainage.HEAD_SPRING) {
-                    boolean badlands = isBadlandsBlock(cur) || Relief.badlands(x, z) > 0.35;
+                    boolean badlands = SurfaceBlockPredicates.isBadlandsBlock(cur) || Relief.badlands(x, z) > 0.35;
                     double pEnv = MacroClimate.precipitation(x, z);
                     double tEnv = MacroClimate.temperature(x, z);
                     boolean aridSand = !badlands && (pEnv < 0.26 || cb == Blocks.SAND || cb == Blocks.SANDSTONE);
@@ -1759,7 +1500,7 @@ public final class WegenerSurfaceFeatures {
                                 : (p2 > 0.18 ? Blocks.MOSSY_COBBLESTONE : Blocks.SAND);
                         }
                     } else if (d <= poolR + 2.2 && (p1 + p2) > -0.05) {
-                        if (badlands && isNaturalSoilOrSand(cur)) {
+                        if (badlands && SurfaceBlockPredicates.isNaturalSoilOrSand(cur)) {
                             if (p1 + p2 > 0.05) paint = p1 > 0.20 ? Blocks.COARSE_DIRT : Blocks.RED_SAND;
                         } else if (aridSand && (cb == Blocks.SAND || cb == Blocks.GRASS_BLOCK || cb == Blocks.DIRT || cb == Blocks.COARSE_DIRT)) {
                             if (p1 + p2 > 0.05) paint = p1 > 0.20 ? Blocks.COARSE_DIRT : Blocks.SAND;
@@ -1801,19 +1542,24 @@ public final class WegenerSurfaceFeatures {
     }
 
     /**
-     * Phase 1.4：发源地微装饰（覆写 [0..15]×[0..15]，水邻域判读跨区块无缝衔接）。
+     * Phase 1.4：发源地微装饰（复用 {@link ChunkDecorationContext} 共享水顶、地高、甘蔗与倒木原语）。
      */
-    private static void decorateHeadwaters(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
-                                           BlockPos.MutableBlockPos bp) {
+    private static void decorateHeadwaters(ChunkDecorationContext ctx) {
+        int x0 = ctx.x0(), z0 = ctx.z0();
         var heads = Drainage.styledHeadwatersNear(x0, z0, x0 + 15.0, z0 + 15.0, 20.0);
         if (heads.isEmpty()) return;
 
-        long seed = MacroClimate.seed();
+        long seed = ctx.seed();
+        ChunkAccess chunk = ctx.chunk();
+        BlockPos.MutableBlockPos bp = ctx.bp();
+        int[][] floorY = ctx.oceanFloorGrid();
+        double[] lc = new double[5];
+
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
+                if (ctx.waterTop(lx, lz) != WaterFill.NONE) continue;
                 int x = x0 + lx;
-                if (WaterFill.top(x, z) != WaterFill.NONE) continue;
 
                 double[] hw = nearestStyledHeadwater(heads, x, z);
                 if (hw == null) continue;
@@ -1823,7 +1569,7 @@ public final class WegenerSurfaceFeatures {
                 double d = Math.hypot(rx, rz);
                 if (d > poolR + 5.8) continue;
 
-                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                int y0 = floorY[lz][lx];
                 int yCeil = (int) Math.ceil(hw[4]);
                 if (y0 < 62 || y0 > yCeil + 5) continue;
 
@@ -1839,15 +1585,15 @@ public final class WegenerSurfaceFeatures {
                 double vSide = Math.abs(rx * (-dz0) + rz * dx0);
                 if (kind == Drainage.HEAD_KARST_CAVE && uBack > -1.5 && vSide < Math.max(4.5, poolR + 1.0)) continue;
 
-                double r1 = colHash01(seed, x, z, 0x4EAD11L);
-                double r2 = colHash01(seed, x, z, 0x4EAD12L);
+                double r1 = GeoMath.hash01(seed ^ 0x4EAD11L, x, z);
+                double r2 = GeoMath.hash01(seed ^ 0x4EAD12L, x, z);
                 boolean solidBoulderBase = !baseSt.is(Blocks.SNOW) && !baseSt.is(Blocks.POWDER_SNOW)
                     && !baseSt.is(BlockTags.LEAVES) && !baseSt.is(BlockTags.LOGS)
                     && baseSt.isFaceSturdy(chunk, bp, Direction.UP);
 
                 if (kind == Drainage.HEAD_KARST_CAVE) {
                     if (solidBoulderBase && d >= poolR + 0.8 && d <= poolR + 5.2 && y0 <= yCeil + 4 && r1 < 0.048
-                            && noAdjacentWater(chunk, bp, x, z, y0)) {
+                            && noAdjacentWater(ctx, x, z)) {
                         Block b = r2 < 0.45 ? Blocks.CALCITE : (r2 < 0.80 ? Blocks.MOSSY_COBBLESTONE : Blocks.DRIPSTONE_BLOCK);
                         chunk.setBlockState(bp.set(x, y0 + 1, z), b.defaultBlockState(), false);
                         if (r2 < 0.30 && chunk.getBlockState(bp.set(x, y0 + 2, z)).isAir()) {
@@ -1862,22 +1608,21 @@ public final class WegenerSurfaceFeatures {
                         chunk.setBlockState(bp.set(x, y0 + 1, z),
                             (r2 < 0.35 ? Blocks.BLUE_ICE : Blocks.PACKED_ICE).defaultBlockState(), false);
                     } else if (solidBoulderBase && d >= poolR + 0.9 && !(uBack >= 0.8 && vSide < 1.5) && r1 < 0.042
-                            && noAdjacentWater(chunk, bp, x, z, y0)) {
+                            && noAdjacentWater(ctx, x, z)) {
                         Block b = r2 < 0.5 ? Blocks.ANDESITE : Blocks.MOSSY_COBBLESTONE;
                         chunk.setBlockState(bp.set(x, y0 + 1, z), b.defaultBlockState(), false);
                     }
                 } else if (kind == Drainage.HEAD_SPRING) {
-                    double[] lc = new double[5];
                     MacroClimate.localClimateAt(x, z, y0, lc);
-                    boolean dryOrBad = isBadlandsBlock(baseSt) || base == Blocks.SAND || lc[1] < 0.26;
+                    boolean dryOrBad = SurfaceBlockPredicates.isBadlandsBlock(baseSt) || base == Blocks.SAND || lc[1] < 0.26;
                     if (dryOrBad) {
                         if (d >= poolR + 0.6 && d <= poolR + 4.4 && y0 <= yCeil + 3 && r1 < 0.032
                                 && (base == Blocks.SAND || base == Blocks.RED_SAND || base == Blocks.COARSE_DIRT)
-                                && noAdjacentWater(chunk, bp, x, z, y0)) {
+                                && noAdjacentWater(ctx, x, z)) {
                             chunk.setBlockState(bp.set(x, y0 + 1, z), Blocks.DEAD_BUSH.defaultBlockState(), false);
                         }
                     } else if (solidBoulderBase && d >= poolR + 0.6 && d <= poolR + 4.8 && y0 <= yCeil + 4 && r1 < 0.062
-                            && noAdjacentWater(chunk, bp, x, z, y0)) {
+                            && noAdjacentWater(ctx, x, z)) {
                         Block b = lc[0] < 0.0
                             ? (r2 < 0.55 ? Blocks.ANDESITE : Blocks.GRAVEL)
                             : (r2 < 0.55 ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE);
@@ -1898,27 +1643,20 @@ public final class WegenerSurfaceFeatures {
                     }
                 } else if (kind == Drainage.HEAD_MARSH) {
                     if (y0 > yCeil + 2) continue;
-                    // 水边芦苇（SUAGR_CANE 需要下层同高 y0 四邻有真水且基座为合法土/泥/沙）
-                    if (hasSameLevelWaterNeighbor(level, chunk, bp, x0, z0, x, z, y0) && isReedBase(base) && r1 < 0.24) {
+                    if (isReedBase(base) && r1 < 0.24 && ctx.hasSameLevelWaterNeighbor(x, y0, z)) {
                         int ch = r2 < 0.45 ? 2 : 3;
-                        boolean clear = true;
-                        for (int dy = 1; dy <= ch; dy++) {
-                            if (!chunk.getBlockState(bp.set(x, y0 + dy, z)).isAir()) {
-                                clear = false;
-                                break;
-                            }
-                        }
-                        if (clear) {
-                            for (int dy = 1; dy <= ch; dy++) {
-                                chunk.setBlockState(bp.set(x, y0 + dy, z), Blocks.SUGAR_CANE.defaultBlockState(), false);
-                            }
+                        if (ctx.tryPlaceSugarCane(x, y0, z, ch)) {
                             continue;
                         }
                     }
-                    // 湿地倒木（安全局限 lx,lz in [2..13] 内，三格同高无水方才放置）
-                    if (lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13 && d >= poolR + 0.5 && d <= poolR + 4.5
-                            && r1 < 0.014 && tryPlaceFallenMarshLog(chunk, bp, x0, z0, x, z, y0, seed, r2)) {
-                        continue;
+                    // 湿地倒木（委托 ChunkDecorationContext.tryPlaceFallenLog）
+                    if (lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13 && d >= poolR + 0.5 && d <= poolR + 4.5 && r1 < 0.014) {
+                        boolean xAxis = r2 < 0.5;
+                        Block logBlock = MacroClimate.temperature(x, z) < 10.0 ? Blocks.SPRUCE_LOG : Blocks.OAK_LOG;
+                        if (ctx.tryPlaceFallenLog(lx - (xAxis ? 1 : 0), lz - (xAxis ? 0 : 1), xAxis, 3, y0,
+                                logBlock, false, 0.65, 0x4EAD51L, false)) {
+                            continue;
+                        }
                     }
                     if (r1 < 0.15 && isHeadSoilOrMoss(base)) {
                         Block veg = r2 < 0.45 ? Blocks.FERN : (r2 < 0.75 ? Blocks.SHORT_GRASS : Blocks.MOSS_CARPET);
@@ -1930,8 +1668,8 @@ public final class WegenerSurfaceFeatures {
     }
 
     /** 0.5.0 山前泉眼绿洲水边芦苇/草本/棕榈与岩溶接触泉苔藓蕨类微装饰（5 点极速早退）。 */
-    private static void decoratePiedmontSprings(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
-                                                BlockPos.MutableBlockPos bp) {
+    private static void decoratePiedmontSprings(ChunkDecorationContext ctx) {
+        int x0 = ctx.x0(), z0 = ctx.z0();
         if (MacroErosion.piedmontSpringInfo(x0 + 8.0, z0 + 8.0) == null
                 && MacroErosion.piedmontSpringInfo(x0, z0) == null
                 && MacroErosion.piedmontSpringInfo(x0 + 15.0, z0) == null
@@ -1939,43 +1677,37 @@ public final class WegenerSurfaceFeatures {
                 && MacroErosion.piedmontSpringInfo(x0 + 15.0, z0 + 15.0) == null) {
             return;
         }
-        long seed = MacroClimate.seed();
+        long seed = ctx.seed();
+        WorldGenLevel level = ctx.level();
+        ChunkAccess chunk = ctx.chunk();
+        BlockPos.MutableBlockPos bp = ctx.bp();
+        int[][] floorY = ctx.oceanFloorGrid();
+
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx;
                 double[] si = MacroErosion.piedmontSpringInfo(x, z);
                 if (si == null) continue;
-                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                int y0 = floorY[lz][lx];
                 if (y0 < 58 || y0 > 182) continue;
 
                 boolean fanToe = (int) si[0] == PiedmontSprings.KIND_FAN_TOE;
-                double r1 = colHash01(seed, x, z, 0x594D1L);
-                double r2 = colHash01(seed, x, z, 0x594D2L);
+                double r1 = GeoMath.hash01(seed ^ 0x594D1L, x, z);
+                double r2 = GeoMath.hash01(seed ^ 0x594D2L, x, z);
 
                 if (chunk.getBlockState(bp.set(x, y0 + 1, z)).is(Blocks.WATER)) {
-                    // 泉池水下海草与静水睡莲已统一交由 WegenerAquaticFloraDecorator 团簇生成
                     continue;
                 }
 
-                if (WaterFill.top(x, z) != WaterFill.NONE || si[3] <= 0.15) continue;
+                if (ctx.waterTop(lx, lz) != WaterFill.NONE || si[3] <= 0.15) continue;
                 if (!chunk.getBlockState(bp.set(x, y0 + 1, z)).isAir()) continue;
                 Block base = chunk.getBlockState(bp.set(x, y0, z)).getBlock();
 
                 if (fanToe) {
-                    if (hasSameLevelWaterNeighbor(level, chunk, bp, x0, z0, x, z, y0) && isReedBase(base) && r1 < 0.20) {
+                    if (isReedBase(base) && r1 < 0.20 && ctx.hasSameLevelWaterNeighbor(x, y0, z)) {
                         int ch = r2 < 0.45 ? 2 : 3;
-                        boolean clear = true;
-                        for (int dy = 1; dy <= ch; dy++) {
-                            if (!chunk.getBlockState(bp.set(x, y0 + dy, z)).isAir()) {
-                                clear = false;
-                                break;
-                            }
-                        }
-                        if (clear) {
-                            for (int dy = 1; dy <= ch; dy++) {
-                                chunk.setBlockState(bp.set(x, y0 + dy, z), Blocks.SUGAR_CANE.defaultBlockState(), false);
-                            }
+                        if (ctx.tryPlaceSugarCane(x, y0, z, ch)) {
                             continue;
                         }
                     }
@@ -2004,32 +1736,31 @@ public final class WegenerSurfaceFeatures {
             }
         }
 
-        int cx = x0 >> 4, cz = z0 >> 4;
+        int cx = ctx.cx(), cz = ctx.cz();
         for (int p = 0; p < 2; p++) {
-            if (colHash01(seed, cx, cz, 0x5947E1L + p) >= 0.55) continue;
-            int lx = 4 + (p * 4) + (int) (4 * colHash01(seed, cx, cz, 0x5947E3L + p));
-            int lz = 4 + (int) (8 * colHash01(seed, cx, cz, 0x5947E5L + p));
-            lx = Math.min(11, Math.max(4, lx));
-            lz = Math.min(11, Math.max(4, lz));
+            if (GeoMath.hash01(seed ^ (0x5947E1L + p), cx, cz) >= 0.55) continue;
+            int lx = 4 + (p * 4) + (int) (4 * GeoMath.hash01(seed ^ (0x5947E3L + p), cx, cz));
+            int lz = 4 + (int) (8 * GeoMath.hash01(seed ^ (0x5947E5L + p), cx, cz));
+            lx = GeoMath.clamp(lx, 4, 11);
+            lz = GeoMath.clamp(lz, 4, 11);
             int px = x0 + lx, pz = z0 + lz;
             double[] si = MacroErosion.piedmontSpringInfo(px, pz);
             if (si == null || (int) si[0] != PiedmontSprings.KIND_FAN_TOE || si[3] <= 0.25) continue;
-            if (WaterFill.top(px, pz) != WaterFill.NONE) continue;
-            int py = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+            if (ctx.waterTop(lx, lz) != WaterFill.NONE) continue;
+            int py = floorY[lz][lx];
             if (py < 64 || py > 160) continue;
             BlockState base = chunk.getBlockState(bp.set(px, py, pz));
             if (base.is(Blocks.GRASS_BLOCK) || base.is(Blocks.MOSS_BLOCK) || base.is(Blocks.DIRT)) {
-                placeAtollPalmTree(chunk, x0, z0, px, py, pz, seed ^ (p * 59L + 0x594L), bp);
+                WegenerTreeFeatures.placeAtollPalmTree(level, chunk, x0, z0, px, py, pz, seed ^ (p * 59L + 0x594L), bp);
             }
         }
     }
 
     /**
-     * Shields 切应力门槛河缘岩砾簇：沿较陡河段（{@code segSlope >= 0.012}）或硬岩河谷（{@code rockHard >= 0.45}），
-     * 按局地岩性（{@code Geology.at}）仅在浅滩岸缘（{@code dist ∈ [0.72*ww, ww+3.5]}，{@code ww >= 4.0}）成小簇散置 1–2 格圆润河砾，
-     * 严禁侵占中央通航深泓（{@code dist < 0.65*ww}）或阻塞行船通道。
+     * Shields 切应力门槛河缘岩砾簇：沿较陡河段或硬岩河谷，按局地岩性仅在浅滩岸缘成小簇散置 1–2 格圆润河砾，严禁阻塞行船通道。
      */
-    private static void decorateRiverMarginBoulders(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp) {
+    private static void decorateRiverMarginBoulders(ChunkDecorationContext ctx) {
+        int x0 = ctx.x0(), z0 = ctx.z0();
         if (MacroHydro.valleyNorm(x0 + 8.0, z0 + 8.0) >= 1.65
                 && MacroHydro.valleyNorm(x0, z0) >= 1.65
                 && MacroHydro.valleyNorm(x0 + 15.0, z0) >= 1.65
@@ -2040,16 +1771,20 @@ public final class WegenerSurfaceFeatures {
         boolean hasSteepOrHardReach = false;
         final int[][] probes = {{8, 8}, {0, 0}, {15, 0}, {0, 15}, {15, 15}};
         for (int[] p : probes) {
-            double[] ctx = MacroHydro.riverMicroContext(x0 + p[0], z0 + p[1]);
-            if (ctx != null && ctx.length >= 7 && ctx[1] >= 4.0 && (ctx[4] >= 0.012 || ctx[5] >= 0.45)) {
+            double[] rctx = MacroHydro.riverMicroContext(x0 + p[0], z0 + p[1]);
+            if (rctx != null && rctx.length >= 7 && rctx[1] >= 4.0 && (rctx[4] >= 0.012 || rctx[5] >= 0.45)) {
                 hasSteepOrHardReach = true;
                 break;
             }
         }
         if (!hasSteepOrHardReach) return;
 
-        long seed = MacroClimate.seed();
-        int maxBuildY = chunk.getMaxBuildHeight();
+        long seed = ctx.seed();
+        ChunkAccess chunk = ctx.chunk();
+        BlockPos.MutableBlockPos bp = ctx.bp();
+        int maxBuildY = ctx.maxBuildY();
+        int[][] floorY = ctx.oceanFloorGrid();
+        double[] gTmp = new double[12];
         final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
         for (int lz = 1; lz <= 14; lz++) {
@@ -2068,16 +1803,16 @@ public final class WegenerSurfaceFeatures {
                 if (dist < 0.72 * ww || dist > ww + 3.5) continue;
                 if (islandCore > 0.25) continue;
 
-                double slopeW = sstep01((segSlope - 0.010) / 0.025);
-                double hardW = sstep01((rockHard - 0.42) / 0.35);
+                double slopeW = GeoMath.sstep01((segSlope - 0.010) / 0.025);
+                double hardW = GeoMath.sstep01((rockHard - 0.42) / 0.35);
                 double w = Math.max(slopeW, 0.80 * hardW);
                 if (w <= 0.05) continue;
 
                 double clump = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xB01D01L, x, z, 14.0, 2, 0.5);
                 if (clump <= 0.52) continue;
-                if (colHash01(seed, x, z, 0xB01D02L) >= 0.036 * w * ((clump - 0.50) / 0.50)) continue;
+                if (GeoMath.hash01(seed ^ 0xB01D02L, x, z) >= 0.036 * w * ((clump - 0.50) / 0.50)) continue;
 
-                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                int y0 = floorY[lz][lx];
                 int lvI = (int) Math.floor(lv);
                 if (y0 < lvI - 2 || y0 > lvI + 3 || y0 + 2 >= maxBuildY) continue;
                 if (WegenerChunkGenerator.isFallLip(x, z)) continue;
@@ -2090,7 +1825,6 @@ public final class WegenerSurfaceFeatures {
                 boolean isWet = up1.is(Blocks.WATER);
                 if (!up1.isAir() && !isWet) continue;
                 if (isWet) {
-                    // 湿浅缘再加宽通航护道并限浅水（<=2 格），绝不阻挡行船
                     if (dist < 0.78 * ww) continue;
                     BlockState up2 = chunk.getBlockState(bp.set(x, y0 + 2, z));
                     if (!up2.isAir() && !(up2.is(Blocks.WATER) && y0 + 3 < maxBuildY
@@ -2099,23 +1833,22 @@ public final class WegenerSurfaceFeatures {
                     }
                 }
 
-                double[] g = Geology.at(x, z);
+                ctx.copyGeology(lx, lz, gTmp);
                 double tLoc = MacroClimate.temperatureAtHeight(x, z, y0);
                 double pLoc = MacroClimate.precipitation(x, z);
-                Block boulder = riverBoulderBlock(seed, x, z, g, tLoc, pLoc, y0 <= lvI + 1);
+                Block boulder = riverBoulderBlock(seed, x, z, gTmp, tLoc, pLoc, y0 <= lvI + 1);
                 chunk.setBlockState(bp.set(x, y0 + 1, z), boulder.defaultBlockState(), false);
 
-                if (!isWet && dist >= ww + 0.5 && colHash01(seed, x, z, 0xB01D04L) < 0.28) {
+                if (!isWet && dist >= ww + 0.5 && GeoMath.hash01(seed ^ 0xB01D04L, x, z) < 0.28) {
                     bp.set(x, y0 + 2, z);
                     if (chunk.getBlockState(bp).isAir()) {
-                        Block cap = riverBoulderBlock(seed ^ 0x17L, x, z, g, tLoc, pLoc, false);
+                        Block cap = riverBoulderBlock(seed ^ 0x17L, x, z, gTmp, tLoc, pLoc, false);
                         chunk.setBlockState(bp, cap.defaultBlockState(), false);
                     }
                 }
 
-                // 55% 概率沿岸缘伴生 1 格相邻卵石形成自然小岩簇（同样严守岸缘与通航护道）
-                if (colHash01(seed, x, z, 0xB01D05L) < 0.55) {
-                    int di = (int) (4 * colHash01(seed, x, z, 0xB01D06L)) & 3;
+                if (GeoMath.hash01(seed ^ 0xB01D05L, x, z) < 0.55) {
+                    int di = (int) (4 * GeoMath.hash01(seed ^ 0xB01D06L, x, z)) & 3;
                     int nx = x + dirs4[di][0], nz = z + dirs4[di][1];
                     int nlx = nx - x0, nlz = nz - z0;
                     if (nlx >= 1 && nlx <= 14 && nlz >= 1 && nlz <= 14) {
@@ -2123,7 +1856,7 @@ public final class WegenerSurfaceFeatures {
                         if (nRmc != null && nRmc.length >= 7 && nRmc[1] >= 4.0
                                 && nRmc[0] >= 0.72 * nRmc[1] && nRmc[0] <= nRmc[1] + 3.5
                                 && nRmc[6] <= 0.25 && !WegenerChunkGenerator.isFallLip(nx, nz)) {
-                            int ny0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, nlx, nlz);
+                            int ny0 = floorY[nlz][nlx];
                             if (Math.abs(ny0 - y0) <= 1 && ny0 + 2 < maxBuildY) {
                                 bp.set(nx, ny0, nz);
                                 BlockState nBase = chunk.getBlockState(bp);
@@ -2136,7 +1869,7 @@ public final class WegenerSurfaceFeatures {
                                                 || (chunk.getBlockState(bp).is(Blocks.WATER) && ny0 + 3 < maxBuildY
                                                     && chunk.getBlockState(bp.set(nx, ny0 + 3, nz)).isAir())));
                                     if (nOk) {
-                                        Block sat = riverBoulderBlock(seed ^ 0x31L, nx, nz, g, tLoc, pLoc, ny0 <= lvI + 1);
+                                        Block sat = riverBoulderBlock(seed ^ 0x31L, nx, nz, gTmp, tLoc, pLoc, ny0 <= lvI + 1);
                                         chunk.setBlockState(bp.set(nx, ny0 + 1, nz), sat.defaultBlockState(), false);
                                     }
                                 }
@@ -2160,7 +1893,7 @@ public final class WegenerSurfaceFeatures {
 
     private static Block riverBoulderBlock(long seed, int x, int z, double[] g, double tLoc, double pLoc, boolean nearWaterLine) {
         boolean mossy = nearWaterLine && tLoc >= 2.0 && pLoc >= 0.35;
-        double r = colHash01(seed, x, z, 0xB01D03L);
+        double r = GeoMath.hash01(seed ^ 0xB01D03L, x, z);
         if (g[Geology.VOLC] >= 0.35) {
             return r < 0.56 ? Blocks.BASALT
                 : r < 0.82 ? Blocks.ANDESITE
@@ -2182,27 +1915,11 @@ public final class WegenerSurfaceFeatures {
         return r < 0.52 ? Blocks.ANDESITE : Blocks.COBBLESTONE;
     }
 
-    private static boolean noAdjacentWater(ChunkAccess chunk, BlockPos.MutableBlockPos bp, int x, int z, int y0) {
-        return WaterFill.top(x + 1, z) == WaterFill.NONE
-            && WaterFill.top(x - 1, z) == WaterFill.NONE
-            && WaterFill.top(x, z + 1) == WaterFill.NONE
-            && WaterFill.top(x, z - 1) == WaterFill.NONE;
-    }
-
-    private static boolean hasSameLevelWaterNeighbor(WorldGenLevel level, ChunkAccess chunk, BlockPos.MutableBlockPos bp,
-                                                     int x0, int z0, int x, int z, int y0) {
-        return isSameLevelWaterAt(level, chunk, bp, x0, z0, x + 1, y0, z)
-            || isSameLevelWaterAt(level, chunk, bp, x0, z0, x - 1, y0, z)
-            || isSameLevelWaterAt(level, chunk, bp, x0, z0, x, y0, z + 1)
-            || isSameLevelWaterAt(level, chunk, bp, x0, z0, x, y0, z - 1);
-    }
-
-    private static boolean isSameLevelWaterAt(WorldGenLevel level, ChunkAccess chunk, BlockPos.MutableBlockPos bp,
-                                              int x0, int z0, int x, int y0, int z) {
-        if (WaterFill.top(x, z) < y0) return false;
-        bp.set(x, y0, z);
-        boolean inChunk = x >= x0 && x < x0 + 16 && z >= z0 && z < z0 + 16;
-        return (inChunk ? chunk.getBlockState(bp) : level.getBlockState(bp)).getFluidState().is(FluidTags.WATER);
+    private static boolean noAdjacentWater(ChunkDecorationContext ctx, int x, int z) {
+        return ctx.waterTopWorld(x + 1, z) == WaterFill.NONE
+            && ctx.waterTopWorld(x - 1, z) == WaterFill.NONE
+            && ctx.waterTopWorld(x, z + 1) == WaterFill.NONE
+            && ctx.waterTopWorld(x, z - 1) == WaterFill.NONE;
     }
 
     private static boolean isHeadSoilOrMoss(Block b) {
@@ -2213,35 +1930,6 @@ public final class WegenerSurfaceFeatures {
     private static boolean isReedBase(Block b) {
         return b == Blocks.GRASS_BLOCK || b == Blocks.DIRT || b == Blocks.COARSE_DIRT
             || b == Blocks.MUD || b == Blocks.MOSS_BLOCK || b == Blocks.SAND || b == Blocks.RED_SAND;
-    }
-
-    private static boolean tryPlaceFallenMarshLog(ChunkAccess chunk, BlockPos.MutableBlockPos bp,
-                                                  int x0, int z0, int x, int z, int y0, long seed, double r2) {
-        boolean xAxis = r2 < 0.5;
-        int dx = xAxis ? 1 : 0, dz = xAxis ? 0 : 1;
-        for (int k = -1; k <= 1; k++) {
-            int nx = x + k * dx, nz = z + k * dz;
-            int nlx = nx - x0, nlz = nz - z0;
-            if (nlx < 1 || nlx > 14 || nlz < 1 || nlz > 14) return false;
-            if (WaterFill.top(nx, nz) != WaterFill.NONE) return false;
-            if (chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, nlx, nlz) != y0) return false;
-            Block nb = chunk.getBlockState(bp.set(nx, y0, nz)).getBlock();
-            if (!isHeadSoilOrMoss(nb)) return false;
-            if (!chunk.getBlockState(bp.set(nx, y0 + 1, nz)).isAir()) return false;
-            if (!chunk.getBlockState(bp.set(nx, y0 + 2, nz)).isAir()) return false;
-        }
-        Block logBlock = MacroClimate.temperature(x, z) < 10.0 ? Blocks.SPRUCE_LOG : Blocks.OAK_LOG;
-        Direction.Axis axis = xAxis ? Direction.Axis.X : Direction.Axis.Z;
-        BlockState logSt = logBlock.defaultBlockState()
-            .setValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS, axis);
-        for (int k = -1; k <= 1; k++) {
-            int nx = x + k * dx, nz = z + k * dz;
-            chunk.setBlockState(bp.set(nx, y0 + 1, nz), logSt, false);
-            if (colHash01(seed, nx, nz, 0x4EAD51L) < 0.65) {
-                chunk.setBlockState(bp.set(nx, y0 + 2, nz), Blocks.MOSS_CARPET.defaultBlockState(), false);
-            }
-        }
-        return true;
     }
 
     static boolean hasNearActiveVolcano(int x0, int z0) {
@@ -2278,8 +1966,9 @@ public final class WegenerSurfaceFeatures {
     }
 
     private static void activeVolcanoLavaFlows(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                               int[][] floorH, int[][] waterTop, boolean[][] lava) {
-        if (!hasNearActiveVolcano(x0, z0)) return;
+                                               int[][] floorH, int[][] waterTop, boolean[][] lava,
+                                               ChunkAnalyticsCache.ChunkAnalytics analytics) {
+        if (analytics != null ? !analytics.hasActiveVolcano : !hasNearActiveVolcano(x0, z0)) return;
 
         long seed = MacroClimate.seed();
         int minBuildY = chunk.getMinBuildHeight();
@@ -2302,12 +1991,13 @@ public final class WegenerSurfaceFeatures {
                 int lx = gx - 3;
                 int x = x0 + lx;
                 boolean inChunk = lx >= 0 && lx < 16 && lz >= 0 && lz < 16;
-                int y0 = inChunk ? origH[lz][lx] : (int) Math.ceil(MacroErosion.finalHeight(x, z)) - 1;
+                int y0 = inChunk ? origH[lz][lx]
+                    : (analytics != null ? analytics.solidTopWithHalo(lx, lz) : (int) Math.ceil(MacroErosion.finalHeight(x, z)) - 1);
                 gridY[gz][gx] = y0;
                 boolean wet = inChunk
                     ? (waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]
                         || !chunk.getBlockState(bp.set(x, Math.min(maxBuildY - 1, y0 + 1), z)).getFluidState().isEmpty())
-                    : (WaterFill.top(x, z) != WaterFill.NONE || WaterFill.lavaTop(x, z) != WaterFill.NONE);
+                    : (ChunkAnalyticsCache.waterTopAt(x, z) != WaterFill.NONE || ChunkAnalyticsCache.isLavaAt(x, z));
                 gridWater[gz][gx] = wet;
                 moltenY[gz][gx] = Integer.MIN_VALUE;
                 if (y0 >= 65 && !wet) {
@@ -2462,12 +2152,14 @@ public final class WegenerSurfaceFeatures {
         }
     }
 
-    private static void clearLavaFlowOverhangs(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
-                                               BlockPos.MutableBlockPos bp) {
-        if (!hasNearActiveVolcano(x0, z0)) return;
-        long seed = MacroClimate.seed();
-        int minBuildY = chunk.getMinBuildHeight();
-        int maxBuildY = chunk.getMaxBuildHeight();
+    private static void clearLavaFlowOverhangs(ChunkDecorationContext ctx) {
+        if (!ctx.nearActiveVolcano()) return;
+        long seed = ctx.seed();
+        WorldGenLevel level = ctx.level();
+        ChunkAccess chunk = ctx.chunk();
+        int x0 = ctx.x0(), z0 = ctx.z0();
+        int minBuildY = ctx.minBuildY(), maxBuildY = ctx.maxBuildY();
+        BlockPos.MutableBlockPos bp = ctx.bp();
         int[][] realLavaY = new int[20][20];
         boolean[][] hasWater = new boolean[20][20];
 
@@ -2478,18 +2170,16 @@ public final class WegenerSurfaceFeatures {
                 int lx = gx - 2;
                 int x = x0 + lx;
                 realLavaY[gz][gx] = Integer.MIN_VALUE;
-                boolean inChunk = lx >= 0 && lx < 16 && lz >= 0 && lz < 16;
-                if (WaterFill.top(x, z) != WaterFill.NONE || WaterFill.lavaTop(x, z) != WaterFill.NONE) {
+                if (ctx.isWaterOrLavaWorld(x, z)) {
                     hasWater[gz][gx] = true;
                 }
                 if (VolcanicLavaFlows.sample(seed, x, z) == null) continue;
-                int yEst = (int) Math.ceil(MacroErosion.finalHeight(x, z)) - 1;
+                int yEst = (int) Math.ceil(ctx.fhWorld(x, z)) - 1;
                 if (yEst < 65) continue;
                 int lo = Math.max(minBuildY, yEst - 3);
                 int hi = Math.min(maxBuildY - 1, yEst + 2);
                 for (int y = hi; y >= lo; y--) {
-                    bp.set(x, y, z);
-                    BlockState st = inChunk ? chunk.getBlockState(bp) : level.getBlockState(bp);
+                    BlockState st = ChunkAccessUtil.readState(level, chunk, x0, z0, x, y, z, bp);
                     if (st.is(Blocks.LAVA)) {
                         realLavaY[gz][gx] = y;
                         break;
@@ -2542,7 +2232,7 @@ public final class WegenerSurfaceFeatures {
                 int targetTop = Math.min(maxBuildY - 2, reqY);
                 boolean hitWater = false;
                 for (int y = Math.max(minBuildY, targetTop - 6); y <= targetTop; y++) {
-                    if (chunk.getBlockState(bp.set(x, y, z)).getFluidState().is(net.minecraft.tags.FluidTags.WATER)) {
+                    if (chunk.getBlockState(bp.set(x, y, z)).getFluidState().is(FluidTags.WATER)) {
                         hitWater = true;
                         break;
                     }
@@ -2581,10 +2271,7 @@ public final class WegenerSurfaceFeatures {
                 boolean safe = true;
                 for (int[] d : dirs4) {
                     int nx = x + d[0], nz = z + d[1];
-                    int nlx = lx + d[0], nlz = lz + d[1];
-                    boolean inChunk = nlx >= 0 && nlx < 16 && nlz >= 0 && nlz < 16;
-                    bp.set(nx, yLava, nz);
-                    BlockState nb = inChunk ? chunk.getBlockState(bp) : level.getBlockState(bp);
+                    BlockState nb = ChunkAccessUtil.readState(level, chunk, x0, z0, nx, yLava, nz, bp);
                     if (nb.blocksMotion() && nb.getFluidState().isEmpty() && !isLavaOverhangRemovable(nb)) {
                         continue;
                     }
@@ -2597,10 +2284,7 @@ public final class WegenerSurfaceFeatures {
                         for (int[] d2 : dirs4) {
                             int ux = nx + d2[0], uz = nz + d2[1];
                             if (ux == x && uz == z) continue;
-                            int ulx = ux - x0, ulz = uz - z0;
-                            boolean uIn = ulx >= 0 && ulx < 16 && ulz >= 0 && ulz < 16;
-                            bp.set(ux, yLava, uz);
-                            BlockState uSt = uIn ? chunk.getBlockState(bp) : level.getBlockState(bp);
+                            BlockState uSt = ChunkAccessUtil.readState(level, chunk, x0, z0, ux, yLava, uz, bp);
                             if ((!uSt.blocksMotion() || !uSt.getFluidState().isEmpty() || isLavaOverhangRemovable(uSt))
                                     && realLavaY[gz + d[1] + d2[1]][gx + d[0] + d2[0]] < yLava) {
                                 lowerBanked = false;
@@ -2621,23 +2305,9 @@ public final class WegenerSurfaceFeatures {
         }
     }
 
-    private static double sstep01(double t) {
-        t = Math.max(0.0, Math.min(1.0, t));
-        return t * t * (3.0 - 2.0 * t);
-    }
-
-    private static double colHash01(long seed, long x, long z, long salt) {
-        long h = (seed ^ salt) * 0x9E3779B97F4A7C15L + x * 0xBF58476D1CE4E5B9L + z * 0x94D049BB133111EBL;
-        h ^= h >>> 30;
-        h *= 0x94D049BB133111EBL;
-        h ^= h >>> 27;
-        h *= 0xBF58476D1CE4E5B9L;
-        h ^= h >>> 31;
-        return (h >>> 11) * (1.0 / (1L << 53));
-    }
-
     private static void oceanLandformsSurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                              int[][] floorH, int minFloor) {
+                                              int[][] floorH, int minFloor,
+                                              ChunkAnalyticsCache.ChunkAnalytics analytics) {
         if (minFloor >= 61) return;
         boolean[] flags = OceanLandforms.chunkHasLandforms(x0, z0);
         boolean hasGuyot = flags[0], hasBlueHole = flags[1], hasColdSeep = flags[2];
@@ -2649,11 +2319,11 @@ public final class WegenerSurfaceFeatures {
         for (int qz = 0; qz < 4; qz++) {
             for (int qx = 0; qx < 4; qx++) {
                 var bh = chunk.getNoiseBiome((x0 >> 2) + qx, qSurfY, (z0 >> 2) + qz);
-                if (bh.is(K_KELP_FOREST_OCEAN)) {
+                if (bh.is(WegenerBiomes.KELP_FOREST_OCEAN)) {
                     if (isKelpQ == null) isKelpQ = new boolean[4][4];
                     isKelpQ[qz][qx] = true;
                     anyKelp = true;
-                } else if (bh.is(K_HYDROTHERMAL_RIDGE_OCEAN)) {
+                } else if (bh.is(WegenerBiomes.HYDROTHERMAL_RIDGE_OCEAN)) {
                     if (isRidgeQ == null) isRidgeQ = new boolean[4][4];
                     isRidgeQ[qz][qx] = true;
                     anyRidge = true;
@@ -2736,7 +2406,7 @@ public final class WegenerSurfaceFeatures {
                         int cz = (int) cs[0];
                         double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xC01D9L, x, z, 10.0, 2, 0.5);
                         if (cz == 1) {
-                            boolean soulVent = colHash01(seed, x, z, 0xC01D81L) < 0.045;
+                            boolean soulVent = GeoMath.hash01(seed ^ 0xC01D81L, x, z) < 0.045;
                             Block bed = soulVent ? Blocks.SOUL_SAND
                                 : (n < 0.64 ? Blocks.BLACK_CONCRETE : Blocks.MUD);
                             chunk.setBlockState(bp, bed.defaultBlockState(), false);
@@ -2746,8 +2416,8 @@ public final class WegenerSurfaceFeatures {
                             Block rim = n < 0.40 ? Blocks.TUFF : (n < 0.76 ? Blocks.CALCITE : Blocks.DRIPSTONE_BLOCK);
                             chunk.setBlockState(bp, rim.defaultBlockState(), false);
                             if (lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13
-                                    && colHash01(seed, x, z, 0xC01D82L) < 0.018 && y0 + 3 <= 58) {
-                                int ch = 2 + (colHash01(seed, x, z, 0xC01D83L) < 0.45 ? 1 : 0);
+                                    && GeoMath.hash01(seed ^ 0xC01D82L, x, z) < 0.018 && y0 + 3 <= 58) {
+                                int ch = 2 + (GeoMath.hash01(seed ^ 0xC01D83L, x, z) < 0.45 ? 1 : 0);
                                 boolean clear = true;
                                 for (int dy = 1; dy <= ch; dy++) {
                                     if (!chunk.getBlockState(bp.set(x, y0 + dy, z)).is(Blocks.WATER)) {
@@ -2782,9 +2452,9 @@ public final class WegenerSurfaceFeatures {
                 } else if (anyRidge && isRidgeQ[qz][qx] && y0 < 46) {
                     double pr = OceanLandforms.pillowRidgeStrength(seed, x, z);
                     double rn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x9110A9L, x, z, 10.0, 2, 0.5);
-                    double magmaSpawn = colHash01(seed, x, z, 0x9110AAL);
+                    double magmaSpawn = GeoMath.hash01(seed ^ 0x9110AAL, x, z);
                     Block rb;
-                    if (pr > 0.76 && borderSafeFloorSlope(floorH, x0, z0, lx, lz, y0) <= 1 && magmaSpawn < 0.035) {
+                    if (pr > 0.76 && borderSafeFloorSlope(floorH, x0, z0, lx, lz, y0, analytics) <= 1 && magmaSpawn < 0.035) {
                         rb = Blocks.MAGMA_BLOCK;
                     } else if (pr > 0.72 && rn < 0.30) {
                         rb = Blocks.OXIDIZED_COPPER;
@@ -2801,28 +2471,22 @@ public final class WegenerSurfaceFeatures {
         }
     }
 
-    private static void decorateOceanLandforms(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
-                                               BlockPos.MutableBlockPos bp) {
-        int hMid = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 8, 8);
-        int h00 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 0, 0);
-        int h10 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 15, 0);
-        int h01 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 0, 15);
-        int h11 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 15, 15);
-        int minCorner = Math.min(hMid, Math.min(Math.min(h00, h10), Math.min(h01, h11)));
+    private static void decorateOceanLandforms(ChunkDecorationContext ctx) {
+        int x0 = ctx.x0(), z0 = ctx.z0();
         boolean[] flags = OceanLandforms.chunkHasLandforms(x0, z0);
         boolean hasGuyot = flags[0], hasBlueHole = flags[1], hasColdSeep = flags[2];
 
+        Holder<Biome>[][] biomes = ctx.biomes4x4();
         boolean[][] isKelpQ = null, isRidgeQ = null;
         boolean anyKelp = false, anyRidge = false;
-        int qSurfY = 60 >> 2;
         for (int qz = 0; qz < 4; qz++) {
             for (int qx = 0; qx < 4; qx++) {
-                var bh = chunk.getNoiseBiome((x0 >> 2) + qx, qSurfY, (z0 >> 2) + qz);
-                if (bh.is(K_KELP_FOREST_OCEAN)) {
+                Holder<Biome> bh = biomes[qz][qx];
+                if (bh.is(WegenerBiomes.KELP_FOREST_OCEAN)) {
                     if (isKelpQ == null) isKelpQ = new boolean[4][4];
                     isKelpQ[qz][qx] = true;
                     anyKelp = true;
-                } else if (bh.is(K_HYDROTHERMAL_RIDGE_OCEAN)) {
+                } else if (bh.is(WegenerBiomes.HYDROTHERMAL_RIDGE_OCEAN)) {
                     if (isRidgeQ == null) isRidgeQ = new boolean[4][4];
                     isRidgeQ[qz][qx] = true;
                     anyRidge = true;
@@ -2831,14 +2495,17 @@ public final class WegenerSurfaceFeatures {
         }
         if (!hasGuyot && !hasBlueHole && !hasColdSeep && !anyKelp && !anyRidge) return;
 
-        long seed = MacroClimate.seed();
-        int minBuildY = chunk.getMinBuildHeight();
+        long seed = ctx.seed();
+        WorldGenLevel level = ctx.level();
+        ChunkAccess chunk = ctx.chunk();
+        BlockPos.MutableBlockPos bp = ctx.bp();
+        int minBuildY = ctx.minBuildY();
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
             int qz = lz >> 2;
             for (int lx = 0; lx < 16; lx++) {
                 int x = x0 + lx;
-                int y0 = resolveOceanFloorY(chunk, lx, lz, x, z, bp);
+                int y0 = ctx.resolveOceanFloorY(lx, lz);
                 if (y0 >= 61 || y0 < minBuildY + 4) continue;
                 bp.set(x, y0, z);
                 BlockState baseSt = chunk.getBlockState(bp);
@@ -2857,12 +2524,12 @@ public final class WegenerSurfaceFeatures {
                     if (cs != null) {
                         bp.set(x, y0 + 1, z);
                         if (chunk.getBlockState(bp).is(Blocks.WATER)) {
-                            if (baseSturdy && (int) cs[0] >= 2 && colHash01(seed, x, z, 0xC01DC1L) < 0.045) {
-                                int cnt = 1 + (int) (3 * colHash01(seed, x, z, 0xC01DC2L));
+                            if (baseSturdy && (int) cs[0] >= 2 && GeoMath.hash01(seed ^ 0xC01DC1L, x, z) < 0.045) {
+                                int cnt = 1 + (int) (3 * GeoMath.hash01(seed ^ 0xC01DC2L, x, z));
                                 chunk.setBlockState(bp, Blocks.SEA_PICKLE.defaultBlockState()
                                     .setValue(SeaPickleBlock.PICKLES, cnt)
                                     .setValue(SeaPickleBlock.WATERLOGGED, true), false);
-                            } else if ((int) cs[0] == 3 && colHash01(seed, x, z, 0xC01DC3L) < 0.05) {
+                            } else if ((int) cs[0] == 3 && GeoMath.hash01(seed ^ 0xC01DC3L, x, z) < 0.05) {
                                 int maxChk = Math.min(58, y0 + 4);
                                 for (int y = y0 + 1; y <= maxChk; y++) {
                                     bp.set(x, y, z);
@@ -2886,16 +2553,16 @@ public final class WegenerSurfaceFeatures {
                     double[] bh = MacroErosion.blueHoleInfo(x, z);
                     if (bh != null) {
                         int bz = (int) bh[0];
-                        double r = colHash01(seed, x, z, 0xB10EC1L);
+                        double r = GeoMath.hash01(seed ^ 0xB10EC1L, x, z);
                         if (bz == 3 && baseSturdy && y0 <= 59 && y0 >= 48) {
                             if (r < 0.07) {
-                                int cnt = 1 + (int) (2 * colHash01(seed, x, z, 0xB10EC2L));
+                                int cnt = 1 + (int) (2 * GeoMath.hash01(seed ^ 0xB10EC2L, x, z));
                                 chunk.setBlockState(bp, Blocks.SEA_PICKLE.defaultBlockState()
                                     .setValue(SeaPickleBlock.PICKLES, cnt)
                                     .setValue(SeaPickleBlock.WATERLOGGED, true), false);
                             } else if (r < 0.14 && MacroClimate.temperatureAtHeight(x, z, 63.0) >= 18.0
                                     && CoastalDynamics.sedimentPlumeWeight(x, z) < 0.25) {
-                                int sp = coralColonySpecies(seed, x, z);
+                                int sp = SurfaceMaterialResolver.coralColonySpecies(seed, x, z);
                                 chunk.setBlockState(bp, coralFanForSpecies(sp).defaultBlockState()
                                     .setValue(BaseCoralPlantTypeBlock.WATERLOGGED, true), false);
                             }
@@ -2912,10 +2579,10 @@ public final class WegenerSurfaceFeatures {
                     double[] gi = MacroErosion.guyotInfo(x, z);
                     if (gi != null && (int) gi[0] == 1) {
                         if (!baseSturdy) continue;
-                        double r = colHash01(seed, x, z, 0x6707C1L);
+                        double r = GeoMath.hash01(seed ^ 0x6707C1L, x, z);
                         if (y0 >= 28) {
                             if (r < 0.06) {
-                                int cnt = 1 + (int) (2 * colHash01(seed, x, z, 0x6707C2L));
+                                int cnt = 1 + (int) (2 * GeoMath.hash01(seed ^ 0x6707C2L, x, z));
                                 chunk.setBlockState(bp, Blocks.SEA_PICKLE.defaultBlockState()
                                     .setValue(SeaPickleBlock.PICKLES, cnt)
                                     .setValue(SeaPickleBlock.WATERLOGGED, true), false);
@@ -2937,9 +2604,9 @@ public final class WegenerSurfaceFeatures {
 
                 if (anyKelp && isKelpQ[qz][qx] && baseSturdy && y0 >= 24 && y0 <= 57) {
                     if (OceanLandforms.isKelpReefPatch(seed, x, z)) {
-                        double r = colHash01(seed, x, z, 0x4E19FC1L);
+                        double r = GeoMath.hash01(seed ^ 0x4E19FC1L, x, z);
                         if (r >= 0.24 && r < 0.29 && baseB != Blocks.GRAVEL) {
-                            int cnt = 1 + (int) (2 * colHash01(seed, x, z, 0x4E19FC4L));
+                            int cnt = 1 + (int) (2 * GeoMath.hash01(seed ^ 0x4E19FC4L, x, z));
                             chunk.setBlockState(bp, Blocks.SEA_PICKLE.defaultBlockState()
                                 .setValue(SeaPickleBlock.PICKLES, cnt)
                                 .setValue(SeaPickleBlock.WATERLOGGED, true), false);
@@ -2973,7 +2640,7 @@ public final class WegenerSurfaceFeatures {
                 if (!chunk.getBlockState(bp.set(x, y0 + 1, z)).is(Blocks.WATER)) continue;
                 bp.set(x, y0, z);
                 BlockState cur = chunk.getBlockState(bp);
-                if (!isNaturalSoilOrSand(cur) && !cur.is(Blocks.STONE)) continue;
+                if (!SurfaceBlockPredicates.isNaturalSoilOrSand(cur) && !cur.is(Blocks.STONE)) continue;
                 double pn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x9103EL, x, z, 20.0, 2, 0.5);
                 Block b = pn < 0.48 ? Blocks.MUD : (pn < 0.78 ? Blocks.CLAY : Blocks.SAND);
                 chunk.setBlockState(bp, b.defaultBlockState(), false);

@@ -73,15 +73,11 @@ public final class GlacialCirques {
         }
 
         double shape(double th) {
-            return 1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2);
+            return PolarBasinUtil.harmonicShape(th, a1, p1, a2, p2);
         }
 
         double rho(double x, double z) {
-            double dx = x - cx, dz = z - cz;
-            double d = Math.hypot(dx, dz);
-            if (d < 1e-9) return 0.0;
-            double th = Math.atan2(dz, dx) - ang;
-            return d / (r * shape(th));
+            return PolarBasinUtil.polarRhoHypot(x, z, cx, cz, r, ang, a1, p1, a2, p2);
         }
 
         double moraineLiftAt(double x, double z, double rho) {
@@ -162,8 +158,7 @@ public final class GlacialCirques {
         if (rho >= 1.32) return r;
         double out = r * sstep(0.95, 1.32, rho);
         if (out < 0.0 && c.hasTarn && rho >= 0.88 && rho <= 1.30) {
-            double lim = Math.min(0.0, c.tarnLevel + 0.5 - h);
-            if (out < lim) out = lim;
+            out = PolarBasinUtil.clampShoreNegativeRelief(out, c.tarnLevel, 0.5, h);
         }
         return out;
     }
@@ -332,8 +327,8 @@ public final class GlacialCirques {
         double[] rimX = new double[RIM_N];
         double[] rimZ = new double[RIM_N];
         for (int k = 0; k < RIM_N; k++) {
-            double th = (2.0 * Math.PI * k) / RIM_N;
-            double rr = r * (1.0 + a1 * Math.cos(2.0 * th + p1) + a2 * Math.sin(3.0 * th + p2));
+            double th = PolarBasinUtil.rimAngle(k, RIM_N);
+            double rr = r * PolarBasinUtil.harmonicShape(th, a1, p1, a2, p2);
             double cAng = th + ang;
             double ux = Math.cos(cAng), uz = Math.sin(cAng);
             double rx = cx + rr * ux, rz = cz + rr * uz;
@@ -415,7 +410,6 @@ public final class GlacialCirques {
     }
 
     private static double sstep(double edge0, double edge1, double x) {
-        double t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)));
-        return t * t * (3.0 - 2.0 * t);
+        return PolarBasinUtil.sstep(edge0, edge1, x);
     }
 }

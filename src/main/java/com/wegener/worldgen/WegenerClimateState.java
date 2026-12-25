@@ -1,12 +1,6 @@
 package com.wegener.worldgen;
 
 import com.wegener.climate.MacroClimate;
-import com.wegener.erosion.MacroErosion;
-import com.wegener.hydro.MacroHydro;
-import com.wegener.terrain.Geology;
-import com.wegener.terrain.Geothermal;
-import com.wegener.terrain.Relief;
-import com.wegener.terrain.macro.MacroTerrain;
 
 /**
  * 气候/地形同步状态的纯 Java 生命周期容器（零 Minecraft/NeoForge 类依赖，可供离线单测直接验证）。
@@ -60,15 +54,7 @@ public final class WegenerClimateState {
         clientWegenerActive = false;
         syncedByClientPacket = false;
         if (remoteOnly && !localServerRunning) {
-            FrozenOceanPlanner.clearState();
-            BlueIcePlanner.clearState();
-            MacroErosion.clearState();
-            MacroHydro.clearState();
-            MacroClimate.clearState();
-            Relief.clearState();
-            Geology.clearState();
-            Geothermal.clearState();
-            MacroTerrain.clearState();
+            WegenerWorldLifecycle.clearAllCaches();
         }
     }
 

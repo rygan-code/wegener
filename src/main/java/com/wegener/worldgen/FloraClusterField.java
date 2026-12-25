@@ -1,6 +1,7 @@
 package com.wegener.worldgen;
 
 import com.wegener.terrain.Relief;
+import com.wegener.util.GeoMath;
 
 /**
  * 纯 Java 双尺度草本团簇空间场（零 {@code net.minecraft.*} 依赖，供 {@code WegenerFloraClusterer} 与离线门禁共用）。
@@ -23,8 +24,8 @@ public final class FloraClusterField {
 
         double macro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xF10A1L, u * 0.72, v, 44.0, 2, 0.5);
         double meso = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xF10A2L, u * 0.82, v * 1.18, 11.5, 2, 0.5);
-        double conc = Math.max(-1.0, Math.min(1.0, concavity));
-        double moist = Math.max(0.0, Math.min(1.0, moistureBoost));
+        double conc = GeoMath.clamp(concavity, -1.0, 1.0);
+        double moist = GeoMath.clamp01(moistureBoost);
         return 0.42 * macro + 0.58 * meso + 0.14 * conc + 0.16 * moist;
     }
 
@@ -35,12 +36,8 @@ public final class FloraClusterField {
                                       double slope, double aspectEffect) {
         if (slope >= 1.15) return -1.0;
         double base = clusterScore(seed, x, z, windX, windZ, concavity, moistureBoost);
-        double slopePen = 0.0;
-        if (slope > 0.60) {
-            double t = Math.min(1.0, (slope - 0.60) / 0.55);
-            slopePen = 0.38 * t * t * (3.0 - 2.0 * t);
-        }
-        double asp = Math.max(-0.08, Math.min(0.08, aspectEffect));
+        double slopePen = slope > 0.60 ? 0.38 * GeoMath.sstep01((slope - 0.60) / 0.55) : 0.0;
+        double asp = GeoMath.clamp(aspectEffect, -0.08, 0.08);
         return base - slopePen + asp;
     }
 
@@ -72,7 +69,7 @@ public final class FloraClusterField {
     public static double emergentReedScore(long seed, double x, double z, double shelterBonus) {
         double macro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xAEED01L, x, z, 26.0, 2, 0.5);
         double micro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xAEED02L, x, z, 8.5, 2, 0.5);
-        double sh = Math.max(0.0, Math.min(1.0, shelterBonus));
+        double sh = GeoMath.clamp01(shelterBonus);
         return 0.52 * macro + 0.48 * micro + 0.18 * sh;
     }
 
@@ -97,8 +94,8 @@ public final class FloraClusterField {
     public static double aquaticMeadowScore(long seed, double x, double z, double shelter, double depthFactor) {
         double macro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5EA601L, x, z, 32.0, 2, 0.5);
         double micro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5EA602L, x, z, 9.5, 2, 0.5);
-        double sh = Math.max(0.0, Math.min(1.0, shelter));
-        double df = Math.max(0.0, Math.min(1.0, depthFactor));
+        double sh = GeoMath.clamp01(shelter);
+        double df = GeoMath.clamp01(depthFactor);
         return (0.48 * macro + 0.52 * micro) * (0.55 + 0.45 * df) + 0.16 * sh;
     }
 
@@ -125,7 +122,7 @@ public final class FloraClusterField {
     public static int kelpStandZone(long seed, int x, int z, double reefBonus, double threshold) {
         double macro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4E1901L, x, z, 38.0, 2, 0.5);
         double micro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4E1902L, x, z, 10.5, 2, 0.5);
-        double score = 0.50 * macro + 0.50 * micro + 0.22 * Math.max(0.0, Math.min(1.0, reefBonus));
+        double score = 0.50 * macro + 0.50 * micro + 0.22 * GeoMath.clamp01(reefBonus);
         double r = hash01(seed, x, z, 0x4E1903L);
         if (score >= threshold + 0.14) {
             return r < 0.52 ? 2 : 0;
@@ -143,21 +140,15 @@ public final class FloraClusterField {
         if (reedScore >= 0.62) return false;
         double macro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x111701L, x, z, 18.0, 2, 0.5);
         double micro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x111702L, x, z, 7.0, 2, 0.5);
-        double score = 0.55 * macro + 0.45 * micro + 0.14 * Math.max(0.0, Math.min(1.0, shelter));
+        double score = 0.55 * macro + 0.45 * micro + 0.14 * GeoMath.clamp01(shelter);
         double r = hash01(seed, x, z, 0x111703L);
         if (score >= 0.78) return r < 0.48;
         if (score >= 0.66) return r < 0.18;
         return false;
     }
 
-    /** 确定性 (x, z) 格点哈希 ∈ [0, 1)。 */
+    /** 确定性 (x, z) 格点哈希 ∈ [0, 1)（委托 {@link GeoMath#hash01(long, long, long)}）。 */
     public static double hash01(long seed, long x, long z, long salt) {
-        long h = (seed ^ salt) * 0x9E3779B97F4A7C15L + x * 0xBF58476D1CE4E5B9L + z * 0x94D049BB133111EBL;
-        h ^= h >>> 30;
-        h *= 0x94D049BB133111EBL;
-        h ^= h >>> 27;
-        h *= 0xBF58476D1CE4E5B9L;
-        h ^= h >>> 31;
-        return (h >>> 11) * (1.0 / (1L << 53));
+        return GeoMath.hash01(seed ^ salt, x, z);
     }
 }

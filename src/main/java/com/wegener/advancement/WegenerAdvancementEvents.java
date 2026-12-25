@@ -3,12 +3,13 @@ package com.wegener.advancement;
 import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.MacroErosion;
-import com.wegener.hydro.MacroHydro;
+import com.wegener.terrain.Geology;
 import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.worldgen.FrozenOceanPlanner;
 import com.wegener.worldgen.VolcanicLavaFlows;
 import com.wegener.worldgen.WegenerChunkGenerator;
 import com.wegener.worldgen.WegenerWorldGen;
+import java.util.List;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -16,6 +17,8 @@ import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 
 /**
  * 魏格纳探索成就低频检查（每 40 tick 对存活非旁观玩家检测板块地貌与特色群系）。
+ * 统一经 {@link MacroErosion#detectVisibleLandforms} 与 {@link MacroErosion#detectMacroBackground} 单一事实源判定，
+ * 消除成就系统与地质锤/勘探指令之间的峡湾/极峰门槛漂移与重复查询。
  */
 public final class WegenerAdvancementEvents {
     private WegenerAdvancementEvents() {}
@@ -36,56 +39,59 @@ public final class WegenerAdvancementEvents {
         double x = sp.getX();
         double y = sp.getY();
         double z = sp.getZ();
+        int ix = (int) Math.floor(x);
+        int iy = (int) Math.floor(y);
+        int iz = (int) Math.floor(z);
 
-        if (y >= 400.0 && MacroErosion.finalHeight(x, z) >= 390.0) {
-            trig.trigger(sp, "ultra_peak");
+        double hFinal = MacroErosion.finalHeight(x, z);
+        double[] tg = MacroTerrain.geology(x, z);
+        double[] g = Geology.at(x, z);
+        ClimateZone zone = MacroClimate.classify(x, z, hFinal);
+
+        boolean triggeredActiveVolcano = false;
+        List<String> visibleLandforms = MacroErosion.detectVisibleLandforms(ix, iy, iz, hFinal, tg, g, zone);
+        for (String lf : visibleLandforms) {
+            switch (lf) {
+                case "ultra_peak" -> {
+                    if (y >= 400.0) trig.trigger(sp, "ultra_peak");
+                }
+                case "active_volcano_core" -> {
+                    trig.trigger(sp, "active_volcano");
+                    triggeredActiveVolcano = true;
+                }
+                case "caldera" -> trig.trigger(sp, "geothermal_caldera");
+                case "salt_playa" -> trig.trigger(sp, "salt_playa");
+                case "karst_tarn" -> trig.trigger(sp, "karst_tarn");
+                case "coral_atoll" -> trig.trigger(sp, "coral_atoll");
+                case "blue_hole" -> trig.trigger(sp, "blue_hole");
+                case "glacial_cirque" -> trig.trigger(sp, "glacial_cirque");
+                case "glacial_piedmont" -> trig.trigger(sp, "glacial_piedmont");
+                case "piedmont_spring" -> trig.trigger(sp, "piedmont_spring");
+                case "great_marsh" -> trig.trigger(sp, "great_marsh");
+                case "fjord" -> trig.trigger(sp, "fjord_wall");
+                case "hydrothermal_ridge" -> {
+                    if (y < 42.0) trig.trigger(sp, "hydrothermal_ridge");
+                }
+                default -> {}
+            }
         }
-        if (VolcanicLavaFlows.isEruptingVolcanoCore(seed, x, z) || MacroTerrain.inActiveVolcanoCore(x, z)) {
+        if (!triggeredActiveVolcano && VolcanicLavaFlows.isEruptingVolcanoCore(seed, x, z)) {
             trig.trigger(sp, "active_volcano");
         }
-        if (MacroTerrain.calderaAt(x, z) != null) {
-            trig.trigger(sp, "geothermal_caldera");
-        }
-        if (MacroErosion.saltPlayaInfo(x, z) != null) {
-            trig.trigger(sp, "salt_playa");
-        }
-        if (MacroErosion.hasKarstTarnWithin(x, z, 28.0)) {
-            trig.trigger(sp, "karst_tarn");
-        }
-        if (MacroErosion.coralAtollInfo(x, z) != null) {
-            trig.trigger(sp, "coral_atoll");
-        }
-        if (MacroErosion.blueHoleInfo(x, z) != null) {
-            trig.trigger(sp, "blue_hole");
-        }
-        if (MacroErosion.glacialCirqueInfo(x, z) != null) {
-            trig.trigger(sp, "glacial_cirque");
-        }
-        if (MacroErosion.glacialPiedmontInfo(x, z) != null) {
-            trig.trigger(sp, "glacial_piedmont");
-        }
-        if (MacroErosion.piedmontSpringInfo(x, z) != null) {
-            trig.trigger(sp, "piedmont_spring");
-        }
-        if (MacroErosion.greatMarshInfo(x, z) != null) {
-            trig.trigger(sp, "great_marsh");
-        }
-        if (MacroHydro.fjordWeight(x, z) >= 0.45) {
-            trig.trigger(sp, "fjord_wall");
-        }
-
-        double[] tg = MacroTerrain.geology(x, z);
-        if (y < 42.0 && (int) Math.round(tg[8]) == 2 && tg[7] <= 180.0 && MacroErosion.finalHeight(x, z) < 38.0) {
-            trig.trigger(sp, "hydrothermal_ridge");
+        List<String> macroBg = MacroErosion.detectMacroBackground(tg);
+        if (!macroBg.isEmpty()) {
+            // 统一挂载宏观构造背景探针（LIP/洋台/增生楔/弧后盆地等），后续新增宏观构造探索成就可在此直接映射
+            for (String bg : macroBg) {
+                switch (bg) {
+                    default -> {}
+                }
+            }
         }
         if (y >= 45.0 && y <= 96.0
-                && FrozenOceanPlanner.sampleColumnIceForLod(
-                    seed, (int) Math.floor(x), (int) Math.floor(z),
-                    (int) Math.ceil(MacroErosion.finalHeight(x, z)) - 1) != null) {
+                && FrozenOceanPlanner.sampleColumnIceForLod(seed, ix, iz, (int) Math.ceil(hFinal) - 1) != null) {
             trig.trigger(sp, "polar_sea_ice");
         }
 
-        ClimateZone zone = MacroClimate.classify(x, z);
         switch (zone) {
             case REDWOOD_FOREST -> trig.trigger(sp, "redwood_canopy");
             case TEMPERATE_STEPPE -> trig.trigger(sp, "temperate_steppe");

@@ -5,7 +5,10 @@ import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.util.HashKeys;
+import com.wegener.util.IntMinHeap;
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -222,9 +225,11 @@ public final class MountainFastScape {
         @SuppressWarnings("unused")
         final long epoch;
         final ConcurrentHashMap<Long, MacroTileData> macroTiles = new ConcurrentHashMap<>(64);
+        final ConcurrentHashMap<Long, CompletableFuture<MacroTileData>> macroInFlight = new ConcurrentHashMap<>(32);
         final ConcurrentLinkedQueue<Long> macroOrder = new ConcurrentLinkedQueue<>();
         final AtomicInteger macroCount = new AtomicInteger(0);
         final ConcurrentHashMap<Long, TileData> tiles = new ConcurrentHashMap<>(128);
+        final ConcurrentHashMap<Long, CompletableFuture<TileData>> tileInFlight = new ConcurrentHashMap<>(64);
         final ConcurrentLinkedQueue<Long> activeOrder = new ConcurrentLinkedQueue<>();
         final AtomicInteger activeCount = new AtomicInteger(0);
 
@@ -232,6 +237,10 @@ public final class MountainFastScape {
             this.seed = seed;
             this.epoch = epoch;
         }
+    }
+
+    private static double hypotFast(double a, double b) {
+        return Math.sqrt(a * a + b * b);
     }
 
     private static volatile State STATE;
@@ -318,9 +327,7 @@ public final class MountainFastScape {
         final double[] zNext = new double[NN];
         final double[] zLap = new double[NN];
         final boolean[] closed = new boolean[NN];
-        final double[] heapV = new double[NN * 2];
-        final int[] heapI = new int[NN * 2];
-        final int[] heapLen = new int[1];
+        final IntMinHeap heap = new IntMinHeap(NN * 2);
         final double[] mfdSlopes = new double[8];
         final double[] mfdDist = new double[8];
         final int[] mfdNb = new int[8];
@@ -339,6 +346,9 @@ public final class MountainFastScape {
         final double[] kIce = new double[NN];
         final double[] gNode = new double[NN];
         final double[] wb5 = new double[5];
+        final byte[] macroSinkState = new byte[64];
+        final double[] macroSinkLv = new double[64];
+        final double[] macroSinkTmp = new double[1];
     }
 
     private static final class SampleScratch {
@@ -355,55 +365,103 @@ public final class MountainFastScape {
     private static final ThreadLocal<SampleScratch> SAMPLE_SCRATCH = ThreadLocal.withInitial(SampleScratch::new);
 
     private static MacroTileData getMacroTile(State st, int mx, int mz) {
-        long key = (((long) mx) << 32) ^ (mz & 0xFFFFFFFFL);
+        long key = HashKeys.of(mx, mz);
         MacroTileData mt = st.macroTiles.get(key);
         if (mt != null) return mt;
-        mt = solveMacroTile(st, mx, mz);
-        if (mt == SKIP_MACRO) {
-            if (st.macroTiles.size() >= MAX_TOTAL_ENTRIES) {
-                st.macroTiles.clear();
-                st.macroOrder.clear();
-                st.macroCount.set(0);
-            }
-            MacroTileData prev = st.macroTiles.putIfAbsent(key, SKIP_MACRO);
-            return prev != null ? prev : SKIP_MACRO;
+        CompletableFuture<MacroTileData> mine = new CompletableFuture<>();
+        CompletableFuture<MacroTileData> existing = st.macroInFlight.putIfAbsent(key, mine);
+        if (existing != null) {
+            return existing.join();
         }
-        MacroTileData prev = st.macroTiles.putIfAbsent(key, mt);
-        if (prev != null) return prev;
-        st.macroOrder.add(key);
-        if (st.macroCount.incrementAndGet() > MAX_MACRO_TILES) {
-            Long old = st.macroOrder.poll();
-            if (old != null && st.macroTiles.remove(old) != null) {
-                st.macroCount.decrementAndGet();
+        try {
+            MacroTileData again = st.macroTiles.get(key);
+            if (again != null) {
+                mine.complete(again);
+                return again;
             }
+            mt = solveMacroTile(st, mx, mz);
+            MacroTileData chosen;
+            if (mt == SKIP_MACRO) {
+                if (st.macroTiles.size() >= MAX_TOTAL_ENTRIES) {
+                    st.macroTiles.clear();
+                    st.macroOrder.clear();
+                    st.macroCount.set(0);
+                }
+                MacroTileData prev = st.macroTiles.putIfAbsent(key, SKIP_MACRO);
+                chosen = prev != null ? prev : SKIP_MACRO;
+            } else {
+                MacroTileData prev = st.macroTiles.putIfAbsent(key, mt);
+                if (prev != null) {
+                    chosen = prev;
+                } else {
+                    chosen = mt;
+                    st.macroOrder.add(key);
+                    if (st.macroCount.incrementAndGet() > MAX_MACRO_TILES) {
+                        Long old = st.macroOrder.poll();
+                        if (old != null && st.macroTiles.remove(old) != null) {
+                            st.macroCount.decrementAndGet();
+                        }
+                    }
+                }
+            }
+            mine.complete(chosen);
+            return chosen;
+        } catch (Throwable t) {
+            mine.completeExceptionally(t);
+            throw t;
+        } finally {
+            st.macroInFlight.remove(key, mine);
         }
-        return mt;
     }
 
     private static TileData getTile(State st, int tx, int tz) {
-        long key = (((long) tx) << 32) ^ (tz & 0xFFFFFFFFL);
+        long key = HashKeys.of(tx, tz);
         TileData td = st.tiles.get(key);
         if (td != null) return td;
-        td = solveTile(st, tx, tz);
-        if (td == SKIP_TILE) {
-            if (st.tiles.size() >= MAX_TOTAL_ENTRIES) {
-                st.tiles.clear();
-                st.activeOrder.clear();
-                st.activeCount.set(0);
-            }
-            TileData prev = st.tiles.putIfAbsent(key, SKIP_TILE);
-            return prev != null ? prev : SKIP_TILE;
+        CompletableFuture<TileData> mine = new CompletableFuture<>();
+        CompletableFuture<TileData> existing = st.tileInFlight.putIfAbsent(key, mine);
+        if (existing != null) {
+            return existing.join();
         }
-        TileData prev = st.tiles.putIfAbsent(key, td);
-        if (prev != null) return prev;
-        st.activeOrder.add(key);
-        if (st.activeCount.incrementAndGet() > MAX_ACTIVE_TILES) {
-            Long old = st.activeOrder.poll();
-            if (old != null && st.tiles.remove(old) != null) {
-                st.activeCount.decrementAndGet();
+        try {
+            TileData again = st.tiles.get(key);
+            if (again != null) {
+                mine.complete(again);
+                return again;
             }
+            td = solveTile(st, tx, tz);
+            TileData chosen;
+            if (td == SKIP_TILE) {
+                if (st.tiles.size() >= MAX_TOTAL_ENTRIES) {
+                    st.tiles.clear();
+                    st.activeOrder.clear();
+                    st.activeCount.set(0);
+                }
+                TileData prev = st.tiles.putIfAbsent(key, SKIP_TILE);
+                chosen = prev != null ? prev : SKIP_TILE;
+            } else {
+                TileData prev = st.tiles.putIfAbsent(key, td);
+                if (prev != null) {
+                    chosen = prev;
+                } else {
+                    chosen = td;
+                    st.activeOrder.add(key);
+                    if (st.activeCount.incrementAndGet() > MAX_ACTIVE_TILES) {
+                        Long old = st.activeOrder.poll();
+                        if (old != null && st.tiles.remove(old) != null) {
+                            st.activeCount.decrementAndGet();
+                        }
+                    }
+                }
+            }
+            mine.complete(chosen);
+            return chosen;
+        } catch (Throwable t) {
+            mine.completeExceptionally(t);
+            throw t;
+        } finally {
+            st.tileInFlight.remove(key, mine);
         }
-        return td;
     }
 
     private static boolean isActiveNode(double[] v) {
@@ -486,6 +544,7 @@ public final class MountainFastScape {
         for (int cj = 0; cj < CN_C; cj++) {
             int nj = gj0C + cj * 4;
             double wz = nj * 64.0;
+            boolean evenJ = (cj & 1) == 0;
             for (int ci = 0; ci < CN_C; ci++) {
                 int idx = cj * CN_C + ci;
                 int ni = gi0C + ci * 4;
@@ -501,12 +560,37 @@ public final class MountainFastScape {
                 } else {
                     volcCoreC[idx] = false;
                 }
-                MacroClimate.waterBalanceMmInto(wx, wz, geoHPreC[idx], sc.wb5);
-                sc.runoffNodeC[idx] = Math.max(0.04, sc.wb5[2] / RUNOFF_MM_REF);
-                double tNode = sc.wb5[3];
-                sc.bIceNodeC[idx] = (tNode <= 12.0 ? MacroClimate.lgmGlacierMassBalance(wx, wz, geoHPreC[idx]) : -4000.0) / RUNOFF_MM_REF;
-                sc.extIceNodeC[idx] = (geoHPreC[idx] > SEA && tNode <= 12.0) ? (32.0 * MacroHydro.iceFluxAt(wx, wz)) : 0.0;
+                // 0.9.0 Rank 7：Stage-1 上游气候水量平衡/LGM 冰川平衡/MacroHydro 冰通量对齐至原生 512m 格心（8×8=64 节点替代 15×15=225），
+                // 精确命中 MacroClimate.coast(512m) 与 MacroHydro HCell(512m) 格心零插值开销，随后双线性回填奇数 256m 节点。
+                if (evenJ && (ci & 1) == 0) {
+                    MacroClimate.waterBalanceMmInto(wx, wz, geoHPreC[idx], sc.wb5);
+                    sc.runoffNodeC[idx] = Math.max(0.04, sc.wb5[2] / RUNOFF_MM_REF);
+                    double tNode = sc.wb5[3];
+                    sc.bIceNodeC[idx] = (tNode <= 12.0 ? MacroClimate.lgmGlacierMassBalance(wx, wz, geoHPreC[idx]) : -4000.0) / RUNOFF_MM_REF;
+                    sc.extIceNodeC[idx] = (geoHPreC[idx] > SEA && tNode <= 12.0) ? (32.0 * MacroHydro.iceFluxAt(wx, wz)) : 0.0;
+                }
                 sc.ergMaskNodeC[idx] = Relief.aridErgMaskAt(wx, wz, v);
+            }
+        }
+        // 双线性插值将 8×8 原生 512m 上游气候/冰通量网格回填至 15×15（256m）Stage-1 网格（严格 P6 确定性）
+        for (int cj = 0; cj < CN_C; cj += 2) {
+            int row = cj * CN_C;
+            for (int ci = 1; ci < CN_C; ci += 2) {
+                int idx = row + ci;
+                sc.runoffNodeC[idx] = 0.5 * (sc.runoffNodeC[idx - 1] + sc.runoffNodeC[idx + 1]);
+                sc.bIceNodeC[idx] = 0.5 * (sc.bIceNodeC[idx - 1] + sc.bIceNodeC[idx + 1]);
+                sc.extIceNodeC[idx] = 0.5 * (sc.extIceNodeC[idx - 1] + sc.extIceNodeC[idx + 1]);
+            }
+        }
+        for (int cj = 1; cj < CN_C; cj += 2) {
+            int row = cj * CN_C;
+            int prevRow = (cj - 1) * CN_C;
+            int nextRow = (cj + 1) * CN_C;
+            for (int ci = 0; ci < CN_C; ci++) {
+                int idx = row + ci;
+                sc.runoffNodeC[idx] = 0.5 * (sc.runoffNodeC[prevRow + ci] + sc.runoffNodeC[nextRow + ci]);
+                sc.bIceNodeC[idx] = 0.5 * (sc.bIceNodeC[prevRow + ci] + sc.bIceNodeC[nextRow + ci]);
+                sc.extIceNodeC[idx] = 0.5 * (sc.extIceNodeC[prevRow + ci] + sc.extIceNodeC[nextRow + ci]);
             }
         }
 
@@ -545,6 +629,12 @@ public final class MountainFastScape {
 
         int gx0C = mx * TILE_NODES_C - PAD_NODES_C;
         int gz0C = mz * TILE_NODES_C - PAD_NODES_C;
+        int mSinkCx0 = Math.floorDiv((int) Math.floor(originXC), 512);
+        int mSinkCz0 = Math.floorDiv((int) Math.floor(originZC), 512);
+        byte[] mSinkState = sc.macroSinkState;
+        double[] mSinkLv = sc.macroSinkLv;
+        double[] mSinkTmp = sc.macroSinkTmp;
+        Arrays.fill(mSinkState, (byte) 0);
         java.util.List<MacroHydro.KarstConduit> karstConduitsC = MacroHydro.karstConduitsNear(
             (int) Math.floor(originXC - 360.0), (int) Math.floor(originZC - 360.0),
             (int) Math.ceil(originXC + (NC - 1) * STEP_C + 360.0), (int) Math.ceil(originZC + (NC - 1) * STEP_C + 360.0));
@@ -609,7 +699,38 @@ public final class MountainFastScape {
                                    volcCoreC[c01] ? 1.0 : 0.0, volcCoreC[c11] ? 1.0 : 0.0, ctx, ctz);
                 double vp = Math.max(Math.max(sstep(0.25, 0.70, hs), sstep(0.25, 0.70, arcV)), vc);
 
-                double macroSink = (hm >= SEA - 6.0) ? MacroHydro.fastScapeMacroSink(wx, wz, hm) : Double.NaN;
+                double macroSink = Double.NaN;
+                if (hm >= SEA - 6.0) {
+                    int hcx = Math.floorDiv((int) Math.floor(wx), 512);
+                    int hcz = Math.floorDiv((int) Math.floor(wz), 512);
+                    int lix = hcx - mSinkCx0, liz = hcz - mSinkCz0;
+                    int sKind;
+                    double sLv;
+                    if ((lix | liz) >= 0 && lix < 8 && liz < 8) {
+                        int sSlot = (liz << 3) | lix;
+                        byte stB = mSinkState[sSlot];
+                        if (stB == 0) {
+                            int k = MacroHydro.fastScapeMacroCellSink(hcx, hcz, mSinkTmp);
+                            stB = (byte) (k + 1);
+                            mSinkState[sSlot] = stB;
+                            mSinkLv[sSlot] = mSinkTmp[0];
+                        }
+                        sKind = stB - 1;
+                        sLv = mSinkLv[sSlot];
+                    } else {
+                        sKind = MacroHydro.fastScapeMacroCellSink(hcx, hcz, mSinkTmp);
+                        sLv = mSinkTmp[0];
+                    }
+                    if (sKind == 1) {
+                        if (hm <= sLv + 2.5) macroSink = sLv;
+                    } else if (sKind == 2) {
+                        double dxS = wx - (hcx * 512.0 + 256.0);
+                        double dzS = wz - (hcz * 512.0 + 256.0);
+                        if (dxS * dxS + dzS * dzS <= 165.0 * 165.0) {
+                            macroSink = sLv;
+                        }
+                    }
+                }
                 boolean wetMacro = Double.isFinite(macroSink);
                 boolean ocean = !wetMacro && (hm <= SEA);
                 isOceanC[idx] = ocean;
@@ -777,7 +898,7 @@ public final class MountainFastScape {
                 double zm = zC[jm + i], zp = zC[jp + i];
                 double gx = (xp - xm) / (2.0 * STEP_C);
                 double gz = (zp - zm) / (2.0 * STEP_C);
-                slope128C[u] = (float) Math.hypot(gx, gz);
+                slope128C[u] = (float) hypotFast(gx, gz);
                 // True active local topographic relief (max - min) within ±128m (3x3) distinguishes real canyons/scarps from flat stripped plains
                 double zLo = zC[u], zHi = zC[u];
                 int iLo = Math.max(0, i - 1), iHi = Math.min(NC - 1, i + 1);
@@ -1434,9 +1555,7 @@ public final class MountainFastScape {
         double[] zNext = sc.zNext;
         double[] zLap = sc.zLap;
         boolean[] closed = sc.closed;
-        double[] heapV = sc.heapV;
-        int[] heapI = sc.heapI;
-        int[] heapLen = sc.heapLen;
+        IntMinHeap heap = sc.heap;
         double[] mfdSlopes = sc.mfdSlopes;
         double[] mfdDist = sc.mfdDist;
         int[] mfdNb = sc.mfdNb;
@@ -1485,20 +1604,19 @@ public final class MountainFastScape {
             }
             Arrays.fill(closed, 0, nn, false);
             Arrays.fill(rec, 0, nn, -1);
-            heapLen[0] = 0;
+            heap.clear();
             stackCnt = 0;
 
             for (int u = 0; u < nn; u++) {
                 if (isSink[u]) {
                     z[u] = sinkZ[u];
                     closed[u] = true;
-                    heapPush(heapV, heapI, heapLen, z[u], u);
+                    heap.push(u, z[u]);
                 }
             }
-            while (heapLen[0] > 0) {
-                int u = heapI[0];
-                double zu = heapV[0];
-                heapPop(heapV, heapI, heapLen);
+            while (!heap.isEmpty()) {
+                int u = heap.popIndex();
+                double zu = heap.lastPoppedKey();
                 int pos = stackCnt++;
                 stack[pos] = u;
                 stackPos[u] = pos;
@@ -1512,7 +1630,7 @@ public final class MountainFastScape {
                     if (z[v] < minAllow) z[v] = minAllow;
                     rec[v] = u;
                     recDist[v] = nbDist[v * 8 + ((k + 4) & 7)];
-                    heapPush(heapV, heapI, heapLen, z[v], v);
+                    heap.push(v, z[v]);
                 }
             }
 
@@ -2371,11 +2489,11 @@ public final class MountainFastScape {
             gx = mtC.zC[idx - 1] - mtC.zC[idx + 1];
             gz = mtC.zC[idx - NC] - mtC.zC[idx + NC];
         }
-        double gLen = Math.hypot(gx, gz);
+        double gLen = hypotFast(gx, gz);
         if (gLen < 1.2) {
             gx = MacroTerrain.heightMacro(x - 64.0, z) - MacroTerrain.heightMacro(x + 64.0, z);
             gz = MacroTerrain.heightMacro(x, z - 64.0) - MacroTerrain.heightMacro(x, z + 64.0);
-            gLen = Math.hypot(gx, gz);
+            gLen = hypotFast(gx, gz);
         }
         if (gLen < 0.4) return false;
         double iceDx = gx / gLen, iceDz = gz / gLen;
@@ -2443,7 +2561,7 @@ public final class MountainFastScape {
 
                 double gx = td.z[idx - 1] - td.z[idx + 1];
                 double gz = td.z[idx - NCROP] - td.z[idx + NCROP];
-                double gLen = Math.hypot(gx, gz);
+                double gLen = hypotFast(gx, gz);
                 if (gLen < 0.8) continue;
                 double downX = gx / gLen, downZ = gz / gLen;
                 double shade = downZ * poleSign;
@@ -2805,7 +2923,7 @@ public final class MountainFastScape {
             for (int i = 0; i < n - 1; i += stride) {
                 int j = Math.min(n - 1, i + stride);
                 double ax = xs[i], az = zs[i], dx = xs[j] - ax, dz = zs[j] - az;
-                double sLen = Math.hypot(dx, dz);
+                double sLen = hypotFast(dx, dz);
                 double u = sLen > 1e-6 ? Math.max(0.0, Math.min(1.0, ((wx - ax) * dx + (wz - az) * dz) / (sLen * sLen))) : 0.0;
                 double d2 = (wx - (ax + u * dx)) * (wx - (ax + u * dx)) + (wz - (az + u * dz)) * (wz - (az + u * dz));
                 if (d2 < bestD2) {
@@ -2898,36 +3016,5 @@ public final class MountainFastScape {
         h ^= h >>> 27; h *= 0x94D049BB133111EBL;
         h ^= h >>> 31;
         return h;
-    }
-
-    private static void heapPush(double[] hv, int[] hi, int[] len, double v, int idx) {
-        int k = len[0]++;
-        while (k > 0) {
-            int p = (k - 1) >>> 2;
-            if (hv[p] < v || (hv[p] == v && hi[p] < idx)) break;
-            hv[k] = hv[p]; hi[k] = hi[p]; k = p;
-        }
-        hv[k] = v; hi[k] = idx;
-    }
-
-    private static void heapPop(double[] hv, int[] hi, int[] len) {
-        int n = --len[0];
-        if (n <= 0) return;
-        double lv = hv[n]; int li = hi[n];
-        int k = 0;
-        for (;;) {
-            int c0 = (k << 2) + 1;
-            if (c0 >= n) break;
-            int best = c0;
-            double bv = hv[c0]; int bi = hi[c0];
-            int end = Math.min(n, c0 + 4);
-            for (int c = c0 + 1; c < end; c++) {
-                double cv = hv[c]; int ci = hi[c];
-                if (cv < bv || (cv == bv && ci < bi)) { best = c; bv = cv; bi = ci; }
-            }
-            if (lv < bv || (lv == bv && li < bi)) break;
-            hv[k] = bv; hi[k] = bi; k = best;
-        }
-        hv[k] = lv; hi[k] = li;
     }
 }

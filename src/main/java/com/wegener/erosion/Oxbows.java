@@ -27,6 +27,12 @@ final class Oxbows {
     static final int NP = 36;
     static final int SCAR_NP = 8;
     static final double LEVEE_W = 8.0;                         // 外缘平滑防溢低堤宽度
+    private static final int[] SCAR_CHECK_IDX = {0, SCAR_NP / 2, SCAR_NP - 1};
+    private static final ThreadLocal<double[]> LOOP_OUT = ThreadLocal.withInitial(() -> new double[4]);
+
+    private static double hypotFast(double a, double b) {
+        return Math.sqrt(a * a + b * b);
+    }
 
     /** 一个牛轭湖站点：含真实截断河曲、连续淤积度 {@code alpha} 及双端弯曲泥沙栓迹线。 */
     static final class Site {
@@ -34,8 +40,11 @@ final class Oxbows {
         final double alpha, marshReach;
         final double[] px, pz, ps;       // 故道中心折线及参数 s ∈ [-1, 1]（0..NP）
         final double[] wArr;             // 各顶点半宽
-        final double[] scarAx, scarAz;   // 上游喉道弯曲泥沙栓迹线（无则 null）
-        final double[] scarBx, scarBz;   // 下游喉道弯曲泥沙栓迹线（无则 null）
+        final double[] segEx, segEz, segInvL2, segInvLen;
+        final double[] scarAx, scarAz, scarAEx, scarAEz, scarAInvL2;   // 上游喉道弯曲泥沙栓迹线（无则 null）
+        final double[] scarBx, scarBz, scarBEx, scarBEz, scarBInvL2;   // 下游喉道弯曲泥沙栓迹线（无则 null）
+        final double scarAMinX, scarAMaxX, scarAMinZ, scarAMaxZ;
+        final double scarBMinX, scarBMaxX, scarBMinZ, scarBMaxZ;
         final double orient;             // +1 / -1：将线段叉积统一映射为“外凹岸为正”
         final double hw0, chw, maxDepth, scarHW;
         final double cutoffLv, lobeDepth, innerSpan;
@@ -56,10 +65,77 @@ final class Oxbows {
             this.pz = pz;
             this.ps = ps;
             this.wArr = wArr;
+            int segs = Math.max(0, px.length - 1);
+            this.segEx = new double[segs];
+            this.segEz = new double[segs];
+            this.segInvL2 = new double[segs];
+            this.segInvLen = new double[segs];
+            for (int k = 0; k < segs; k++) {
+                double ex = px[k + 1] - px[k], ez = pz[k + 1] - pz[k];
+                double l2 = ex * ex + ez * ez;
+                this.segEx[k] = ex;
+                this.segEz[k] = ez;
+                this.segInvL2[k] = l2 <= 1e-12 ? 0.0 : (1.0 / l2);
+                this.segInvLen[k] = 1.0 / Math.max(1e-9, Math.sqrt(l2));
+            }
             this.scarAx = scarAx;
             this.scarAz = scarAz;
             this.scarBx = scarBx;
             this.scarBz = scarBz;
+            if (scarAx != null && scarAx.length >= 2) {
+                int ns = scarAx.length - 1;
+                this.scarAEx = new double[ns];
+                this.scarAEz = new double[ns];
+                this.scarAInvL2 = new double[ns];
+                double ax0 = Double.POSITIVE_INFINITY, ax1 = Double.NEGATIVE_INFINITY;
+                double az0 = Double.POSITIVE_INFINITY, az1 = Double.NEGATIVE_INFINITY;
+                for (int k = 0; k < scarAx.length; k++) {
+                    if (scarAx[k] < ax0) ax0 = scarAx[k];
+                    if (scarAx[k] > ax1) ax1 = scarAx[k];
+                    if (scarAz[k] < az0) az0 = scarAz[k];
+                    if (scarAz[k] > az1) az1 = scarAz[k];
+                }
+                for (int k = 0; k < ns; k++) {
+                    double ex = scarAx[k + 1] - scarAx[k], ez = scarAz[k + 1] - scarAz[k];
+                    double l2 = ex * ex + ez * ez;
+                    this.scarAEx[k] = ex;
+                    this.scarAEz[k] = ez;
+                    this.scarAInvL2[k] = l2 <= 1e-12 ? 0.0 : (1.0 / l2);
+                }
+                this.scarAMinX = ax0; this.scarAMaxX = ax1;
+                this.scarAMinZ = az0; this.scarAMaxZ = az1;
+            } else {
+                this.scarAEx = null; this.scarAEz = null; this.scarAInvL2 = null;
+                this.scarAMinX = 1e300; this.scarAMaxX = -1e300;
+                this.scarAMinZ = 1e300; this.scarAMaxZ = -1e300;
+            }
+            if (scarBx != null && scarBx.length >= 2) {
+                int ns = scarBx.length - 1;
+                this.scarBEx = new double[ns];
+                this.scarBEz = new double[ns];
+                this.scarBInvL2 = new double[ns];
+                double bx0 = Double.POSITIVE_INFINITY, bx1 = Double.NEGATIVE_INFINITY;
+                double bz0 = Double.POSITIVE_INFINITY, bz1 = Double.NEGATIVE_INFINITY;
+                for (int k = 0; k < scarBx.length; k++) {
+                    if (scarBx[k] < bx0) bx0 = scarBx[k];
+                    if (scarBx[k] > bx1) bx1 = scarBx[k];
+                    if (scarBz[k] < bz0) bz0 = scarBz[k];
+                    if (scarBz[k] > bz1) bz1 = scarBz[k];
+                }
+                for (int k = 0; k < ns; k++) {
+                    double ex = scarBx[k + 1] - scarBx[k], ez = scarBz[k + 1] - scarBz[k];
+                    double l2 = ex * ex + ez * ez;
+                    this.scarBEx[k] = ex;
+                    this.scarBEz[k] = ez;
+                    this.scarBInvL2[k] = l2 <= 1e-12 ? 0.0 : (1.0 / l2);
+                }
+                this.scarBMinX = bx0; this.scarBMaxX = bx1;
+                this.scarBMinZ = bz0; this.scarBMaxZ = bz1;
+            } else {
+                this.scarBEx = null; this.scarBEz = null; this.scarBInvL2 = null;
+                this.scarBMinX = 1e300; this.scarBMaxX = -1e300;
+                this.scarBMinZ = 1e300; this.scarBMaxZ = -1e300;
+            }
             this.orient = orient;
             this.hw0 = hw0;
             this.chw = chw;
@@ -77,13 +153,16 @@ final class Oxbows {
                 x0 = Math.min(x0, px[k]); x1 = Math.max(x1, px[k]);
                 z0 = Math.min(z0, pz[k]); z1 = Math.max(z1, pz[k]);
             }
-            double[][] extrasX = {scarAx, scarBx};
-            double[][] extrasZ = {scarAz, scarBz};
-            for (int e = 0; e < extrasX.length; e++) {
-                if (extrasX[e] == null) continue;
-                for (int k = 0; k < extrasX[e].length; k++) {
-                    x0 = Math.min(x0, extrasX[e][k]); x1 = Math.max(x1, extrasX[e][k]);
-                    z0 = Math.min(z0, extrasZ[e][k]); z1 = Math.max(z1, extrasZ[e][k]);
+            if (scarAx != null) {
+                for (int k = 0; k < scarAx.length; k++) {
+                    x0 = Math.min(x0, scarAx[k]); x1 = Math.max(x1, scarAx[k]);
+                    z0 = Math.min(z0, scarAz[k]); z1 = Math.max(z1, scarAz[k]);
+                }
+            }
+            if (scarBx != null) {
+                for (int k = 0; k < scarBx.length; k++) {
+                    x0 = Math.min(x0, scarBx[k]); x1 = Math.max(x1, scarBx[k]);
+                    z0 = Math.min(z0, scarBz[k]); z1 = Math.max(z1, scarBz[k]);
                 }
             }
             double pad = Math.max(1.25 * hw0 + LEVEE_W, scarHW + 10.0) + innerSpan * 0.25 + 16.0;
@@ -165,16 +244,18 @@ final class Oxbows {
         State st = STATE;
         Site[] win = winSites(st, x, z);
         if (win.length == 0) return h;
+        double[] q = LOOP_OUT.get();
         double out = h;
         for (Site s : win) {
             if (!s.inBox(x, z)) continue;
-            double[] q = nearestOnLoop(s, x, z);
+            nearestOnLoopInto(s, x, z, q);
             double d = q[0], sp = q[1], wHalf = q[2], sideVal = q[3];
             double sideF = sstep(-0.25 * wHalf, 0.25 * wHalf, sideVal);
             double wLat = wHalf * (1.15 - 0.25 * sideF);
             double e = d - wLat;
-            double sd = e > 0.0 ? scarDist(s, x, z) : Double.POSITIVE_INFINITY;
-            boolean nearPlug = sd <= s.scarHW + 6.5;
+            double plugLim = s.scarHW + 6.5;
+            double sd = e > 0.0 ? scarDistWithin(s, x, z, plugLim) : Double.POSITIVE_INFINITY;
+            boolean nearPlug = sd <= plugLim;
             boolean inScroll = e >= 0.0 && sideVal < 0.0 && e <= s.innerSpan && Math.abs(sp) < 0.96;
             if (e > LEVEE_W + 2.0 && !nearPlug && !inScroll) {
                 continue;
@@ -187,11 +268,7 @@ final class Oxbows {
 
             if (e < 0.0) {
                 double qCut = Math.max(-1.0, Math.min(1.0, (2.0 * sideF - 1.0) * d / Math.max(0.5, wLat)));
-                double thalweg = 0.35;
-                double prof = qCut >= thalweg
-                    ? 1.0 - Math.pow((qCut - thalweg) / (1.0 - thalweg), 2.2)
-                    : 1.0 - Math.pow((thalweg - qCut) / (1.0 + thalweg), 1.35);
-                prof = Math.max(0.0, prof);
+                double prof = ChannelProfile.asymmetricCrossProfile(qCut, 0.35, 2.2, 1.35);
                 double depMul = depthFactor(sp);
                 double centerSilt = Math.max(0.0, (s.alpha - 0.35) / 0.65) * 0.40 * s.maxDepth;
                 double openBed = Math.min(lv - 0.65, lv - Math.max(1.15, s.maxDepth * depMul * prof) + centerSilt);
@@ -250,9 +327,10 @@ final class Oxbows {
         State st = STATE;
         Site[] win = winSites(st, x, z);
         if (win.length == 0) return Double.NaN;
+        double[] q = LOOP_OUT.get();
         for (Site s : win) {
             if (!s.inBox(x, z)) continue;
-            double[] q = nearestOnLoop(s, x, z);
+            nearestOnLoopInto(s, x, z, q);
             double wLat = latWidth(q[2], q[3]);
             if (q[0] >= wLat) continue;
             double rawLv = s.level();
@@ -270,25 +348,24 @@ final class Oxbows {
         State st = STATE;
         Site[] win = winSites(st, x, z);
         if (win.length == 0) return r;
+        double[] q = LOOP_OUT.get();
         double out = r;
         for (Site s : win) {
             if (!s.inBox(x, z)) continue;
             double lv = s.level();
             if (lv == Double.NEGATIVE_INFINITY) continue;
-            double[] q = nearestOnLoop(s, x, z);
+            nearestOnLoopInto(s, x, z, q);
             double wLat = latWidth(q[2], q[3]);
             double e = q[0] - wLat;
             if (e < 16.0) {
                 out *= sstep(0.0, 16.0, e);
                 if (out == 0.0) return 0.0;
                 if (out < 0.0 && e >= 0.0 && e <= 12.0) {
-                    double lim = Math.min(0.0, lv + 0.35 - h);
-                    if (out < lim) out = lim;
+                    out = PolarBasinUtil.clampShoreNegativeRelief(out, lv, 0.35, h);
                 }
             }
-            if (out < 0.0 && (scarDist(s, x, z) <= s.scarHW + 6.0)) {
-                double lim = Math.min(0.0, lv + 0.40 - h);
-                if (out < lim) out = lim;
+            if (out < 0.0 && (scarDistWithin(s, x, z, s.scarHW + 6.0) <= s.scarHW + 6.0)) {
+                out = PolarBasinUtil.clampShoreNegativeRelief(out, lv, 0.40, h);
             }
         }
         return out;
@@ -299,11 +376,12 @@ final class Oxbows {
         State st = STATE;
         Site[] win = winSites(st, x, z);
         if (win.length == 0) return 1.0;
+        double[] q = LOOP_OUT.get();
         double fade = 1.0;
         for (Site s : win) {
             if (!s.inBox(x, z)) continue;
             if (s.level() == Double.NEGATIVE_INFINITY) continue;
-            double[] q = nearestOnLoop(s, x, z);
+            nearestOnLoopInto(s, x, z, q);
             double wLat = latWidth(q[2], q[3]);
             fade *= sstep(0.0, 14.0, q[0] - wLat);
             if (fade <= 0.0) return 0.0;
@@ -319,14 +397,15 @@ final class Oxbows {
         State st = STATE;
         Site[] win = winSites(st, x, z);
         if (win.length == 0) return 0;
+        double[] q = LOOP_OUT.get();
         int hint = 0;
         double ground = Double.NaN;
         for (Site s : win) {
             if (!s.inBox(x, z)) continue;
-            double[] q = nearestOnLoop(s, x, z);
+            nearestOnLoopInto(s, x, z, q);
             double wLat = latWidth(q[2], q[3]);
             boolean inLoop = q[0] < wLat + 2.5;
-            boolean inPlug = scarDist(s, x, z) <= s.scarHW + 2.0;
+            boolean inPlug = scarDistWithin(s, x, z, s.scarHW + 2.0) <= s.scarHW + 2.0;
             if (!inLoop && !inPlug) continue;
             double rawLv = s.level();
             if (rawLv == Double.NEGATIVE_INFINITY) continue;
@@ -351,50 +430,24 @@ final class Oxbows {
         return Math.max(0.32, 1.0 - 0.58 * Math.pow(Math.abs(sParam), 4.0));
     }
 
-    /** 返回 {dist, sParam ∈ [-1,1], wHalfInterpolated, signedSideVal}。 */
-    private static double[] nearestOnLoop(Site s, double x, double z) {
-        double bd2 = Double.POSITIVE_INFINITY, bt = 0;
-        int bi = 0;
-        double[] px = s.px, pz = s.pz;
-        int segs = px.length - 1;
-        for (int k = 0; k < segs; k++) {
-            double ax = px[k], az = pz[k], ex = px[k + 1] - ax, ez = pz[k + 1] - az;
-            double l2 = ex * ex + ez * ez;
-            double t = l2 <= 1e-12 ? 0.0 : Math.max(0.0, Math.min(1.0, ((x - ax) * ex + (z - az) * ez) / l2));
-            double dx = ax + ex * t - x, dz = az + ez * t - z;
-            double d2 = dx * dx + dz * dz;
-            if (d2 < bd2) {
-                bd2 = d2;
-                bi = k;
-                bt = t;
-            }
-        }
-        double ex = px[bi + 1] - px[bi], ez = pz[bi + 1] - pz[bi];
-        double len = Math.max(1e-9, Math.hypot(ex, ez));
-        double sideVal = (ex * (z - pz[bi]) - ez * (x - px[bi])) * s.orient / len;
-        double sp = s.ps[bi] + (s.ps[bi + 1] - s.ps[bi]) * bt;
-        double wHalf = s.wArr[bi] + (s.wArr[bi + 1] - s.wArr[bi]) * bt;
-        return new double[]{Math.sqrt(bd2), sp, wHalf, sideVal};
+    /** 零分配写入 {dist, sParam ∈ [-1,1], wHalfInterpolated, signedSideVal}。 */
+    private static void nearestOnLoopInto(Site s, double x, double z, double[] out4) {
+        ChannelProfile.nearestOnPolylinePrecompInto(
+            s.px, s.pz, s.segEx, s.segEz, s.segInvL2, s.segInvLen, s.ps, s.wArr, s.orient, x, z, out4);
     }
 
-    private static double scarDist(Site s, double x, double z) {
-        double best = Double.POSITIVE_INFINITY;
-        if (s.scarAx != null) best = Math.min(best, polyDist(s.scarAx, s.scarAz, x, z));
-        if (s.scarBx != null) best = Math.min(best, polyDist(s.scarBx, s.scarBz, x, z));
-        return best;
-    }
-
-    private static double polyDist(double[] xs, double[] zs, double x, double z) {
-        double bd2 = Double.POSITIVE_INFINITY;
-        for (int k = 0; k + 1 < xs.length; k++) {
-            double ax = xs[k], az = zs[k], ex = xs[k + 1] - ax, ez = zs[k + 1] - az;
-            double l2 = ex * ex + ez * ez;
-            double t = l2 <= 1e-12 ? 0.0 : Math.max(0.0, Math.min(1.0, ((x - ax) * ex + (z - az) * ez) / l2));
-            double dx = ax + ex * t - x, dz = az + ez * t - z;
-            double d2 = dx * dx + dz * dz;
-            if (d2 < bd2) bd2 = d2;
+    private static double scarDistWithin(Site s, double x, double z, double maxD) {
+        double best2 = Double.POSITIVE_INFINITY;
+        if (s.scarAEx != null && x >= s.scarAMinX - maxD && x <= s.scarAMaxX + maxD
+                && z >= s.scarAMinZ - maxD && z <= s.scarAMaxZ + maxD) {
+            best2 = ChannelProfile.polylineDist2Precomp(s.scarAx, s.scarAz, s.scarAEx, s.scarAEz, s.scarAInvL2, x, z);
         }
-        return Math.sqrt(bd2);
+        if (s.scarBEx != null && x >= s.scarBMinX - maxD && x <= s.scarBMaxX + maxD
+                && z >= s.scarBMinZ - maxD && z <= s.scarBMaxZ + maxD) {
+            double d2 = ChannelProfile.polylineDist2Precomp(s.scarBx, s.scarBz, s.scarBEx, s.scarBEz, s.scarBInvL2, x, z);
+            if (d2 < best2) best2 = d2;
+        }
+        return best2 == Double.POSITIVE_INFINITY ? Double.POSITIVE_INFINITY : Math.sqrt(best2);
     }
 
     // ===== 真截弯消费与多代疤痕生成 =====
@@ -441,7 +494,7 @@ final class Oxbows {
         int rLen = c.rawX.length;
         double[] rCum = new double[rLen];
         for (int k = 1; k < rLen; k++) {
-            rCum[k] = rCum[k - 1] + Math.hypot(c.rawX[k] - c.rawX[k - 1], c.rawZ[k] - c.rawZ[k - 1]);
+            rCum[k] = rCum[k - 1] + hypotFast(c.rawX[k] - c.rawX[k - 1], c.rawZ[k] - c.rawZ[k - 1]);
         }
         double totalL = rCum[rLen - 1];
         if (totalL < 70.0) return null;
@@ -490,7 +543,7 @@ final class Oxbows {
             double tipTaper = 1.0 - 0.32 * sstep(0.75, 1.0, Math.abs(sp));
             wArr[k] = hw0 * tipTaper;
         }
-        double hornChord = Math.hypot(px[NP] - px[0], pz[NP] - pz[0]);
+        double hornChord = hypotFast(px[NP] - px[0], pz[NP] - pz[0]);
         if (hornChord < Math.max(12.0, 2.2 * hw0)) return null;
 
         // 上游/下游喉道自然弯曲泥沙栓迹线（衔接现行河岸与牛轭湖角端）
@@ -544,14 +597,13 @@ final class Oxbows {
             if (activeEd < Math.max(4.0, 0.55 * s.wArr[k] + 2.5)) return Double.NEGATIVE_INFINITY;
             if (!Double.isNaN(MacroHydro.waterLevelRaw(x, z))) return Double.NEGATIVE_INFINITY;
             if (!Double.isNaN(MacroHydro.lakeWaterLevel(x, z))) return Double.NEGATIVE_INFINITY;
-            double[] pn = Ponds.nearWithin(x, z, 1.35);
-            if (pn != null && pn[0] < 1.35) return Double.NEGATIVE_INFINITY;
+            if (Ponds.hasPondWithin(x, z, 1.35)) return Double.NEGATIVE_INFINITY;
             if (GlacialPiedmontLakes.infoAt(x, z) != null) return Double.NEGATIVE_INFINITY;
             if (!Double.isNaN(GreatMarshes.rawWaterLevel(x, z))) return Double.NEGATIVE_INFINITY;
             if (Creeks.edgeDistance(x, z, 28, false) < 24.5) return Double.NEGATIVE_INFINITY;
             int k0 = Math.max(0, k - 1), k1 = Math.min(NP, k + 1);
             double tx = s.px[k1] - s.px[k0], tz = s.pz[k1] - s.pz[k0];
-            double tl = Math.hypot(tx, tz);
+            double tl = hypotFast(tx, tz);
             if (tl > 1e-6) {
                 double nx = -tz / tl, nz = tx / tl;
                 double wOff = 1.15 * s.wArr[k];
@@ -567,8 +619,7 @@ final class Oxbows {
                     double bankOff = wOff + 3.5;
                     for (int side = -1; side <= 1; side += 2) {
                         double bx = x + side * nx * bankOff, bz = z + side * nz * bankOff;
-                        double[] bpn = Ponds.nearWithin(bx, bz, 1.35);
-                        if (bpn != null && bpn[0] < 1.35) return Double.NEGATIVE_INFINITY;
+                        if (Ponds.hasPondWithin(bx, bz, 1.35)) return Double.NEGATIVE_INFINITY;
                         if (!Double.isNaN(GreatMarshes.rawWaterLevel(bx, bz))) return Double.NEGATIVE_INFINITY;
                         if (!Double.isNaN(MacroHydro.lakeWaterLevel(bx, bz))) return Double.NEGATIVE_INFINITY;
                         if (MacroHydro.nearestRiverEdgeWithin(bx, bz, 6.0, true) < 2.0) {
@@ -594,7 +645,7 @@ final class Oxbows {
         for (int k = 0; k <= NP; k++) {
             int k0 = Math.max(0, k - 1), k1 = Math.min(NP, k + 1);
             double tx = s.px[k1] - s.px[k0], tz = s.pz[k1] - s.pz[k0];
-            double tl = Math.hypot(tx, tz);
+            double tl = hypotFast(tx, tz);
             if (tl <= 1e-6) continue;
             double nx = -tz / tl, nz = tx / tl;
             double rimOff = 1.15 * s.wArr[k] + 2.5;
@@ -626,7 +677,7 @@ final class Oxbows {
 
         // 泥沙栓端头与湿地/湿湖隔离（允许干泥沙栓邻接干岸小溪入河）
         if (s.scarAx != null) {
-            for (int si : new int[]{0, SCAR_NP / 2, SCAR_NP - 1}) {
+            for (int si : SCAR_CHECK_IDX) {
                 double sx = s.scarAx[si], sz = s.scarAz[si];
                 if (!Double.isNaN(GreatMarshes.rawWaterLevel(sx, sz))
                         || !Double.isNaN(MacroHydro.lakeWaterLevel(sx, sz))) {
@@ -635,7 +686,7 @@ final class Oxbows {
             }
         }
         if (s.scarBx != null) {
-            for (int si : new int[]{0, SCAR_NP / 2, SCAR_NP - 1}) {
+            for (int si : SCAR_CHECK_IDX) {
                 double sx = s.scarBx[si], sz = s.scarBz[si];
                 if (!Double.isNaN(GreatMarshes.rawWaterLevel(sx, sz))
                         || !Double.isNaN(MacroHydro.lakeWaterLevel(sx, sz))) {

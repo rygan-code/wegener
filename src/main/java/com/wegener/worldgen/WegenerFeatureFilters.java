@@ -89,9 +89,7 @@ public final class WegenerFeatureFilters {
         ResourceLocation.withDefaultNamespace("ore_gravel"),
         ResourceLocation.withDefaultNamespace("disk_sand"),
         ResourceLocation.withDefaultNamespace("disk_clay"),
-        ResourceLocation.withDefaultNamespace("disk_gravel"),
-        ResourceLocation.fromNamespaceAndPath("wegener", "patch_feather_grass"),
-        ResourceLocation.fromNamespaceAndPath("wegener", "patch_cottongrass")
+        ResourceLocation.withDefaultNamespace("disk_gravel")
     );
 
     private record Cache(Registry<PlacedFeature> registry, Set<PlacedFeature> suppressed) {}

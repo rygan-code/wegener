@@ -1,5 +1,6 @@
 package com.wegener.item;
 
+import com.wegener.erosion.GeologySurveyService;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.worldgen.WegenerChunkGenerator;
 import com.wegener.worldgen.WegenerClimateSync;
@@ -96,6 +97,7 @@ public final class GeologistHammerItem extends Item {
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
         tooltip.add(Component.translatable("item.wegener.geologist_hammer.tooltip").withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.translatable("item.wegener.geologist_hammer.tooltip_sneak").withStyle(ChatFormatting.DARK_GRAY));
     }
 
     @Override
@@ -120,13 +122,18 @@ public final class GeologistHammerItem extends Item {
 
         BlockPos pos = ctx.getClickedPos();
         BlockState state = sl.getBlockState(pos);
+        Vec3 hit = Vec3.atCenterOf(pos).add(Vec3.atLowerCornerOf(ctx.getClickedFace().getNormal()).scale(0.55));
+
+        if (sp.isShiftKeyDown()) {
+            return performDirectionalProspecting(sl, sp, ctx, pos, state, hit);
+        }
+
         MacroErosion.GeologySurvey survey = MacroErosion.geologySurvey(pos.getX(), pos.getY(), pos.getZ());
 
         sp.getCooldowns().addCooldown(this, 15);
         ctx.getItemInHand().hurtAndBreak(1, sp, LivingEntity.getSlotForHand(ctx.getHand()));
         sp.swing(ctx.getHand(), true);
 
-        Vec3 hit = Vec3.atCenterOf(pos).add(Vec3.atLowerCornerOf(ctx.getClickedFace().getNormal()).scale(0.55));
         sl.playSound(null, pos, SoundEvents.STONE_HIT, SoundSource.PLAYERS, 0.85F, 1.15F + sl.random.nextFloat() * 0.2F);
         sl.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, state), hit.x, hit.y, hit.z, 12, 0.22, 0.16, 0.22, 0.08);
 
@@ -153,6 +160,78 @@ public final class GeologistHammerItem extends Item {
         if (survey.oreTier() >= 1) {
             WegenerWorldGen.GEOLOGY_EVENT_TRIGGER.get().trigger(sp, "ore_province");
         }
+        return InteractionResult.CONSUME;
+    }
+
+    private InteractionResult performDirectionalProspecting(
+            ServerLevel sl, ServerPlayer sp, UseOnContext ctx, BlockPos pos, BlockState state, Vec3 hit) {
+        WegenerChunkGenerator.ensureAllBound(sl.getSeed());
+        GeologySurveyService.ProspectResult res = GeologySurveyService.prospectDirection(
+            pos.getX(), pos.getY(), pos.getZ());
+
+        sp.getCooldowns().addCooldown(this, 40);
+        ctx.getItemInHand().hurtAndBreak(2, sp, LivingEntity.getSlotForHand(ctx.getHand()));
+        sp.swing(ctx.getHand(), true);
+
+        sl.playSound(null, pos, SoundEvents.STONE_HIT, SoundSource.PLAYERS, 0.85F, 0.95F + sl.random.nextFloat() * 0.15F);
+        sl.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, state), hit.x, hit.y, hit.z, 8, 0.20, 0.14, 0.20, 0.06);
+
+        int rgb = GeologySurveyService.oreAccentRgb(res.oreCode());
+        DustParticleOptions dust = new DustParticleOptions(
+            new Vector3f(((rgb >> 16) & 0xFF) / 255.0F, ((rgb >> 8) & 0xFF) / 255.0F, (rgb & 0xFF) / 255.0F),
+            1.05F
+        );
+
+        if (res.weakBackground()) {
+            sl.playSound(null, pos, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.45F, 0.72F);
+            sl.sendParticles(dust, hit.x, hit.y + 0.15, hit.z, 6, 0.28, 0.15, 0.28, 0.01);
+            sp.displayClientMessage(
+                Component.translatable("item.wegener.geologist_hammer.prospect_weak").withStyle(ChatFormatting.GRAY),
+                true
+            );
+        } else if (res.atPeak()) {
+            sl.playSound(null, pos, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 1.0F, 1.45F);
+            for (int i = 0; i < 16; i++) {
+                double ang = i * (2.0 * Math.PI / 16.0);
+                sl.sendParticles(dust, hit.x + 0.85 * Math.cos(ang), hit.y + 0.18, hit.z + 0.85 * Math.sin(ang),
+                    1, 0.02, 0.04, 0.02, 0.01);
+            }
+            sl.sendParticles(ParticleTypes.END_ROD, hit.x, hit.y + 0.25, hit.z, 8, 0.32, 0.25, 0.32, 0.03);
+            sp.displayClientMessage(
+                Component.translatable(
+                    "item.wegener.geologist_hammer.prospect_peak",
+                    Component.translatable("wegener.ore." + res.oreCode()),
+                    Component.translatable("wegener.ore_depth." + res.oreCode())
+                ).withStyle(ChatFormatting.AQUA),
+                true
+            );
+            WegenerWorldGen.GEOLOGY_EVENT_TRIGGER.get().trigger(sp, "ore_province");
+        } else {
+            sl.playSound(null, pos, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.85F, 1.15F);
+            int dir = Math.max(0, Math.min(7, res.dirIndex()));
+            double dx = GeologySurveyService.DIR8_X[dir];
+            double dz = GeologySurveyService.DIR8_Z[dir];
+            for (int i = 1; i <= 8; i++) {
+                double dist = 0.45 * i;
+                sl.sendParticles(dust,
+                    hit.x + dx * dist, hit.y + 0.18 + 0.04 * i, hit.z + dz * dist,
+                    1, 0.02, 0.02, 0.02, 0.0);
+            }
+            sl.sendParticles(ParticleTypes.END_ROD,
+                hit.x + dx * 3.60, hit.y + 0.52, hit.z + dz * 3.60,
+                2, 0.05, 0.05, 0.05, 0.01);
+            sp.displayClientMessage(
+                Component.translatable(
+                    "item.wegener.geologist_hammer.prospect_dir",
+                    Component.translatable("wegener.ore." + res.oreCode()),
+                    Component.translatable("wegener.dir." + GeologySurveyService.directionCode(dir)),
+                    String.valueOf(Math.round(res.bestScore() * 100.0))
+                ).withStyle(ChatFormatting.GOLD),
+                true
+            );
+        }
+
+        WegenerWorldGen.GEOLOGY_EVENT_TRIGGER.get().trigger(sp, "geologist_hammer");
         return InteractionResult.CONSUME;
     }
 }

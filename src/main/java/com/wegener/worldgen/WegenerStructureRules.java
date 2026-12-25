@@ -187,14 +187,18 @@ public final class WegenerStructureRules {
             if (best == null) {
                 int wx0 = (vanillaPos.x << 4) + 8;
                 int wz0 = (vanillaPos.z << 4) + 8;
-                double h0 = MacroErosion.finalHeight(wx0, wz0);
                 double p0 = MacroClimate.precipitation(wx0, wz0);
                 double t0 = MacroClimate.temperature(wx0, wz0);
-                boolean humidPlain = p0 >= 0.32 && t0 >= 1.0 && h0 >= 64.0 && h0 <= 210.0
-                    && !MacroTerrain.activeVolcanoWithin(wx0, wz0, 400.0)
-                    && isVillageBiome(MacroClimate.classify(wx0, wz0))
-                    && !MacroHydro.isRiverWetColumn(wx0, wz0)
-                    && isFlatDryNeighborhood(wx0, wz0, h0);
+                double mh0 = MacroTerrain.height(wx0, wz0);
+                boolean humidPlain = false;
+                if (p0 >= 0.32 && t0 >= 1.0 && mh0 >= 48.0 && mh0 <= 330.0
+                        && !MacroTerrain.activeVolcanoWithin(wx0, wz0, 400.0)
+                        && !MacroHydro.isRiverWetColumn(wx0, wz0)) {
+                    double h0 = MacroErosion.finalHeight(wx0, wz0);
+                    humidPlain = h0 >= 64.0 && h0 <= 210.0
+                        && isVillageBiome(MacroClimate.classify(wx0, wz0, h0))
+                        && isFlatDryNeighborhood(wx0, wz0, h0);
+                }
                 if (!humidPlain) {
                     best = Sentinels.SUPPRESSED;
                 } else {
@@ -691,17 +695,55 @@ public final class WegenerStructureRules {
         return Optional.of(new Structure.GenerationStub(stub.position(), Either.right(builder)));
     }
 
+    /**
+     * 严格保守的 O(1) 宏观预筛：仅剔除数学上不可能满足村庄高程 [64, 210]、非活火山、非河道湿列及村庄群系的候选点，
+     * 避免在深海/极峰/热雨林区域盲目触发 {@link MacroErosion#finalHeight} 与 24 点探针。
+     */
+    static boolean passesConservativeVillagePreScreen(int wx, int wz) {
+        if (MacroTerrain.activeVolcanoWithin(wx, wz, 400.0)) return false;
+        if (MacroHydro.isRiverWetColumn(wx, wz)) return false;
+        double mh = MacroTerrain.height(wx, wz);
+        if (mh < 48.0 || mh > 330.0) return false;
+        double tBase = MacroClimate.temperature(wx, wz);
+        double pBase = MacroClimate.precipitation(wx, wz);
+        if (tBase > 24.0 && pBase > 0.78 && mh < 110.0 && MacroTerrain.calderaAt(wx, wz) == null) {
+            return false;
+        }
+        return true;
+    }
+
     private static boolean isValidWatersideVillageChunk(int cx, int cz) {
         int wx = (cx << 4) + 8;
         int wz = (cz << 4) + 8;
+        if (!passesConservativeVillagePreScreen(wx, wz)) return false;
         double h = MacroErosion.finalHeight(wx, wz);
         if (h < 64.0 || h > 210.0) return false;
         if (!Double.isNaN(Drainage.surfaceWaterForBed(wx, wz, h))) return false;
-        if (MacroHydro.isRiverWetColumn(wx, wz)) return false;
-        if (MacroTerrain.activeVolcanoWithin(wx, wz, 400.0)) return false;
-        if (!isVillageBiome(MacroClimate.classify(wx, wz))) return false;
+        if (!isVillageBiome(MacroClimate.classify(wx, wz, h))) return false;
         if (!isFlatDryNeighborhood(wx, wz, h)) return false;
-        return isFreshWaterside(wx, wz) || isViableCoast(wx, wz);
+        return isFreshWatersideOrCoast(wx, wz);
+    }
+
+    private static boolean isFreshWatersideOrCoast(int wx, int wz) {
+        if (MacroHydro.riverEdgeDistance(wx, wz) <= 96.0) return true;
+        if (Drainage.creekEdgeDistance(wx, wz) <= 72.0) return true;
+        boolean checkCoast = MacroClimate.precipitation(wx, wz) >= 0.30 && MacroClimate.temperature(wx, wz) >= 0.0;
+        int[] radii = {28, 56, 88};
+        for (int r : radii) {
+            for (int k = 0; k < 8; k++) {
+                double ang = k * (Math.PI * 0.25);
+                double px = wx + r * Math.cos(ang);
+                double pz = wz + r * Math.sin(ang);
+                double ph = MacroErosion.finalHeight(px, pz);
+                if (ph > 62.8 && !Double.isNaN(Drainage.surfaceWaterForBed(px, pz, ph))) {
+                    return true;
+                }
+                if (checkCoast && ph <= 62.5 && !MacroHydro.inlandSea(px, pz)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean isVillageBiome(ClimateZone z) {
@@ -726,42 +768,6 @@ public final class WegenerStructureRules {
             if (hi > hMax) hMax = hi;
         }
         return hMax - hMin <= 9.0;
-    }
-
-    private static boolean isFreshWaterside(int wx, int wz) {
-        if (MacroHydro.riverEdgeDistance(wx, wz) <= 96.0) return true;
-        if (Drainage.creekEdgeDistance(wx, wz) <= 72.0) return true;
-        int[] radii = {28, 56, 88};
-        for (int r : radii) {
-            for (int k = 0; k < 8; k++) {
-                double ang = k * (Math.PI * 0.25);
-                double px = wx + r * Math.cos(ang);
-                double pz = wz + r * Math.sin(ang);
-                double ph = MacroErosion.finalHeight(px, pz);
-                if (ph > 62.8 && !Double.isNaN(Drainage.surfaceWaterForBed(px, pz, ph))) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static boolean isViableCoast(int wx, int wz) {
-        if (MacroClimate.precipitation(wx, wz) < 0.30 || MacroClimate.temperature(wx, wz) < 0.0) {
-            return false;
-        }
-        int[] radii = {28, 56, 88};
-        for (int r : radii) {
-            for (int k = 0; k < 8; k++) {
-                double ang = k * (Math.PI * 0.25);
-                double px = wx + r * Math.cos(ang);
-                double pz = wz + r * Math.sin(ang);
-                if (MacroErosion.finalHeight(px, pz) <= 62.5 && !MacroHydro.inlandSea(px, pz)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private static double localHeightSpan(int x, int z, int r) {

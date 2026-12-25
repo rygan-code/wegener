@@ -18,7 +18,7 @@ config="wegener.mixins.json"
 [[dependencies.wegener]]
 modId="neoforge"
 type="required"
-versionRange="[21.1.250,)"
+versionRange="[21.1.70,)"
 ordering="NONE"
 side="BOTH"
 

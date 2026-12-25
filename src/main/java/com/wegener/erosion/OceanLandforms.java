@@ -26,7 +26,6 @@ public final class OceanLandforms {
 
     private static final class State {
         final long seed;
-        final ConcurrentHashMap<Long, Object> guyots = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Object> blueHoles = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, Object> coldSeeps = new ConcurrentHashMap<>();
         State(long seed) { this.seed = seed; }
@@ -34,16 +33,17 @@ public final class OceanLandforms {
 
     private static volatile State STATE = new State(0L);
 
-    private record Guyot(double vcx, double vcz, double rTop, double rOuter, double plateauY, long vk, int j) {}
     private record BlueHole(double cx, double cz, double r, double floorY, double rimY, double p1, double p2) {}
     private record ColdSeep(double cx, double cz, double r, double p1, double p2) {}
 
     static void bindSeed(long seed) {
         STATE = new State(seed);
+        OceanSeamountRegistry.ensureSeed(seed);
     }
 
     static void clearState() {
         STATE = new State(0L);
+        OceanSeamountRegistry.clearState();
     }
 
     /** 在连续侵蚀面 {@code h} 上叠加平顶海山、碳酸盐蓝洞与冷泉卤水池塑形；陆地（{@code h >= 66.0}）零开销早退。 */
@@ -69,12 +69,12 @@ public final class OceanLandforms {
      * 查询平顶海山分带信息：{@code {zoneKind (1=平顶台面, 2=坡肩斜坡), rNorm, plateauY}}，非海山返回 {@code null}。
      */
     public static double[] guyotInfo(double x, double z) {
-        Guyot g = findGuyot(x, z);
+        OceanSeamountRegistry.Guyot g = findGuyot(x, z);
         if (g == null) return null;
         double dx = x - g.vcx, dz = z - g.vcz;
         double ang = Math.atan2(dz, dx);
         double shp = MacroTerrain.craterShape(g.vk, g.j, ang);
-        double rEff = Math.hypot(dx, dz) / shp;
+        double rEff = Math.sqrt(dx * dx + dz * dz) / shp;
         if (rEff >= g.rOuter) return null;
         int zone = rEff <= g.rTop * 0.90 ? 1 : 2;
         return new double[]{zone, rEff / g.rTop, g.plateauY};
@@ -108,7 +108,7 @@ public final class OceanLandforms {
     public static boolean[] chunkHasLandforms(int x0, int z0) {
         State st = STATE;
         double mx = x0 + 8.0, mz = z0 + 8.0;
-        boolean hasG = findGuyotWithin(st, mx, mz, 24.0) != null;
+        boolean hasG = findGuyotWithin(mx, mz, 24.0) != null;
         boolean hasB = findBlueHoleWithin(st, mx, mz, 54.0) != null;
         boolean hasC = findColdSeepWithin(st, mx, mz, 44.0) != null;
         return new boolean[]{hasG, hasB, hasC};
@@ -125,20 +125,21 @@ public final class OceanLandforms {
         return Math.max(0.0, Math.min(1.0, v));
     }
 
-    // ===== 1. 平顶海山 (Guyot) =====
+    // ===== 1. 平顶海山 (Guyot，统一委托至 OceanSeamountRegistry) =====
 
     private static double applyGuyot(double x, double z, double h) {
+        OceanSeamountRegistry.State sst = OceanSeamountRegistry.state();
+        OceanSeamountRegistry.Candidate[] cands = OceanSeamountRegistry.candidatesAt(sst, x, z);
+        if (cands.length == 0) return h;
         long seed = STATE.seed;
         double sumW = 0.0, sumDelta = 0.0;
-        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
-            if (vo[5] <= 0.5 || (vo.length > 7 && vo[7] != 0.0) || vo[4] < 1.0) continue;
-            double dx = x - vo[0], dz = z - vo[1];
-            double d = Math.hypot(dx, dz);
-            double rTopMax = Math.max(32.0, Math.min(88.0, 0.24 * vo[2]));
-            double maxReach = (rTopMax + 38.0) * 1.35 + 12.0;
-            if (d > maxReach) continue;
-            Guyot g = getOrEvalGuyot(STATE, vo);
+        for (OceanSeamountRegistry.Candidate c : cands) {
+            double dx = x - c.vcx, dz = z - c.vcz;
+            double d2 = dx * dx + dz * dz;
+            if (d2 > c.guyotReach * c.guyotReach) continue;
+            OceanSeamountRegistry.Guyot g = OceanSeamountRegistry.getOrEval(sst, c).guyot;
             if (g == null) continue;
+            double d = Math.sqrt(d2);
             double ang = Math.atan2(dz, dx);
             double shp = MacroTerrain.craterShape(g.vk, g.j, ang);
             double rEff = d / shp;
@@ -163,65 +164,35 @@ public final class OceanLandforms {
         return h + sumDelta / Math.max(1.0, sumW);
     }
 
-    private static Guyot findGuyot(double x, double z) {
-        return findGuyotWithin(STATE, x, z, 0.0);
+    private static OceanSeamountRegistry.Guyot findGuyot(double x, double z) {
+        return findGuyotWithin(x, z, 0.0);
     }
 
-    private static Guyot findGuyotWithin(State st, double x, double z, double extraPad) {
-        Guyot best = null;
-        double bestDist = Double.MAX_VALUE;
-        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
-            if (vo[5] <= 0.5 || (vo.length > 7 && vo[7] != 0.0) || vo[4] < 1.0) continue;
-            double d = Math.hypot(x - vo[0], z - vo[1]);
-            double rTopMax = Math.max(32.0, Math.min(88.0, 0.24 * vo[2]));
-            double maxReach = (rTopMax + 38.0) * 1.35 + 12.0 + extraPad;
-            if (d > maxReach || d >= bestDist) continue;
-            Guyot g = getOrEvalGuyot(st, vo);
+    private static OceanSeamountRegistry.Guyot findGuyotWithin(double x, double z, double extraPad) {
+        OceanSeamountRegistry.State sst = OceanSeamountRegistry.state();
+        OceanSeamountRegistry.Candidate[] cands = OceanSeamountRegistry.candidatesAt(sst, x, z);
+        if (cands.length == 0) return null;
+        OceanSeamountRegistry.Guyot best = null;
+        double bestDist2 = Double.MAX_VALUE;
+        for (OceanSeamountRegistry.Candidate c : cands) {
+            double dx = x - c.vcx, dz = z - c.vcz;
+            double d2 = dx * dx + dz * dz;
+            double maxReach = c.guyotReach + extraPad;
+            if (d2 > maxReach * maxReach || d2 >= bestDist2) continue;
+            OceanSeamountRegistry.Guyot g = OceanSeamountRegistry.getOrEval(sst, c).guyot;
             if (g != null) {
                 best = g;
-                bestDist = d;
+                bestDist2 = d2;
             }
         }
         return best;
-    }
-
-    private static Guyot getOrEvalGuyot(State st, double[] vo) {
-        long vk = MacroTerrain.volcanoKey(vo);
-        int j = (int) vo[4];
-        long key = HashKeys.of((int) (vk ^ (vk >>> 32)), j * 131 + (int) Math.round(vo[0]));
-        Object cached = st.guyots.get(key);
-        if (cached == null) {
-            Guyot g = validateGuyot(vk, j, vo);
-            cached = g == null ? REJECT : g;
-            if (st.guyots.size() > CACHE_MAX) st.guyots.clear();
-            Object prev = st.guyots.putIfAbsent(key, cached);
-            if (prev != null) cached = prev;
-        }
-        return cached == REJECT ? null : (Guyot) cached;
-    }
-
-    private static Guyot validateGuyot(long vk, int j, double[] vo) {
-        double vcx = vo[0], vcz = vo[1];
-        double hCenter = MacroTerrain.height(vcx, vcz);
-        if (hCenter < -24.0 || hCenter > 48.0) return null;
-        if (MacroTerrain.inActiveVolcanoCore(vcx, vcz, 80.0)) return null;
-        if (CoralAtolls.infoAt(vcx, vcz) != null) return null;
-        double subFactor = Math.max(0.18, MacroTerrain.hotspotSubsideFactor(j));
-        double origPeak = vo[3] / subFactor;
-        double hBase = hCenter - vo[3];
-        double historicalSummit = hBase + origPeak + 8.0; // +8 格热隆起余量
-        if (historicalSummit < 60.0) return null;         // 历史上从未触及海面波切带，保留为尖顶海底火山
-        double rTop = Math.max(32.0, Math.min(88.0, 0.24 * vo[2]));
-        double rOuter = rTop + 38.0;
-        double plateauY = Math.max(-20.0, Math.min(46.0, hCenter - 2.0));
-        return new Guyot(vcx, vcz, rTop, rOuter, plateauY, vk, j);
     }
 
     // ===== 2. 碳酸盐海洋蓝洞 (Blue Hole) =====
 
     private static double blueHoleQ(BlueHole bh, double x, double z) {
         double dx = x - bh.cx, dz = z - bh.cz;
-        double d = Math.hypot(dx, dz);
+        double d = Math.sqrt(dx * dx + dz * dz);
         if (d < 1e-6) return 0.0;
         double ang = Math.atan2(dz, dx);
         double shape = 1.0 + 0.08 * Math.cos(2.0 * ang + bh.p1) + 0.05 * Math.sin(3.0 * ang + bh.p2);
@@ -305,7 +276,7 @@ public final class OceanLandforms {
         if (MacroHydro.openSeaFade(cx, cz) <= 0.90 || CoralAtolls.atollFade(cx, cz) <= 0.90) return null;
         if (MacroErosion.deltaU(cx, cz) <= 1.35) return null;
         if (hCenter >= 59.5) return null;
-        double[] cd = CoastalDynamics.info(cx, cz);
+        double[] cd = CoastalDynamics.infoInto(cx, cz, new double[15]);
         if (cd[0] >= 0.25 || cd[1] >= 0.20 || cd[2] >= 0.20) return null;
 
         double r = 18.0 + 8.0 * hash01(seed, gx, gz, 0xB10E03L);
@@ -316,7 +287,7 @@ public final class OceanLandforms {
             double rx = cx + ringR * Math.cos(ang), rz = cz + ringR * Math.sin(ang);
             double rh = MacroTerrain.height(rx, rz);
             if (rh >= 59.5
-                    || CoastalDynamics.info(rx, rz)[1] >= 0.20) {
+                    || CoastalDynamics.infoInto(rx, rz, cd)[1] >= 0.20) {
                 return null;
             }
         }
@@ -330,7 +301,7 @@ public final class OceanLandforms {
 
     private static double coldSeepQ(ColdSeep cs, double x, double z) {
         double dx = x - cs.cx, dz = z - cs.cz;
-        double d = Math.hypot(dx, dz);
+        double d = Math.sqrt(dx * dx + dz * dz);
         if (d < 1e-6) return 0.0;
         double ang = Math.atan2(dz, dx);
         double shape = 1.0 + 0.10 * Math.cos(2.0 * ang + cs.p1) + 0.06 * Math.sin(3.0 * ang + cs.p2);

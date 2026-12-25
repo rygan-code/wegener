@@ -2,9 +2,17 @@ package com.wegener.debug;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.wegener.erosion.GeologySurveyService;
+import com.wegener.worldgen.SurveyTextFormatter;
+import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentUtils;
+import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
@@ -17,6 +25,9 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
 public final class WegenerMapCommand {
 
     private static final java.util.concurrent.atomic.AtomicBoolean RUNNING = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final java.util.concurrent.atomic.AtomicBoolean LOCATE_RUNNING = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final int LOCATE_MAX_RADIUS = 12_000;
+    private static final long LOCATE_TIMEOUT_MS = 10_000L;
 
     private WegenerMapCommand() {}
 
@@ -61,7 +72,96 @@ public final class WegenerMapCommand {
                             IntegerArgumentType.getInteger(ctx, "x"),
                             0,
                             IntegerArgumentType.getInteger(ctx, "z"),
-                            false))))));
+                            false)))))
+            .then(Commands.literal("locate")
+                .then(Commands.argument("target", StringArgumentType.greedyString())
+                    .suggests((ctx, builder) ->
+                        SharedSuggestionProvider.suggest(GeologySurveyService.locatableTargets(), builder))
+                    .executes(ctx -> executeLocate(
+                        ctx.getSource(),
+                        StringArgumentType.getString(ctx, "target"))))));
+    }
+
+    private static Component formatLocateTarget(String target) {
+        if (target.startsWith("ore:")) {
+            return Component.translatable("wegener.ore." + target.substring(4));
+        }
+        if (GeologySurveyService.isMacroBackgroundTarget(target)) {
+            return Component.translatable("wegener.macro_bg." + target);
+        }
+        return Component.translatable("wegener.landform." + target);
+    }
+
+    private static int executeLocate(CommandSourceStack source, String rawTarget) {
+        ServerLevel level = source.getServer().overworld();
+        if (level == null || !(level.getChunkSource().getGenerator() instanceof com.wegener.worldgen.WegenerChunkGenerator)) {
+            source.sendFailure(Component.translatable("command.wegener.not_wegener_world"));
+            return 0;
+        }
+        String normalized = GeologySurveyService.normalizeLocateTarget(rawTarget);
+        if (normalized == null) {
+            source.sendFailure(Component.translatable("command.wegener.locate.unknown_target", rawTarget));
+            return 0;
+        }
+        if (!LOCATE_RUNNING.compareAndSet(false, true)) {
+            source.sendFailure(Component.translatable("command.wegener.locate.already_running"));
+            return 0;
+        }
+
+        int startX = (int) Math.floor(source.getPosition().x);
+        int startZ = (int) Math.floor(source.getPosition().z);
+        var server = source.getServer();
+        long seed = level.getSeed();
+        Component targetLabel = formatLocateTarget(normalized);
+
+        Thread worker = new Thread(() -> {
+            try {
+                com.wegener.worldgen.WegenerChunkGenerator.ensureAllBound(seed);
+                GeologySurveyService.LocateResult hit = GeologySurveyService.locateFeature(
+                    normalized, startX, startZ, LOCATE_MAX_RADIUS, LOCATE_TIMEOUT_MS, () -> !server.isRunning());
+                if (server.isRunning()) {
+                    server.execute(() -> {
+                        if (hit == null) {
+                            source.sendFailure(Component.translatable(
+                                "command.wegener.locate.not_found", targetLabel, LOCATE_MAX_RADIUS));
+                        } else {
+                            Component coords = ComponentUtils.wrapInSquareBrackets(
+                                Component.translatable("chat.coordinates", hit.x(), hit.y(), hit.z())
+                            ).withStyle(style -> style
+                                .withColor(ChatFormatting.GREEN)
+                                .withClickEvent(new ClickEvent(
+                                    ClickEvent.Action.SUGGEST_COMMAND,
+                                    "/tp @s " + hit.x() + " " + hit.y() + " " + hit.z()))
+                                .withHoverEvent(new HoverEvent(
+                                    HoverEvent.Action.SHOW_TEXT,
+                                    Component.translatable("chat.coordinates.tooltip"))));
+                            source.sendSuccess(() -> Component.translatable(
+                                "command.wegener.locate.found",
+                                targetLabel,
+                                coords,
+                                hit.distanceBlocks()
+                            ), false);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                com.mojang.logging.LogUtils.getLogger().error("[Wegener] Locate search failed for {}", normalized, t);
+                String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                if (server.isRunning()) {
+                    server.execute(() ->
+                        source.sendFailure(Component.translatable("command.wegener.locate.failed", msg)));
+                }
+            } finally {
+                LOCATE_RUNNING.set(false);
+            }
+        }, "wegener-locate");
+        worker.setDaemon(true);
+        worker.start();
+
+        source.sendSuccess(() -> Component.translatable(
+            "command.wegener.locate.started", targetLabel, LOCATE_MAX_RADIUS
+        ), false);
+        return com.mojang.brigadier.Command.SINGLE_SUCCESS;
     }
 
     private static int queryInfo(CommandSourceStack source, int x, int y, int z, boolean hasY) {
@@ -74,60 +174,33 @@ public final class WegenerMapCommand {
         var survey = hasY
             ? com.wegener.erosion.MacroErosion.geologySurvey(x, y, z)
             : com.wegener.erosion.MacroErosion.geologySurvey(x, z);
-        var rockComp = survey.secondaryRockCode().isEmpty()
-            ? Component.translatable("wegener.rock." + survey.primaryRockCode())
-            : Component.translatable("wegener.rock." + survey.primaryRockCode())
-                .append(" / ")
-                .append(Component.translatable("wegener.rock." + survey.secondaryRockCode()));
-        if (!survey.depthRockCode().isEmpty()) {
-            rockComp = rockComp.copy().append(" (").append(Component.translatable("wegener.subrock." + survey.depthRockCode())).append(")");
-        }
-        var oreComp = Component.translatable("wegener.ore." + survey.oreProvinceCode());
-        if (!survey.extraOreCodes().isEmpty()) {
-            for (String extra : survey.extraOreCodes().split(",")) {
-                if (!extra.isEmpty()) {
-                    oreComp = oreComp.copy().append(" + ").append(Component.translatable("wegener.ore." + extra));
-                }
-            }
-        }
+        var rockComp = SurveyTextFormatter.formatRock(
+            survey.primaryRockCode(), survey.secondaryRockCode(), survey.depthRockCode());
+        var oreComp = SurveyTextFormatter.formatOre(survey.oreProvinceCode(), survey.extraOreCodes());
         var line1 = Component.translatable(
             "command.wegener.info.line1",
             survey.x(), survey.z(), survey.sampleY(),
-            Component.translatable("wegener.tectonic." + survey.tectonicCode()),
-            String.format(java.util.Locale.ROOT, "%.1f", survey.temperatureC()),
-            Math.round(survey.precipitation() * 100.0)
+            SurveyTextFormatter.formatTectonic(survey.tectonicCode()),
+            SurveyTextFormatter.formatTempC(survey.temperatureC()),
+            SurveyTextFormatter.formatPrecipPercent(survey.precipitation())
         );
-        var lfComp = Component.translatable("wegener.landform." + survey.landformCode());
-        if (!survey.secondaryLandformCode().isEmpty()) {
-            lfComp = lfComp.copy().append(" + ").append(Component.translatable("wegener.landform." + survey.secondaryLandformCode()));
-        }
+        var lfComp = SurveyTextFormatter.formatLandform(survey.landformCode(), survey.secondaryLandformCode());
         var line2 = Component.translatable(
             "command.wegener.info.line2",
             rockComp,
             oreComp,
-            Component.translatable("wegener.ore_depth." + survey.oreProvinceCode()),
+            SurveyTextFormatter.formatOreDepth(survey.oreProvinceCode()),
             lfComp,
             survey.biomeId()
         );
         source.sendSuccess(() -> line1, false);
         source.sendSuccess(() -> line2, false);
         if (!survey.macroContextCodes().isEmpty() || !survey.caveCode().isEmpty()) {
-            Component bgComp;
-            if (survey.macroContextCodes().isEmpty()) {
-                bgComp = Component.translatable("wegener.none");
-            } else {
-                String[] bgs = survey.macroContextCodes().split(",");
-                bgComp = Component.translatable("wegener.macro_bg." + bgs[0]);
-                for (int i = 1; i < bgs.length; i++) {
-                    if (!bgs[i].isEmpty()) {
-                        bgComp = bgComp.copy().append(" / ").append(Component.translatable("wegener.macro_bg." + bgs[i]));
-                    }
-                }
-            }
-            Component caveComp = survey.caveCode().isEmpty()
-                ? Component.translatable("wegener.none")
-                : Component.translatable("wegener.cave." + survey.caveCode());
-            var line3 = Component.translatable("command.wegener.info.line3", bgComp, caveComp);
+            var line3 = Component.translatable(
+                "command.wegener.info.line3",
+                SurveyTextFormatter.formatMacroBackground(survey.macroContextCodes()),
+                SurveyTextFormatter.formatCave(survey.caveCode())
+            );
             source.sendSuccess(() -> line3, false);
         }
         return com.mojang.brigadier.Command.SINGLE_SUCCESS;

@@ -5,12 +5,10 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.worldgen.WegenerChunkGenerator;
 import com.wegener.worldgen.WegenerTreeEcology;
+import com.wegener.worldgen.WegenerTreeFeatures;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.util.RandomSource;
-import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.TreeFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
@@ -32,48 +30,6 @@ public abstract class TreeFeatureMixin {
     @Unique
     private static final ThreadLocal<Float> WEGENER_STUNT = new ThreadLocal<>();
 
-    @Unique
-    private static boolean wegener$isSandOrGravel(BlockState st) {
-        return st.is(Blocks.SAND) || st.is(Blocks.RED_SAND) || st.is(Blocks.GRAVEL);
-    }
-
-    @Unique
-    private static boolean wegener$isBlockedBySandBeach(WorldGenLevel level, BlockPos pos, TrunkPlacer placer) {
-        if (wegener$isSandOrGravel(level.getBlockState(pos.below()))) {
-            return true;
-        }
-        if (placer instanceof GiantTrunkPlacer || placer instanceof DarkOakTrunkPlacer) {
-            for (int dz = 0; dz <= 1; dz++) {
-                for (int dx = 0; dx <= 1; dx++) {
-                    BlockPos p1 = pos.offset(dx, -1, dz);
-                    BlockState st = level.getBlockState(p1);
-                    if (st.isAir() || (st.canBeReplaced() && st.getFluidState().isEmpty())) {
-                        st = level.getBlockState(pos.offset(dx, -2, dz));
-                    }
-                    if (!st.getFluidState().isEmpty() || wegener$isSandOrGravel(st)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        if (WegenerTreeEcology.isNearWaterwayBank(pos.getX(), pos.getZ())) {
-            int sandyNb = 0;
-            final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-            for (int[] d : dirs4) {
-                for (int dy = 0; dy >= -2; dy--) {
-                    BlockState ns = level.getBlockState(pos.offset(d[0], dy, d[1]));
-                    if (ns.isAir() || (ns.canBeReplaced() && ns.getFluidState().isEmpty())) continue;
-                    if (ns.is(Blocks.SAND) || ns.is(Blocks.RED_SAND)) {
-                        sandyNb++;
-                    }
-                    break;
-                }
-                if (sandyNb >= 2) return true;
-            }
-        }
-        return false;
-    }
-
     @WrapMethod(method = "place")
     private boolean wegener$applyTreeEcology(FeaturePlaceContext<TreeConfiguration> context,
                                              Operation<Boolean> original) {
@@ -87,7 +43,9 @@ public abstract class TreeFeatureMixin {
             return original.call(context);
         }
         BlockPos pos = context.origin();
-        if (wegener$isBlockedBySandBeach(context.level(), pos, context.config().trunkPlacer)) {
+        TrunkPlacer placer = context.config().trunkPlacer;
+        boolean is2x2 = placer instanceof GiantTrunkPlacer || placer instanceof DarkOakTrunkPlacer;
+        if (WegenerTreeFeatures.isBlockedBySandBeach(context.level(), pos, is2x2)) {
             return false;
         }
         double keep = WegenerTreeEcology.survivalChance(seed, pos.getX(), pos.getY(), pos.getZ());

@@ -1,61 +1,38 @@
 package com.wegener.worldgen;
 
 import com.wegener.block.WegenerBlocks;
-import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.BiomeMicroLandforms;
 import com.wegener.erosion.BiomeMicroLandforms.Site;
 import com.wegener.erosion.Drainage;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.hydro.MacroHydro;
-import com.wegener.terrain.Geology;
 import com.wegener.terrain.Relief;
-import com.wegener.terrain.macro.MacroTerrain;
-import com.wegener.util.HashKeys;
-import com.wegener.util.SeedEpoch;
-import java.util.concurrent.ConcurrentHashMap;
+import com.wegener.util.GeoMath;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.DoublePlantBlock;
-import net.minecraft.world.level.block.RotatedPillarBlock;
-import net.minecraft.world.level.block.TallSeagrassBlock;
 import net.minecraft.world.level.block.VineBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.levelgen.Heightmap;
 
 /**
  * 3 个新增气候群系专属表层与 5 组地质/气候驱动的微地貌与生物微装饰：
  * <ul>
- *   <li>表层：北方酸沼泥炭/泥根/凹池地衣、温带草原风成黄土/粘泥斑块、海岸红木林腐殖泥土苔藓林地；</li>
+ *   <li>表层：北方酸沼泥炭/泥根/凹池、温带草原风成黄土/粘泥斑块、海岸红木林腐殖泥土苔藓林地；</li>
  *   <li>地貌：花岗岩岛山/风化岩突（BASEMENT ≥ 0.45）、热带喀斯特天然井/天坑（CARBONATE ≥ 0.40 且暖湿）、
  *       第四纪冰蚀壶穴湖与羊背石/漂砾（-4..8°C 冰期遗迹）、泛洪沼泽丛生泥炭土丘；</li>
- *   <li>生态装饰：天然井悬垂藤蔓/睡莲、高湿老龄林全接地腐木倒木。</li>
+ *   <li>生态装饰：天然井悬垂藤蔓/睡莲、高湿老龄林全接地腐木倒木，以及统一植被/水生团簇调度。</li>
  * </ul>
  * 全部特征在离散粗网格自包含，具备极速区块早退且水体严格盆封不漏水。
  */
 public final class WegenerBiomeLandforms {
-
-    private static final ResourceKey<Biome> K_BOREAL_BOG =
-        ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wegener", "boreal_bog"));
-    private static final ResourceKey<Biome> K_GREAT_MARSH =
-        ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wegener", "great_marsh"));
-    private static final ResourceKey<Biome> K_TEMPERATE_STEPPE =
-        ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wegener", "temperate_steppe"));
-    private static final ResourceKey<Biome> K_REDWOOD_FOREST =
-        ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wegener", "redwood_forest"));
 
     /** 释放微地貌粗网格选址缓存，供关服或测试切换调用。 */
     public static void clearState() {
@@ -68,33 +45,41 @@ public final class WegenerBiomeLandforms {
     public static void applySurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
                                     int[][] floorH, int minFloor, int maxFloor,
                                     int[][] waterTop, boolean[][] lava) {
+        applySurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava, null);
+    }
+
+    public static void applySurface(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
+                                    int[][] floorH, int minFloor, int maxFloor,
+                                    int[][] waterTop, boolean[][] lava,
+                                    ChunkAnalyticsCache.ChunkAnalytics analytics) {
         long seed = MacroClimate.seed();
         if (maxFloor >= 62) {
-            paintBiomeSurfacesAndSwampHummocks(seed, chunk, x0, z0, bp, floorH, minFloor, waterTop, lava);
+            paintBiomeSurfacesAndSwampHummocks(seed, chunk, x0, z0, bp, floorH, minFloor, waterTop, lava, analytics);
             applyKopjes(seed, chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
             applyGlacialLandforms(seed, chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava);
             applyCenotes(seed, chunk, x0, z0, bp, floorH, minFloor, waterTop, lava);
         }
     }
 
-    /** 在 {@code applyBiomeDecoration} 末尾添加天然井藤蔓/睡莲、高湿老龄林倒木与北方酸沼石蕊地衣。 */
+    /** 兼容入口：自动构造局域 {@link ChunkDecorationContext} 并委托主通道。 */
     public static void postDecoration(WorldGenLevel level, ChunkAccess chunk, BlockPos.MutableBlockPos bp) {
-        var pos = chunk.getPos();
-        int x0 = pos.getMinBlockX();
-        int z0 = pos.getMinBlockZ();
-        long seed = MacroClimate.seed();
-        decorateCenotes(seed, level, chunk, x0, z0, bp);
-        decorateNurseLogs(seed, level, chunk, x0, z0, bp);
-        WegenerFloraClusterer.decorate(seed, level, chunk, x0, z0, bp);
-        WegenerAquaticFloraDecorator.decorate(seed, level, chunk, x0, z0, bp);
-        decorateBorealBog(seed, level, chunk, x0, z0, bp);
+        postDecoration(ChunkDecorationContext.create(level, chunk, bp));
+    }
+
+    /** 在 {@code applyBiomeDecoration} 末尾添加天然井藤蔓/睡莲、高湿老龄林倒木及陆生/水生生态团簇装饰。 */
+    public static void postDecoration(ChunkDecorationContext ctx) {
+        decorateCenotes(ctx);
+        decorateNurseLogs(ctx);
+        WegenerFloraClusterer.decorate(ctx);
+        WegenerAquaticFloraDecorator.decorate(ctx);
     }
 
     // ---------- 1. 新群系表层 + 泛洪沼泽丛生泥炭土丘 ----------
 
     private static void paintBiomeSurfacesAndSwampHummocks(long seed, ChunkAccess chunk, int x0, int z0,
                                                             BlockPos.MutableBlockPos bp, int[][] floorH, int minFloor,
-                                                            int[][] waterTop, boolean[][] lava) {
+                                                            int[][] waterTop, boolean[][] lava,
+                                                            ChunkAnalyticsCache.ChunkAnalytics analytics) {
         byte[][] qTag = new byte[4][4];
         int minBuildY = chunk.getMinBuildHeight();
         boolean hasBog = false, hasSteppe = false, hasRedwood = false, hasSwamp = false, hasGreatMarsh = false;
@@ -103,11 +88,11 @@ public final class WegenerBiomeLandforms {
                 int sy = Math.max(minBuildY, floorH[qz << 2][qx << 2]);
                 Holder<Biome> bh = chunk.getNoiseBiome((x0 >> 2) + qx, sy >> 2, (z0 >> 2) + qz);
                 byte t = 0;
-                if (bh.is(K_BOREAL_BOG)) { t = 1; hasBog = true; }
-                else if (bh.is(K_TEMPERATE_STEPPE)) { t = 2; hasSteppe = true; }
-                else if (bh.is(K_REDWOOD_FOREST)) { t = 3; hasRedwood = true; }
+                if (bh.is(WegenerBiomes.BOREAL_BOG)) { t = 1; hasBog = true; }
+                else if (bh.is(WegenerBiomes.TEMPERATE_STEPPE)) { t = 2; hasSteppe = true; }
+                else if (bh.is(WegenerBiomes.REDWOOD_FOREST)) { t = 3; hasRedwood = true; }
                 else if (bh.is(Biomes.SWAMP) || bh.is(Biomes.MANGROVE_SWAMP)) { t = 4; hasSwamp = true; }
-                else if (bh.is(K_GREAT_MARSH)) { t = 5; hasGreatMarsh = true; }
+                else if (bh.is(WegenerBiomes.GREAT_MARSH)) { t = 5; hasGreatMarsh = true; }
                 qTag[qz][qx] = t;
             }
         }
@@ -116,7 +101,6 @@ public final class WegenerBiomeLandforms {
         boolean checkBogPools = hasBog || (tMid <= 16.0 && pMid >= 0.35);
         if (!hasBog && !hasSteppe && !hasRedwood && !hasSwamp && !hasGreatMarsh && !checkBogPools) return;
 
-        // 先扫描北方酸沼浅水潭候选中心（涵盖跨群系/跨区块水池堤岸包封）；大泽浅水盆地已由 GreatMarshes 在底层地形生成
         java.util.List<Site> bogPools = checkBogPools ? BiomeMicroLandforms.findBogPoolsForChunk(seed, x0, z0) : null;
 
         BlockState peat = WegenerBlocks.PEAT_BLOCK.get().defaultBlockState();
@@ -145,14 +129,14 @@ public final class WegenerBiomeLandforms {
                 int wTop = lava[lz][lx] ? WaterFill.NONE : waterTop[lz][lx];
                 byte tag = qTag[lz >> 2][lx >> 2];
 
-                // (0) 跨群系/跨河边界的北方酸沼浅水潭及其外缘包封护堤（先于海岸沼泽分支处理，防止邻接沼泽切漏酸沼池）
+                // (0) 跨群系/跨河边界的北方酸沼浅水潭及其外缘包封护堤
                 if (bogPools != null && y0 >= 61 && waterTop[lz][lx] == WaterFill.NONE && !lava[lz][lx]) {
                     if (applySealedShallowPool(seed, chunk, bp, floorH, waterTop, lx, lz, x, z, y0, tag == 1,
                             104, bogPools, mud, peat, moss, grass, water)) {
                         continue;
                     }
                 }
-                // (0b) 大泽湿地水下浅湖/水道底质分带（连续 FBM 淤泥/粘土/沙，无 1×1 棋盘格或苔藓）
+                // (0b) 大泽湿地水下浅湖/水道底质分带
                 if (hasGreatMarsh && tag == 5 && wTop != WaterFill.NONE && !lava[lz][lx] && y0 >= 54 && y0 <= 116) {
                     double bn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A752L, x, z, 22.0, 2, 0.5);
                     BlockState bedSt = bn < 0.56 ? mud : (bn < 0.84 ? clay : sand);
@@ -160,7 +144,7 @@ public final class WegenerBiomeLandforms {
                     continue;
                 }
 
-                // (a) 泛洪沼泽丛生泥炭土丘（平缓漫滩抬升 1 格泥炭苔藓丘，兼顾静止浅水沼池草墩，严避河道/溪沟）
+                // (a) 泛洪沼泽丛生泥炭土丘
                 if (hasSwamp && minFloor <= 67 && tag == 4) {
                     if (MacroHydro.riverEdgeDistance(x, z) > 15.0
                             && Drainage.creekSignedEdgeDistance(x, z) >= 12.0) {
@@ -178,7 +162,7 @@ public final class WegenerBiomeLandforms {
                             }
                         } else if (wTop == WaterFill.NONE && y0 >= 62 && y0 <= 67
                                 && !lava[lz][lx]
-                                && approxSlope(origFloorH, lx, lz, x, z, origFloorH[lz][lx]) <= 0.45) {
+                                && approxSlope(origFloorH, lx, lz, x, z, analytics) <= 0.45) {
                             double hNoise = Relief.fbmPublic(seed ^ 0x5A9901L, x, z, 9.5, 2, 0.5);
                             if (hNoise > 0.36) {
                                 chunk.setBlockState(bp.set(x, y0, z), hNoise > 0.48 ? mudRoots : mud, false);
@@ -197,9 +181,9 @@ public final class WegenerBiomeLandforms {
                 BlockState cur = chunk.getBlockState(bp);
                 if (cur.isAir() || !cur.getFluidState().isEmpty()) continue;
 
-                // (b) 北方酸沼（mud + peat + moss + podzol + grass + roots + 稀疏泥炭苔藓微丘）
+                // (b) 北方酸沼
                 if (tag == 1 && y0 <= 104) {
-                    double slope = approxSlope(origFloorH, lx, lz, x, z, origFloorH[lz][lx]);
+                    double slope = approxSlope(origFloorH, lx, lz, x, z, analytics);
                     if (slope > 0.85) continue;
                     double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xB06501L, x, z, 15.0, 2, 0.5);
                     BlockState surf = n < 0.30 ? peat
@@ -227,7 +211,7 @@ public final class WegenerBiomeLandforms {
                 } else if (tag == 2 && y0 <= 128) {
                     // (c) 温带干草原风成黄土/板结泥土斑块
                     double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x57E901L, x, z, 24.0, 2, 0.5);
-                    double slope = approxSlope(origFloorH, lx, lz, x, z, origFloorH[lz][lx]);
+                    double slope = approxSlope(origFloorH, lx, lz, x, z, analytics);
                     if (slope > 0.75 && n > 0.58) {
                         chunk.setBlockState(bp.set(x, y0, z), packedMud, false);
                     } else if (n > 0.72) {
@@ -235,7 +219,7 @@ public final class WegenerBiomeLandforms {
                     }
                 } else if (tag == 3 && y0 <= 125) {
                     // (d) 海岸红木林腐殖土与苔藓地被
-                    double slope = approxSlope(origFloorH, lx, lz, x, z, origFloorH[lz][lx]);
+                    double slope = approxSlope(origFloorH, lx, lz, x, z, analytics);
                     if (slope > 1.15) continue;
                     double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4ED501L, x, z, 17.0, 2, 0.5);
                     BlockState surf = n < 0.52 ? podzol : (n < 0.72 ? moss : (n < 0.86 ? rootedDirt : coarseDirt));
@@ -246,8 +230,8 @@ public final class WegenerBiomeLandforms {
                         chunk.setBlockState(bp.set(x, y0, z), mossyCobble, false);
                     }
                 } else if (tag == 5 && y0 <= 118) {
-                    // (e) 大泽湿地水文分带表层：近水湿滩连续淤泥/粘土/沙带，暖干绿洲外缘经泥/粗泥土渐渡到沙漠（零苔藓、零 1×1 棋盘格）
-                    double slope = approxSlope(origFloorH, lx, lz, x, z, origFloorH[lz][lx]);
+                    // (e) 大泽湿地水文分带表层
+                    double slope = approxSlope(origFloorH, lx, lz, x, z, analytics);
                     if (slope > 0.72) continue;
                     double[] gm = MacroErosion.greatMarshInfo(x, z);
                     double dWater = gm != null ? gm[2] : 12.0;
@@ -263,9 +247,8 @@ public final class WegenerBiomeLandforms {
                         double nDry = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A753L, x, z, 24.0, 2, 0.5);
                         BlockState surf;
                         if (pLoc < 0.28 && wetW < 0.62) {
-                            double tP = Math.max(0.0, Math.min(1.0, (0.28 - pLoc) / 0.12));
-                            double tW = Math.max(0.0, Math.min(1.0, (0.62 - wetW) / 0.37));
-                            double aridEdge = (tP * tP * (3.0 - 2.0 * tP)) * (tW * tW * (3.0 - 2.0 * tW));
+                            double aridEdge = GeoMath.sstep01((0.28 - pLoc) / 0.12)
+                                * GeoMath.sstep01((0.62 - wetW) / 0.37);
                             double mix = nDry + 0.45 * aridEdge;
                             surf = mix < 0.58 ? grass : (mix < 0.76 ? mud : (mix < 0.90 ? coarseDirt : sand));
                         } else {
@@ -405,7 +388,6 @@ public final class WegenerBiomeLandforms {
                 if (site == null) continue;
 
                 if (dNorm <= 1.0) {
-                    // 平缓浑圆花岗岩穹顶，无 1×1 细柱
                     double profile = Math.pow(Math.max(0.0, 1.0 - dNorm * dNorm), 0.72);
                     int targetY = Math.min(site.baseY + (int) Math.round(site.height * profile), y0 + 8);
                     if (targetY > y0) {
@@ -420,7 +402,6 @@ public final class WegenerBiomeLandforms {
                         floorH[lz][lx] = targetY;
                     }
                 } else {
-                    // 掩埋式基脚砾石与风化碎屑裙边
                     double roll = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4097F4L, x, z, 9.5, 2, 0.5);
                     chunk.setBlockState(bp.set(x, y0, z), roll < 0.48 ? coarseDirt : mossyCobble, false);
                 }
@@ -444,10 +425,6 @@ public final class WegenerBiomeLandforms {
         BlockState moss = Blocks.MOSS_BLOCK.defaultBlockState();
         BlockState mossyCobble = Blocks.MOSSY_COBBLESTONE.defaultBlockState();
         BlockState water = Blocks.WATER.defaultBlockState();
-        int[][] origFloorH = new int[16][16];
-        for (int lz = 0; lz < 16; lz++) {
-            System.arraycopy(floorH[lz], 0, origFloorH[lz], 0, 16);
-        }
 
         for (int lz = 0; lz < 16; lz++) {
             int z = z0 + lz;
@@ -473,7 +450,6 @@ public final class WegenerBiomeLandforms {
 
                 if (d <= site.r) {
                     if (y0 < site.bedY) continue;
-                    // 完整洞井深潭：底部双层石灰岩封底防漏水，井壁钙化/滴水石，水体严控 <= waterY (= minRimY - 3)
                     int localBed = (int) Math.round(site.bedY + 2.0 * (d / site.r) * (d / site.r));
                     localBed = Math.min(localBed, site.waterY - 2);
                     for (int y = localBed - 2; y <= localBed; y++) {
@@ -490,7 +466,6 @@ public final class WegenerBiomeLandforms {
                     floorH[lz][lx] = localBed;
                     waterTop[lz][lx] = site.waterY;
                 } else {
-                    // 紧实灰岩井壁圈与微悬挑井缘（升足至 waterY+1 防止微凹漏水）
                     int sealTop = Math.max(y0, site.waterY + 1);
                     for (int y = site.bedY - 2; y <= sealTop; y++) {
                         bp.set(x, y, z);
@@ -520,10 +495,7 @@ public final class WegenerBiomeLandforms {
         double tSea = MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, 63.0);
         if (tSea < -5.0 || tSea > 19.0) return;
 
-        // (a) 冰水沉积平原壶穴湖（Kettle Potholes）
         java.util.List<Site> kettles = BiomeMicroLandforms.findKettlesForChunk(seed, x0, z0);
-
-        // (b) 基底露岩羊背石与漂砾（Roche Moutonnée，BASEMENT >= 0.35）
         java.util.List<Site> roches = BiomeMicroLandforms.findRochesForChunk(seed, x0, z0);
         if (kettles == null && roches == null) return;
 
@@ -581,7 +553,7 @@ public final class WegenerBiomeLandforms {
 
                 if (y0 >= 62 && roches != null) {
                     Site roche = null;
-                    double bestU = 0.0, bestLatEnv = 0.0, bestLongEnv = 0.0;
+                    double bestLatEnv = 0.0, bestLongEnv = 0.0;
                     double bestQ2 = Double.MAX_VALUE;
                     for (Site cand : roches) {
                         double cosA = Math.cos(cand.angle), sinA = Math.sin(cand.angle);
@@ -593,7 +565,6 @@ public final class WegenerBiomeLandforms {
                             if (q2 < bestQ2) {
                                 bestQ2 = q2;
                                 roche = cand;
-                                bestU = u;
                                 bestLatEnv = Math.max(0.0, 1.0 - v * v);
                                 bestLongEnv = u < 0.25
                                     ? Math.max(0.0, Math.cos(((u - 0.25) / 1.25) * (Math.PI * 0.5)))
@@ -622,8 +593,13 @@ public final class WegenerBiomeLandforms {
 
     // ---------- 5. 装饰阶段：天然井藤蔓/睡莲 & 湿润老龄林倒木 ----------
 
-    private static void decorateCenotes(long seed, WorldGenLevel level, ChunkAccess chunk,
-                                        int x0, int z0, BlockPos.MutableBlockPos bp) {
+    private static void decorateCenotes(ChunkDecorationContext ctx) {
+        long seed = ctx.seed();
+        WorldGenLevel level = ctx.level();
+        ChunkAccess chunk = ctx.chunk();
+        int x0 = ctx.x0(), z0 = ctx.z0();
+        BlockPos.MutableBlockPos bp = ctx.bp();
+
         double tSea = MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, 63.0);
         double pMid = MacroClimate.precipitation(x0 + 8.0, z0 + 8.0);
         if (tSea < 17.5 || pMid < 0.42) return;
@@ -647,7 +623,7 @@ public final class WegenerBiomeLandforms {
                 if (site == null) continue;
 
                 // 睡莲点缀水潭
-                if (d < site.r - 1.2 && hash01(seed, x, z, 0xCE9091L) < 0.14) {
+                if (d < site.r - 1.2 && GeoMath.hash01(seed ^ 0xCE9091L, x, z) < 0.14) {
                     if (chunk.getBlockState(bp.set(x, site.waterY, z)).is(Blocks.WATER)
                             && chunk.getBlockState(bp.set(x, site.waterY + 1, z)).isAir()) {
                         chunk.setBlockState(bp, Blocks.LILY_PAD.defaultBlockState(), false);
@@ -655,14 +631,14 @@ public final class WegenerBiomeLandforms {
                 }
 
                 // 贴近井壁的藤蔓向下垂挂 2–4 格（严格依附邻接整面实体方块）
-                if (d >= site.r - 2.0 && hash01(seed, x, z, 0xCE9092L) < 0.30) {
+                if (d >= site.r - 2.0 && GeoMath.hash01(seed ^ 0xCE9092L, x, z) < 0.30) {
                     int topY = Math.min(site.baseY, site.waterY + 4);
                     for (Direction dir : cardinals) {
                         if (!canAttachVine(level, chunk, x0, z0, bp.set(x + dir.getStepX(), topY, z + dir.getStepZ()), dir)) {
                             continue;
                         }
                         BlockState vineSt = Blocks.VINE.defaultBlockState().setValue(VineBlock.getPropertyForFace(dir), true);
-                        int vLen = 2 + (int) (3 * hash01(seed, x, z, 0xCE9093L));
+                        int vLen = 2 + (int) (3 * GeoMath.hash01(seed ^ 0xCE9093L, x, z));
                         for (int dy = 0; dy < vLen; dy++) {
                             int y = topY - dy;
                             if (y <= site.waterY + 1) break;
@@ -678,145 +654,37 @@ public final class WegenerBiomeLandforms {
         }
     }
 
-    private static void decorateNurseLogs(long seed, WorldGenLevel level, ChunkAccess chunk,
-                                          int x0, int z0, BlockPos.MutableBlockPos bp) {
+    private static void decorateNurseLogs(ChunkDecorationContext ctx) {
+        long seed = ctx.seed();
+        int x0 = ctx.x0(), z0 = ctx.z0();
         double pMid = MacroClimate.precipitation(x0 + 8.0, z0 + 8.0);
         if (pMid < 0.42) return;
-        int cx = x0 >> 4, cz = z0 >> 4;
-        if (hash01(seed, cx, cz, 0x905E71L) >= 0.36) return;
+        int cx = ctx.cx(), cz = ctx.cz();
+        if (GeoMath.hash01(seed ^ 0x905E71L, cx, cz) >= 0.36) return;
 
-        int yMid = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 8, 8);
-        Holder<Biome> bhMid = chunk.getNoiseBiome((x0 >> 2) + 2, Math.max(chunk.getMinBuildHeight(), yMid) >> 2, (z0 >> 2) + 2);
-        if (!bhMid.is(K_BOREAL_BOG) && pMid < 0.55) return;
+        Holder<Biome> bhMid = ctx.biomeAtQuart(2, 2);
+        if (!bhMid.is(WegenerBiomes.BOREAL_BOG) && pMid < 0.55) return;
         Block logBlk = nurseLogForBiome(bhMid, MacroClimate.temperature(x0 + 8.0, z0 + 8.0));
         if (logBlk == null) return;
 
-        boolean xAxis = hash01(seed, cx, cz, 0x905E72L) < 0.5;
-        int dx = xAxis ? 1 : 0, dz = xAxis ? 0 : 1;
-        int len = 4 + (int) (3 * hash01(seed, cx, cz, 0x905E73L)); // 4..6 格
-        int sx = 3 + (int) (6 * hash01(seed, cx, cz, 0x905E74L));
-        int sz = 3 + (int) (6 * hash01(seed, cx, cz, 0x905E75L));
+        boolean xAxis = GeoMath.hash01(seed ^ 0x905E72L, cx, cz) < 0.5;
+        int len = 4 + (int) (3 * GeoMath.hash01(seed ^ 0x905E73L, cx, cz)); // 4..6 格
+        int sx = 3 + (int) (6 * GeoMath.hash01(seed ^ 0x905E74L, cx, cz));
+        int sz = 3 + (int) (6 * GeoMath.hash01(seed ^ 0x905E75L, cx, cz));
         if (xAxis && sx + len > 14) sx = 14 - len;
         if (!xAxis && sz + len > 14) sz = 14 - len;
 
-        int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, sx, sz);
+        int y0 = ctx.oceanFloorY(sx, sz);
         if (y0 < 62 || y0 > 125) return;
 
-        // 全长严格同一水平面 + 非水非树阻挡验证，保证 100% 接地不悬空
-        for (int k = 0; k < len; k++) {
-            int lx = sx + k * dx, lz = sz + k * dz;
-            int wx = x0 + lx, wz = z0 + lz;
-            if (WaterFill.top(wx, wz) != WaterFill.NONE) return;
-            if (VolcanicLavaFlows.sample(seed, wx, wz) != null) return;
-            if (chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz) != y0) return;
-            BlockState ground = chunk.getBlockState(bp.set(wx, y0, wz));
-            if (!isNurseGround(ground)) return;
-            BlockState above1 = chunk.getBlockState(bp.set(wx, y0 + 1, wz));
-            if (!above1.isAir() && !above1.canBeReplaced()) return;
-            BlockState above2 = chunk.getBlockState(bp.set(wx, y0 + 2, wz));
-            if (!above2.isAir() && !above2.canBeReplaced()) return;
-        }
-
-        BlockState logSt = logBlk.defaultBlockState()
-            .setValue(RotatedPillarBlock.AXIS, xAxis ? Direction.Axis.X : Direction.Axis.Z);
-        for (int k = 0; k < len; k++) {
-            int wx = x0 + sx + k * dx, wz = z0 + sz + k * dz;
-            chunk.setBlockState(bp.set(wx, y0 + 1, wz), logSt, false);
-            double decoRoll = hash01(seed, wx, wz, 0x905E76L);
-            if (decoRoll < 0.78) {
-                chunk.setBlockState(bp.set(wx, y0 + 2, wz), Blocks.MOSS_CARPET.defaultBlockState(), false);
-            }
-            // 原木侧缘落地蕨草（绝不放置在原木顶面防方块更新脱落）
-            if (decoRoll > 0.76) {
-                int slx = (sx + k * dx) + (xAxis ? 0 : 1);
-                int slz = (sz + k * dz) + (xAxis ? 1 : 0);
-                if (slx <= 14 && slz <= 14 && chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, slx, slz) == y0) {
-                    int swx = x0 + slx, swz = z0 + slz;
-                    if (isNurseGround(chunk.getBlockState(bp.set(swx, y0, swz)))
-                            && chunk.getBlockState(bp.set(swx, y0 + 1, swz)).isAir()) {
-                        chunk.setBlockState(bp.set(swx, y0 + 1, swz), Blocks.FERN.defaultBlockState(), false);
-                    }
-                }
-            }
-        }
+        ctx.tryPlaceFallenLog(sx, sz, xAxis, len, y0, logBlk, true, 0.78, 0x905E76L, true);
     }
 
     private static boolean canAttachVine(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
                                          BlockPos pos, Direction attachedDir) {
-        int wx = pos.getX(), wz = pos.getZ();
-        net.minecraft.world.level.BlockGetter getter =
-            (wx >= x0 && wx < x0 + 16 && wz >= z0 && wz < z0 + 16) ? chunk : level;
+        BlockGetter getter = ChunkAccessUtil.blockGetter(level, chunk, x0, z0, pos.getX(), pos.getZ());
         BlockState st = getter.getBlockState(pos);
         return !st.isAir() && Block.isFaceFull(st.getCollisionShape(getter, pos), attachedDir.getOpposite());
-    }
-
-    private static BlockState readBlock(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, BlockPos pos) {
-        int wx = pos.getX(), wz = pos.getZ();
-        if (wx >= x0 && wx < x0 + 16 && wz >= z0 && wz < z0 + 16) {
-            return chunk.getBlockState(pos);
-        }
-        return level.getBlockState(pos);
-    }
-
-    private static void decorateBorealBog(long seed, WorldGenLevel level, ChunkAccess chunk,
-                                          int x0, int z0, BlockPos.MutableBlockPos bp) {
-        int minBuildY = chunk.getMinBuildHeight();
-        boolean[][] bogQ = new boolean[4][4];
-        boolean hasBog = false;
-        for (int qz = 0; qz < 4; qz++) {
-            for (int qx = 0; qx < 4; qx++) {
-                int sy = Math.max(minBuildY, chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, qx << 2, qz << 2));
-                if (chunk.getNoiseBiome((x0 >> 2) + qx, sy >> 2, (z0 >> 2) + qz).is(K_BOREAL_BOG)) {
-                    bogQ[qz][qx] = true;
-                    hasBog = true;
-                }
-            }
-        }
-        if (!hasBog) return;
-        BlockState peat = WegenerBlocks.PEAT_BLOCK.get().defaultBlockState();
-        BlockState lichen = WegenerBlocks.REINDEER_LICHEN.get().defaultBlockState();
-        BlockState mossCarpet = Blocks.MOSS_CARPET.defaultBlockState();
-        BlockState cottongrass = WegenerBlocks.COTTONGRASS.get().defaultBlockState();
-        BlockState fern = Blocks.FERN.defaultBlockState();
-        for (int lz = 0; lz < 16; lz++) {
-            int z = z0 + lz;
-            for (int lx = 0; lx < 16; lx++) {
-                if (!bogQ[lz >> 2][lx >> 2]) continue;
-                int x = x0 + lx;
-                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                if (y0 < 62 || y0 > 104 || WaterFill.top(x, z) != WaterFill.NONE) continue;
-                if (VolcanicLavaFlows.sample(seed, x, z) != null) continue;
-                BlockState floor = chunk.getBlockState(bp.set(x, y0, z));
-                if ((floor.is(peat.getBlock()) || floor.is(Blocks.PODZOL)
-                        || floor.is(Blocks.MOSS_BLOCK) || floor.is(Blocks.MUD))
-                        && chunk.getBlockState(bp.set(x, y0 + 1, z)).isAir()) {
-                    boolean nearWater = isWaterState(readBlock(level, chunk, x0, z0, bp.set(x - 1, y0, z)))
-                        || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x + 1, y0, z)))
-                        || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x, y0, z - 1)))
-                        || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x, y0, z + 1)))
-                        || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x - 1, y0 - 1, z)))
-                        || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x + 1, y0 - 1, z)))
-                        || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x, y0 - 1, z - 1)))
-                        || isWaterState(readBlock(level, chunk, x0, z0, bp.set(x, y0 - 1, z + 1)));
-                    double bogPatch = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xB0635AL, x, z, 14.0, 2, 0.5);
-                    if (nearWater && bogPatch > 0.50) {
-                        double roll = hash01(seed, x, z, 0xB0635CL);
-                        if (roll < 0.06) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), cottongrass, false);
-                        } else if (roll < 0.11) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), fern, false);
-                        } else if (roll < 0.15) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), mossCarpet, false);
-                        }
-                    } else if (!floor.is(Blocks.MUD) && bogPatch > 0.56) {
-                        double roll = hash01(seed, x, z, 0xB0631CL);
-                        if (roll < 0.08) {
-                            chunk.setBlockState(bp.set(x, y0 + 1, z), (roll < 0.048 ? mossCarpet : lichen), false);
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // ---------- 共享空间查找与几何安全助手 ----------
@@ -844,10 +712,6 @@ public final class WegenerBiomeLandforms {
         return BiomeMicroLandforms.bogPoolDist(seed, pool, x, z);
     }
 
-    private static boolean isWaterState(BlockState st) {
-        return st.getFluidState().is(FluidTags.WATER);
-    }
-
     private static void carveSealedBasinColumn(long seed, ChunkAccess chunk, BlockPos.MutableBlockPos bp, int x, int z,
                                                int y0, int bedY, int waterY,
                                                BlockState floorMain, BlockState floorAlt, BlockState water) {
@@ -867,8 +731,8 @@ public final class WegenerBiomeLandforms {
             if (!above.isAir() && above.getFluidState().isEmpty()
                     && (above.is(Blocks.SNOW) || above.is(Blocks.SNOW_BLOCK) || above.is(Blocks.POWDER_SNOW)
                         || above.is(Blocks.MOSS_CARPET)
-                        || above.is(com.wegener.block.WegenerBlocks.REINDEER_LICHEN.get())
-                        || above.is(com.wegener.block.WegenerBlocks.ARCTIC_LICHEN.get())
+                        || above.is(WegenerBlocks.REINDEER_LICHEN.get())
+                        || above.is(WegenerBlocks.ARCTIC_LICHEN.get())
                         || above.canBeReplaced())) {
                 chunk.setBlockState(bp, Blocks.AIR.defaultBlockState(), false);
             }
@@ -879,16 +743,21 @@ public final class WegenerBiomeLandforms {
         return BiomeMicroLandforms.warpedDist(saltSeed, dx, dz, warpAmp);
     }
 
-    private static double approxSlope(int[][] floorH, int lx, int lz, int x, int z, int y0) {
-        int xm = lx > 0 ? floorH[lz][lx - 1] : (int) Math.ceil(MacroErosion.finalHeight(x - 1, z)) - 1;
-        int xp = lx < 15 ? floorH[lz][lx + 1] : (int) Math.ceil(MacroErosion.finalHeight(x + 1, z)) - 1;
-        int zm = lz > 0 ? floorH[lz - 1][lx] : (int) Math.ceil(MacroErosion.finalHeight(x, z - 1)) - 1;
-        int zp = lz < 15 ? floorH[lz + 1][lx] : (int) Math.ceil(MacroErosion.finalHeight(x, z + 1)) - 1;
+    private static double approxSlope(int[][] floorH, int lx, int lz, int x, int z,
+                                      ChunkAnalyticsCache.ChunkAnalytics analytics) {
+        int xm = lx > 0 ? floorH[lz][lx - 1]
+            : (analytics != null ? analytics.solidTopWithHalo(-1, lz) : (int) Math.ceil(MacroErosion.finalHeight(x - 1, z)) - 1);
+        int xp = lx < 15 ? floorH[lz][lx + 1]
+            : (analytics != null ? analytics.solidTopWithHalo(16, lz) : (int) Math.ceil(MacroErosion.finalHeight(x + 1, z)) - 1);
+        int zm = lz > 0 ? floorH[lz - 1][lx]
+            : (analytics != null ? analytics.solidTopWithHalo(lx, -1) : (int) Math.ceil(MacroErosion.finalHeight(x, z - 1)) - 1);
+        int zp = lz < 15 ? floorH[lz + 1][lx]
+            : (analytics != null ? analytics.solidTopWithHalo(lx, 16) : (int) Math.ceil(MacroErosion.finalHeight(x, z + 1)) - 1);
         return Math.hypot(0.5 * (xp - xm), 0.5 * (zp - zm));
     }
 
     private static Block nurseLogForBiome(Holder<Biome> bh, double temp) {
-        if (bh.is(K_BOREAL_BOG) || bh.is(K_REDWOOD_FOREST)
+        if (bh.is(WegenerBiomes.BOREAL_BOG) || bh.is(WegenerBiomes.REDWOOD_FOREST)
                 || bh.is(Biomes.OLD_GROWTH_PINE_TAIGA) || bh.is(Biomes.OLD_GROWTH_SPRUCE_TAIGA)) {
             return Blocks.SPRUCE_LOG;
         }
@@ -897,21 +766,5 @@ public final class WegenerBiomeLandforms {
         if (bh.is(Biomes.JUNGLE) || bh.is(Biomes.SPARSE_JUNGLE) || bh.is(Biomes.BAMBOO_JUNGLE)) return Blocks.JUNGLE_LOG;
         if (bh.is(Biomes.FOREST)) return temp < 8.0 ? Blocks.SPRUCE_LOG : Blocks.OAK_LOG;
         return null;
-    }
-
-    private static boolean isNurseGround(BlockState st) {
-        return st.is(Blocks.GRASS_BLOCK) || st.is(Blocks.PODZOL) || st.is(Blocks.DIRT)
-            || st.is(Blocks.COARSE_DIRT) || st.is(Blocks.ROOTED_DIRT) || st.is(Blocks.MOSS_BLOCK)
-            || st.is(WegenerBlocks.PEAT_BLOCK.get()) || st.is(Blocks.MUD);
-    }
-
-    private static double hash01(long seed, long x, long z, long salt) {
-        long h = (seed ^ salt) * 0x9E3779B97F4A7C15L + x * 0xBF58476D1CE4E5B9L + z * 0x94D049BB133111EBL;
-        h ^= h >>> 30;
-        h *= 0x94D049BB133111EBL;
-        h ^= h >>> 27;
-        h *= 0xBF58476D1CE4E5B9L;
-        h ^= h >>> 31;
-        return (h >>> 11) * (1.0 / (1L << 53));
     }
 }

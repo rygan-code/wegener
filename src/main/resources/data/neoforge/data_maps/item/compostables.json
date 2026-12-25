@@ -1,22 +1,22 @@
 {
   "values": {
-    "wegener:cattail": {
-      "chance": 0.5
-    },
-    "wegener:marsh_reed": {
-      "chance": 0.5
-    },
-    "wegener:arctic_lichen": {
-      "chance": 0.3
-    },
-    "wegener:reindeer_lichen": {
-      "chance": 0.3
-    },
     "wegener:feather_grass": {
       "chance": 0.3
     },
     "wegener:cottongrass": {
       "chance": 0.3
+    },
+    "wegener:arctic_lichen": {
+      "chance": 0.5
+    },
+    "wegener:reindeer_lichen": {
+      "chance": 0.5
+    },
+    "wegener:cattail": {
+      "chance": 0.65
+    },
+    "wegener:marsh_reed": {
+      "chance": 0.65
     },
     "wegener:peat_block": {
       "chance": 0.85

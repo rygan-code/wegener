@@ -52,51 +52,14 @@ public final class Drainage {
         return Creeks.referenceLevel(x, z);
     }
 
-    /** 地表水面：水道（河优先；溪与小湖重叠时取较高水面以免低小湖掩盖高小溪）→ 小湖 → 牛轭湖；灌水用。 */
+    /** 地表水面：水道（河优先；溪与小湖重叠时取较高水面以免低小湖掩盖高小溪）→ 小湖 → 牛轭湖；统一委托 {@link HydroExclusionProbe}。 */
     public static double surfaceWater(double x, double z) {
-        double wl = MacroHydro.waterLevel(x, z);
-        if (Double.isNaN(wl)) wl = MacroErosion.greatMarshWater(x, z);
-        if (Double.isNaN(wl)) {
-            double pw = MacroErosion.pondWater(x, z);
-            double cw = Creeks.water(x, z);
-            if (!Double.isNaN(pw) && !Double.isNaN(cw)) wl = Math.max(pw, cw);
-            else if (!Double.isNaN(pw)) wl = pw;
-            else {
-                double glw = MacroErosion.piedmontLakeWater(x, z);
-                if (!Double.isNaN(glw) && !Double.isNaN(cw)) wl = Math.max(glw, cw);
-                else if (!Double.isNaN(glw)) wl = glw;
-                else wl = cw;
-            }
-        }
-        if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z);
-        if (Double.isNaN(wl)) wl = MacroErosion.saltPlayaWater(x, z);
-        if (Double.isNaN(wl)) wl = MacroErosion.glacialTarnWater(x, z);
-        if (Double.isNaN(wl)) wl = MacroErosion.piedmontSpringWater(x, z);
-        return wl;
+        return HydroExclusionProbe.surfaceWater(x, z);
     }
 
     /** 按已知最终地面 {@code finalBed} 求地表水面（灌水热路径使用，保证河/溪水体与最终地形一致）。 */
     public static double surfaceWaterForBed(double x, double z, double finalBed) {
-        double wl = MacroHydro.waterLevelForBed(x, z, finalBed);
-        if (!Double.isNaN(wl)) wl = MacroErosion.alignRiverWithGreatMarsh(x, z, wl, finalBed);
-        if (Double.isNaN(wl)) wl = MacroErosion.greatMarshWater(x, z, finalBed);
-        if (Double.isNaN(wl)) {
-            double pw = MacroErosion.pondWater(x, z, finalBed);
-            double cw = Creeks.waterForBed(x, z, finalBed);
-            if (!Double.isNaN(pw) && !Double.isNaN(cw)) wl = Math.max(pw, cw);
-            else if (!Double.isNaN(pw)) wl = pw;
-            else {
-                double glw = MacroErosion.piedmontLakeWater(x, z, finalBed);
-                if (!Double.isNaN(glw) && !Double.isNaN(cw)) wl = Math.max(glw, cw);
-                else if (!Double.isNaN(glw)) wl = glw;
-                else wl = cw;
-            }
-        }
-        if (Double.isNaN(wl)) wl = MacroErosion.oxbowWater(x, z, finalBed);
-        if (Double.isNaN(wl)) wl = MacroErosion.saltPlayaWater(x, z, finalBed);
-        if (Double.isNaN(wl)) wl = MacroErosion.glacialTarnWater(x, z, finalBed);
-        if (Double.isNaN(wl)) wl = MacroErosion.piedmontSpringWater(x, z, finalBed);
-        return wl;
+        return HydroExclusionProbe.surfaceWaterForBed(x, z, finalBed);
     }
 
     /** 到最近小溪水缘的距离（格；无 → +∞）。河的距离由 MacroHydro.riverEdgeDistance（谷内有效）给。 */
@@ -146,8 +109,8 @@ public final class Drainage {
         return rFade * cFade;
     }
 
-    /** 0130 统一刻槽入口：先叠河流刻槽透传（见 MacroHydro.carveChannel），再刻小溪槽与天然堤。 */
+    /** 0130 统一刻槽入口：河流已在 MacroHydro.finalHeight 刻完，此处直接刻小溪槽与天然堤。 */
     public static double carve(double x, double z, double h) {
-        return Creeks.carve(x, z, MacroHydro.carveChannel(x, z, h));
+        return Creeks.carve(x, z, h);
     }
 }

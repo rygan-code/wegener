@@ -5,8 +5,8 @@ import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.util.BoundedGridCache;
 import com.wegener.util.HashKeys;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 阶段 2B / Wave 4B：风浪—洋流—陆缘—岩性—河口泥沙驱动的第一性海岸动力学地貌系统（纯 Java 确定性，零 Minecraft 类依赖）。
@@ -32,7 +32,26 @@ public final class CoastalDynamics {
     private static final int CACHE_MAX = 64_000;
     private static final double PLUME_MAX_LEN = 480.0;
     private static final double[] NO_COAST = new double[15];
-    private static final Object REJECT = new Object();
+    private static final double[] COS8 = new double[8];
+    private static final double[] SIN8 = new double[8];
+
+    static {
+        for (int k = 0; k < 8; k++) {
+            double a = k * (Math.PI * 0.25);
+            COS8[k] = Math.cos(a);
+            SIN8[k] = Math.sin(a);
+        }
+    }
+
+    private static final class Scratch {
+        final double[] apply15 = new double[15];
+        final double[] sub15 = new double[15];
+        final double[] bp3 = new double[3];
+        final double[] vs2 = new double[2];
+        final double[] crk2 = new double[2];
+    }
+
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
 
     private static final class VolcSpit {
         final double vcx, vcz, rLee, spitLen, baseHW, flux;
@@ -63,10 +82,12 @@ public final class CoastalDynamics {
 
     private static final class State {
         final long seed;
-        final ConcurrentHashMap<Long, double[]> cells = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, java.util.List<double[]>> plumes = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, Object> volcSpits = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, Object> tidalCreeks = new ConcurrentHashMap<>();
+        final BoundedGridCache<double[]> cells = new BoundedGridCache<>(CACHE_MAX);
+        final BoundedGridCache<java.util.List<double[]>> plumes = new BoundedGridCache<>(CACHE_MAX);
+        final BoundedGridCache<VolcSpit> volcSpits = new BoundedGridCache<>(16_000);
+        final BoundedGridCache<TidalCreekTree> tidalCreeks = new BoundedGridCache<>(24_000);
+        final BoundedGridCache<TidalCreekTree> deltaTidalCreeks = new BoundedGridCache<>(8_000);
+        final BoundedGridCache<double[]> riverMouths = new BoundedGridCache<>(32_000);
         State(long seed) { this.seed = seed; }
     }
 
@@ -85,12 +106,30 @@ public final class CoastalDynamics {
      * signedCoastDist, seaNx, seaNz, waveEnergy, rockHard, cliffRetreat, spitProg, beachSuit, stonySuit, sedSupply}}。内陆及深海返回全 0 数组。
      */
     public static double[] info(double x, double z) {
-        return evalRawInfo(STATE, x, z, true);
+        return evalRawInfo(STATE, x, z, true, true, null);
+    }
+
+    /** 零分配写入版 {@link #info(double, double)}：结果直接写入 {@code out15}（非海岸全清 0）并返回 {@code out15}。 */
+    public static double[] infoInto(double x, double z, double[] out15) {
+        double[] dst = (out15 != null && out15.length >= 15) ? out15 : new double[15];
+        if (evalRawInfo(STATE, x, z, true, true, dst) == NO_COAST) {
+            java.util.Arrays.fill(dst, 0, 15, 0.0);
+        }
+        return dst;
     }
 
     /** 粗尺度 LOD 专用海岸动力学参数查询：跳过小溪/小湖/牛轭湖微缓存探针。 */
     public static double[] infoCoarse(double x, double z) {
-        return evalRawInfo(STATE, x, z, true, false);
+        return evalRawInfo(STATE, x, z, true, false, null);
+    }
+
+    /** 零分配写入版 {@link #infoCoarse(double, double)}。 */
+    public static double[] infoCoarseInto(double x, double z, double[] out15) {
+        double[] dst = (out15 != null && out15.length >= 15) ? out15 : new double[15];
+        if (evalRawInfo(STATE, x, z, true, false, dst) == NO_COAST) {
+            java.util.Arrays.fill(dst, 0, 15, 0.0);
+        }
+        return dst;
     }
 
     /** 0.5.0 障壁岛后浅水潟湖连续权重 ∈ [0, 1]，非潟湖返回 0。 */
@@ -110,7 +149,8 @@ public final class CoastalDynamics {
         if (near.isEmpty()) return 0.0;
         double best = 0.0;
         for (double[] p : near) {
-            double dist = Math.hypot(x - p[0], z - p[1]);
+            double dx = x - p[0], dz = z - p[1];
+            double dist = Math.sqrt(dx * dx + dz * dz);
             double rad = 44.0 + 38.0 * p[5];
             if (dist < rad) {
                 double w = (1.0 - sstep(0.35 * rad, rad, dist)) * (0.65 + 0.35 * p[5]);
@@ -120,7 +160,7 @@ public final class CoastalDynamics {
         return best;
     }
 
-    private static double[] barrierParams(State st, double x, double z, double bar, double waveE) {
+    private static void barrierParamsInto(State st, double x, double z, double bar, double waveE, double[] out3) {
         long s = st.seed;
         // 破浪带离岸距由入岸波能主导（强浪在外侧浅水先破碎形成更宽潟湖），辅以温和自然弯曲
         double dBar = -(36.0 + 26.0 * clamp01(waveE)
@@ -131,17 +171,21 @@ public final class CoastalDynamics {
         double inletField = Relief.fbmPublic(s ^ 0x1A1E7L, x, z, 130.0, 2, 0.5);
         double prismOpen = sstep(0.56 - 0.16 * prismW, 0.78 - 0.12 * prismW, inletField);
         double inletOpen = Math.max(prismOpen, riverOutflowInlet(st, x, z));
-        return new double[]{dBar, barHW, inletOpen};
+        out3[0] = dBar;
+        out3[1] = barHW;
+        out3[2] = inletOpen;
     }
 
     private static double lagoonWeightInternal(State st, double x, double z, boolean includeFineHydro) {
         if (MacroTerrain.heightMacro(x, z) >= 70.0) return 0.0;
-        double[] c = evalRawInfo(st, x, z, true, includeFineHydro);
+        Scratch sc = SCRATCH.get();
+        double[] c = evalRawInfo(st, x, z, true, includeFineHydro, sc.sub15);
         if (c == NO_COAST || c[1] <= 0.12) return 0.0;
         double d = c[5];
         if (d >= -0.5) return 0.0;
         double bar = c[1];
-        double[] bp = barrierParams(st, x, z, bar, c[8]);
+        double[] bp = sc.bp3;
+        barrierParamsInto(st, x, z, bar, c[8], bp);
         double dBar = bp[0], barHW = bp[1], inletOpen = bp[2];
         return clamp01(bar * sstep(dBar - 2.0, dBar + barHW, d)
             * (1.0 - sstep(-10.0, -1.0, d)) * (1.0 - 0.85 * inletOpen));
@@ -189,29 +233,88 @@ public final class CoastalDynamics {
      * 严格遵守质量守恒：若迎风侧被海冰封冻或受遮蔽无波能剥蚀，则背风沙嘴恒为 0。
      */
     public static double volcanoLeeSpitWeight(double x, double z) {
-        return evalVolcanoLeeSpit(STATE, x, z, SEA)[0];
+        Scratch sc = SCRATCH.get();
+        evalVolcanoLeeSpitInto(STATE, x, z, SEA, sc.vs2);
+        return sc.vs2[0];
     }
 
     /** Wave 4B：潮坪 O'Brien 分汊潮沟航道掩膜 ∈ [0, 1]（用于清除主潮道内的红树根阻挡）。 */
     public static double tidalCreekMask(double x, double z) {
+        return tidalCreekMask(x, z, 0.0);
+    }
+
+    /** Wave 4B / 0.9.0：带 {@code extraBuf} 格岸缘净空缓冲的潮坪 O'Brien 分汊潮沟掩膜 ∈ [0, 1]。 */
+    public static double tidalCreekMask(double x, double z, double extraBuf) {
         State st = STATE;
-        double[] c = evalRawInfo(st, x, z, false, false);
+        Scratch sc = SCRATCH.get();
+        double[] c = evalRawInfo(st, x, z, false, false, sc.sub15);
         if (c == NO_COAST || c[4] <= 0.15) return 0.0;
-        double[] res = sampleTidalCreek(st, x, z);
-        return res[0];
+        sampleTidalCreekInto(st, x, z, Math.max(0.0, extraBuf), sc.crk2);
+        return sc.crk2[0];
+    }
+
+    /**
+     * 0.9.0 无环三角洲平原 O'Brien 分汊潮沟强度 ∈ [0, 1]（供 {@code AlluvialDeposit.deltaTidalFactor} 与 {@code inDeltaWaterwayBuffer} 共用）。
+     * <p>严禁调用 {@code evalCell}/{@code evalRawInfo}/{@code deltaU}/{@code fansNear}/{@code finalHeight}，严格保持 P8 无环与 P6 确定性；
+     * 主干潮道锚定于三角洲向海前缘两侧翼（避开中央主河口走廊），保证主河口 100% 畅通、岸坡 C1 平顺（切变 ≪ 12）。</p>
+     *
+     * @param mo       三角洲河口记录 {@code {mx, mz, dx, dz, q, scale, estuaryW, endX, endZ, endTx, endTz, endHw}}
+     * @param fr       扇半径 {@code fanRadius(mo[4], scale)}
+     * @param u        扇面椭圆归一半径比 {@code fanU(mo, x, z)}
+     * @param extraBuf 额外无根缓冲宽（格）：雕刻传 {@code 0.0}，红树林航道净空传 {@code buf}
+     */
+    public static double deltaTidalCreekStrength(double x, double z, double[] mo, double fr, double u, double extraBuf) {
+        if (mo == null || mo.length < 5 || mo[4] < 12.0 || u <= 0.10 || u >= 1.16 || fr < 16.0) return 0.0;
+        State st = STATE;
+        double buf = Math.max(0.0, extraBuf);
+        TidalCreekTree tr = getDeltaTidalCreekTree(st, mo, fr);
+        if (tr == null) return 0.0;
+        if (x < tr.minX - buf || x > tr.maxX + buf || z < tr.minZ - buf || z > tr.maxZ + buf) return 0.0;
+        double bestStrength = sampleTreeStrengthOnly(tr, x, z, buf);
+        if (bestStrength <= 0.0) return 0.0;
+        double env = sstep(10.0, 18.0, mo[4]) * sstep(0.10, 0.26, u) * (1.0 - sstep(0.95, 1.16, u));
+        return env * bestStrength;
+    }
+
+    /**
+     * 0.9.0 共享 512m 河口索引记录（严格无环，按 {@code (ax, az)} 缓存一次供 {@code CoastalDynamics.plumesNear} 与 {@code AlluvialDeposit.fansNear} 复用）：
+     * {@code {mx, mz, dx, dz, q, sedFlux, endX, endZ, endTx, endTz, endHw, waveE, seaCliffW}}；无有效入海河口（{@code q < 4.0}）返回 {@code null}。
+     */
+    public static double[] riverMouthRecord(int ax, int az) {
+        return riverMouthRecord(STATE, ax, az);
+    }
+
+    private static double[] riverMouthRecord(State st, int ax, int az) {
+        long k = HashKeys.of(ax, az);
+        Object raw = st.riverMouths.getRawByKey(k, true);
+        if (raw != null) {
+            return BoundedGridCache.isNullSentinel(raw) ? null : (double[]) raw;
+        }
+        double[] mo = MacroHydro.mouthAt(ax, az);
+        double[] rec = null;
+        if (mo != null && mo[4] >= 4.0) {
+            double mx = mo[0], mz = mo[1], dx = mo[2], dz = mo[3], q = mo[4];
+            double sedFlux = mo.length > 5 ? mo[5] : MacroHydro.cellSedFlux(ax, az);
+            double endX = mo.length > 10 ? mo[6] : mx;
+            double endZ = mo.length > 10 ? mo[7] : mz;
+            double endTx = mo.length > 10 ? mo[8] : dx;
+            double endTz = mo.length > 10 ? mo[9] : dz;
+            double endHw = mo.length > 10 ? mo[10] : com.wegener.hydro.Discharge.halfWidth(q);
+            double waveE = mouthWaveEnergy(mx, mz, dx, dz);
+            double seaCliffW = seaCliffMouthWeightWithWave(mx, mz, dx, dz, waveE);
+            rec = new double[]{mx, mz, dx, dz, q, sedFlux, endX, endZ, endTx, endTz, endHw, waveE, seaCliffW};
+        }
+        return st.riverMouths.putIfAbsentAndGetByKey(k, rec);
     }
 
     private static VolcSpit getVolcSpit(State st, double[] vo) {
         long vk = MacroTerrain.volcanoKey(vo);
-        Object cached = st.volcSpits.get(vk);
-        if (cached == null) {
-            VolcSpit sp = validateVolcSpit(st.seed, vo);
-            cached = sp == null ? REJECT : sp;
-            if (st.volcSpits.size() > 16_000) st.volcSpits.clear();
-            Object prev = st.volcSpits.putIfAbsent(vk, cached);
-            if (prev != null) cached = prev;
+        Object raw = st.volcSpits.getRawByKey(vk, true);
+        if (raw != null) {
+            return BoundedGridCache.isNullSentinel(raw) ? null : (VolcSpit) raw;
         }
-        return cached == REJECT ? null : (VolcSpit) cached;
+        VolcSpit sp = validateVolcSpit(st.seed, vo);
+        return st.volcSpits.putIfAbsentAndGetByKey(vk, sp);
     }
 
     private static VolcSpit validateVolcSpit(long seed, double[] vo) {
@@ -227,7 +330,7 @@ public final class CoastalDynamics {
         double[] uwS = MacroClimate.seasonalWindUpwind(vcx, vcz, true);
         double[] uwW = MacroClimate.seasonalWindUpwind(vcx, vcz, false);
         double wx = 0.5 * (uwS[0] + uwW[0]), wz = 0.5 * (uwS[1] + uwW[1]);
-        double wl = Math.hypot(wx, wz);
+        double wl = Math.sqrt(wx * wx + wz * wz);
         if (wl < 0.15) {
             double[] wPub = MacroClimate.windUpwindPublic(vcz);
             wx = wPub[0]; wz = wPub[1];
@@ -265,7 +368,7 @@ public final class CoastalDynamics {
 
         // 背风汇聚轴 = 下风方向 (-wx, -wz) 叠加 2D 表层洋流轻微偏转
         double[] cur = MacroClimate.oceanCurrentVector(vcx - (rLee + 48.0) * wx, vcz - (rLee + 48.0) * wz);
-        double curSpd = Math.hypot(cur[0], cur[1]);
+        double curSpd = Math.sqrt(cur[0] * cur[0] + cur[1] * cur[1]);
         double curW = 0.22 * sstep(0.05, 0.50, curSpd);
         double lx = -wx, lz = -wz;
         double curCross = 0.0;
@@ -274,7 +377,7 @@ public final class CoastalDynamics {
             curCross = cux * (-lz) + cuz * lx;
             lx = (1.0 - curW) * (-wx) + curW * cux;
             lz = (1.0 - curW) * (-wz) + curW * cuz;
-            double ll = Math.hypot(lx, lz);
+            double ll = Math.sqrt(lx * lx + lz * lz);
             if (ll > 1e-6) { lx /= ll; lz /= ll; } else { lx = -wx; lz = -wz; }
         }
 
@@ -285,11 +388,12 @@ public final class CoastalDynamics {
         return new VolcSpit(vcx, vcz, rLee, spitLen, baseHW, flux, lx, lz, curBend);
     }
 
-    /** 返回 {emergentWeight ∈ [0,1], blendedTargetHeight}（严格 C1 连续，从任意水深 h 平滑过渡至浅滩裙与沙嘴脊，零台阶断崖）。 */
-    private static double[] evalVolcanoLeeSpit(State st, double x, double z, double curH) {
-        double[] best = {0.0, curH};
+    /** 写出 {emergentWeight ∈ [0,1], blendedTargetHeight}（严格 C1 连续，从任意水深 h 平滑过渡至浅滩裙与沙嘴脊，零台阶断崖）。 */
+    private static void evalVolcanoLeeSpitInto(State st, double x, double z, double curH, double[] best) {
+        best[0] = 0.0;
+        best[1] = curH;
         double[][] cands = MacroTerrain.volcanoCandidates(x, z);
-        if (cands.length == 0) return best;
+        if (cands.length == 0) return;
         for (double[] vo : cands) {
             double dx = x - vo[0], dz = z - vo[1];
             double maxQuick = vo[2] * 3.0 + 380.0;
@@ -328,20 +432,243 @@ public final class CoastalDynamics {
             if (emEnv > best[0]) best[0] = emEnv;
             if (targetH > best[1]) best[1] = targetH;
         }
-        return best;
     }
 
     private static TidalCreekTree getTidalCreekTree(State st, int gx, int gz) {
         long k = HashKeys.of(gx, gz);
-        Object cached = st.tidalCreeks.get(k);
-        if (cached == null) {
-            TidalCreekTree tr = buildTidalCreekTree(st, gx, gz);
-            cached = tr == null ? REJECT : tr;
-            if (st.tidalCreeks.size() > 24_000) st.tidalCreeks.clear();
-            Object prev = st.tidalCreeks.putIfAbsent(k, cached);
-            if (prev != null) cached = prev;
+        Object raw = st.tidalCreeks.getRawByKey(k, true);
+        if (raw != null) {
+            return BoundedGridCache.isNullSentinel(raw) ? null : (TidalCreekTree) raw;
         }
-        return cached == REJECT ? null : (TidalCreekTree) cached;
+        TidalCreekTree tr = buildTidalCreekTree(st, gx, gz);
+        return st.tidalCreeks.putIfAbsentAndGetByKey(k, tr);
+    }
+
+    private static TidalCreekTree getDeltaTidalCreekTree(State st, double[] mo, double fr) {
+        int rx = (int) Math.round(mo[0]);
+        int rz = (int) Math.round(mo[1]);
+        long k = HashKeys.of(rx, rz);
+        Object raw = st.deltaTidalCreeks.getRawByKey(k, true);
+        if (raw != null) {
+            return BoundedGridCache.isNullSentinel(raw) ? null : (TidalCreekTree) raw;
+        }
+        TidalCreekTree tr = buildDeltaTidalCreekTree(st.seed, rx, rz, mo, fr);
+        return st.deltaTidalCreeks.putIfAbsentAndGetByKey(k, tr);
+    }
+
+    private static double deltaFanRadiusAtAng(double mx, double mz, double fr, double ang) {
+        double lobe = 1.0 + 0.10 * Math.cos(3.0 * ang + mx * 0.01) + 0.05 * Math.cos(5.0 * ang + mz * 0.013);
+        double ca = Math.cos(ang), sa = Math.sin(ang);
+        double aSemi = ca >= 0.0 ? (1.25 * fr) : (0.42 * fr);
+        double ua = ca / aSemi, uc = sa / (0.90 * fr);
+        double denom = Math.sqrt(ua * ua + uc * uc);
+        return denom > 1e-9 ? lobe / denom : fr;
+    }
+
+    private static double deltaFanLocalU(double mx, double mz, double fr, double al, double ac) {
+        double ang = Math.atan2(ac, al);
+        double lobe = 1.0 + 0.10 * Math.cos(3.0 * ang + mx * 0.01) + 0.05 * Math.cos(5.0 * ang + mz * 0.013);
+        double aSemi = al >= 0.0 ? (1.25 * fr) : (0.42 * fr);
+        double ua = al / aSemi, uc = ac / (0.90 * fr);
+        return Math.sqrt(ua * ua + uc * uc) / lobe;
+    }
+
+    /**
+     * 0.9.0：在三角洲向海扇缘两翼锚定 O'Brien 潮棱柱分汊潮沟树（中扇 2 主干 + 支沟，大扇 4 主干 + 支沟）。
+     * 完全无环，仅依赖 {@code (seed, mo, fr)}，严格避让主河道口门走廊，保证 0 河口封堵与光滑 C1 潮沟岸坡。
+     */
+    private static TidalCreekTree buildDeltaTidalCreekTree(long s, int rx, int rz, double[] mo, double fr) {
+        double mx = mo[0], mz = mo[1];
+        double ux = mo[2], uz = mo[3];
+        double uLen = Math.sqrt(ux * ux + uz * uz);
+        if (uLen < 1e-6) return null;
+        ux /= uLen; uz /= uLen;
+        double px = -uz, pz = ux;
+        double q = mo[4];
+
+        // 估算主河道出扇方位（用于留出主河道安全走廊，不干扰主航道与中央拦门沙）
+        double mainAng = 0.0;
+        double mainClear = Math.max(18.0, (mo.length >= 12 ? mo[11] : 6.0) * 1.8 + 10.0);
+        if (mo.length >= 12) {
+            double ex = mo[7] - mx + 0.35 * fr * mo[9];
+            double ez = mo[8] - mz + 0.35 * fr * mo[10];
+            double eAl = ex * ux + ez * uz;
+            double eAc = ex * px + ez * pz;
+            if (eAl > 1.0) {
+                mainAng = clamp(-0.50, 0.50, Math.atan2(eAc, eAl));
+            }
+        }
+        double mainCos = Math.cos(mainAng), mainSin = Math.sin(mainAng);
+
+        int trunksPerFlank = q >= 26.0 ? 2 : 1;
+        int nTrunks = trunksPerFlank * 2;
+        double segLen = clamp(9.0, 18.0, fr * 0.115);
+        double bSegLen = segLen * 0.78;
+        double qWidthBonus = 1.05 * sstep(16.0, 60.0, q);
+        double prismRef = Math.max(64.0, fr * 0.72);
+
+        double[] segBuf = new double[nTrunks * 24 * 8];
+        int ptr = 0;
+        double minX = Double.POSITIVE_INFINITY, maxX = Double.NEGATIVE_INFINITY;
+        double minZ = Double.POSITIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
+
+        for (int ti = 0; ti < nTrunks; ti++) {
+            double side = (ti & 1) == 0 ? 1.0 : -1.0;
+            int rank = ti >>> 1; // 0 = 内侧翼主潮沟, 1 = 外侧翼主潮沟（大扇）
+            double hAng = hash01(s, rx + ti * 13, rz - ti * 17, 0xDE1701L);
+            double offsetAng;
+            if (trunksPerFlank == 1) {
+                offsetAng = 0.50 + 0.30 * hAng;
+            } else {
+                offsetAng = rank == 0 ? (0.40 + 0.20 * hAng) : (0.86 + 0.24 * hAng);
+            }
+            double anchorAng = clamp(-1.26, 1.26, mainAng + side * offsetAng);
+            if (Math.abs(anchorAng - mainAng) < 0.34) continue;
+
+            double rRim = deltaFanRadiusAtAng(mx, mz, fr, anchorAng);
+            double ca = Math.cos(anchorAng), sa = Math.sin(anchorAng);
+            // 起点从扇缘外侧 u=1.08 伸入海水，保证潮沟与外海天然畅通相连
+            double startAl = 1.08 * rRim * ca, startAc = 1.08 * rRim * sa;
+            double rimAl = 0.98 * rRim * ca, rimAc = 0.98 * rRim * sa;
+            // 内伸目标：沿本翼略向内弧弯曲收敛至扇中内侧（u≈0.26），避免直冲主河口轴线
+            double tgtAng = anchorAng * 0.88 + side * 0.08;
+            double rTgt = deltaFanRadiusAtAng(mx, mz, fr, tgtAng);
+            double tgtAl = 0.26 * rTgt * Math.cos(tgtAng);
+            double tgtAc = 0.26 * rTgt * Math.sin(tgtAng);
+            double baseInAng = Math.atan2(tgtAc - rimAc, tgtAl - rimAl);
+            double ph = 2.0 * Math.PI * hash01(s, rx + ti * 29, rz + ti * 31, 0xDE1702L);
+            int maxSteps = clampInt(5, 8, (int) Math.round((0.76 * rRim) / segLen));
+
+            double[] tAl = new double[maxSteps + 2];
+            double[] tAc = new double[maxSteps + 2];
+            tAl[0] = startAl; tAc[0] = startAc;
+            tAl[1] = rimAl; tAc[1] = rimAc;
+            int nT = 2;
+            double curAng = baseInAng;
+            for (int step = 1; step <= maxSteps; step++) {
+                double steer = 0.26 * Math.sin(step * 0.85 + ph);
+                double ang = curAng + steer;
+                double nAl = tAl[nT - 1] + segLen * Math.cos(ang);
+                double nAc = tAc[nT - 1] + segLen * Math.sin(ang);
+                if (nAl < 0.05 * fr) break;
+                double uNow = deltaFanLocalU(mx, mz, fr, nAl, nAc);
+                if (uNow < 0.20 || uNow > 1.06) break;
+                double dMain = Math.abs(-nAl * mainSin + nAc * mainCos);
+                if (dMain < mainClear) break;
+                tAl[nT] = nAl; tAc[nT] = nAc;
+                nT++;
+                curAng = baseInAng + 0.45 * (ang - baseInAng);
+            }
+            if (nT < 4) continue;
+
+            int[] brRoots = nT >= 7 ? new int[]{2, 4, 6} : (nT >= 5 ? new int[]{2, 3, 4} : new int[]{2, 3});
+            double[][] brAl = new double[brRoots.length][6];
+            double[][] brAc = new double[brRoots.length][6];
+            int[] brN = new int[brRoots.length];
+            double[] extraPrism = new double[nT];
+            double bSign = hash01(s, rx + ti * 7, rz + ti * 11, 0xDE1703L) < 0.5 ? 1.0 : -1.0;
+
+            for (int b = 0; b < brRoots.length; b++) {
+                int ri = brRoots[b];
+                if (ri >= nT - 1) continue;
+                double tDir = Math.atan2(tAc[ri] - tAc[ri - 1], tAl[ri] - tAl[ri - 1]);
+                double forkAng = tDir + bSign * (0.64 + 0.16 * hash01(s, rx + ti * 19, rz + b * 23, 0xDE1710L));
+                bSign = -bSign;
+                brAl[b][0] = tAl[ri]; brAc[b][0] = tAc[ri];
+                int bn = 1;
+                int bSteps = 3 + (int) Math.floor(2.5 * hash01(s, rx + ti * 37, rz + b * 41, 0xDE1720L));
+                for (int k = 1; k <= bSteps; k++) {
+                    double a = forkAng + 0.22 * Math.sin(k * 1.1 + ph + b);
+                    double nAl = brAl[b][bn - 1] + bSegLen * Math.cos(a);
+                    double nAc = brAc[b][bn - 1] + bSegLen * Math.sin(a);
+                    if (nAl < 0.05 * fr) break;
+                    double uB = deltaFanLocalU(mx, mz, fr, nAl, nAc);
+                    if (uB < 0.20 || uB > 1.04) break;
+                    double dMain = Math.abs(-nAl * mainSin + nAc * mainCos);
+                    if (dMain < mainClear) break;
+                    brAl[b][bn] = nAl; brAc[b][bn] = nAc;
+                    bn++;
+                }
+                if (bn >= 2) {
+                    brN[b] = bn;
+                    double bLen = (bn - 1) * bSegLen;
+                    for (int k = 0; k <= ri; k++) extraPrism[k] += bLen;
+                }
+            }
+
+            double[] tHw = new double[nT];
+            double[] tBed = new double[nT];
+            for (int i = 0; i < nT; i++) {
+                double remLen = (nT - 1 - i) * segLen + extraPrism[i];
+                double prism = clamp01(remLen / prismRef);
+                tHw[i] = 1.35 + (2.35 + qWidthBonus) * Math.pow(prism, 0.50);
+                tBed[i] = 61.85 - 0.50 * Math.pow(prism, 0.38);
+            }
+            for (int i = 0; i < nT - 1; i++) {
+                double ax = mx + tAl[i] * ux + tAc[i] * px;
+                double az = mz + tAl[i] * uz + tAc[i] * pz;
+                double bx = mx + tAl[i + 1] * ux + tAc[i + 1] * px;
+                double bz = mz + tAl[i + 1] * uz + tAc[i + 1] * pz;
+                double pad = Math.max(tHw[i], tHw[i + 1]) + 3.5;
+                minX = Math.min(minX, Math.min(ax, bx) - pad);
+                maxX = Math.max(maxX, Math.max(ax, bx) + pad);
+                minZ = Math.min(minZ, Math.min(az, bz) - pad);
+                maxZ = Math.max(maxZ, Math.max(az, bz) + pad);
+                if (ptr + 8 > segBuf.length) segBuf = java.util.Arrays.copyOf(segBuf, segBuf.length * 2);
+                segBuf[ptr++] = ax; segBuf[ptr++] = az; segBuf[ptr++] = bx; segBuf[ptr++] = bz;
+                segBuf[ptr++] = tHw[i]; segBuf[ptr++] = tHw[i + 1]; segBuf[ptr++] = tBed[i]; segBuf[ptr++] = tBed[i + 1];
+            }
+            for (int b = 0; b < brRoots.length; b++) {
+                int bn = brN[b];
+                if (bn < 2) continue;
+                for (int k = 0; k < bn - 1; k++) {
+                    double pA = clamp01(((bn - 1 - k) * bSegLen) / prismRef);
+                    double pB = clamp01(((bn - 2 - k) * bSegLen) / prismRef);
+                    double hwA = 1.15 + (1.75 + 0.55 * qWidthBonus) * Math.pow(pA, 0.50);
+                    double hwB = 1.15 + (1.75 + 0.55 * qWidthBonus) * Math.pow(pB, 0.50);
+                    double bedA = 61.95 - 0.45 * Math.pow(pA, 0.38);
+                    double bedB = 61.95 - 0.45 * Math.pow(pB, 0.38);
+                    double ax = mx + brAl[b][k] * ux + brAc[b][k] * px;
+                    double az = mz + brAl[b][k] * uz + brAc[b][k] * pz;
+                    double bx = mx + brAl[b][k + 1] * ux + brAc[b][k + 1] * px;
+                    double bz = mz + brAl[b][k + 1] * uz + brAc[b][k + 1] * pz;
+                    double pad = Math.max(hwA, hwB) + 3.5;
+                    minX = Math.min(minX, Math.min(ax, bx) - pad);
+                    maxX = Math.max(maxX, Math.max(ax, bx) + pad);
+                    minZ = Math.min(minZ, Math.min(az, bz) - pad);
+                    maxZ = Math.max(maxZ, Math.max(az, bz) + pad);
+                    if (ptr + 8 > segBuf.length) segBuf = java.util.Arrays.copyOf(segBuf, segBuf.length * 2);
+                    segBuf[ptr++] = ax; segBuf[ptr++] = az; segBuf[ptr++] = bx; segBuf[ptr++] = bz;
+                    segBuf[ptr++] = hwA; segBuf[ptr++] = hwB; segBuf[ptr++] = bedA; segBuf[ptr++] = bedB;
+                }
+            }
+        }
+        if (ptr == 0) return null;
+        return new TidalCreekTree(minX, maxX, minZ, maxZ, java.util.Arrays.copyOf(segBuf, ptr));
+    }
+
+    private static double sampleTreeStrengthOnly(TidalCreekTree tr, double x, double z, double extraBuf) {
+        double bestStrength = 0.0;
+        double[] segs = tr.segs;
+        for (int i = 0; i < segs.length; i += 8) {
+            double ax = segs[i], az = segs[i + 1], bx = segs[i + 2], bz = segs[i + 3];
+            double abx = bx - ax, abz = bz - az;
+            double ab2 = abx * abx + abz * abz;
+            double t = ab2 > 1e-6 ? clamp01(((x - ax) * abx + (z - az) * abz) / ab2) : 0.0;
+            double px = ax + abx * t, pz = az + abz * t;
+            double dpx = x - px, dpz = z - pz;
+            double hw = segs[i + 4] + (segs[i + 5] - segs[i + 4]) * t;
+            double reach = hw + 2.4 + extraBuf;
+            double dist2 = dpx * dpx + dpz * dpz;
+            if (dist2 >= reach * reach) continue;
+            double prof = 1.0 - sstep(0.15 * hw, reach, Math.sqrt(dist2));
+            if (prof > bestStrength) bestStrength = prof;
+        }
+        return bestStrength;
+    }
+
+    private static int clampInt(int lo, int hi, int v) {
+        return v < lo ? lo : (v > hi ? hi : v);
     }
 
     private static double hash01(long seed, int a, int b, long salt) {
@@ -369,11 +696,11 @@ public final class CoastalDynamics {
         double jx = (hash01(s, gx, gz, 0x71DC01L) - 0.5) * 32.0;
         double jz = (hash01(s, gx, gz, 0x71DC02L) - 0.5) * 32.0;
         double px0 = cx + jx, pz0 = cz + jz;
-        double[] c = evalRawInfo(st, px0, pz0, false, false);
+        double[] c = evalRawInfo(st, px0, pz0, false, false, SCRATCH.get().sub15);
         if (c == NO_COAST || c[4] < 0.34 || c[0] > 0.15 || c[8] > 0.48) return null;
 
         double seaNx = c[6], seaNz = c[7];
-        if (Math.hypot(seaNx, seaNz) < 0.5) return null;
+        if (Math.sqrt(seaNx * seaNx + seaNz * seaNz) < 0.5) return null;
         // 将起点精准锚定于海陆交界岸线（signedD = 0）
         double mx = px0 + seaNx * c[5];
         double mz = pz0 + seaNz * c[5];
@@ -492,8 +819,13 @@ public final class CoastalDynamics {
         return new TidalCreekTree(minX, maxX, minZ, maxZ, segs);
     }
 
-    /** 返回 {creekStrength ∈ [0,1], targetBedY}。 */
-    private static double[] sampleTidalCreek(State st, double x, double z) {
+    /** 写出 {creekStrength ∈ [0,1], targetBedY}。 */
+    private static void sampleTidalCreekInto(State st, double x, double z, double[] out2) {
+        sampleTidalCreekInto(st, x, z, 0.0, out2);
+    }
+
+    /** 写出 {creekStrength ∈ [0,1], targetBedY}（支持 {@code extraBuf} 格岸缘净空扩展）。 */
+    private static void sampleTidalCreekInto(State st, double x, double z, double extraBuf, double[] out2) {
         int gx0 = Math.floorDiv((int) Math.floor(x), CREEK_CELL);
         int gz0 = Math.floorDiv((int) Math.floor(z), CREEK_CELL);
         double bestStrength = 0.0;
@@ -501,7 +833,8 @@ public final class CoastalDynamics {
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 TidalCreekTree tr = getTidalCreekTree(st, gx0 + dx, gz0 + dz);
-                if (tr == null || x < tr.minX || x > tr.maxX || z < tr.minZ || z > tr.maxZ) continue;
+                if (tr == null || x < tr.minX - extraBuf || x > tr.maxX + extraBuf
+                    || z < tr.minZ - extraBuf || z > tr.maxZ + extraBuf) continue;
                 double[] segs = tr.segs;
                 for (int i = 0; i < segs.length; i += 8) {
                     double ax = segs[i], az = segs[i + 1], bx = segs[i + 2], bz = segs[i + 3];
@@ -509,11 +842,12 @@ public final class CoastalDynamics {
                     double ab2 = abx * abx + abz * abz;
                     double t = ab2 > 1e-6 ? clamp01(((x - ax) * abx + (z - az) * abz) / ab2) : 0.0;
                     double px = ax + abx * t, pz = az + abz * t;
-                    double dist = Math.hypot(x - px, z - pz);
+                    double dpx = x - px, dpz = z - pz;
                     double hw = segs[i + 4] + (segs[i + 5] - segs[i + 4]) * t;
-                    double reach = hw + 2.4;
-                    if (dist >= reach) continue;
-                    double prof = 1.0 - sstep(0.15 * hw, reach, dist);
+                    double reach = hw + 2.4 + extraBuf;
+                    double dist2 = dpx * dpx + dpz * dpz;
+                    if (dist2 >= reach * reach) continue;
+                    double prof = 1.0 - sstep(0.15 * hw, reach, Math.sqrt(dist2));
                     double bed = segs[i + 6] + (segs[i + 7] - segs[i + 6]) * t;
                     if (prof > bestStrength) bestStrength = prof;
                     if (prof > 0.02) {
@@ -523,12 +857,13 @@ public final class CoastalDynamics {
                 }
             }
         }
-        return new double[]{bestStrength, bestBed};
+        out2[0] = bestStrength;
+        out2[1] = bestBed;
     }
 
     private static java.util.List<double[]> plumesNear(State st, int cx, int cz) {
         long k = HashKeys.of(cx, cz);
-        java.util.List<double[]> cached = st.plumes.get(k);
+        java.util.List<double[]> cached = st.plumes.getByKey(k);
         if (cached != null) return cached;
         double minX = cx * 512.0, maxX = minX + 512.0;
         double minZ = cz * 512.0, maxZ = minZ + 512.0;
@@ -536,9 +871,9 @@ public final class CoastalDynamics {
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 int ax = cx + dx, az = cz + dz;
-                double[] mo = MacroHydro.mouthAt(ax, az);
+                double[] mo = riverMouthRecord(st, ax, az);
                 if (mo == null || mo[4] < 4.0) continue;
-                double sedFlux = mo.length > 5 ? mo[5] : MacroHydro.cellSedFlux(ax, az);
+                double sedFlux = mo[5];
                 if (sedFlux < 16.0) continue;
                 double plumeR = Math.min(PLUME_MAX_LEN, 140.0 + 3.2 * sedFlux + 16.0 * Math.sqrt(mo[4]));
                 double nx = Math.max(minX, Math.min(maxX, mo[0]));
@@ -547,12 +882,12 @@ public final class CoastalDynamics {
                 if (bx * bx + bz * bz >= (plumeR + 48.0) * (plumeR + 48.0)) continue;
                 // 河口泥沙羽流方向 = 河口射流动量 + 2D 无散表层洋流偏转（弱流区平滑回退至双季 2D 风漂流）
                 double[] cur = MacroClimate.oceanCurrentVector(mo[0] + 128.0 * mo[2], mo[1] + 128.0 * mo[3]);
-                double curSpd = Math.hypot(cur[0], cur[1]);
+                double curSpd = Math.sqrt(cur[0] * cur[0] + cur[1] * cur[1]);
                 double[] uwSum = MacroClimate.seasonalWindUpwind(mo[0], mo[1], true);
                 double[] uwWin = MacroClimate.seasonalWindUpwind(mo[0], mo[1], false);
                 double dwx = -0.5 * (uwSum[0] + uwWin[0]);
                 double dwz = -0.5 * (uwSum[1] + uwWin[1]);
-                double dwLen = Math.hypot(dwx, dwz);
+                double dwLen = Math.sqrt(dwx * dwx + dwz * dwz);
                 if (dwLen > 1e-6) {
                     dwx /= dwLen; dwz /= dwLen;
                 } else {
@@ -563,7 +898,7 @@ public final class CoastalDynamics {
                 double advZ = curW * (curSpd > 1e-6 ? cur[1] / curSpd : dwz) + (1.0 - curW) * dwz;
                 double px = 0.58 * mo[2] + 0.42 * advX;
                 double pz = 0.58 * mo[3] + 0.42 * advZ;
-                double pl = Math.hypot(px, pz);
+                double pl = Math.sqrt(px * px + pz * pz);
                 if (pl > 1e-6) {
                     px /= pl; pz /= pl;
                 } else {
@@ -574,9 +909,7 @@ public final class CoastalDynamics {
             }
         }
         java.util.List<double[]> out = list == null ? java.util.Collections.emptyList() : list;
-        if (st.plumes.size() > CACHE_MAX) st.plumes.clear();
-        java.util.List<double[]> prev = st.plumes.putIfAbsent(k, out);
-        return prev != null ? prev : out;
+        return st.plumes.putIfAbsentAndGetByKey(k, out);
     }
 
     /** 在连续侵蚀面 {@code h} 上施加风浪海岸侵蚀与沉积地貌塑形。 */
@@ -592,11 +925,13 @@ public final class CoastalDynamics {
     private static double applyInternal(double x, double z, double h, boolean includeFineHydro) {
         if (h >= 220.0) return h;
         State st = STATE;
+        Scratch sc = SCRATCH.get();
         double out = h;
 
         // 0. 海岛火山迎风剥蚀 → 绕射搬运 → 背风汇聚黑砂/砾石沙嘴（严格 C1 从水底平滑抬升碎屑裙并露出水面）
         if (h < 74.0) {
-            double[] vs = evalVolcanoLeeSpit(st, x, z, out);
+            double[] vs = sc.vs2;
+            evalVolcanoLeeSpitInto(st, x, z, out, vs);
             if (vs[1] > out) {
                 double riverSafe = MacroHydro.riverReliefFade(x, z);
                 double atollSafe = CoralAtolls.atollFade(x, z);
@@ -612,11 +947,13 @@ public final class CoastalDynamics {
         double erEnv = hLow * (1.0 - sstep(175.0, 215.0, out));
         double depoEnv = hLow * (1.0 - sstep(84.0, 110.0, out));
         if (erEnv <= 1e-4 && depoEnv <= 1e-4) return out;
-        double[] c = evalRawInfo(st, x, z, true, includeFineHydro);
+        double[] c = evalRawInfo(st, x, z, true, includeFineHydro, sc.apply15);
+        if (c == NO_COAST) return out;
         double er = c[0] * erEnv, bar = c[1] * depoEnv, spt = c[2] * depoEnv, bdn = c[3] * depoEnv, tfl = c[4] * depoEnv;
         if (er <= 1e-4 && bar <= 1e-4 && spt <= 1e-4 && bdn <= 1e-4 && tfl <= 1e-4) return out;
 
         double d = c[5], seaNx = c[6], seaNz = c[7], retreat = c[10];
+        double waveE = c[8], rockHard = c[9], spitProg = c[11];
         double dEff = d - retreat;
         long s = st.seed;
 
@@ -628,7 +965,7 @@ public final class CoastalDynamics {
             double cliffTop = out;
             if (cliffTop > platH) {
                 double cliffH = cliffTop - platH;
-                double spanScale = 1.22 - 0.38 * c[9];
+                double spanScale = 1.22 - 0.38 * rockHard;
                 double cliffSpan = (8.0 + 0.42 * Math.max(0.0, cliffH - 12.0)) * spanScale;
                 double target = platH + cliffH * sstep(0.5, 0.5 + cliffSpan, dEff);
                 double env = sstep(-platW - 14.0, -platW + 2.0, d)
@@ -642,7 +979,8 @@ public final class CoastalDynamics {
 
         // 2. 离岸障壁岛 + 潮棱柱/河口潮汐口 + 浅水潟湖
         if (bar > 0.02) {
-            double[] bp = barrierParams(st, x, z, bar, c[8]);
+            double[] bp = sc.bp3;
+            barrierParamsInto(st, x, z, bar, waveE, bp);
             double dBar = bp[0], barHW = bp[1], inletOpen = bp[2];
             double seaMask = 1.0 - sstep(60.5, WET_SEA, h);
             double barEnv = (1.0 - sstep(0.35 * barHW, 1.35 * barHW, Math.abs(d - dBar)))
@@ -671,7 +1009,7 @@ public final class CoastalDynamics {
 
         // 3. 海岸沙嘴（与上风向岬角根部锚定相连，顺沿岸漂沙方向向湾口/远端延伸并微弯成钩）
         if (spt > 0.02) {
-            double prog = c.length > 11 ? c[11] : 0.5;
+            double prog = spitProg;
             double nSpit = 0.5 + 0.5 * Relief.fbmPublic(s ^ 0x59172L, x, z, 140.0, 2, 0.5);
             double sweep = (18.0 + 10.0 * nSpit) * sstep(0.0, 0.75, prog);
             double hook = 5.5 * sstep(0.72, 1.0, prog);
@@ -716,7 +1054,8 @@ public final class CoastalDynamics {
                 out += (flatH - out) * flatW;
             }
             if (tfl > 0.08 && uplandGuard > 1e-4) {
-                double[] crk = sampleTidalCreek(st, x, z);
+                double[] crk = sc.crk2;
+                sampleTidalCreekInto(st, x, z, crk);
                 if (crk[0] > 0.02 && crk[1] < out) {
                     double cutW = sstep(0.10, 0.36, tfl) * uplandGuard * crk[0];
                     out += (crk[1] - out) * cutW;
@@ -727,11 +1066,7 @@ public final class CoastalDynamics {
         return out;
     }
 
-    private static double[] evalRawInfo(State st, double x, double z, boolean withLocalMask) {
-        return evalRawInfo(st, x, z, withLocalMask, true);
-    }
-
-    private static double[] evalRawInfo(State st, double x, double z, boolean withLocalMask, boolean includeFineHydro) {
+    private static double[] evalRawInfo(State st, double x, double z, boolean withLocalMask, boolean includeFineHydro, double[] outDst) {
         double fx = x / CELL, fz = z / CELL;
         int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
         double[] c00 = cell(st, cx, cz);
@@ -793,14 +1128,19 @@ public final class CoastalDynamics {
             depoLocalMask = baseMask * depoPre * depoCrkMask * oxFade * pf;
             if (erLocalMask <= 1e-4 && depoLocalMask <= 1e-4) return NO_COAST;
         }
-        double[] out = new double[15];
+        double[] out = outDst != null ? outDst : new double[15];
         out[0] = e0 * erLocalMask;
         out[1] = e1 * depoLocalMask;
         out[2] = e2 * depoLocalMask;
         out[3] = e3 * depoLocalMask;
         out[4] = e4 * depoLocalMask;
+        out[5] = 0.0;
+        out[6] = 0.0;
+        out[7] = 0.0;
         out[8] = c00[8] * w00 + c10[8] * w10 + c01[8] * w01 + c11[8] * w11;
         out[9] = c00[9] * w00 + c10[9] * w10 + c01[9] * w01 + c11[9] * w11;
+        out[10] = 0.0;
+        out[11] = 0.0;
         out[12] = e12 * depoLocalMask;
         out[13] = e13 * erLocalMask;
         out[14] = c00[14] * w00 + c10[14] * w10 + c01[14] * w01 + c11[14] * w11;
@@ -814,7 +1154,7 @@ public final class CoastalDynamics {
             out[5] = dSum / gSum;
             out[10] = rSum / gSum;
             out[11] = pSum / gSum;
-            double nl = Math.hypot(nxSum, nzSum);
+            double nl = Math.sqrt(nxSum * nxSum + nzSum * nzSum);
             if (nl > 1e-6) {
                 out[6] = nxSum / nl;
                 out[7] = nzSum / nl;
@@ -849,7 +1189,7 @@ public final class CoastalDynamics {
         double best = 0.0;
         for (double[] p : near) {
             double dx = sx - p[0], dz = sz - p[1];
-            double dist = Math.hypot(dx, dz);
+            double dist = Math.sqrt(dx * dx + dz * dz);
             double reach = Math.max(280.0, p[4] * 1.45);
             if (dist >= reach) continue;
             double dirDot = dist > 1.0 ? (dx * p[2] + dz * p[3]) / dist : 1.0;
@@ -865,7 +1205,7 @@ public final class CoastalDynamics {
      * <p>Wave 4B：耦合双季 2D 风场 RMS 迎风破浪分量、浅水大陆架底摩耗衰减与极地海冰覆盖阻尼。</p>
      */
     public static double mouthWaveEnergy(double x, double z, double seaNx, double seaNz) {
-        double nl = Math.hypot(seaNx, seaNz);
+        double nl = Math.sqrt(seaNx * seaNx + seaNz * seaNz);
         if (nl < 1e-6) return 0.0;
         double nx = seaNx / nl, nz = seaNz / nl;
         double tShore = MacroClimate.temperatureAtHeight(x, z, SEA);
@@ -912,11 +1252,30 @@ public final class CoastalDynamics {
         return clamp01(fetchScore * (0.45 + 0.55 * onshoreWind));
     }
 
+    /** 统一海岸 64m 8 向凹凸度（+1 突岬角 .. -1 深凹海湾）。 */
+    private static double coastConvexity(double sx, double sz) {
+        int seaPts = 0;
+        for (int k = 0; k < 8; k++) {
+            if (Relief.macroHeightApprox(sx + 64.0 * COS8[k], sz + 64.0 * SIN8[k]) < 62.6) seaPts++;
+        }
+        return clamp(-1.0, 1.0, (seaPts * 0.125 - 0.50) * 2.4);
+    }
+
+    /** 统一海蚀崖综合侵蚀评分（波能 + 岬角凸度 + 活动陆缘 + 岩性抗蚀），供 seaCliffMouthWeight 与 evalCell 共用。 */
+    private static double evalCliffErosionScore(double waveEnergy, double convexity, double activeMargin, double rockHard) {
+        return 0.45 * waveEnergy + 0.30 * Math.max(0.0, convexity)
+            + 0.25 * activeMargin + 0.18 * (rockHard - 0.45);
+    }
+
     /**
      * 无环海蚀崖入海口权重 ∈ [0, 1]（仅供 MacroHydro / MacroErosion / Creeks 识别侵蚀崖岸，绝不触发 deltaU 或 MacroHydro.finalHeight）。
      */
     public static double seaCliffMouthWeight(double x, double z, double seaNx, double seaNz) {
-        double nl = Math.hypot(seaNx, seaNz);
+        return seaCliffMouthWeightWithWave(x, z, seaNx, seaNz, Double.NaN);
+    }
+
+    private static double seaCliffMouthWeightWithWave(double x, double z, double seaNx, double seaNz, double preWaveEnergy) {
+        double nl = Math.sqrt(seaNx * seaNx + seaNz * seaNz);
         if (nl < 1e-6) return 0.0;
         double nx = seaNx / nl, nz = seaNz / nl;
         double hInland = Math.max(
@@ -926,29 +1285,21 @@ public final class CoastalDynamics {
                 Relief.macroHeightApprox(x - 64.0 * nx, z - 64.0 * nz)));
         double highlandGate = sstep(69.5, 76.5, hInland);
         if (highlandGate <= 1e-4) return 0.0;
-        double waveEnergy = mouthWaveEnergy(x, z, nx, nz);
-        int seaPts = 0;
-        for (int k = 0; k < 8; k++) {
-            double a = k * (Math.PI * 0.25);
-            if (Relief.macroHeightApprox(x + 64.0 * Math.cos(a), z + 64.0 * Math.sin(a)) < 62.6) seaPts++;
-        }
-        double convexity = clamp(-1.0, 1.0, (seaPts * 0.125 - 0.50) * 2.4);
+        double waveEnergy = Double.isNaN(preWaveEnergy) ? mouthWaveEnergy(x, z, nx, nz) : preWaveEnergy;
+        double convexity = coastConvexity(x, z);
         double[] rg = Relief.geology(x, z);
         double activeMargin = 1.0 - sstep(900.0, 2400.0, rg[9]);
         double rockHard = coastalRockHardness(rg);
-        double erScore = 0.45 * waveEnergy + 0.30 * Math.max(0.0, convexity)
-            + 0.25 * activeMargin + 0.18 * (rockHard - 0.45);
+        double erScore = evalCliffErosionScore(waveEnergy, convexity, activeMargin, rockHard);
         return sstep(0.42, 0.70, erScore) * highlandGate;
     }
 
     private static double[] cell(State st, int cx, int cz) {
         long k = HashKeys.of(cx, cz);
-        double[] cached = st.cells.get(k);
+        double[] cached = st.cells.getByKey(k);
         if (cached != null) return cached;
         double[] res = evalCell(st, cx * (double) CELL, cz * (double) CELL);
-        if (st.cells.size() > CACHE_MAX) st.cells.clear();
-        double[] prev = st.cells.putIfAbsent(k, res);
-        return prev != null ? prev : res;
+        return st.cells.putIfAbsentAndGetByKey(k, res);
     }
 
     private static double[] evalCell(State st, double gx, double gz) {
@@ -1000,11 +1351,11 @@ public final class CoastalDynamics {
         // 陡岸/岬角保留 ±48m 锐利梯度以精准锚定沙嘴；缓坡浅架用 ±64m 平滑法线过滤微起伏
         double dxG = Relief.macroHeightApprox(gx + 48.0, gz) - Relief.macroHeightApprox(gx - 48.0, gz);
         double dzG = Relief.macroHeightApprox(gx, gz + 48.0) - Relief.macroHeightApprox(gx, gz - 48.0);
-        double gl = Math.hypot(dxG, dzG);
+        double gl = Math.sqrt(dxG * dxG + dzG * dzG);
         if (h0 <= WET_SEA && gl <= 0.45) {
             double dxS = Relief.macroHeightApprox(gx + 64.0, gz) - Relief.macroHeightApprox(gx - 64.0, gz);
             double dzS = Relief.macroHeightApprox(gx, gz + 64.0) - Relief.macroHeightApprox(gx, gz - 64.0);
-            double glS = Math.hypot(dxS, dzS);
+            double glS = Math.sqrt(dxS * dxS + dzS * dzS);
             if (glS > gl) { dxG = dxS; dzG = dzS; gl = glS; }
         }
         double seaNx, seaNz;
@@ -1102,12 +1453,7 @@ public final class CoastalDynamics {
         double waveEnergy = mouthWaveEnergy(sx, sz, seaNx, seaNz);
 
         // 海岸凹凸度（+1 突岬角 .. -1 深凹海湾）
-        int seaPts = 0;
-        for (int k = 0; k < 8; k++) {
-            double a = k * (Math.PI * 0.25);
-            if (Relief.macroHeightApprox(sx + 64.0 * Math.cos(a), sz + 64.0 * Math.sin(a)) < 62.6) seaPts++;
-        }
-        double convexity = clamp(-1.0, 1.0, (seaPts * 0.125 - 0.50) * 2.4);
+        double convexity = coastConvexity(sx, sz);
 
         // CERC 沿岸输沙定律：Q_l ∝ E_w * sin(2α) = 2 * max(0, onshore) * alongshore（45° 斜向入射最大，0°/90° 归零）
         // 双季分别求带符号波浪沿岸输沙再年平均，并叠加近岸 2D 表层洋流切向输沙分量
@@ -1162,8 +1508,7 @@ public final class CoastalDynamics {
         double highlandGate = sstep(69.5, 76.5, hInland);
         long s = st.seed;
         double erNoise = 0.05 * Relief.fbmPublic(s ^ 0xC0A571L, gx, gz, 420.0, 2, 0.5);
-        double erScore = 0.45 * waveEnergy + 0.30 * Math.max(0.0, convexity)
-            + 0.25 * activeMargin + 0.18 * (rockHard - 0.45) + erNoise;
+        double erScore = evalCliffErosionScore(waveEnergy, convexity, activeMargin, rockHard) + erNoise;
         double erRaw = sstep(0.42, 0.70, erScore) * highlandGate;
         double cliffRetreat = 0.0;
         if (erRaw > 0.01) {

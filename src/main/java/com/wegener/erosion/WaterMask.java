@@ -138,18 +138,15 @@ public final class WaterMask {
         }
         if (r != 0) r *= calderaFloor(x, z, 0.3);
         if (r != 0) r *= youngVolcanoReliefFade(x, z);
-        if (r != 0) r = GreatMarshes.applyReliefMask(x, z, h, r);
-        if (r != 0) r = Oxbows.applyReliefMask(x, z, h, r);
-        if (r != 0) r = SaltPlayas.applyReliefMask(x, z, h, r);
-        if (r != 0) r = GlacialCirques.applyReliefMask(x, z, h, r);
-        if (r != 0) r = PiedmontSprings.applyReliefMask(x, z, h, r);
+        r = HydroExclusionProbe.applyPreLakeReliefMasks(x, z, h, r);
         if (r == 0) return 0;
         if (r < 0) {
             double lp12 = MacroHydro.lakeProtectFade(x, z, h, 12.0);
             double ls12 = MacroHydro.lakeShoreFade(x, z, h, 12.0);
             r *= lp12 * ls12;
-            r = Ponds.applyReliefMask(x, z, h, r);
-            r = GlacialPiedmontLakes.applyReliefMask(x, z, h, r);
+            if (r == 0) return 0;
+            r = HydroExclusionProbe.applyPondAndPiedmontReliefMasks(x, z, h, r);
+            if (r == 0) return 0;
             double nwl = MacroHydro.nearWetLakeLevel(x, z);
             if (!Double.isNaN(nwl)) {
                 double wL = 1.0 - Math.min(lp12, ls12);
@@ -170,9 +167,10 @@ public final class WaterMask {
                 }
             }
         } else {
-            r = Ponds.applyReliefMask(x, z, h, r);
-            r = GlacialPiedmontLakes.applyReliefMask(x, z, h, r);
-            r *= lakeReliefFade(x, z, h);
+            double lf = lakeReliefFade(x, z, h);
+            if (lf == 0) return 0;
+            r = HydroExclusionProbe.applyPondAndPiedmontReliefMasks(x, z, h, r);
+            r *= lf;
         }
         return r;
     }

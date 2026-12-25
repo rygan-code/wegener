@@ -7,91 +7,192 @@ package com.wegener.climate;
  */
 public enum ClimateZone {
     // 海洋（按温度与深度）
-    WARM_OCEAN("minecraft:warm_ocean"),
-    LUKEWARM_OCEAN("minecraft:lukewarm_ocean"),
-    OCEAN("minecraft:ocean"),
-    COLD_OCEAN("minecraft:cold_ocean"),
-    FROZEN_OCEAN("minecraft:frozen_ocean"),
-    DEEP_LUKEWARM_OCEAN("minecraft:deep_lukewarm_ocean"),
-    DEEP_OCEAN("minecraft:deep_ocean"),
-    DEEP_COLD_OCEAN("minecraft:deep_cold_ocean"),
-    DEEP_FROZEN_OCEAN("minecraft:deep_frozen_ocean"),
-    KELP_FOREST_OCEAN("wegener:kelp_forest_ocean"),
-    HYDROTHERMAL_RIDGE_OCEAN("wegener:hydrothermal_ridge_ocean"),
-    ABYSSAL_TRENCH_OCEAN("wegener:abyssal_trench_ocean"),
+    WARM_OCEAN("minecraft:warm_ocean", Cat.OCEAN, 18.0, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    LUKEWARM_OCEAN("minecraft:lukewarm_ocean", Cat.OCEAN, 11.5, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    OCEAN("minecraft:ocean", Cat.OCEAN),
+    COLD_OCEAN("minecraft:cold_ocean", Cat.OCEAN, Cat.NEG_INF, 4.5, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    FROZEN_OCEAN("minecraft:frozen_ocean", Cat.OCEAN, Cat.NEG_INF, -1.5, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    DEEP_LUKEWARM_OCEAN("minecraft:deep_lukewarm_ocean", Cat.OCEAN, 11.5, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    DEEP_OCEAN("minecraft:deep_ocean", Cat.OCEAN),
+    DEEP_COLD_OCEAN("minecraft:deep_cold_ocean", Cat.OCEAN, Cat.NEG_INF, 4.5, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    DEEP_FROZEN_OCEAN("minecraft:deep_frozen_ocean", Cat.OCEAN, Cat.NEG_INF, -1.5, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    KELP_FOREST_OCEAN("wegener:kelp_forest_ocean", Cat.OCEAN, 0.5, 14.5, 10.0, 72.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    HYDROTHERMAL_RIDGE_OCEAN("wegener:hydrothermal_ridge_ocean", Cat.OCEAN, -3.5, Cat.POS_INF, Cat.NEG_INF, 60.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    ABYSSAL_TRENCH_OCEAN("wegener:abyssal_trench_ocean", Cat.OCEAN, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, -15.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
     // 低地
-    JUNGLE("minecraft:jungle"),
-    BAMBOO_JUNGLE("minecraft:bamboo_jungle"),
-    SPARSE_JUNGLE("minecraft:sparse_jungle"),
-    SAVANNA("minecraft:savanna"),
-    SAVANNA_PLATEAU("minecraft:savanna_plateau"),
-    WINDSWEPT_SAVANNA("minecraft:windswept_savanna"),
-    DESERT("minecraft:desert"),
-    BADLANDS("minecraft:badlands"),
-    WOODED_BADLANDS("minecraft:wooded_badlands"),
-    ERODED_BADLANDS("minecraft:eroded_badlands"),
-    SWAMP("minecraft:swamp"),
-    MANGROVE_SWAMP("minecraft:mangrove_swamp"),
-    PLAINS("minecraft:plains"),
-    SUNFLOWER_PLAINS("minecraft:sunflower_plains"),
-    BIRCH_FOREST("minecraft:birch_forest"),
-    OLD_GROWTH_BIRCH_FOREST("minecraft:old_growth_birch_forest"),
-    FOREST("minecraft:forest"),
-    FLOWER_FOREST("minecraft:flower_forest"),
-    DARK_FOREST("minecraft:dark_forest"),
-    TAIGA("minecraft:taiga"),
-    OLD_GROWTH_PINE_TAIGA("minecraft:old_growth_pine_taiga"),
-    OLD_GROWTH_SPRUCE_TAIGA("minecraft:old_growth_spruce_taiga"),
-    SNOWY_TAIGA("minecraft:snowy_taiga"),
-    SNOWY_PLAINS("minecraft:snowy_plains"),
-    ICE_SPIKES("minecraft:ice_spikes"),
-    FOREST_TUNDRA("wegener:forest_tundra"),
-    TUNDRA("wegener:tundra"),
-    PERIGLACIAL_BARRENS("wegener:periglacial_barrens"),
-    BOREAL_BOG("wegener:boreal_bog"),
-    GREAT_MARSH("wegener:great_marsh"),
-    TEMPERATE_STEPPE("wegener:temperate_steppe"),
-    REDWOOD_FOREST("wegener:redwood_forest"),
+    JUNGLE("minecraft:jungle", 0, 15.5, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    BAMBOO_JUNGLE("minecraft:bamboo_jungle", Cat.NARROW_PATCH, 15.5, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    SPARSE_JUNGLE("minecraft:sparse_jungle", 0, 15.5, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    SAVANNA("minecraft:savanna", 0, 11.5, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    SAVANNA_PLATEAU("minecraft:savanna_plateau", 0, 11.5, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    WINDSWEPT_SAVANNA("minecraft:windswept_savanna", 0, 11.5, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    DESERT("minecraft:desert", 0, 14.5, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, 0.28, Cat.NEG_INF, Cat.POS_INF),
+    BADLANDS("minecraft:badlands", Cat.BADLANDS),
+    WOODED_BADLANDS("minecraft:wooded_badlands", Cat.BADLANDS),
+    ERODED_BADLANDS("minecraft:eroded_badlands", Cat.BADLANDS),
+    SWAMP("minecraft:swamp", Cat.HYDRO_WATER, 0.0, 25.5, Cat.NEG_INF, 155.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    MANGROVE_SWAMP("minecraft:mangrove_swamp", Cat.HYDRO_WATER, 18.0, Cat.POS_INF, Cat.NEG_INF, 155.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    PLAINS("minecraft:plains", 0),
+    SUNFLOWER_PLAINS("minecraft:sunflower_plains", Cat.NARROW_PATCH, 12.5, 18.0, Cat.NEG_INF, 145.0, Cat.NEG_INF, 0.46, 0.76, Cat.POS_INF),
+    BIRCH_FOREST("minecraft:birch_forest", 0),
+    OLD_GROWTH_BIRCH_FOREST("minecraft:old_growth_birch_forest", Cat.NARROW_PATCH, -1.0, 18.5, Cat.NEG_INF, 145.0, 0.22, 0.55, Cat.NEG_INF, 0.16),
+    FOREST("minecraft:forest", 0),
+    FLOWER_FOREST("minecraft:flower_forest", Cat.NARROW_PATCH, 9.5, 21.5, Cat.NEG_INF, 145.0, 0.38, 0.78, 0.26, 0.42),
+    DARK_FOREST("minecraft:dark_forest", Cat.NARROW_PATCH, 6.5, 22.0, Cat.NEG_INF, Cat.POS_INF, 0.38, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    TAIGA("minecraft:taiga", 0),
+    OLD_GROWTH_PINE_TAIGA("minecraft:old_growth_pine_taiga", 0),
+    OLD_GROWTH_SPRUCE_TAIGA("minecraft:old_growth_spruce_taiga", 0),
+    SNOWY_TAIGA("minecraft:snowy_taiga", Cat.COLD_SNOW | Cat.COLD_SLOPE_SNOW, Cat.NEG_INF, -1.5, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    SNOWY_PLAINS("minecraft:snowy_plains", Cat.COLD_SNOW | Cat.COLD_SLOPE_SNOW | Cat.ALPINE_TREELESS_SNOW, Cat.NEG_INF, -4.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    ICE_SPIKES("minecraft:ice_spikes", Cat.COLD_SNOW | Cat.COLD_SLOPE_SNOW | Cat.ALPINE_TREELESS_SNOW | Cat.VOLCANO_TREELESS_SNOW | Cat.NARROW_PATCH, Cat.NEG_INF, -14.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, 0.42, Cat.NEG_INF, Cat.POS_INF),
+    FOREST_TUNDRA("wegener:forest_tundra", Cat.TUNDRA, Cat.NEG_INF, 4.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    TUNDRA("wegener:tundra", Cat.TUNDRA, Cat.NEG_INF, 4.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    PERIGLACIAL_BARRENS("wegener:periglacial_barrens", Cat.TUNDRA, Cat.NEG_INF, 0.5, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    BOREAL_BOG("wegener:boreal_bog", 0, -4.0, 9.0, Cat.NEG_INF, 120.0, 0.42, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    GREAT_MARSH("wegener:great_marsh", Cat.HYDRO_WATER, 2.0, 33.5, Cat.NEG_INF, 125.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    TEMPERATE_STEPPE("wegener:temperate_steppe", 0, 1.5, 16.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    REDWOOD_FOREST("wegener:redwood_forest", 0, 6.5, 15.5, Cat.NEG_INF, 185.0, Cat.NEG_INF, Cat.POS_INF, 0.42, Cat.POS_INF),
     // 山麓与山地
-    MEADOW("minecraft:meadow"),
-    CHERRY_GROVE("minecraft:cherry_grove"),
-    GROVE("minecraft:grove"),
+    MEADOW("minecraft:meadow", Cat.NARROW_PATCH, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, 0.56, Cat.POS_INF),
+    CHERRY_GROVE("minecraft:cherry_grove", Cat.NARROW_PATCH, 3.5, 16.5, 95.0, Cat.POS_INF, 0.36, 0.82, 0.76, Cat.POS_INF),
+    GROVE("minecraft:grove", Cat.ALPINE | Cat.COLD_SNOW | Cat.COLD_SLOPE_SNOW | Cat.NARROW_PATCH, -16.0, -2.0, 120.0, Cat.POS_INF, 0.34, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
     // 水面（0061）
-    RIVER("minecraft:river"),
-    FROZEN_RIVER("minecraft:frozen_river"),
+    RIVER("minecraft:river", Cat.HYDRO_WATER, -1.5, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    FROZEN_RIVER("minecraft:frozen_river", Cat.HYDRO_WATER, Cat.NEG_INF, 0.8, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
     // 海岸
-    BEACH("minecraft:beach"),
-    SNOWY_BEACH("minecraft:snowy_beach"),
-    STONY_SHORE("minecraft:stony_shore"),
-    WINDSWEPT_HILLS("minecraft:windswept_hills"),
-    WINDSWEPT_GRAVELLY_HILLS("minecraft:windswept_gravelly_hills"),
-    WINDSWEPT_FOREST("minecraft:windswept_forest"),
-    STONY_PEAKS("minecraft:stony_peaks"),
-    SNOWY_SLOPES("minecraft:snowy_slopes"),
-    JAGGED_PEAKS("minecraft:jagged_peaks"),
-    FROZEN_PEAKS("minecraft:frozen_peaks"),
-    MUSHROOM_FIELDS("minecraft:mushroom_fields"),
+    BEACH("minecraft:beach", Cat.SHORE, -3.0, Cat.POS_INF, Cat.NEG_INF, 74.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    SNOWY_BEACH("minecraft:snowy_beach", Cat.SHORE | Cat.COLD_SNOW | Cat.COLD_SLOPE_SNOW | Cat.ALPINE_TREELESS_SNOW, Cat.NEG_INF, -1.0, Cat.NEG_INF, 74.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    STONY_SHORE("minecraft:stony_shore", Cat.SHORE, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, 215.0, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    WINDSWEPT_HILLS("minecraft:windswept_hills", 0, Cat.NEG_INF, 8.5, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    WINDSWEPT_GRAVELLY_HILLS("minecraft:windswept_gravelly_hills", 0, 1.5, 8.5, 85.0, Cat.POS_INF, 0.22, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    WINDSWEPT_FOREST("minecraft:windswept_forest", 0, Cat.NEG_INF, 8.5, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    STONY_PEAKS("minecraft:stony_peaks", Cat.ALPINE | Cat.COLD_SLOPE_SNOW | Cat.ALPINE_TREELESS_SNOW, Cat.NEG_INF, Cat.POS_INF, 120.0, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    SNOWY_SLOPES("minecraft:snowy_slopes", Cat.ALPINE | Cat.COLD_SNOW | Cat.COLD_SLOPE_SNOW | Cat.ALPINE_TREELESS_SNOW | Cat.VOLCANO_TREELESS_SNOW, Cat.NEG_INF, -1.5, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    JAGGED_PEAKS("minecraft:jagged_peaks", Cat.ALPINE | Cat.COLD_SNOW | Cat.COLD_SLOPE_SNOW | Cat.ALPINE_TREELESS_SNOW | Cat.VOLCANO_TREELESS_SNOW, Cat.NEG_INF, -5.0, 120.0, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    FROZEN_PEAKS("minecraft:frozen_peaks", Cat.ALPINE | Cat.COLD_SNOW | Cat.COLD_SLOPE_SNOW | Cat.ALPINE_TREELESS_SNOW | Cat.VOLCANO_TREELESS_SNOW, Cat.NEG_INF, -10.0, 120.0, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
+    MUSHROOM_FIELDS("minecraft:mushroom_fields", 0),
     // 0082 火山（模组自定义群系，data/wegener/worldgen/biome）
-    ACTIVE_VOLCANO("wegener:active_volcano"),
-    EXTINCT_VOLCANO("wegener:extinct_volcano"),
-    GEOTHERMAL_CALDERA("wegener:geothermal_caldera"),   // 0090 黄石型：破火山口熔岩高原（松林、草甸、热泉；陡壁彩色蚀变岩）
-    VOLCANIC_ISLAND("wegener:volcanic_island");
+    ACTIVE_VOLCANO("wegener:active_volcano", Cat.VOLCANO),
+    EXTINCT_VOLCANO("wegener:extinct_volcano", Cat.VOLCANO),
+    GEOTHERMAL_CALDERA("wegener:geothermal_caldera", Cat.VOLCANO),   // 0090 黄石型：破火山口熔岩高原（松林、草甸、热泉；陡壁彩色蚀变岩）
+    VOLCANIC_ISLAND("wegener:volcanic_island", Cat.VOLCANO);
+
+    private static final class Cat {
+        static final double NEG_INF = Double.NEGATIVE_INFINITY;
+        static final double POS_INF = Double.POSITIVE_INFINITY;
+
+        static final int OCEAN = 1;
+        static final int VOLCANO = 1 << 1;
+        static final int SHORE = 1 << 2;
+        static final int BADLANDS = 1 << 3;
+        static final int HYDRO_WATER = 1 << 4;
+        static final int ALPINE = 1 << 5;
+        static final int COLD_SNOW = 1 << 6;
+        static final int COLD_SLOPE_SNOW = 1 << 7;
+        static final int ALPINE_TREELESS_SNOW = 1 << 8;
+        static final int VOLCANO_TREELESS_SNOW = 1 << 9;
+        static final int NARROW_PATCH = 1 << 10;
+        static final int TUNDRA = 1 << 11;
+    }
+
+    private static final java.util.Map<String, ClimateZone> BY_BIOME_KEY;
+    static {
+        java.util.HashMap<String, ClimateZone> m = new java.util.HashMap<>(values().length * 2);
+        for (ClimateZone z : values()) {
+            m.put(z.biomeKey, z);
+        }
+        BY_BIOME_KEY = java.util.Collections.unmodifiableMap(m);
+    }
 
     public final String biomeKey;
+    private final int categoryMask;
+    public final double minTemp;
+    public final double maxTemp;
+    public final double minHeight;
+    public final double maxHeight;
+    public final double minPrecip;
+    public final double maxPrecip;
+    public final double minV;
+    public final double maxV;
 
-    ClimateZone(String biomeKey) {
-        this.biomeKey = biomeKey;
+    ClimateZone(String biomeKey, int categoryMask) {
+        this(biomeKey, categoryMask, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF);
     }
+
+    ClimateZone(String biomeKey, int categoryMask,
+                double minTemp, double maxTemp, double minHeight, double maxHeight,
+                double minPrecip, double maxPrecip, double minV, double maxV) {
+        this.biomeKey = biomeKey;
+        this.categoryMask = categoryMask;
+        this.minTemp = minTemp;
+        this.maxTemp = maxTemp;
+        this.minHeight = minHeight;
+        this.maxHeight = maxHeight;
+        this.minPrecip = minPrecip;
+        this.maxPrecip = maxPrecip;
+        this.minV = minV;
+        this.maxV = maxV;
+    }
+
+    /** 按群系键（如 {@code "wegener:tundra"} / {@code "minecraft:plains"}）查找唯一枚举实例；未知返回 {@code null}。 */
+    public static ClimateZone byBiomeKey(String biomeKey) {
+        return biomeKey == null ? null : BY_BIOME_KEY.get(biomeKey);
+    }
+
+    public double minTemp() { return minTemp; }
+    public double maxTemp() { return maxTemp; }
+    public double minHeight() { return minHeight; }
+    public double maxHeight() { return maxHeight; }
+    public double minPrecip() { return minPrecip; }
+    public double maxPrecip() { return maxPrecip; }
+    public double minV() { return minV; }
+    public double maxV() { return maxV; }
+
+    public boolean isOcean() { return (categoryMask & Cat.OCEAN) != 0; }
+    public boolean isVolcano() { return (categoryMask & Cat.VOLCANO) != 0; }
+    public boolean isShore() { return (categoryMask & Cat.SHORE) != 0; }
+    public boolean isBadlands() { return (categoryMask & Cat.BADLANDS) != 0; }
+    public boolean isHydroWater() { return (categoryMask & Cat.HYDRO_WATER) != 0; }
+    public boolean isAlpine() { return (categoryMask & Cat.ALPINE) != 0; }
+    public boolean isColdSnowZone() { return (categoryMask & Cat.COLD_SNOW) != 0; }
+    public boolean isColdSlopeSnow() { return (categoryMask & Cat.COLD_SLOPE_SNOW) != 0; }
+    public boolean isAlpineTreelessSnow() { return (categoryMask & Cat.ALPINE_TREELESS_SNOW) != 0; }
+    public boolean isVolcanoTreelessSnow() { return (categoryMask & Cat.VOLCANO_TREELESS_SNOW) != 0; }
+    public boolean isNarrowPatchLand() { return (categoryMask & Cat.NARROW_PATCH) != 0; }
+    public boolean isTundra() { return (categoryMask & Cat.TUNDRA) != 0; }
 
     /** 判断给定群系是否属于任意海洋/深海/海底地形分带。 */
-    public static boolean isOcean(ClimateZone z) {
-        return switch (z) {
-            case WARM_OCEAN, LUKEWARM_OCEAN, OCEAN, COLD_OCEAN, FROZEN_OCEAN,
-                 DEEP_LUKEWARM_OCEAN, DEEP_OCEAN, DEEP_COLD_OCEAN, DEEP_FROZEN_OCEAN,
-                 KELP_FOREST_OCEAN, HYDROTHERMAL_RIDGE_OCEAN, ABYSSAL_TRENCH_OCEAN -> true;
-            default -> false;
-        };
-    }
+    public static boolean isOcean(ClimateZone z) { return z != null && z.isOcean(); }
+
+    /** 判断给定群系是否属于火山家族（活/死火山、地热破火山口、火山海岛）。 */
+    public static boolean isVolcano(ClimateZone z) { return z != null && z.isVolcano(); }
+
+    /** 判断给定群系是否属于海岸带（沙滩/积雪沙滩/石岸）。 */
+    public static boolean isShore(ClimateZone z) { return z != null && z.isShore(); }
+
+    /** 判断给定群系是否属于恶地三群系家族。 */
+    public static boolean isBadlands(ClimateZone z) { return z != null && z.isBadlands(); }
+
+    /** 判断给定群系是否属于河流/沼泽/大泽水文湿地家族。 */
+    public static boolean isHydroWater(ClimateZone z) { return z != null && z.isHydroWater(); }
+
+    /** 判断给定群系是否属于高山林线/雪峰带。 */
+    public static boolean isAlpine(ClimateZone z) { return z != null && z.isAlpine(); }
+
+    /** 判断给定群系是否属于窄斑块陆地群系（用于定位器步长加密）。 */
+    public static boolean isNarrowPatchLand(ClimateZone z) { return z != null && z.isNarrowPatchLand(); }
+
+    /** 判断给定群系是否属于冻原三群系家族。 */
+    public static boolean isTundra(ClimateZone z) { return z != null && z.isTundra(); }
+
+    /** 判断给定群系是否属于冷坡积雪/雪帘涂装允许家族（含高寒雪线以下的冻岩峰，严格排除冻原三群系）。 */
+    public static boolean isColdSlopeSnow(ClimateZone z) { return z != null && z.isColdSlopeSnow(); }
+
+    /** 判断给定群系是否属于高山/极地无树积雪带（供真实区块与 DH LOD 共用）。 */
+    public static boolean isAlpineTreelessSnow(ClimateZone z) { return z != null && z.isAlpineTreelessSnow(); }
+
+    /** 判断给定群系是否属于活火山冷锥允许覆雪的无树冰雪带。 */
+    public static boolean isVolcanoTreelessSnow(ClimateZone z) { return z != null && z.isVolcanoTreelessSnow(); }
 
     /** 海洋按温度带与深度。 */
     static ClimateZone ocean(double t, double h) {
@@ -176,11 +277,7 @@ public enum ClimateZone {
 
     /** 是否属于常年/季节性原版积雪群系家族（用于火山覆盖气候判定，非原版降雪公式补丁）。 */
     public static boolean isColdSnowZone(ClimateZone z) {
-        return switch (z) {
-            case SNOWY_SLOPES, JAGGED_PEAKS, FROZEN_PEAKS, GROVE,
-                 SNOWY_TAIGA, SNOWY_PLAINS, ICE_SPIKES, SNOWY_BEACH -> true;
-            default -> false;
-        };
+        return z != null && z.isColdSnowZone();
     }
 
     private static double sstep01(double t) {

@@ -7,12 +7,10 @@ import com.wegener.erosion.MacroErosion;
 import com.wegener.erosion.OceanLandforms;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Relief;
+import com.wegener.util.GeoMath;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
@@ -25,7 +23,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.levelgen.Heightmap;
 
 /**
  * Wave 4H: 全主世界统一水生植物与挺水芦苇荡生态团簇装饰器（替代原版随机海草/海带/睡莲撒点及各群系重复白噪声通道）：
@@ -40,28 +37,27 @@ import net.minecraft.world.level.levelgen.Heightmap;
 public final class WegenerAquaticFloraDecorator {
     private WegenerAquaticFloraDecorator() {}
 
-    private static final ResourceKey<Biome> K_GREAT_MARSH = modBiome("great_marsh");
-    private static final ResourceKey<Biome> K_BOREAL_BOG = modBiome("boreal_bog");
-    private static final ResourceKey<Biome> K_KELP_FOREST_OCEAN = modBiome("kelp_forest_ocean");
-
-    private static ResourceKey<Biome> modBiome(String path) {
-        return ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wegener", path));
-    }
-
+    /** 兼容入口：自动构造局域 {@link ChunkDecorationContext} 并委托主通道。 */
     public static void decorate(long seed, WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
                                 BlockPos.MutableBlockPos bp) {
-        int minBuildY = chunk.getMinBuildHeight();
-        int maxBuildY = chunk.getMaxBuildHeight();
+        decorate(ChunkDecorationContext.create(level, chunk, bp));
+    }
 
-        // 快速水体预筛：陆地干区块（无任何水柱覆盖 OCEAN_FLOOR_WG）零生态查询直接早退
-        int[][] floorY = new int[16][16];
+    public static void decorate(ChunkDecorationContext ctx) {
+        long seed = ctx.seed();
+        ChunkAccess chunk = ctx.chunk();
+        int x0 = ctx.x0(), z0 = ctx.z0();
+        int minBuildY = ctx.minBuildY(), maxBuildY = ctx.maxBuildY();
+        BlockPos.MutableBlockPos bp = ctx.bp();
+
+        // 快速水体预筛：复用共享 16×16 OCEAN_FLOOR_WG，陆地干区块零生态查询直接早退
+        int[][] floorY = ctx.oceanFloorGrid();
         boolean[][] wet = new boolean[16][16];
         boolean anyWet = false;
         for (int lz = 0; lz < 16; lz++) {
             int wz = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
-                int y0 = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
-                floorY[lz][lx] = y0;
+                int y0 = floorY[lz][lx];
                 if (y0 >= minBuildY + 1 && y0 + 1 < maxBuildY
                         && chunk.getBlockState(bp.set(x0 + lx, y0 + 1, wz)).is(Blocks.WATER)) {
                     wet[lz][lx] = true;
@@ -71,17 +67,17 @@ public final class WegenerAquaticFloraDecorator {
         }
         if (!anyWet) return;
 
-        // 4×4 群系缓存
+        // 复用 ChunkDecorationContext 共享 4×4 群系网格
+        Holder<Biome>[][] biomes = ctx.biomes4x4();
         byte[][] qKind = new byte[4][4]; // 0=other, 1=great_marsh, 2=swamp, 3=boreal_bog, 4=kelp_ocean, 5=frozen_ocean, 6=cold_temp_ocean
         for (int qz = 0; qz < 4; qz++) {
             for (int qx = 0; qx < 4; qx++) {
-                int sy = Math.max(minBuildY, floorY[qz << 2][qx << 2]);
-                Holder<Biome> bh = chunk.getNoiseBiome((x0 >> 2) + qx, sy >> 2, (z0 >> 2) + qz);
+                Holder<Biome> bh = biomes[qz][qx];
                 byte k = 0;
-                if (bh.is(K_GREAT_MARSH)) k = 1;
+                if (bh.is(WegenerBiomes.GREAT_MARSH)) k = 1;
                 else if (bh.is(Biomes.SWAMP) || bh.is(Biomes.MANGROVE_SWAMP)) k = 2;
-                else if (bh.is(K_BOREAL_BOG)) k = 3;
-                else if (bh.is(K_KELP_FOREST_OCEAN)) k = 4;
+                else if (bh.is(WegenerBiomes.BOREAL_BOG)) k = 3;
+                else if (bh.is(WegenerBiomes.KELP_FOREST_OCEAN)) k = 4;
                 else if (bh.is(Biomes.FROZEN_OCEAN) || bh.is(Biomes.DEEP_FROZEN_OCEAN)) k = 5;
                 else if (bh.is(Biomes.COLD_OCEAN) || bh.is(Biomes.DEEP_COLD_OCEAN)
                         || bh.is(Biomes.OCEAN) || bh.is(Biomes.DEEP_OCEAN)
@@ -95,7 +91,7 @@ public final class WegenerAquaticFloraDecorator {
         boolean mayHaveLagoon = CoastalDynamics.lagoonWeight(x0 + 8.0, z0 + 8.0) >= 0.15
             || CoastalDynamics.lagoonWeight(x0, z0) >= 0.15
             || CoastalDynamics.lagoonWeight(x0 + 15.0, z0 + 15.0) >= 0.15;
-        boolean mayHaveActiveVolcano = WegenerSurfaceFeatures.hasNearActiveVolcano(x0, z0);
+        boolean mayHaveActiveVolcano = ctx.nearActiveVolcano();
 
         Block marshReed = WegenerBlocks.MARSH_REED.get();
         Block cattail = WegenerBlocks.CATTAIL.get();
@@ -137,11 +133,11 @@ public final class WegenerAquaticFloraDecorator {
                 boolean marine = WegenerAquaticMobEvents.Rules.isMarineWater(wx, y0 + 1, wz);
 
                 if (marine) {
-                    decorateMarineColumn(seed, chunk, bp, wx, y0, wz, depth, yTopWater, bKind, bedSt, bedB,
+                    decorateMarineColumn(seed, chunk, bp, wx, y0, wz, depth, yTopWater, bKind, bedB,
                         tSeaMid, mayHaveAtoll, mayHaveLagoon);
                 } else {
                     decorateFreshwaterColumn(seed, chunk, bp, floorY, lx, lz, wx, y0, wz, depth, yTopWater,
-                        openAirTop, bKind, bedSt, bedB, maxBuildY, marshReed, cattail, peatBlock);
+                        openAirTop, bKind, bedB, maxBuildY, marshReed, cattail, peatBlock);
                 }
             }
         }
@@ -149,7 +145,7 @@ public final class WegenerAquaticFloraDecorator {
 
     private static void decorateMarineColumn(long seed, ChunkAccess chunk, BlockPos.MutableBlockPos bp,
                                              int wx, int y0, int wz, int depth, int yTopWater, byte bKind,
-                                             BlockState bedSt, Block bedB, double tSeaMid,
+                                             Block bedB, double tSeaMid,
                                              boolean mayHaveAtoll, boolean mayHaveLagoon) {
         if (bKind == 5 || tSeaMid < -1.5) return; // 冰洋无海草海带
         if (bedB == Blocks.DEAD_BRAIN_CORAL_BLOCK || bedB == Blocks.DEAD_BUBBLE_CORAL_BLOCK
@@ -175,11 +171,10 @@ public final class WegenerAquaticFloraDecorator {
             double kelpThr = isKelpBiome ? 0.56 : 0.74;
             int kZone = FloraClusterField.kelpStandZone(seed, wx, wz, reefBonus, kelpThr);
             if (kZone > 0) {
+                double hRoll = GeoMath.hash01(seed ^ 0x4E1904L, wx, wz);
                 int maxH = isKelpBiome
-                    ? (kZone == 2 ? 10 + (int) (14 * FloraClusterField.hash01(seed, wx, wz, 0x4E1904L))
-                                  : 4 + (int) (7 * FloraClusterField.hash01(seed, wx, wz, 0x4E1904L)))
-                    : (kZone == 2 ? 5 + (int) (7 * FloraClusterField.hash01(seed, wx, wz, 0x4E1904L))
-                                  : 2 + (int) (4 * FloraClusterField.hash01(seed, wx, wz, 0x4E1904L)));
+                    ? (kZone == 2 ? 10 + (int) (14 * hRoll) : 4 + (int) (7 * hRoll))
+                    : (kZone == 2 ? 5 + (int) (7 * hRoll) : 2 + (int) (4 * hRoll));
                 int topK = Math.min(Math.min(60, yTopWater - 1), y0 + maxH);
                 int actualTop = y0;
                 for (int y = y0 + 1; y <= topK; y++) {
@@ -190,7 +185,7 @@ public final class WegenerAquaticFloraDecorator {
                     for (int y = y0 + 1; y < actualTop; y++) {
                         chunk.setBlockState(bp.set(wx, y, wz), Blocks.KELP_PLANT.defaultBlockState(), false);
                     }
-                    int age = 18 + (int) (7 * FloraClusterField.hash01(seed, wx, wz, 0x4E1905L));
+                    int age = 18 + (int) (7 * GeoMath.hash01(seed ^ 0x4E1905L, wx, wz));
                     chunk.setBlockState(bp.set(wx, actualTop, wz), Blocks.KELP.defaultBlockState()
                         .setValue(KelpBlock.AGE, age), false);
                     return;
@@ -206,7 +201,7 @@ public final class WegenerAquaticFloraDecorator {
         if (!softBed && bKind != 4) return;
         double lagoonW = mayHaveLagoon ? CoastalDynamics.lagoonWeight(wx, wz) : 0.0;
         double shelter = Math.max(atollLagoonShelter, lagoonW >= 0.25 ? 0.80 : (bKind == 4 ? 0.45 : 0.25));
-        double depthFactor = 1.0 - smooth01((60.0 - y0) / 18.0);
+        double depthFactor = 1.0 - GeoMath.sstep01((60.0 - y0) / 18.0);
         if (depthFactor <= 0.05) return;
         double thr = lagoonW >= 0.25 ? 0.48 : (atollLagoonShelter > 0.5 ? 0.52 : 0.60);
         double mScore = FloraClusterField.aquaticMeadowScore(seed, wx, wz, shelter, depthFactor);
@@ -219,7 +214,7 @@ public final class WegenerAquaticFloraDecorator {
     private static void decorateFreshwaterColumn(long seed, ChunkAccess chunk, BlockPos.MutableBlockPos bp,
                                                  int[][] floorY, int lx, int lz, int wx, int y0, int wz,
                                                  int depth, int yTopWater, boolean openAirTop, byte bKind,
-                                                 BlockState bedSt, Block bedB, int maxBuildY,
+                                                 Block bedB, int maxBuildY,
                                                  Block marshReed, Block cattail, Block peatBlock) {
         if (y0 < 52 || y0 > 190) return;
         // 干盐滩卤水池严格禁止水生与挺水植物
@@ -252,8 +247,8 @@ public final class WegenerAquaticFloraDecorator {
         // 1) 全球浅水挺水芦苇荡（1 格浅水 + 露空气水面 + 柔和底坡 + 避开急流主航道与酸沼）
         if (depth == 1 && openAirTop && !isBog && !inMainRapids && tLoc >= 2.5
                 && slope <= 0.65 && y0 + 2 < maxBuildY) {
-            double shelterBonus = 0.0;
-            double reedThr = 0.65;
+            double shelterBonus;
+            double reedThr;
             if (isGreatMarsh) {
                 shelterBonus = 0.52;
                 reedThr = 0.62;
@@ -264,11 +259,9 @@ public final class WegenerAquaticFloraDecorator {
                 shelterBonus = 0.42;
                 reedThr = 0.64;
             } else if (inRiver) {
-                // 河流优先在平缓弯道点坝（shoal）与浅水岸缘成团生苇，主槽保持通航视野
                 shelterBonus = 0.26 + 0.38 * shoal;
                 reedThr = 0.65;
             } else {
-                // 宽溪/泉池等静浅淡水缘
                 shelterBonus = 0.34;
                 reedThr = 0.66;
             }
@@ -331,7 +324,7 @@ public final class WegenerAquaticFloraDecorator {
     private static void placeSeagrass(long seed, ChunkAccess chunk, BlockPos.MutableBlockPos bp,
                                       int wx, int y0, int wz, int depth, int mZone) {
         boolean canTall = depth >= 2 && chunk.getBlockState(bp.set(wx, y0 + 2, wz)).is(Blocks.WATER);
-        double r = FloraClusterField.hash01(seed, wx, wz, 0x5EA607L);
+        double r = GeoMath.hash01(seed ^ 0x5EA607L, wx, wz);
         if (canTall && (mZone == 3 || (mZone == 2 && r < 0.32))) {
             chunk.setBlockState(bp.set(wx, y0 + 1, wz), Blocks.TALL_SEAGRASS.defaultBlockState()
                 .setValue(TallSeagrassBlock.HALF, DoubleBlockHalf.LOWER), false);
@@ -351,11 +344,5 @@ public final class WegenerAquaticFloraDecorator {
         double gx = (lx > 0 && lx < 15) ? 0.5 * (xp - xm) : (xp - xm);
         double gz = (lz > 0 && lz < 15) ? 0.5 * (zp - zm) : (zp - zm);
         return Math.hypot(gx, gz);
-    }
-
-    private static double smooth01(double t) {
-        if (t <= 0.0) return 0.0;
-        if (t >= 1.0) return 1.0;
-        return t * t * (3.0 - 2.0 * t);
     }
 }

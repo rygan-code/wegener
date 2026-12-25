@@ -144,101 +144,15 @@ public final class FrozenOceanPlanner {
         State st = stateFor(seed);
         int gx0 = Math.floorDiv(wx - 40, SITE_GRID), gx1 = Math.floorDiv(wx + 40, SITE_GRID);
         int gz0 = Math.floorDiv(wz - 40, SITE_GRID), gz1 = Math.floorDiv(wz + 40, SITE_GRID);
+        int[] lodOut = null;
         for (int gz = gz0; gz <= gz1; gz++) {
             for (int gx = gx0; gx <= gx1; gx++) {
                 IcebergSpec sp = getBerg(st, seed, gx, gz);
                 if (sp == NO_BERG || !sp.inBox(wx, wz)) continue;
-                double qBase = bergNormalizedRadius(seed, sp, wx, wz);
-                if (qBase > 1.25) continue;
-                int floorGap = Math.max((int) Math.floor(sp.yKeel), sTop + 4);
-                if (floorGap >= 62) continue;
-
-                int bergTopY = (int) Math.ceil(sp.hTop) + 2;
-                int minIceY = Integer.MAX_VALUE, maxIceY = Integer.MIN_VALUE;
-                int minAboveSea = Integer.MAX_VALUE;
-                int capBotY = Integer.MIN_VALUE;
-                byte prevAct = ACT_NONE, waistAct = ACT_NONE;
-                if (sp.tabular) {
-                    int maxYHere = (int) Math.floor(sp.hTop + 0.6 * Relief.fbmPublic(seed ^ 0x1B91L, wx, wz, 14.0, 2, 0.5));
-                    for (int y = floorGap; y <= Math.min(bergTopY, maxYHere); y++) {
-                        double qLim;
-                        if (y <= 61) {
-                            double deepFrac = (62.0 - y) / Math.max(1.0, 62.0 - floorGap);
-                            qLim = 1.06 - 0.28 * deepFrac * deepFrac;
-                        } else if (y <= 64) {
-                            qLim = 0.88 + 0.04 * (y - 62);
-                        } else {
-                            double hFrac = (y - 64.0) / Math.max(1.0, maxYHere - 64.0);
-                            qLim = 1.0 - 0.05 * hFrac;
-                        }
-                        if (qBase > qLim) continue;
-                        byte act = y >= maxYHere - 1 ? ACT_SNOW_BLOCK
-                            : (y >= 62 || (y >= 56 && qBase > qLim - 0.14)) ? ACT_PACKED_ICE
-                            : ACT_BLUE_ICE;
-                        if (y < minIceY) minIceY = y;
-                        if (y >= 62 && y < minAboveSea) minAboveSea = y;
-                        maxIceY = y;
-                        if (act != prevAct) {
-                            waistAct = prevAct;
-                            capBotY = y;
-                            prevAct = act;
-                        }
-                    }
-                    if (prevAct != ACT_NONE) {
-                        if (maxIceY < 62) {
-                            return null;
-                        }
-                        if (minAboveSea != Integer.MAX_VALUE && minAboveSea > 62) {
-                            minIceY = minAboveSea;
-                        }
-                        if (waistAct == ACT_NONE || capBotY < minIceY) {
-                            waistAct = prevAct;
-                            capBotY = minIceY;
-                        }
-                        return new int[]{minIceY, maxIceY, prevAct, waistAct, capBotY};
-                    }
-                } else {
-                    double dx = (wx - sp.cx) * sp.cosA + (wz - sp.cz) * sp.sinA;
-                    double dz = -(wx - sp.cx) * sp.sinA + (wz - sp.cz) * sp.cosA;
-                    double slopeShift = (dx * sp.tiltX + dz * sp.tiltZ) / Math.max(8.0, Math.min(sp.rx, sp.rz));
-                    double rough = 2.0 * Relief.fbmPublic(seed ^ 0x1B92L, wx, wz, 12.0, 2, 0.5);
-                    double peakLocal = 62.0 + (sp.hTop - 62.0) * Math.max(0.0, 1.0 - Math.pow(Math.max(0.0, qBase + 0.22 * slopeShift), 1.35)) + rough;
-                    int maxYHere = (int) Math.floor(peakLocal);
-                    for (int y = floorGap; y <= Math.min(bergTopY, Math.max(62, maxYHere)); y++) {
-                        double qLim = y <= 61
-                            ? 1.08 - 0.30 * ((62.0 - y) / Math.max(1.0, 62.0 - floorGap))
-                            : (y <= 63 ? 0.90 : 1.0);
-                        if (qBase > qLim || (y > 62 && y > maxYHere)) continue;
-                        byte act;
-                        if (y == maxYHere && maxYHere >= 65 && slopeShift < -0.05) act = ACT_SNOW_BLOCK;
-                        else if (y <= 65 || (y >= maxYHere - 1 && isBlueIceVein(seed, wx, y, wz))) act = ACT_BLUE_ICE;
-                        else act = ACT_PACKED_ICE;
-                        if (y < minIceY) minIceY = y;
-                        maxIceY = y;
-                        if (act != prevAct) {
-                            waistAct = prevAct;
-                            capBotY = y;
-                            prevAct = act;
-                        }
-                    }
-                    if (prevAct != ACT_NONE) {
-                        if (maxIceY < 62) {
-                            return null;
-                        }
-                        byte bodyWaist = maxIceY > 65 ? ACT_PACKED_ICE : ACT_BLUE_ICE;
-                        byte topAct = (maxIceY == maxYHere && maxYHere >= 65 && slopeShift < -0.05)
-                            ? ACT_SNOW_BLOCK
-                            : ((maxIceY <= 65 || isBlueIceVein(seed, wx, maxIceY, wz)) ? ACT_BLUE_ICE : ACT_PACKED_ICE);
-                        if (maxIceY > 65 && topAct != bodyWaist) {
-                            return new int[]{minIceY, maxIceY, topAct, bodyWaist, maxIceY};
-                        }
-                        if (waistAct == ACT_NONE || capBotY < minIceY) {
-                            waistAct = topAct;
-                            capBotY = minIceY;
-                        }
-                        return new int[]{minIceY, maxIceY, topAct, waistAct, capBotY};
-                    }
-                }
+                if (lodOut == null) lodOut = new int[5];
+                int hit = evalBergColumn(seed, sp, wx, wz, sTop, null, 0, lodOut);
+                if (hit == 2) return lodOut;
+                if (hit == 1) return null;
             }
         }
 
@@ -444,14 +358,29 @@ public final class FrozenOceanPlanner {
 
     private static boolean stampBergColumn(long seed, IcebergSpec sp, int wx, int wz, int colIdx, int sTop,
                                            ChunkPlan plan) {
-        double qBase = bergNormalizedRadius(seed, sp, wx, wz);
-        if (qBase > 1.25) return false;
-        int bergBotY = (int) Math.floor(sp.yKeel);
-        int bergTopY = (int) Math.ceil(sp.hTop) + 2;
-        int floorGap = Math.max(bergBotY, sTop + 4);
-        if (floorGap >= 62) return false;
+        return evalBergColumn(seed, sp, wx, wz, sTop, plan, colIdx, null) != 0;
+    }
 
+    /**
+     * 统一冰山单列垂直分层评估（区块雕刻与 DH LOD 同源共用，100% 逐位一致）：
+     * {@code plan != null} 时直接写入区块动作（返回 1=命中/0=未命中）；
+     * {@code plan == null}（LOD 模式）时写入 {@code lodOut5}，返回 2=水上冰山命中、1=仅命中水下龙骨、0=未命中。
+     */
+    private static int evalBergColumn(long seed, IcebergSpec sp, int wx, int wz, int sTop,
+                                      ChunkPlan plan, int colIdx, int[] lodOut5) {
+        double qBase = bergNormalizedRadius(seed, sp, wx, wz);
+        if (qBase > 1.25) return 0;
+        int floorGap = Math.max((int) Math.floor(sp.yKeel), sTop + 4);
+        if (floorGap >= 62) return 0;
+
+        int bergTopY = (int) Math.ceil(sp.hTop) + 2;
+        boolean lodMode = plan == null;
+        int minIceY = Integer.MAX_VALUE, maxIceY = Integer.MIN_VALUE;
+        int minAboveSea = Integer.MAX_VALUE;
+        int capBotY = Integer.MIN_VALUE;
+        byte prevAct = ACT_NONE, waistAct = ACT_NONE;
         boolean placedAny = false;
+
         if (sp.tabular) {
             int maxYHere = (int) Math.floor(sp.hTop + 0.6 * Relief.fbmPublic(seed ^ 0x1B91L, wx, wz, 14.0, 2, 0.5));
             for (int y = floorGap; y <= Math.min(bergTopY, maxYHere); y++) {
@@ -468,44 +397,80 @@ public final class FrozenOceanPlanner {
                     qLim = 1.0 - 0.05 * hFrac;
                 }
                 if (qBase > qLim) continue;
-                byte act;
-                if (y >= maxYHere - 1) {
-                    act = ACT_SNOW_BLOCK;
-                } else if (y >= 62) {
-                    act = ACT_PACKED_ICE;
-                } else if (y >= 56 && qBase > qLim - 0.14) {
-                    act = ACT_PACKED_ICE;
+                byte act = y >= maxYHere - 1 ? ACT_SNOW_BLOCK
+                    : (y >= 62 || (y >= 56 && qBase > qLim - 0.14)) ? ACT_PACKED_ICE
+                    : ACT_BLUE_ICE;
+                if (lodMode) {
+                    if (y < minIceY) minIceY = y;
+                    if (y >= 62 && y < minAboveSea) minAboveSea = y;
+                    maxIceY = y;
+                    if (act != prevAct) {
+                        waistAct = prevAct;
+                        capBotY = y;
+                        prevAct = act;
+                    }
                 } else {
-                    act = ACT_BLUE_ICE;
+                    plan.set(colIdx, y, act);
+                    placedAny = true;
                 }
-                plan.set(colIdx, y, act);
-                placedAny = true;
             }
-        } else {
-            double dx = (wx - sp.cx) * sp.cosA + (wz - sp.cz) * sp.sinA;
-            double dz = -(wx - sp.cx) * sp.sinA + (wz - sp.cz) * sp.cosA;
-            double slopeShift = (dx * sp.tiltX + dz * sp.tiltZ) / Math.max(8.0, Math.min(sp.rx, sp.rz));
-            double rough = 2.0 * Relief.fbmPublic(seed ^ 0x1B92L, wx, wz, 12.0, 2, 0.5);
-            double peakLocal = 62.0 + (sp.hTop - 62.0) * Math.max(0.0, 1.0 - Math.pow(Math.max(0.0, qBase + 0.22 * slopeShift), 1.35)) + rough;
-            int maxYHere = (int) Math.floor(peakLocal);
-            for (int y = floorGap; y <= Math.min(bergTopY, Math.max(62, maxYHere)); y++) {
-                double qLim = y <= 61
-                    ? 1.08 - 0.30 * ((62.0 - y) / Math.max(1.0, 62.0 - floorGap))
-                    : (y <= 63 ? 0.90 : 1.0);
-                if (qBase > qLim || (y > 62 && y > maxYHere)) continue;
-                byte act;
-                if (y == maxYHere && maxYHere >= 65 && slopeShift < -0.05) {
-                    act = ACT_SNOW_BLOCK;
-                } else if (y <= 65 || y >= maxYHere - 1 && isBlueIceVein(seed, wx, y, wz)) {
-                    act = ACT_BLUE_ICE;
-                } else {
-                    act = ACT_PACKED_ICE;
+            if (!lodMode) return placedAny ? 1 : 0;
+            if (prevAct == ACT_NONE) return 0;
+            if (maxIceY < 62) return 1;
+            if (minAboveSea != Integer.MAX_VALUE && minAboveSea > 62) minIceY = minAboveSea;
+            if (waistAct == ACT_NONE || capBotY < minIceY) {
+                waistAct = prevAct;
+                capBotY = minIceY;
+            }
+            lodOut5[0] = minIceY; lodOut5[1] = maxIceY; lodOut5[2] = prevAct; lodOut5[3] = waistAct; lodOut5[4] = capBotY;
+            return 2;
+        }
+
+        double dx = (wx - sp.cx) * sp.cosA + (wz - sp.cz) * sp.sinA;
+        double dz = -(wx - sp.cx) * sp.sinA + (wz - sp.cz) * sp.cosA;
+        double slopeShift = (dx * sp.tiltX + dz * sp.tiltZ) / Math.max(8.0, Math.min(sp.rx, sp.rz));
+        double rough = 2.0 * Relief.fbmPublic(seed ^ 0x1B92L, wx, wz, 12.0, 2, 0.5);
+        double peakLocal = 62.0 + (sp.hTop - 62.0) * Math.max(0.0, 1.0 - Math.pow(Math.max(0.0, qBase + 0.22 * slopeShift), 1.35)) + rough;
+        int maxYHere = (int) Math.floor(peakLocal);
+        for (int y = floorGap; y <= Math.min(bergTopY, Math.max(62, maxYHere)); y++) {
+            double qLim = y <= 61
+                ? 1.08 - 0.30 * ((62.0 - y) / Math.max(1.0, 62.0 - floorGap))
+                : (y <= 63 ? 0.90 : 1.0);
+            if (qBase > qLim || (y > 62 && y > maxYHere)) continue;
+            byte act;
+            if (y == maxYHere && maxYHere >= 65 && slopeShift < -0.05) act = ACT_SNOW_BLOCK;
+            else if (y <= 65 || (y >= maxYHere - 1 && isBlueIceVein(seed, wx, y, wz))) act = ACT_BLUE_ICE;
+            else act = ACT_PACKED_ICE;
+            if (lodMode) {
+                if (y < minIceY) minIceY = y;
+                maxIceY = y;
+                if (act != prevAct) {
+                    waistAct = prevAct;
+                    capBotY = y;
+                    prevAct = act;
                 }
+            } else {
                 plan.set(colIdx, y, act);
                 placedAny = true;
             }
         }
-        return placedAny;
+        if (!lodMode) return placedAny ? 1 : 0;
+        if (prevAct == ACT_NONE) return 0;
+        if (maxIceY < 62) return 1;
+        byte bodyWaist = maxIceY > 65 ? ACT_PACKED_ICE : ACT_BLUE_ICE;
+        byte topAct = (maxIceY == maxYHere && maxYHere >= 65 && slopeShift < -0.05)
+            ? ACT_SNOW_BLOCK
+            : ((maxIceY <= 65 || isBlueIceVein(seed, wx, maxIceY, wz)) ? ACT_BLUE_ICE : ACT_PACKED_ICE);
+        if (maxIceY > 65 && topAct != bodyWaist) {
+            lodOut5[0] = minIceY; lodOut5[1] = maxIceY; lodOut5[2] = topAct; lodOut5[3] = bodyWaist; lodOut5[4] = maxIceY;
+            return 2;
+        }
+        if (waistAct == ACT_NONE || capBotY < minIceY) {
+            waistAct = topAct;
+            capBotY = minIceY;
+        }
+        lodOut5[0] = minIceY; lodOut5[1] = maxIceY; lodOut5[2] = topAct; lodOut5[3] = waistAct; lodOut5[4] = capBotY;
+        return 2;
     }
 
     private static boolean isBlueIceVein(long seed, int wx, int y, int wz) {

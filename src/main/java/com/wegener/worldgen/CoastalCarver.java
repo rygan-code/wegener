@@ -21,8 +21,14 @@ public final class CoastalCarver {
     public static void carve(long seed, ChunkAccess chunk) {
         int x0 = chunk.getPos().getMinBlockX();
         int z0 = chunk.getPos().getMinBlockZ();
+        carve(seed, chunk, DeepCaverns.resolveTrueTerrainFloor(chunk, x0, z0));
+    }
+
+    /** 复用已解析的 {@code surfFloor} 执行海岸 3D 雕刻，避免与深层洞穴重复扫描区块顶面。 */
+    public static void carve(long seed, ChunkAccess chunk, int[] surfFloor) {
+        int x0 = chunk.getPos().getMinBlockX();
+        int z0 = chunk.getPos().getMinBlockZ();
         int minBuildY = chunk.getMinBuildHeight();
-        int[] surfFloor = DeepCaverns.resolveTrueTerrainFloor(chunk, x0, z0);
         CoastalCarverPlanner.ChunkPlan plan = CoastalCarverPlanner.evaluateChunk(seed, x0, z0, surfFloor, minBuildY);
         if (plan == null || plan.ySpan == 0) return;
 
@@ -31,6 +37,10 @@ public final class CoastalCarver {
         BlockState caveAir = Blocks.CAVE_AIR.defaultBlockState();
         BlockState water = Blocks.WATER.defaultBlockState();
         boolean[] colCarved = new boolean[256];
+        BlockState[] colRoofRock = new BlockState[256];
+        double[] gScratch = new double[12];
+        ChunkAnalyticsCache.ChunkAnalytics analytics = ChunkAnalyticsCache.getIfPresent(x0 >> 4, z0 >> 4);
+        boolean hasCachedGeo = analytics != null && analytics.hasGeoTier();
 
         for (int lz = 0; lz < 16; lz++) {
             int wz = z0 + lz;
@@ -38,10 +48,10 @@ public final class CoastalCarver {
                 int wx = x0 + lx;
                 int colIdx = (lz << 4) | lx;
                 int sTop = surfFloor[colIdx];
-                double[] g = Geology.at(wx, wz);
-                BlockState solidRoof = roofRock(g);
+                BlockState solidRoof = null;
+                int baseOff = colIdx * plan.ySpan;
                 for (int iy = 0; iy < plan.ySpan; iy++) {
-                    byte act = plan.actions[colIdx * plan.ySpan + iy];
+                    byte act = plan.actions[baseOff + iy];
                     if (act == CoastalCarverPlanner.ACT_KEEP) continue;
                     int y = plan.minY + iy;
                     bp.set(wx, y, wz);
@@ -61,6 +71,7 @@ public final class CoastalCarver {
                             if (iy == 0 && y - 1 > minBuildY) {
                                 BlockState below = chunk.getBlockState(np.set(wx, y - 1, wz));
                                 if (!below.is(Blocks.BEDROCK) && !below.blocksMotion() && below.getFluidState().isEmpty()) {
+                                    if (solidRoof == null) solidRoof = roofRock(lookupGeo(analytics, hasCachedGeo, lx, lz, wx, wz, gScratch));
                                     chunk.setBlockState(np, solidRoof, false);
                                 }
                             }
@@ -68,22 +79,38 @@ public final class CoastalCarver {
                         colCarved[colIdx] = true;
                         if (y >= sTop - 1) clearFloatingCoverAbove(chunk, np, wx, y, wz, sTop);
                     } else if (act == CoastalCarverPlanner.ACT_SOLIDIFY_ROOF) {
-                        if (isLooseCover(cur.getBlock())) {
+                        if (SurfaceBlockPredicates.isLooseCover(cur)) {
+                            if (solidRoof == null) solidRoof = roofRock(lookupGeo(analytics, hasCachedGeo, lx, lz, wx, wz, gScratch));
                             chunk.setBlockState(bp, solidRoof, false);
                         }
                     } else if (act == CoastalCarverPlanner.ACT_SEAL_WATER) {
                         if (cur.is(Blocks.CAVE_AIR) || (!cur.blocksMotion() && cur.getFluidState().isEmpty() && y < sTop)) {
+                            if (solidRoof == null) solidRoof = roofRock(lookupGeo(analytics, hasCachedGeo, lx, lz, wx, wz, gScratch));
                             chunk.setBlockState(bp, solidRoof, false);
                         }
                     }
                 }
+                if (solidRoof != null) {
+                    colRoofRock[colIdx] = solidRoof;
+                }
             }
         }
-        solidifyCarvedRoofs(chunk, x0, z0, bp, surfFloor, colCarved);
+        solidifyCarvedRoofs(chunk, x0, z0, bp, surfFloor, colCarved, colRoofRock, analytics, hasCachedGeo, gScratch);
+    }
+
+    private static double[] lookupGeo(ChunkAnalyticsCache.ChunkAnalytics analytics, boolean hasCachedGeo,
+                                      int lx, int lz, int wx, int wz, double[] gScratch) {
+        if (hasCachedGeo) {
+            analytics.copyGeologyAt(lx, lz, gScratch);
+            return gScratch;
+        }
+        return Geology.atInto(wx, wz, gScratch);
     }
 
     private static void solidifyCarvedRoofs(ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos bp,
-                                            int[] surfFloor, boolean[] colCarved) {
+                                            int[] surfFloor, boolean[] colCarved, BlockState[] colRoofRock,
+                                            ChunkAnalyticsCache.ChunkAnalytics analytics, boolean hasCachedGeo,
+                                            double[] gScratch) {
         for (int lz = 0; lz < 16; lz++) {
             int wz = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -92,12 +119,12 @@ public final class CoastalCarver {
                 int yTop = surfFloor[colIdx];
                 if (yTop < 65 || yTop > 180) continue;
                 int wx = x0 + lx;
-                BlockState solidRoof = roofRock(Geology.at(wx, wz));
+                BlockState solidRoof = colRoofRock[colIdx];
                 int maxY = Math.min(84, yTop);
                 for (int y = 63; y <= maxY; y++) {
                     bp.set(wx, y, wz);
                     BlockState cur = chunk.getBlockState(bp);
-                    if (!isLooseCover(cur.getBlock())) continue;
+                    if (!SurfaceBlockPredicates.isLooseCover(cur)) continue;
                     boolean nearCaveAir = false;
                     int solidBelow = 0;
                     for (int dy = 1; dy <= 3 && y - dy >= 60; dy++) {
@@ -107,11 +134,12 @@ public final class CoastalCarver {
                             nearCaveAir = true;
                             break;
                         }
-                        if (!belowSt.isAir() && belowSt.getFluidState().isEmpty() && !isLooseCover(belowSt.getBlock())) {
+                        if (!belowSt.isAir() && belowSt.getFluidState().isEmpty() && !SurfaceBlockPredicates.isLooseCover(belowSt)) {
                             solidBelow++;
                         }
                     }
                     if (nearCaveAir && (!cur.is(Blocks.GRASS_BLOCK) || solidBelow < 3)) {
+                        if (solidRoof == null) solidRoof = roofRock(lookupGeo(analytics, hasCachedGeo, lx, lz, wx, wz, gScratch));
                         bp.set(wx, y, wz);
                         chunk.setBlockState(bp, solidRoof, false);
                     }
@@ -148,11 +176,6 @@ public final class CoastalCarver {
                 break;
             }
         }
-    }
-
-    private static boolean isLooseCover(Block b) {
-        return b == Blocks.SAND || b == Blocks.RED_SAND || b == Blocks.GRAVEL
-            || b == Blocks.DIRT || b == Blocks.GRASS_BLOCK || b == Blocks.COARSE_DIRT;
     }
 
     private static BlockState roofRock(double[] g) {

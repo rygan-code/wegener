@@ -98,17 +98,11 @@ final class Ponds {
 
         /** 归一化半径 ρ（湖岸 = 1）。椭圆长轴沿 ang。 */
         double rho(double x, double z) {
-            double dx = x - cx, dz = z - cz;
-            double u = (dx * cosAng + dz * sinAng) / ex, v = (-dx * sinAng + dz * cosAng) * ex;
-            double d = Math.sqrt(u * u + v * v);
-            if (d < 1e-9) return 0;
-            return d / (r * shape(Math.atan2(v, u)));
+            return PolarBasinUtil.eccentricCosineRho(x, z, cx, cz, r, cosAng, sinAng, ex, amp, ph, HARM);
         }
 
         double shape(double th) {
-            double f = 1;
-            for (int k = 0; k < HARM; k++) f += amp[k] * Math.cos((k + 2) * th + ph[k]);
-            return f;
+            return PolarBasinUtil.cosineHarmonicShape(th, amp, ph, HARM);
         }
 
         /** 归一化坐标 (ρ, θ) 处的世界坐标。 */
@@ -151,8 +145,7 @@ final class Ponds {
         double d = Math.sqrt(u * u + v * v);
         if (d < 1e-9) return 0;
         double th = Math.atan2(v, u);
-        double f = 1;
-        for (int k = 0; k < HARM; k++) f += q[I_AMP + k] * Math.cos((k + 2) * th + q[I_PH + k]);
+        double f = PolarBasinUtil.cosineHarmonicShapeRaw(th, q, I_AMP, I_PH, HARM);
         return d / (q[I_R] * f);
     }
 
@@ -225,7 +218,12 @@ final class Ponds {
     }
     private static final ThreadLocal<RawMemo> RAW_MEMO = ThreadLocal.withInitial(RawMemo::new);
     private static final ThreadLocal<BigRawMemo> BIG_RAW_MEMO = ThreadLocal.withInitial(BigRawMemo::new);
+    private static final ThreadLocal<double[]> PT2_SCRATCH = ThreadLocal.withInitial(() -> new double[2]);
     private static final java.util.concurrent.atomic.AtomicLong EPOCH = new java.util.concurrent.atomic.AtomicLong();
+
+    private static double hypotFast(double a, double b) {
+        return Math.sqrt(a * a + b * b);
+    }
 
     private static final double[] ZERO_DENS = new double[GEN_COUNT];
     private static final int CORNER_CACHE_MAX = 64_000;
@@ -315,7 +313,13 @@ final class Ponds {
 
     /** 0081b 带归一化半径上限 {@code maxRho} 的最近小湖查询（ρ &lt; maxRho，无或 maxRho ≤ 0 → null）。 */
     static double[] nearWithin(double x, double z, double maxRho) {
-        if (maxRho <= 0.0) return null;
+        double[] out3 = new double[3];
+        return nearWithinInto(x, z, maxRho, out3) ? out3 : null;
+    }
+
+    /** 零分配版 {@link #nearWithin}：命中写入 {@code out3 = {ρ, level, r}} 并返回 {@code true}。 */
+    static boolean nearWithinInto(double x, double z, double maxRho, double[] out3) {
+        if (maxRho <= 0.0) return false;
         State st = STATE;
         int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
         boolean finiteCap = Double.isFinite(maxRho);
@@ -364,7 +368,55 @@ final class Ponds {
                 }
             }
         }
-        return Double.isNaN(lv) ? null : new double[] {best, lv, rad};
+        if (Double.isNaN(lv)) return false;
+        out3[0] = best; out3[1] = lv; out3[2] = rad;
+        return true;
+    }
+
+    /** 零分配早退判别是否存在小湖满足 {@code rho < maxRho}（等价于 {@code nearWithin(x, z, maxRho) != null}）。 */
+    static boolean hasPondWithin(double x, double z, double maxRho) {
+        if (maxRho <= 0.0) return false;
+        State st = STATE;
+        int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
+        boolean finiteCap = Double.isFinite(maxRho);
+        double outerBound = finiteCap ? Math.min(MAX_RELIEF_REACH_BOUND, maxRho * REACH_MAX) : MAX_RELIEF_REACH_BOUND;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
+                int ox = gx + dx, oz = gz + dz;
+                double cdx = 0.0, cdz = 0.0;
+                if (outer) {
+                    cdx = cellAxisDist(x, ox);
+                    cdz = cellAxisDist(z, oz);
+                    if (cdx >= outerBound || cdz >= outerBound) continue;
+                }
+                RawCell rc = rawCell(st, ox, oz);
+                double[][] raw = rc.q;
+                if (raw.length == 0) continue;
+                if (x < rc.minInfX || x > rc.maxInfX || z < rc.minInfZ || z > rc.maxInfZ) continue;
+                if (finiteCap && maxRho <= 1.6 && (x < rc.minR16X || x > rc.maxR16X || z < rc.minR16Z || z > rc.maxR16Z)) continue;
+                double cellMaxR = finiteCap ? Math.min(rc.maxReach, maxRho * rc.maxBaseReach) : rc.maxReach;
+                if (outer && (cellMaxR <= CELL || cdx > cellMaxR || cdz > cellMaxR)) continue;
+                Object[] ev = rc.eval;
+                double[] infR = rc.infReach;
+                double[] baseR = rc.baseReach;
+                for (int i = 0; i < raw.length; i++) {
+                    Object o = OBJ_ARR.getAcquire(ev, i);
+                    if (o == REJECT) continue;
+                    double[] q = raw[i];
+                    double reach = finiteCap ? Math.min(infR[i], maxRho * baseR[i]) : infR[i];
+                    if (outer && reach <= CELL) continue;
+                    if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
+                    if (o != null) {
+                        if (((Pond) o).rho(x, z) < maxRho) return true;
+                    } else {
+                        if (rawRho(q, x, z) >= maxRho) continue;
+                        if (eval(st, rc, ox, oz, i) != null) return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /** 小湖岸线与成因上下文：{rho, level, radius, depth, genesis}（无 ρ ≤ 1.28 命中则返回 null）。 */
@@ -489,8 +541,7 @@ final class Ponds {
         if (!positive && r < 0.0 && !Double.isNaN(bestLv)) {
             double de = (bestRho - 1.0) * bestR;
             double wP = 1.0 - MacroErosion.sstep(18.0, 36.0, de);
-            double limP = Math.min(0.0, bestLv + 0.5 - h);
-            if (r < limP) r = r + (limP - r) * wP;
+            r = PolarBasinUtil.blendShoreNegativeRelief(r, bestLv, 0.5, h, wP);
         }
         return r;
     }
@@ -963,14 +1014,13 @@ final class Ponds {
             java.util.Arrays.fill(rm.v, null);
             rm.gen = st.epoch;
         }
-        long kk = ((long) gx << 32) ^ (gz & 0xFFFFFFFFL);
+        long key = com.wegener.util.HashKeys.of(gx, gz);
         int slot = (gx * 31 + gz) & 63;
         RawCell hit = rm.v[slot];
-        if (hit != null && rm.k[slot] == kk) return hit;
-        long key = com.wegener.util.HashKeys.of(gx, gz);
+        if (hit != null && rm.k[slot] == key) return hit;
         RawCell rc = st.raw.get(key);
         if (rc != null) {
-            rm.k[slot] = kk; rm.v[slot] = rc;
+            rm.k[slot] = key; rm.v[slot] = rc;
             return rc;
         }
         List<double[]> out = new ArrayList<>();
@@ -1006,7 +1056,7 @@ final class Ponds {
         if (st.raw.size() > 48_000) st.raw.clear();
         RawCell prev = st.raw.putIfAbsent(key, rc);
         RawCell outRc = prev != null ? prev : rc;
-        rm.k[slot] = kk; rm.v[slot] = outRc;
+        rm.k[slot] = key; rm.v[slot] = outRc;
         return outRc;
     }
 
@@ -1017,14 +1067,13 @@ final class Ponds {
             java.util.Arrays.fill(bm.v, null);
             bm.gen = st.epoch;
         }
-        long kk = ((long) gx << 32) ^ (gz & 0xFFFFFFFFL);
+        long key = com.wegener.util.HashKeys.of(gx, gz);
         int slot = (gx * 31 + gz) & 63;
         BigRawCell hit = bm.v[slot];
-        if (hit != null && bm.k[slot] == kk) return hit;
-        long key = com.wegener.util.HashKeys.of(gx, gz);
+        if (hit != null && bm.k[slot] == key) return hit;
         BigRawCell brc = st.bigRaw.get(key);
         if (brc != null) {
-            bm.k[slot] = kk; bm.v[slot] = brc;
+            bm.k[slot] = key; bm.v[slot] = brc;
             return brc;
         }
 
@@ -1059,7 +1108,7 @@ final class Ponds {
         if (st.bigRaw.size() > 48_000) st.bigRaw.clear();
         BigRawCell prev = st.bigRaw.putIfAbsent(key, brc);
         BigRawCell outBrc = prev != null ? prev : brc;
-        bm.k[slot] = kk; bm.v[slot] = outBrc;
+        bm.k[slot] = key; bm.v[slot] = outBrc;
         return outBrc;
     }
 
@@ -1170,7 +1219,7 @@ final class Ponds {
         double h0 = MacroTerrain.heightMacro(cx, cz);
         double gxS = MacroTerrain.heightMacro(cx + ds, cz) - MacroTerrain.heightMacro(cx - ds, cz);
         double gzS = MacroTerrain.heightMacro(cx, cz + ds) - MacroTerrain.heightMacro(cx, cz - ds);
-        double gLen = Math.hypot(gxS, gzS);
+        double gLen = hypotFast(gxS, gzS);
         if (gLen <= 1e-4) return new double[]{cx, cz};
         double step = Math.min(36.0, gen == GEN_RIFT ? Math.max(20.0, 0.95 * r) : 0.85 * r);
         double xMin = gx * (double) CELL + 4.0, xMax = (gx + 1) * (double) CELL - 4.0;
@@ -1229,7 +1278,7 @@ final class Ponds {
     }
 
     private static boolean preHydroCardinalMountainOk(double[] q) {
-        double[] p = new double[2];
+        double[] p = PT2_SCRATCH.get();
         for (int k = 0; k < RIM_N; k += 4) {
             rawPoint(q, 1.1, 2.0 * Math.PI * k / RIM_N, p);
             double hPre = MacroHydro.preHydroHeight(p[0], p[1]);
@@ -1242,22 +1291,25 @@ final class Ponds {
 
     /** 出口：宏观面上湖岸（ρ=1.15，8 粗测 + 2 邻角精修至 15°）最低的方向，{湖内 ρ=0.9 点, 湖岸外 ρ=1.15 溢出点}。只用原始候选（Creeks 撒溪源用，不能依赖选址）。 */
     static double[][] outletStart(double[] q) {
-        Pond sh = new Pond(null, q, 0, 0);
+        double[] p = PT2_SCRATCH.get();
         double best = Double.MAX_VALUE, bt0 = 0;
         for (int k = 0; k < 8; k++) {
             double th = 2 * Math.PI * k / 8.0;
-            double[] p = sh.point(1.15, th);
+            rawPoint(q, 1.15, th, p);
             double h = siteSurf(p[0], p[1]);
             if (h < best) { best = h; bt0 = th; }
         }
         double bt = bt0, fineStep = 2 * Math.PI / RIM_N;
         for (int s = -1; s <= 1; s += 2) {
             double th = bt0 + s * fineStep;
-            double[] p = sh.point(1.15, th);
+            rawPoint(q, 1.15, th, p);
             double h = siteSurf(p[0], p[1]);
             if (h < best) { best = h; bt = th; }
         }
-        return new double[][]{sh.point(0.9, bt), sh.point(1.15, bt)};
+        double[] pIn = new double[2], pOut = new double[2];
+        rawPoint(q, 0.9, bt, pIn);
+        rawPoint(q, 1.15, bt, pOut);
+        return new double[][]{pIn, pOut};
     }
 
     static void rimPointToward(double[] q, double rho, double x, double z, double[] out) {
@@ -1289,7 +1341,7 @@ final class Ponds {
         double hc0 = MacroTerrain.height(q[I_X], q[I_Z]), cTolM = 1.2 * centerTol(r, gen) + 2;
         if (Relief.pondMountainDrainOrReject(q[I_X], q[I_Z], hc0, MTN_DRAIN_MAX, MTN_LIFT_MAX) < 0.0) return false;
         double mlo = Double.MAX_VALUE, mhi = -Double.MAX_VALUE;
-        double[] p = new double[2];
+        double[] p = PT2_SCRATCH.get();
         for (int pass = 0; pass < 2; pass++) {
             for (int k = 0; k < RIM_N; k++) {
                 if ((pass == 0) != ((k & 3) == 0)) continue;
@@ -1523,7 +1575,7 @@ final class Ponds {
         double lx = (dx * c + dz * s) / d;
         double lz = (-dx * s + dz * c) / d;
         double ex = q[I_EX];
-        return 1.15 * q[I_R] * maxF / Math.hypot(lx / ex, lz * ex);
+        return 1.15 * q[I_R] * maxF / hypotFast(lx / ex, lz * ex);
     }
 
     /** 与通过宏观预筛 macroOk 的更大候选（半径大者优先，同半径按单元序、编号）外廓相交 → 让位（±2 环按 maxBaseReach + rq + 4 > 256 门控）。只看纯地形缓存 macroOk → 无递归/水文依赖，避免山地失效巨候选空占谷地小湖位。 */
@@ -1659,7 +1711,7 @@ final class Ponds {
      * 接出流并依预设地质成因省赋予物理湖盆深度参数。
      */
     private static Pond buildPond(State st, RawCell rc, int gx, int gz, int idx, double[] q, double level) {
-        double[] rp = new double[2];
+        double[] rp = PT2_SCRATCH.get();
         double surfLo = Double.MAX_VALUE;
         for (int k = 0; k < RIM_N; k++) {
             rawPoint(q, 1.1, 2.0 * Math.PI * k / RIM_N, rp);

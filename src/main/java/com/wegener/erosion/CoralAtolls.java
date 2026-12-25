@@ -3,27 +3,15 @@ package com.wegener.erosion;
 import com.wegener.climate.MacroClimate;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
-import com.wegener.util.HashKeys;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 热带热点链达尔文珊瑚环礁（Atoll）：
  * 当海洋热点火山链随板块漂移下沉（{@code j >= 1} 且暖海 {@code T >= 19.5 °C}、中心沉降至 {@code y ∈ [22, 67.5]}）时，
  * 在外缘环带塑形为环状礁盘（含 1–3 个通海深水道与迎风侧出水白沙礁岛 Motu）并围出浅碧色中央潟湖。
+ * 候选火山扫描与平顶海山热沉降分型已统一由 {@link OceanSeamountRegistry} 承接。
  */
 public final class CoralAtolls {
     private CoralAtolls() {}
-
-    private static final int CACHE_MAX = 24_000;
-    private static final Object REJECT = new Object();
-
-    private static final class State {
-        final long seed;
-        final ConcurrentHashMap<Long, Object> atolls = new ConcurrentHashMap<>();
-        State(long seed) { this.seed = seed; }
-    }
-
-    private static volatile State STATE = new State(0L);
 
     static final class Atoll {
         final double vcx, vcz, baseR, rRing, wRing, lagoonY;
@@ -55,26 +43,24 @@ public final class CoralAtolls {
     }
 
     static void bindSeed(long s) {
-        STATE = new State(s);
+        OceanSeamountRegistry.bindSeedReset(s);
     }
 
     static void clearState() {
-        STATE = new State(0L);
+        OceanSeamountRegistry.clearState();
     }
 
     /** 在连续侵蚀面 {@code h} 上叠加热带下沉热点环礁/堡礁塑形（过渡宽度 ≥14 格，多环礁重叠时平滑混合，绝不造陡墙）。 */
     static double apply(double x, double z, double h) {
         if (h >= 92.0) return h;
-        State st = STATE;
+        OceanSeamountRegistry.State st = OceanSeamountRegistry.state();
+        OceanSeamountRegistry.Candidate[] cands = OceanSeamountRegistry.candidatesAt(st, x, z);
+        if (cands.length == 0) return h;
         double wSum = 0.0, twSum = 0.0, oneMinus = 1.0;
-        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
-            if (vo[5] <= 0.5 || (vo.length > 7 && vo[7] != 0.0) || vo[4] < 1.0) continue;
-            double d = Math.hypot(x - vo[0], z - vo[1]);
-            double rRing = Math.max(46.0, Math.min(140.0, 0.32 * vo[2]));
-            double wRing = Math.max(14.0, Math.min(26.0, 0.11 * vo[2]));
-            double maxReach = (rRing + wRing + 24.0) * 1.40;
-            if (d > maxReach) continue;
-            Atoll a = getOrEval(st, vo);
+        for (OceanSeamountRegistry.Candidate c : cands) {
+            double dx = x - c.vcx, dz = z - c.vcz;
+            if (dx * dx + dz * dz > c.atollReach * c.atollReach) continue;
+            Atoll a = OceanSeamountRegistry.getOrEval(st, c).atoll;
             if (a == null) continue;
             Eval e = evaluateAt(a, st.seed, x, z);
             if (e == null || e.blend <= 0.0) continue;
@@ -91,18 +77,17 @@ public final class CoralAtolls {
 
     /** 珊瑚环礁掩膜（所有重叠环礁内部与外缘 18 格以内平滑渐隐到 0，供海岸动力学让位）。 */
     static double atollFade(double x, double z) {
-        State st = STATE;
+        OceanSeamountRegistry.State st = OceanSeamountRegistry.state();
+        OceanSeamountRegistry.Candidate[] cands = OceanSeamountRegistry.candidatesAt(st, x, z);
+        if (cands.length == 0) return 1.0;
         double fade = 1.0;
-        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
-            if (vo[5] <= 0.5 || (vo.length > 7 && vo[7] != 0.0) || vo[4] < 1.0) continue;
-            double d = Math.hypot(x - vo[0], z - vo[1]);
-            double rRing = Math.max(46.0, Math.min(140.0, 0.32 * vo[2]));
-            double wRing = Math.max(14.0, Math.min(26.0, 0.11 * vo[2]));
-            double maxReach = (rRing + wRing + 42.0) * 1.40;
-            if (d > maxReach) continue;
-            Atoll a = getOrEval(st, vo);
+        for (OceanSeamountRegistry.Candidate c : cands) {
+            double dx = x - c.vcx, dz = z - c.vcz;
+            double d2 = dx * dx + dz * dz;
+            if (d2 > c.atollFadeReach * c.atollFadeReach) continue;
+            Atoll a = OceanSeamountRegistry.getOrEval(st, c).atoll;
             if (a == null) continue;
-            double dx = x - a.vcx, dz = z - a.vcz;
+            double d = Math.sqrt(d2);
             double ang = Math.atan2(dz, dx);
             double shp = MacroTerrain.craterShape(a.vkey, a.j, ang);
             double rEff = d / shp;
@@ -117,16 +102,14 @@ public final class CoralAtolls {
      * {@code {zoneKind (1=出水礁岛Motu, 2=水下珊瑚礁盘, 3=中央潟湖, 4=通海深水道), rimWeight, rNorm}}；非环礁返回 {@code null}。
      */
     public static double[] infoAt(double x, double z) {
-        State st = STATE;
+        OceanSeamountRegistry.State st = OceanSeamountRegistry.state();
+        OceanSeamountRegistry.Candidate[] cands = OceanSeamountRegistry.candidatesAt(st, x, z);
+        if (cands.length == 0) return null;
         Eval best = null;
-        for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
-            if (vo[5] <= 0.5 || (vo.length > 7 && vo[7] != 0.0) || vo[4] < 1.0) continue;
-            double d = Math.hypot(x - vo[0], z - vo[1]);
-            double rRing = Math.max(46.0, Math.min(140.0, 0.32 * vo[2]));
-            double wRing = Math.max(14.0, Math.min(26.0, 0.11 * vo[2]));
-            double maxReach = (rRing + wRing + 24.0) * 1.40;
-            if (d > maxReach) continue;
-            Atoll a = getOrEval(st, vo);
+        for (OceanSeamountRegistry.Candidate c : cands) {
+            double dx = x - c.vcx, dz = z - c.vcz;
+            if (dx * dx + dz * dz > c.atollReach * c.atollReach) continue;
+            Atoll a = OceanSeamountRegistry.getOrEval(st, c).atoll;
             if (a == null) continue;
             Eval e = evaluateAt(a, st.seed, x, z);
             if (e != null && e.zoneKind != 0 && (best == null || e.rNorm < best.rNorm)) {
@@ -137,11 +120,16 @@ public final class CoralAtolls {
         return new double[] {best.zoneKind, best.rimWeight, best.rNorm};
     }
 
+    static boolean hasActiveZoneAt(Atoll a, long seed, double x, double z) {
+        Eval e = evaluateAt(a, seed, x, z);
+        return e != null && e.zoneKind != 0;
+    }
+
     private record Eval(int zoneKind, double rimWeight, double rNorm, double targetY, double blend) {}
 
     private static Eval evaluateAt(Atoll a, long seed, double x, double z) {
         double dx = x - a.vcx, dz = z - a.vcz;
-        double d = Math.hypot(dx, dz);
+        double d = Math.sqrt(dx * dx + dz * dz);
         double ang = Math.atan2(dz, dx);
         double shp = MacroTerrain.craterShape(a.vkey, a.j, ang);
         double rEff = d / shp;
@@ -206,29 +194,11 @@ public final class CoralAtolls {
         return new Eval(zoneKind, rimProfile, rNorm, targetY, Math.max(0.0, Math.min(1.0, blend)));
     }
 
-    private static Atoll getOrEval(State st, double[] vo) {
-        long vk = MacroTerrain.volcanoKey(vo);
-        int j = (int) vo[4];
-        long key = HashKeys.of((int) (vk ^ (vk >>> 32)), j * 131 + (int) Math.round(vo[0]));
-        Object cached = st.atolls.get(key);
-        if (cached == null) {
-            Atoll a = validate(st.seed, vk, j, vo);
-            cached = a == null ? REJECT : a;
-            if (st.atolls.size() > CACHE_MAX) st.atolls.clear();
-            Object prev = st.atolls.putIfAbsent(key, cached);
-            if (prev != null) cached = prev;
-        }
-        return cached == REJECT ? null : (Atoll) cached;
-    }
-
-    private static Atoll validate(long seed, long vk, int j, double[] vo) {
+    /** 供 {@link OceanSeamountRegistry} 统一调用的环礁/堡礁阶段校验（已预验 hCenter ∈ [22, 84] 与非活火山核心）。 */
+    static Atoll validateAtoll(long seed, long vk, int j, double[] vo, double hCenter) {
         double vcx = vo[0], vcz = vo[1];
         double seaT = MacroClimate.temperatureAtHeight(vcx, vcz, 63.0);
         if (seaT < 19.5) return null;
-        double hCenter = MacroTerrain.height(vcx, vcz);
-        if (hCenter < 22.0 || hCenter > 84.0) return null;
-        // 避免活火山覆盖环礁/堡礁，并排除高浑浊大河泥沙羽流窒息区
-        if (MacroTerrain.inActiveVolcanoCore(vcx, vcz, 80.0)) return null;
         if (CoastalDynamics.sedimentPlumeWeight(vcx, vcz) >= 0.35) return null;
 
         double rRing = Math.max(46.0, Math.min(140.0, 0.32 * vo[2]));
@@ -246,7 +216,7 @@ public final class CoralAtolls {
         double[] uwS = MacroClimate.seasonalWindUpwind(vcx, vcz, true);
         double[] uwW = MacroClimate.seasonalWindUpwind(vcx, vcz, false);
         double wx = 0.5 * (uwS[0] + uwW[0]), wz = 0.5 * (uwS[1] + uwW[1]);
-        if (Math.hypot(wx, wz) < 1e-4) {
+        if (wx * wx + wz * wz < 1e-8) {
             double[] wind = MacroClimate.windUpwindPublic(vcz);
             wx = wind[0]; wz = wind[1];
         }

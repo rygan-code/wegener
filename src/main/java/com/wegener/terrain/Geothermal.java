@@ -3,11 +3,12 @@ package com.wegener.terrain;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.util.BoundedGridCache;
+import com.wegener.util.HashKeys;
 import com.wegener.worldgen.WaterFill;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 0124/0.6.0 破火山口、活动火山山麓与大陆裂谷地热系统（热泉/间歇泉/大棱镜池/泥泉、双化学钙华与硅华阶地）：
@@ -56,10 +57,9 @@ public final class Geothermal {
 
     private static final class State {
         final long seed, epoch;
-        final ConcurrentHashMap<Long, double[]> springs = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, double[][]> outflow = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, TerracePath[]> calderaTerraces = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Long, TerracePath> riftTerraces = new ConcurrentHashMap<>();
+        final BoundedGridCache<double[]> springs = new BoundedGridCache<>(48_000);
+        final BoundedGridCache<TerracePath[]> calderaTerraces = new BoundedGridCache<>(8_192);
+        final BoundedGridCache<TerracePath> riftTerraces = new BoundedGridCache<>(16_384);
         State(long seed, long epoch) { this.seed = seed; this.epoch = epoch; }
     }
     private static volatile State STATE;
@@ -70,7 +70,6 @@ public final class Geothermal {
         STATE = null;
         if (old != null) {
             old.springs.clear();
-            old.outflow.clear();
             old.calderaTerraces.clear();
             old.riftTerraces.clear();
         }
@@ -115,13 +114,12 @@ public final class Geothermal {
     /** 热泉候选（全局格点，跨区块一致）：{x, z, r, 泥泉, -, 硅华裙宽, 优先哈希, 间歇泉}；无 null。 */
     public static double[] spring(long seed, int gi, int gj) {
         State st = stateFor(seed);
-        long key = ((long) gi << 32) ^ (gj & 0xFFFFFFFFL);
-        double[] v = st.springs.get(key);
+        long key = HashKeys.of(gi, gj);
+        double[] v = st.springs.getByKey(key);
         if (v == null) {
             v = springRaw(seed, gi, gj);
             if (v == null) v = NONE;
-            if (st.springs.size() > 48_000) st.springs.clear();
-            st.springs.put(key, v);
+            v = st.springs.putIfAbsentAndGetByKey(key, v);
         }
         return v.length == 0 ? null : v;
     }
@@ -410,8 +408,8 @@ public final class Geothermal {
     /** 破火山口外环断裂阶地（灰岩基盘出真钙华，纯硅质火山出低缓硅华台地）。 */
     public static TerracePath[] calderaTerraces(long seed, double cx, double cz, double plateauR) {
         State st = stateFor(seed);
-        long key = Double.doubleToLongBits(cx) * 31L + Double.doubleToLongBits(cz);
-        TerracePath[] cached = st.calderaTerraces.get(key);
+        long key = HashKeys.mix(Double.doubleToLongBits(cx) * 31L + Double.doubleToLongBits(cz));
+        TerracePath[] cached = st.calderaTerraces.getByKey(key);
         if (cached != null) return cached;
 
         double[] hs = new double[OUT_N];
@@ -449,14 +447,12 @@ public final class Geothermal {
             if (tp != null) list.add(tp);
         }
         TerracePath[] res = list.toArray(new TerracePath[0]);
-        if (st.calderaTerraces.size() > 8_192) st.calderaTerraces.clear();
-        TerracePath[] prev = st.calderaTerraces.putIfAbsent(key, res);
-        return prev != null ? prev : res;
+        return st.calderaTerraces.putIfAbsentAndGetByKey(key, res);
     }
 
     private static TerracePath riftTerraceCell(State st, long seed, int gx, int gz) {
-        long key = ((long) gx << 32) ^ (gz & 0xFFFFFFFFL);
-        TerracePath cached = st.riftTerraces.get(key);
+        long key = HashKeys.of(gx, gz);
+        TerracePath cached = st.riftTerraces.getByKey(key);
         if (cached != null) return cached == NO_TERRACE_PATH ? null : cached;
 
         TerracePath built = NO_TERRACE_PATH;
@@ -494,9 +490,7 @@ public final class Geothermal {
                 }
             }
         }
-        if (st.riftTerraces.size() > 16_384) st.riftTerraces.clear();
-        TerracePath prev = st.riftTerraces.putIfAbsent(key, built);
-        TerracePath out = prev != null ? prev : built;
+        TerracePath out = st.riftTerraces.putIfAbsentAndGetByKey(key, built);
         return out == NO_TERRACE_PATH ? null : out;
     }
 

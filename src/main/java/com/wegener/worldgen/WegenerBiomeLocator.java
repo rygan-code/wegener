@@ -98,29 +98,23 @@ public final class WegenerBiomeLocator {
     }
 
     static boolean isShoreZone(ClimateZone z) {
-        return z == ClimateZone.BEACH || z == ClimateZone.SNOWY_BEACH || z == ClimateZone.STONY_SHORE;
+        return ClimateZone.isShore(z);
     }
 
     static boolean isBadlandsZone(ClimateZone z) {
-        return z == ClimateZone.BADLANDS || z == ClimateZone.WOODED_BADLANDS || z == ClimateZone.ERODED_BADLANDS;
+        return ClimateZone.isBadlands(z);
     }
 
     static boolean isHydroWaterZone(ClimateZone z) {
-        return z == ClimateZone.RIVER || z == ClimateZone.FROZEN_RIVER
-            || z == ClimateZone.SWAMP || z == ClimateZone.MANGROVE_SWAMP || z == ClimateZone.GREAT_MARSH;
+        return ClimateZone.isHydroWater(z);
     }
 
     static boolean isVolcanoZone(ClimateZone z) {
-        return z == ClimateZone.ACTIVE_VOLCANO || z == ClimateZone.EXTINCT_VOLCANO
-            || z == ClimateZone.GEOTHERMAL_CALDERA || z == ClimateZone.VOLCANIC_ISLAND;
+        return ClimateZone.isVolcano(z);
     }
 
     static boolean isNarrowPatchLandZone(ClimateZone z) {
-        return switch (z) {
-            case SUNFLOWER_PLAINS, FLOWER_FOREST, CHERRY_GROVE, OLD_GROWTH_BIRCH_FOREST,
-                 ICE_SPIKES, BAMBOO_JUNGLE, DARK_FOREST, MEADOW, GROVE -> true;
-            default -> false;
-        };
+        return ClimateZone.isNarrowPatchLand(z);
     }
 
     private record MacroBounds(double minT, double maxT, double minH, double maxH,
@@ -181,14 +175,14 @@ public final class WegenerBiomeLocator {
         double reqMaxV = Double.NEGATIVE_INFINITY;
         if (!hasCave && !hasUnknownSurface && hasSurface) {
             for (ClimateZone z : targetZones) {
-                reqMinT = Math.min(reqMinT, zoneMinTempBound(z));
-                reqMaxT = Math.max(reqMaxT, zoneMaxTempBound(z));
-                reqMinH = Math.min(reqMinH, zoneMinHeightBound(z));
-                reqMaxH = Math.max(reqMaxH, zoneMaxHeightBound(z));
-                reqMinP = Math.min(reqMinP, zoneMinPrecipBound(z));
-                reqMaxP = Math.max(reqMaxP, zoneMaxPrecipBound(z));
-                reqMinV = Math.min(reqMinV, zoneMinVBound(z));
-                reqMaxV = Math.max(reqMaxV, zoneMaxVBound(z));
+                reqMinT = Math.min(reqMinT, z.minTemp());
+                reqMaxT = Math.max(reqMaxT, z.maxTemp());
+                reqMinH = Math.min(reqMinH, z.minHeight());
+                reqMaxH = Math.max(reqMaxH, z.maxHeight());
+                reqMinP = Math.min(reqMinP, z.minPrecip());
+                reqMaxP = Math.max(reqMaxP, z.maxPrecip());
+                reqMinV = Math.min(reqMinV, z.minV());
+                reqMaxV = Math.max(reqMaxV, z.maxV());
             }
         } else {
             reqMinT = Double.NEGATIVE_INFINITY;
@@ -427,130 +421,6 @@ public final class WegenerBiomeLocator {
             }
         }
         return null;
-    }
-
-    private static double zoneMinTempBound(ClimateZone z) {
-        return switch (z) {
-            case WARM_OCEAN, MANGROVE_SWAMP -> 18.0;
-            case GREAT_MARSH -> 2.0;
-            case RIVER -> -1.5;
-            case SWAMP -> 0.0;
-            case BEACH -> -3.0;
-            case BOREAL_BOG -> -4.0;
-            case OLD_GROWTH_BIRCH_FOREST -> -1.0;
-            case DARK_FOREST -> 6.5;
-            case CHERRY_GROVE -> 3.5;
-            case BAMBOO_JUNGLE, JUNGLE, SPARSE_JUNGLE -> 15.5;
-            case DESERT -> 14.5;
-            case TEMPERATE_STEPPE -> 1.5;
-            case SUNFLOWER_PLAINS -> 12.5;
-            case SAVANNA, SAVANNA_PLATEAU, WINDSWEPT_SAVANNA, LUKEWARM_OCEAN, DEEP_LUKEWARM_OCEAN -> 11.5;
-            case KELP_FOREST_OCEAN -> 0.5;
-            case HYDROTHERMAL_RIDGE_OCEAN -> -3.5;
-            case REDWOOD_FOREST -> 6.5;
-            case FLOWER_FOREST -> 9.5;
-            case WINDSWEPT_GRAVELLY_HILLS -> 1.5;
-            case GROVE -> -16.0;
-            default -> Double.NEGATIVE_INFINITY;
-        };
-    }
-
-    private static double zoneMaxTempBound(ClimateZone z) {
-        return switch (z) {
-            case ICE_SPIKES -> -15.0;
-            case SNOWY_PLAINS -> -4.0;
-            case FROZEN_PEAKS -> -11.0;
-            case JAGGED_PEAKS -> -6.0;
-            case SNOWY_SLOPES -> -1.5;
-            case GROVE -> -2.0;
-            case SNOWY_TAIGA -> -1.5;
-            case FROZEN_OCEAN, DEEP_FROZEN_OCEAN -> -1.5;
-            case SNOWY_BEACH -> -1.0;
-            case BOREAL_BOG -> 9.0;
-            case GREAT_MARSH -> 33.5;
-            case FROZEN_RIVER -> 0.8;
-            case PERIGLACIAL_BARRENS -> 0.5;
-            case SWAMP -> 25.5;
-            case OLD_GROWTH_BIRCH_FOREST -> 18.5;
-            case DARK_FOREST -> 22.0;
-            case CHERRY_GROVE -> 16.5;
-            case FLOWER_FOREST -> 21.5;
-            case SUNFLOWER_PLAINS -> 18.0;
-            case TUNDRA, FOREST_TUNDRA -> 4.0;
-            case COLD_OCEAN, DEEP_COLD_OCEAN -> 4.5;
-            case KELP_FOREST_OCEAN -> 14.5;
-            case WINDSWEPT_HILLS, WINDSWEPT_GRAVELLY_HILLS, WINDSWEPT_FOREST -> 8.5;
-            case REDWOOD_FOREST -> 15.5;
-            case TEMPERATE_STEPPE -> 16.0;
-            default -> Double.POSITIVE_INFINITY;
-        };
-    }
-
-    private static double zoneMinHeightBound(ClimateZone z) {
-        return switch (z) {
-            case FROZEN_PEAKS, JAGGED_PEAKS, GROVE, STONY_PEAKS -> 120.0;
-            case CHERRY_GROVE -> 95.0;
-            case WINDSWEPT_GRAVELLY_HILLS -> 85.0;
-            case KELP_FOREST_OCEAN -> 10.0;
-            default -> Double.NEGATIVE_INFINITY;
-        };
-    }
-
-    private static double zoneMaxHeightBound(ClimateZone z) {
-        return switch (z) {
-            case KELP_FOREST_OCEAN -> 72.0;
-            case HYDROTHERMAL_RIDGE_OCEAN -> 60.0;
-            case ABYSSAL_TRENCH_OCEAN -> -15.0;
-            case BEACH, SNOWY_BEACH -> 74.0;
-            case STONY_SHORE -> 215.0;
-            case SWAMP, MANGROVE_SWAMP -> 155.0;
-            case BOREAL_BOG -> 120.0;
-            case GREAT_MARSH -> 125.0;
-            case REDWOOD_FOREST -> 185.0;
-            case SUNFLOWER_PLAINS, OLD_GROWTH_BIRCH_FOREST, FLOWER_FOREST -> 145.0;
-            default -> Double.POSITIVE_INFINITY;
-        };
-    }
-
-    private static double zoneMinPrecipBound(ClimateZone z) {
-        return switch (z) {
-            case BOREAL_BOG -> 0.42;
-            case DARK_FOREST, FLOWER_FOREST -> 0.38;
-            case CHERRY_GROVE -> 0.36;
-            case GROVE -> 0.34;
-            case OLD_GROWTH_BIRCH_FOREST, WINDSWEPT_GRAVELLY_HILLS -> 0.22;
-            default -> Double.NEGATIVE_INFINITY;
-        };
-    }
-
-    private static double zoneMaxPrecipBound(ClimateZone z) {
-        return switch (z) {
-            case DESERT -> 0.28;
-            case ICE_SPIKES -> 0.42;
-            case SUNFLOWER_PLAINS -> 0.46;
-            case OLD_GROWTH_BIRCH_FOREST -> 0.55;
-            case FLOWER_FOREST -> 0.78;
-            case CHERRY_GROVE -> 0.82;
-            default -> Double.POSITIVE_INFINITY;
-        };
-    }
-
-    private static double zoneMinVBound(ClimateZone z) {
-        return switch (z) {
-            case SUNFLOWER_PLAINS, CHERRY_GROVE -> 0.76;
-            case MEADOW -> 0.56;
-            case REDWOOD_FOREST -> 0.42;
-            case FLOWER_FOREST -> 0.26;
-            default -> Double.NEGATIVE_INFINITY;
-        };
-    }
-
-    private static double zoneMaxVBound(ClimateZone z) {
-        return switch (z) {
-            case OLD_GROWTH_BIRCH_FOREST -> 0.16;
-            case FLOWER_FOREST -> 0.42;
-            default -> Double.POSITIVE_INFINITY;
-        };
     }
 
     private static Hit probeColumnDirect(int wx, int oy, int wz, SearchSpec spec,
@@ -1131,10 +1001,7 @@ public final class WegenerBiomeLocator {
     }
 
     private static boolean isAlpineZone(ClimateZone z) {
-        return switch (z) {
-            case GROVE, FROZEN_PEAKS, JAGGED_PEAKS, STONY_PEAKS, SNOWY_SLOPES -> true;
-            default -> false;
-        };
+        return ClimateZone.isAlpine(z);
     }
 
     /**

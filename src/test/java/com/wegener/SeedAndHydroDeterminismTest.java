@@ -1522,11 +1522,11 @@ public final class SeedAndHydroDeterminismTest {
             }
         }
 
-        // 曼宁沿程连续流态 0.7.0 Wave 3C D5 重锚：真陡山溪瀑布级联连续性 (-1793,41284)±20 保持连续跌水下泄
+        // 曼宁沿程连续流态 0.9.0 Wave 3 D5 重锚（原 0.7.0 Wave 3C (-1793,41284)±20 随 512m Stage-1 气候对齐与 4×4 宏观地形混合东移 ~244m，阈值不变）：真陡山溪瀑布级联连续性 (-1569,41188)±20 保持连续跌水下泄
         int wfWetCols = 0, wfDryCols = 0, wfCascadeSteps = 0;
         int wfMinW = Integer.MAX_VALUE, wfMaxW = Integer.MIN_VALUE;
-        for (int z = 41264; z <= 41304; z++) {
-            for (int x = -1813; x <= -1773; x++) {
+        for (int z = 41168; z <= 41208; z++) {
+            for (int x = -1589; x <= -1549; x++) {
                 double fh = MacroErosion.finalHeight(x, z);
                 if (fh > 62.0 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < -1e-6) {
                     int wt = WaterFill.top(x, z);
@@ -1536,11 +1536,11 @@ public final class SeedAndHydroDeterminismTest {
                         wfWetCols++;
                         if (wt < wfMinW) wfMinW = wt;
                         if (wt > wfMaxW) wfMaxW = wt;
-                        if (x < -1773 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x + 1, z) < -1e-6) {
+                        if (x < -1549 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x + 1, z) < -1e-6) {
                             int wE = WaterFill.top(x + 1, z);
                             if (wE != WaterFill.NONE && Math.abs(wt - wE) >= 2) wfCascadeSteps++;
                         }
-                        if (z < 41304 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z + 1) < -1e-6) {
+                        if (z < 41208 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z + 1) < -1e-6) {
                             int wS = WaterFill.top(x, z + 1);
                             if (wS != WaterFill.NONE && Math.abs(wt - wS) >= 2) wfCascadeSteps++;
                         }
@@ -1554,7 +1554,7 @@ public final class SeedAndHydroDeterminismTest {
             String.format("山地真陡崖小溪瀑布须保持连续级联下泄: wet=%d dry=%d wRange=[%d..%d] steps=%d",
                 wfWetCols, wfDryCols, wfMinW, wfMaxW, wfCascadeSteps));
 
-        int[][] detPts = {{-11532, -16000}, {-11527, -16000}, {-12375, -18117}, {-14544, -20908}, {-1793, 41284}, {-1734, -2200}};
+        int[][] detPts = {{-11532, -16000}, {-11527, -16000}, {-12375, -18117}, {-14544, -20908}, {-1569, 41188}, {-1734, -2200}};
         double[] hs0 = new double[detPts.length];
         int[] ws0 = new int[detPts.length];
         for (int i = 0; i < detPts.length; i++) {

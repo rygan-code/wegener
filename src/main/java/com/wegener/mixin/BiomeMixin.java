@@ -6,9 +6,13 @@ import com.wegener.climate.ClimateZone;
 import com.wegener.climate.GreatMarshColors;
 import com.wegener.climate.MacroClimate;
 import com.wegener.climate.TundraColors;
+import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
-import com.wegener.worldgen.WaterFill;
+import com.wegener.worldgen.SurfaceBlockPredicates;
+import com.wegener.worldgen.SurfaceMaterialResolver;
+import com.wegener.worldgen.WegenerBiomeLocator;
+import com.wegener.worldgen.WegenerBiomeSource;
 import com.wegener.worldgen.WegenerChunkGenerator;
 import com.wegener.worldgen.WegenerClimateState;
 import com.wegener.worldgen.WegenerClimateSync;
@@ -19,7 +23,6 @@ import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSpecialEffects;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -57,15 +60,6 @@ public abstract class BiomeMixin {
         return (level instanceof ServerLevel || level instanceof WorldGenRegion) && !isWegenerOverworld(level);
     }
 
-    private static boolean isAlpineExposedRock(Block b) {
-        return b == Blocks.STONE || b == Blocks.ANDESITE || b == Blocks.TUFF
-            || b == Blocks.DEEPSLATE || b == Blocks.COBBLED_DEEPSLATE
-            || b == Blocks.COBBLESTONE || b == Blocks.DIORITE
-            || b == Blocks.SMOOTH_BASALT || b == Blocks.BASALT
-            || b == Blocks.BLACKSTONE || b == Blocks.CALCITE
-            || b == Blocks.LIGHT_GRAY_TERRACOTTA;
-    }
-
     @Inject(method = "warmEnoughToRain", at = @At("HEAD"), cancellable = true)
     private void wegener$warmEnoughToRain(BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
         Biome self = (Biome) (Object) this;
@@ -83,7 +77,10 @@ public abstract class BiomeMixin {
                 cir.setReturnValue(t > 0.5);
                 return;
             }
-            if (self.getBaseTemperature() <= 0.0F && specialEffects.getWaterColor() == 3750089) {
+            if (self.getBaseTemperature() <= 0.0F
+                    && (WegenerBiomeSource.isFrozenRiverBiome(self)
+                        || (MacroHydro.isBound()
+                            && WegenerBiomeLocator.columnAt(pos.getX() >> 2, pos.getZ() >> 2).surface() == ClimateZone.FROZEN_RIVER))) {
                 double tr = MacroClimate.riverTemperatureAtHeight(pos.getX(), pos.getZ(), pos.getY() + 0.5);
                 cir.setReturnValue(tr > 0.0);
                 return;
@@ -124,8 +121,8 @@ public abstract class BiomeMixin {
             }
             if (pos.getY() >= 64 && MacroClimate.isBound() && isWegenerOverworld(level)) {
                 Block below = level.getBlockState(pos.below()).getBlock();
-                if (isAlpineExposedRock(below)) {
-                    int policy = WaterFill.alpineRockSnowPolicy(pos.getX(), pos.getZ(), pos.getY() - 1);
+                if (SurfaceBlockPredicates.isAlpineExposedRock(below)) {
+                    int policy = SurfaceMaterialResolver.alpineRockSnowPolicy(pos.getX(), pos.getZ(), pos.getY() - 1);
                     if (policy == 0) {
                         return false;
                     }

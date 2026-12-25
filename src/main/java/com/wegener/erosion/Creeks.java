@@ -2,8 +2,10 @@ package com.wegener.erosion;
 
 import com.wegener.climate.MacroClimate;
 import com.wegener.hydro.MacroHydro;
+import com.wegener.util.HashKeys;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -25,6 +27,10 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class Creeks {
     private Creeks() {}
+
+    private static double hypotFast(double a, double b) {
+        return Math.sqrt(a * a + b * b);
+    }
 
     static final double SEA = 63.0;
     static final int CELL = 512;
@@ -121,12 +127,12 @@ final class Creeks {
                     int ti0 = Math.min(into.xs.length - 2, Math.max(0, intoSeg));
                     double tx = into.xs[ti0 + 1] - into.xs[ti0];
                     double tz = into.zs[ti0 + 1] - into.zs[ti0];
-                    double tl = Math.hypot(tx, tz);
+                    double tl = hypotFast(tx, tz);
                     if (tl > 1e-6) {
                         tx /= tl; tz /= tl;
                         double sxv = xs[nPts - 1] - xs[nPts - 2];
                         double szv = zs[nPts - 1] - zs[nPts - 2];
-                        double segLen = Math.hypot(sxv, szv);
+                        double segLen = hypotFast(sxv, szv);
                         if (segLen > 1e-6 && (sxv * tx + szv * tz) / segLen < 0.25) {
                             xs[nPts - 2] -= tx * (0.35 * segLen);
                             zs[nPts - 2] -= tz * (0.35 * segLen);
@@ -179,14 +185,46 @@ final class Creeks {
             if (t != null) return t;
             int n = cum.length;
             t = new double[n];
-            collectTribs(t, creeksOf(state, cellX, cellZ));
             int r = rank(state, cellX, cellZ);
+            double bx0 = minX + MARGIN - MERGE_D, bx1 = maxX - MARGIN + MERGE_D;
+            double bz0 = minZ + MARGIN - MERGE_D, bz1 = maxZ - MARGIN + MERGE_D;
+            int mask = 0;
+            int unbuilt = 0;
             for (int dz = -2; dz <= 2; dz++) {
                 for (int dx = -2; dx <= 2; dx++) {
-                    if ((dx != 0 || dz != 0) && rank(state, cellX + dx, cellZ + dz) < r
-                            && canCellReachBox(state, cellX + dx, cellZ + dz, minX + MARGIN - MERGE_D, maxX - MARGIN + MERGE_D,
-                                               minZ + MARGIN - MERGE_D, maxZ - MARGIN + MERGE_D)) {
-                        collectTribs(t, creeksOf(state, cellX + dx, cellZ + dz));
+                    if (dx == 0 && dz == 0) continue;
+                    int nx = cellX + dx, nz = cellZ + dz;
+                    if (rank(state, nx, nz) >= r) continue;
+                    if (!canCellReachBox(state, nx, nz, bx0, bx1, bz0, bz1)) continue;
+                    int bit = 1 << ((dz + 2) * 5 + (dx + 2));
+                    mask |= bit;
+                    if (state.cells.get(HashKeys.of(nx, nz)) == null) unbuilt |= bit;
+                }
+            }
+            if (unbuilt != 0) {
+                int start = (int) ((Thread.currentThread().getId() * 7L) & 0x7FFFFFFFL) % 25;
+                for (int rr = r - 1; rr >= 0; rr--) {
+                    for (int step = 0; step < 25; step++) {
+                        int idx25 = (start + step) % 25;
+                        int bit = 1 << idx25;
+                        if ((unbuilt & bit) == 0) continue;
+                        int nx = cellX + (idx25 % 5) - 2, nz = cellZ + (idx25 / 5) - 2;
+                        if (rank(state, nx, nz) != rr) continue;
+                        long nk = HashKeys.of(nx, nz);
+                        if (state.cells.get(nk) == null && !state.cellInFlight.containsKey(nk)) {
+                            creeksOf(state, nx, nz);
+                        }
+                    }
+                }
+            }
+            collectTribs(t, creeksOf(state, cellX, cellZ));
+            if (mask != 0) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    for (int dx = -2; dx <= 2; dx++) {
+                        int bit = 1 << ((dz + 2) * 5 + (dx + 2));
+                        if ((mask & bit) != 0) {
+                            collectTribs(t, creeksOf(state, cellX + dx, cellZ + dz));
+                        }
                     }
                 }
             }
@@ -329,7 +367,13 @@ final class Creeks {
          * 原先按"本列"真实地面逐列限切深：溪面随每列地面跳、同一横断面上也不一样高 → 装饰阶段的跌水坎把 ~27% 的溪水列填成实心。
          * 真实地面只在溪自己的节点上求（溪被查询时，附近地形本就在生成），不在追踪时求（那是冷启动成本大头）。
          */
-        synchronized double[] eff() {
+        double[] eff() {
+            double[] e = eff;
+            if (e != null) return e;
+            return effSlow();
+        }
+
+        private synchronized double[] effSlow() {
             double[] e = eff;
             if (e != null) return e;
             int n = xs.length;
@@ -521,15 +565,45 @@ final class Creeks {
             }
             int r = rank(state, cellX, cellZ);
             double hx = xs[0], hz = zs[0];
+            int mask = 0;
+            int unbuilt = 0;
             for (int dz = -2; dz <= 2; dz++) {
                 for (int dx = -2; dx <= 2; dx++) {
-                    if ((dx == 0 && dz == 0) || rank(state, cellX + dx, cellZ + dz) >= r) continue;
+                    if (dx == 0 && dz == 0) continue;
                     int nx = cellX + dx, nz = cellZ + dz;
+                    if (rank(state, nx, nz) >= r) continue;
                     if (!canCellReach(state, nx, nz, hx, hz, 16.0)) continue;
-                    for (Creek d : creeksOf(state, nx, nz)) {
-                        if (d.into != null && d.intoIdx == idx && d.intoCellX == cellX && d.intoCellZ == cellZ
-                                && Math.min(maxHeadSeg, d.intoSeg + (d.intoT > 0.5 ? 1 : 0)) == 0) {
-                            return true;
+                    int bit = 1 << ((dz + 2) * 5 + (dx + 2));
+                    mask |= bit;
+                    if (state.cells.get(HashKeys.of(nx, nz)) == null) unbuilt |= bit;
+                }
+            }
+            if (unbuilt != 0) {
+                int start = (int) ((Thread.currentThread().getId() * 7L) & 0x7FFFFFFFL) % 25;
+                for (int rr = r - 1; rr >= 0; rr--) {
+                    for (int step = 0; step < 25; step++) {
+                        int idx25 = (start + step) % 25;
+                        int bit = 1 << idx25;
+                        if ((unbuilt & bit) == 0) continue;
+                        int nx = cellX + (idx25 % 5) - 2, nz = cellZ + (idx25 / 5) - 2;
+                        if (rank(state, nx, nz) != rr) continue;
+                        long nk = HashKeys.of(nx, nz);
+                        if (state.cells.get(nk) == null && !state.cellInFlight.containsKey(nk)) {
+                            creeksOf(state, nx, nz);
+                        }
+                    }
+                }
+            }
+            if (mask != 0) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    for (int dx = -2; dx <= 2; dx++) {
+                        int bit = 1 << ((dz + 2) * 5 + (dx + 2));
+                        if ((mask & bit) == 0) continue;
+                        for (Creek d : creeksOf(state, cellX + dx, cellZ + dz)) {
+                            if (d.into != null && d.intoIdx == idx && d.intoCellX == cellX && d.intoCellZ == cellZ
+                                    && Math.min(maxHeadSeg, d.intoSeg + (d.intoT > 0.5 ? 1 : 0)) == 0) {
+                                return true;
+                            }
                         }
                     }
                 }
@@ -706,7 +780,7 @@ final class Creeks {
                             if (iz > bMaxZ) bMaxZ = iz;
                         }
                         v = new VerifiedSeed(true, 0.5 * (bMinX + bMaxX), 0.5 * (bMinZ + bMaxZ),
-                            0.5 * Math.hypot(bMaxX - bMinX, bMaxZ - bMinZ) + TRACE_BOUND + 96.0);
+                            0.5 * hypotFast(bMaxX - bMinX, bMaxZ - bMinZ) + TRACE_BOUND + 96.0);
                     }
                 } else if (kind == 3) {
                     double[] po = GlacialPiedmontLakes.outletInCell(gx, gz);
@@ -777,44 +851,54 @@ final class Creeks {
         final Ponds.State ponds;
         final int[] rank;
         final ConcurrentHashMap<Long, Creek[]> cells = new ConcurrentHashMap<>(1024);
-        final ConcurrentHashMap<Long, Object> cellLocks = new ConcurrentHashMap<>(1024);
+        final ConcurrentHashMap<Long, CompletableFuture<Creek[]>> cellInFlight = new ConcurrentHashMap<>(256);
         final ConcurrentHashMap<Long, SeedEntry[]> seeds = new ConcurrentHashMap<>(1024);
-        final ConcurrentHashMap<Long, double[]> cols = new ConcurrentHashMap<>(8192);   // 列结果 {dist, 半宽, 水位, 深, minS}，无溪 dist=+∞
+        volatile ConcurrentHashMap<Long, double[]> colsHot = new ConcurrentHashMap<>(8192);
+        volatile ConcurrentHashMap<Long, double[]> colsPrev;
+        final Object colsRotateLock = new Object();
         final ConcurrentHashMap<Long, Double> dirs = new ConcurrentHashMap<>(8192);     // 0132 追踪廉价面 dirSurf 缓存
-        final ConcurrentHashMap<Long, GullyCell> gullies = new ConcurrentHashMap<>(1024);
         State(long seed, long epoch) {
             this.seed = seed;
             this.epoch = epoch;
             this.ponds = Ponds.stateFor(seed);
             this.rank = rankPerm(seed);
         }
-    }
 
-    private static final class GullyCell {
-        final double[][][] lines;
-        final double minX, maxX, minZ, maxZ;
-        GullyCell(double[][][] lines, double minX, double maxX, double minZ, double maxZ) {
-            this.lines = lines;
-            this.minX = minX; this.maxX = maxX; this.minZ = minZ; this.maxZ = maxZ;
+        double[] getCol(long k) {
+            double[] v = colsHot.get(k);
+            if (v != null) return v;
+            ConcurrentHashMap<Long, double[]> p = colsPrev;
+            return p != null ? p.get(k) : null;
+        }
+
+        void putCol(long k, double[] v) {
+            ConcurrentHashMap<Long, double[]> h = colsHot;
+            if (h.size() >= COL_CACHE_GEN_MAX) {
+                synchronized (colsRotateLock) {
+                    h = colsHot;
+                    if (h.size() >= COL_CACHE_GEN_MAX) {
+                        colsPrev = h;
+                        h = new ConcurrentHashMap<>(8192);
+                        colsHot = h;
+                    }
+                }
+            }
+            h.put(k, v);
         }
     }
 
     private static final class TileEd {
         final int tx, tz;
         final double maxD;
-        final int nG, nC, nH;
-        final double[] gAx, gAz, gEx, gEz, gL2;
+        final int nC, nH;
         final Creek[] cObj;
         final int[] cSeg;
         final double[] cAx, cAz, cEx, cEz, cL2;
         final double[] hpX, hpZ, hpR;
         TileEd(int tx, int tz, double maxD,
-               double[] gAx, double[] gAz, double[] gEx, double[] gEz, double[] gL2,
                Creek[] cObj, int[] cSeg, double[] cAx, double[] cAz, double[] cEx, double[] cEz, double[] cL2,
                double[] hpX, double[] hpZ, double[] hpR) {
             this.tx = tx; this.tz = tz; this.maxD = maxD;
-            this.nG = gAx.length;
-            this.gAx = gAx; this.gAz = gAz; this.gEx = gEx; this.gEz = gEz; this.gL2 = gL2;
             this.nC = cObj.length;
             this.cObj = cObj; this.cSeg = cSeg;
             this.cAx = cAx; this.cAz = cAz; this.cEx = cEx; this.cEz = cEz; this.cL2 = cL2;
@@ -823,7 +907,7 @@ final class Creeks {
         }
 
         double eval(double x, double z) {
-            if (nG == 0 && nC == 0 && nH == 0) return maxD;
+            if (nC == 0 && nH == 0) return maxD;
             double edge = maxD;
             for (int i = 0; i < nH; i++) {
                 double px = x - hpX[i], pz = z - hpZ[i];
@@ -834,17 +918,6 @@ final class Creeks {
                 if (d < edge) {
                     edge = Math.max(0.0, d);
                     if (edge <= 0.0) return 0.0;
-                }
-            }
-            double edge2 = edge * edge;
-            for (int i = 0; i < nG; i++) {
-                double ax = gAx[i], az = gAz[i], ex = gEx[i], ez = gEz[i], l2 = gL2[i];
-                double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
-                double px = ax + ex * t - x, pz = az + ez * t - z;
-                double d2 = px * px + pz * pz;
-                if (d2 < edge2) {
-                    edge = Math.sqrt(d2);
-                    edge2 = d2;
                 }
             }
             for (int i = 0; i < nC; i++) {
@@ -871,8 +944,9 @@ final class Creeks {
     private static final double[] NO_D = new double[0];
     private static final Creek[] NO_C = new Creek[0];
     private static final int[] NO_I = new int[0];
-    private static final double TILE_R = Math.hypot(8.0, 8.0) + 1e-6;
-    private static final int COL_CACHE_MAX = 96_000;
+    private static final double[] NO_CREEK = {Double.MAX_VALUE, 0.0, 0.0, 0.0, Double.MAX_VALUE, 0.0};
+    private static final double TILE_R = hypotFast(8.0, 8.0) + 1e-6;
+    private static final int COL_CACHE_GEN_MAX = 48_000;
     private static final double EDGE_W_BOUND = 11.0;   // 0132 粗预筛安全半宽上界（实际 W_MAX=9.5）
     private static final java.util.concurrent.atomic.AtomicLong EPOCH = new java.util.concurrent.atomic.AtomicLong();
     private static volatile State STATE = new State(0L, 0L);
@@ -880,15 +954,15 @@ final class Creeks {
     private static final class CellMemo {
         final long[] ck = new long[64];
         final Creek[][] cv = new Creek[64][];
-        final long[] gk = new long[64];
-        final GullyCell[] gv = new GullyCell[64];
+        final long[] chunkK = new long[16];
+        final Creek[][] chunkV = new Creek[16][];
         final long[] dk = new long[256];
         final double[] dv = new double[256];
         final boolean[] dvValid = new boolean[256];
         final long[] atQx = new long[128], atQz = new long[128];
         final double[][] atV = new double[128][];
         final TileEd[] tiles = new TileEd[16];
-        final TileEd[] tilesNoGully = new TileEd[16];
+        final double[] cg5 = new double[5];
         double[] brE = new double[64], brP = new double[64], brW = new double[64];
         int[] capIdx = new int[64];
         double[] fadSk = new double[16], fadF = new double[16];
@@ -905,11 +979,10 @@ final class Creeks {
         CellMemo m = CMEMO.get();
         if (m.gen != st.epoch) {
             java.util.Arrays.fill(m.cv, null);
-            java.util.Arrays.fill(m.gv, null);
+            java.util.Arrays.fill(m.chunkV, null);
             java.util.Arrays.fill(m.dvValid, false);
             java.util.Arrays.fill(m.atV, null);
             java.util.Arrays.fill(m.tiles, null);
-            java.util.Arrays.fill(m.tilesNoGully, null);
             m.gen = st.epoch;
         }
         return m;
@@ -924,11 +997,12 @@ final class Creeks {
         STATE = new State(0L, EPOCH.incrementAndGet());
         if (old != null) {
             old.cells.clear();
-            old.cellLocks.clear();
+            old.cellInFlight.clear();
             old.seeds.clear();
-            old.cols.clear();
+            old.colsHot.clear();
+            ConcurrentHashMap<Long, double[]> prevCols = old.colsPrev;
+            if (prevCols != null) prevCols.clear();
             old.dirs.clear();
-            old.gullies.clear();
         }
     }
 
@@ -964,8 +1038,8 @@ final class Creeks {
                     * (1.0 - sstep01(((lv - h) - 2.5) / 1.5))
                     * (1.0 - sstep01((r[5] - 0.05) / 0.25));
                 if (fade > 0.0) {
-                    double[] ch = MacroHydro.channelGeom(x, z);
-                    if (ch != null && ch[4] < 0.5 && !Double.isNaN(ch[2])) {
+                    double[] ch = cellMemo(st).cg5;
+                    if (MacroHydro.channelGeomInto(x, z, ch) && ch[4] < 0.5 && !Double.isNaN(ch[2])) {
                         fade *= sstep01(((ch[0] - ch[1]) - 2.0) / (STEP * 0.6 - 2.0));
                     }
                     fade *= GreatMarshes.reliefFade(x, z);
@@ -990,8 +1064,8 @@ final class Creeks {
             }
         }
         if (carved < out) {
-            double[] ch = MacroHydro.channelGeom(x, z);
-            if (ch != null && ch[4] < 0.5 && !Double.isNaN(ch[2])) {
+            double[] ch = cellMemo(st).cg5;
+            if (MacroHydro.channelGeomInto(x, z, ch) && ch[4] < 0.5 && !Double.isNaN(ch[2])) {
                 double mhEdge = ch[0] - Math.max(1.0, ch[1]);
                 double underCut = (ch[2] + 1.0) - carved;
                 if (underCut > 0.0) {
@@ -1202,18 +1276,113 @@ final class Creeks {
         return at(STATE, x, z);
     }
 
+    private static boolean canCellReachChunk(State st, int cx, int cz,
+                                             double x0, double x1, double z0, double z1) {
+        Creek[] built = st.cells.get(HashKeys.of(cx, cz));
+        if (built != null) {
+            for (Creek c : built) {
+                if (c.maxX >= x0 && c.minX <= x1 && c.maxZ >= z0 && c.minZ <= z1) return true;
+            }
+            return false;
+        }
+        for (SeedEntry s : cellSeeds(st, cx, cz)) {
+            VerifiedSeed v = s.verified;
+            if (v == null) {
+                double r0 = s.initReach;
+                if (r0 <= 0.0) continue;
+                double dx0 = Math.max(0.0, Math.max(x0 - s.initX, s.initX - x1));
+                double dz0 = Math.max(0.0, Math.max(z0 - s.initZ, s.initZ - z1));
+                if (dx0 * dx0 + dz0 * dz0 > r0 * r0) continue;
+                v = s.verify(st);
+            }
+            if (!v.valid) continue;
+            double sr = v.reach;
+            if (sr <= 0.0) continue;
+            double dx = Math.max(0.0, Math.max(x0 - v.sx, v.sx - x1));
+            double dz = Math.max(0.0, Math.max(z0 - v.sz, v.sz - z1));
+            if (dx * dx + dz * dz <= sr * sr) {
+                if (v.dnMaxProj == Double.POSITIVE_INFINITY) return true;
+                double minProj = ((v.dnCos >= 0.0 ? x0 : x1) - v.sx) * v.dnCos
+                               + ((v.dnSin >= 0.0 ? z0 : z1) - v.sz) * v.dnSin;
+                if (minProj <= v.dnMaxProj) return true;
+            }
+        }
+        return false;
+    }
+
+    private static Creek[] chunkCreeks(State st, CellMemo m, int chunkX, int chunkZ) {
+        long ck = HashKeys.of(chunkX, chunkZ);
+        int slot = (chunkX * 31 + chunkZ) & 15;
+        Creek[] cached = m.chunkV[slot];
+        if (cached != null && m.chunkK[slot] == ck) return cached;
+        double x0 = chunkX * 16.0, x1 = x0 + 16.0;
+        double z0 = chunkZ * 16.0, z1 = z0 + 16.0;
+        int cx = chunkX >> 5, cz = chunkZ >> 5;
+        int reachMask = 0;
+        int unbuiltMask = 0;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                int gx = cx + dx, gz = cz + dz;
+                int bit = 1 << ((dz + 2) * 5 + (dx + 2));
+                if ((dx == 0 && dz == 0) || canCellReachChunk(st, gx, gz, x0, x1, z0, z1)) {
+                    reachMask |= bit;
+                    if (st.cells.get(HashKeys.of(gx, gz)) == null) {
+                        unbuiltMask |= bit;
+                    }
+                }
+            }
+        }
+        if (unbuiltMask != 0) {
+            int start = (int) ((Thread.currentThread().getId() * 7L) & 0x7FFFFFFFL) % 25;
+            for (int r = 3; r >= 0; r--) {
+                for (int step = 0; step < 25; step++) {
+                    int idx = (start + step) % 25;
+                    int bit = 1 << idx;
+                    if ((unbuiltMask & bit) == 0) continue;
+                    int gx = cx + (idx % 5) - 2;
+                    int gz = cz + (idx / 5) - 2;
+                    if (rank(st, gx, gz) != r) continue;
+                    long cellKey = HashKeys.of(gx, gz);
+                    if (st.cells.get(cellKey) == null && !st.cellInFlight.containsKey(cellKey)) {
+                        creeksOf(st, gx, gz);
+                    }
+                }
+            }
+        }
+        List<Creek> out = null;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                int bit = 1 << ((dz + 2) * 5 + (dx + 2));
+                if ((reachMask & bit) == 0) continue;
+                for (Creek c : creeksOf(st, cx + dx, cz + dz)) {
+                    if (c.maxX < x0 || c.minX > x1 || c.maxZ < z0 || c.minZ > z1) continue;
+                    if (out == null) out = new ArrayList<>(4);
+                    out.add(c);
+                }
+            }
+        }
+        Creek[] res = out == null ? NONE : out.toArray(NONE);
+        m.chunkK[slot] = ck;
+        m.chunkV[slot] = res;
+        return res;
+    }
+
     private static double[] at(State st, double x, double z) {
         long qx = (long) Math.floor(x * 4.0), qz = (long) Math.floor(z * 4.0);
         CellMemo m = cellMemo(st);
         int slot = slot128(qx, qz);
         double[] mv = m.atV[slot];
         if (mv != null && m.atQx[slot] == qx && m.atQz[slot] == qz) return mv;
-        long k = com.wegener.util.HashKeys.of(qx, qz);
-        double[] r = st.cols.get(k);
+        Creek[] cc = chunkCreeks(st, m, (int) (qx >> 6), (int) (qz >> 6));
+        if (cc.length == 0) {
+            m.atQx[slot] = qx; m.atQz[slot] = qz; m.atV[slot] = NO_CREEK;
+            return NO_CREEK;
+        }
+        long k = HashKeys.of(qx, qz);
+        double[] r = st.getCol(k);
         if (r == null) {
-            r = atUncached(st, qx * 0.25, qz * 0.25);
-            if (st.cols.size() > COL_CACHE_MAX) st.cols.clear();
-            st.cols.put(k, r);
+            r = atUncached(st, m, qx * 0.25, qz * 0.25, cc);
+            st.putCol(k, r);
         }
         m.atQx[slot] = qx; m.atQz[slot] = qz; m.atV[slot] = r;
         return r;
@@ -1224,30 +1393,29 @@ final class Creeks {
      *（at() 只在溪的包围盒内算，盒外一律"无溪"，谷—岭高度在盒边跳变成直线/方框）。
      */
     static double edgeDistance(double x, double z, double maxD) {
-        return edgeDistance(x, z, maxD, true);
+        return edgeDistance(x, z, maxD, false);
     }
 
-    /** 0090 withGullies=false：只算有水小溪（起伏层渐隐用——干沟无水，不需要渐隐）。 */
+    /** 0090 仅计算有水小溪槽边距离（干沟子系统已移除；保留 boolean 签名兼容现有调用点）。 */
     static double edgeDistance(double x, double z, double maxD, boolean withGullies) {
         State st = STATE;
-        if (!withGullies && maxD <= MARGIN - EDGE_W_BOUND) {
+        if (maxD <= MARGIN - EDGE_W_BOUND) {
             double[] r = at(st, x, z);
             return Math.min(maxD, Math.max(0.0, r[0] - r[1]));
         }
         int tx = Math.floorDiv((int) Math.floor(x), 16);
         int tz = Math.floorDiv((int) Math.floor(z), 16);
         CellMemo m = cellMemo(st);
-        TileEd[] arr = withGullies ? m.tiles : m.tilesNoGully;
         int slot = (tx * 31 + tz) & 15;
-        TileEd tile = arr[slot];
+        TileEd tile = m.tiles[slot];
         if (tile == null || tile.tx != tx || tile.tz != tz || tile.maxD != maxD) {
-            tile = buildTileEd(st, tx, tz, maxD, withGullies);
-            arr[slot] = tile;
+            tile = buildTileEd(st, tx, tz, maxD);
+            m.tiles[slot] = tile;
         }
         return tile.eval(x, z);
     }
 
-    private static TileEd buildTileEd(State st, int tx, int tz, double maxD, boolean withGullies) {
+    private static TileEd buildTileEd(State st, int tx, int tz, double maxD) {
         double tx0 = tx * 16.0, tx1 = tx0 + 16.0;
         double tz0 = tz * 16.0, tz1 = tz0 + 16.0;
         double pcx = tx0 + 8.0, pcz = tz0 + 8.0;
@@ -1255,54 +1423,14 @@ final class Creeks {
         int qx = (pcx - cx * CELL < CELL * 0.5) ? -1 : 1;
         int qz = (pcz - cz * CELL < CELL * 0.5) ? -1 : 1;
         double tileUpper = maxD;
-        List<double[][]> candG = null;
         List<Creek> candC = null;
-        if (withGullies) {
-            for (int ord = 0; ord < RING_DX.length; ord++) {
-                int gx = cx + RING_DX[ord] * qx, gz = cz + RING_DZ[ord] * qz;
-                double gReach = GULLY_STEPS * GULLY_STEP + tileUpper + TILE_R;
-                double gdx = Math.max(0.0, Math.max(gx * CELL - pcx, pcx - (gx + 1) * CELL));
-                double gdz = Math.max(0.0, Math.max(gz * CELL - pcz, pcz - (gz + 1) * CELL));
-                if (gdx * gdx + gdz * gdz <= gReach * gReach) {
-                    GullyCell gc = gulliesCellOf(st, gx, gz);
-                    if (gc.lines.length > 0) {
-                        double cbdx = Math.max(0.0, Math.max(gc.minX - tx1, tx0 - gc.maxX));
-                        double cbdz = Math.max(0.0, Math.max(gc.minZ - tz1, tz0 - gc.maxZ));
-                        if (cbdx * cbdx + cbdz * cbdz <= (tileUpper + 1e-4) * (tileUpper + 1e-4)) {
-                            for (double[][] g : gc.lines) {
-                                double bdx = Math.max(0.0, Math.max(g[2][0] - tx1, tx0 - g[2][1]));
-                                double bdz = Math.max(0.0, Math.max(g[2][2] - tz1, tz0 - g[2][3]));
-                                double upTol = tileUpper + 1e-4;
-                                if (bdx * bdx + bdz * bdz > upTol * upTol) continue;
-                                if (candG == null) candG = new ArrayList<>();
-                                candG.add(g);
-                                double[] xs = g[0], zs = g[1];
-                                double minC2 = Double.MAX_VALUE;
-                                for (int i = 0; i + 1 < xs.length; i++) {
-                                    double ax = xs[i], az = zs[i], ex = xs[i + 1] - ax, ez = zs[i + 1] - az;
-                                    double l2 = ex * ex + ez * ez;
-                                    double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((pcx - ax) * ex + (pcz - az) * ez) / l2));
-                                    double px = ax + ex * t - pcx, pz = az + ez * t - pcz;
-                                    double d2 = px * px + pz * pz;
-                                    if (d2 < minC2) minC2 = d2;
-                                }
-                                if (minC2 < Double.MAX_VALUE) {
-                                    double bound = Math.sqrt(minC2) + TILE_R + 1e-4;
-                                    if (bound < tileUpper) tileUpper = bound;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
         int checkedMask = 0;
         for (int pass = 0; pass < 2; pass++) {
             for (int ord = 0; ord < RING_DX.length; ord++) {
                 int bit = 1 << ord;
                 if ((checkedMask & bit) != 0) continue;
                 int gx = cx + RING_DX[ord] * qx, gz = cz + RING_DZ[ord] * qz;
-                if (pass == 0 && ord > 0 && st.cells.get(com.wegener.util.HashKeys.of(gx, gz)) == null) continue;
+                if (pass == 0 && ord > 0 && st.cells.get(HashKeys.of(gx, gz)) == null) continue;
                 checkedMask |= bit;
                 double cPadCenter = tileUpper + TILE_R + EDGE_W_BOUND - MARGIN;
                 if (ord == 0 || canCellReach(st, gx, gz, pcx, pcz, cPadCenter)) {
@@ -1360,46 +1488,6 @@ final class Creeks {
                             double bound = Math.sqrt(minC2) + TILE_R + 1e-4;
                             if (bound < tileUpper) tileUpper = bound;
                         }
-                    }
-                }
-            }
-        }
-        int gCnt = 0;
-        double gTol2 = (tileUpper + 1e-4) * (tileUpper + 1e-4);
-        if (candG != null) {
-            for (double[][] g : candG) {
-                double bdx = Math.max(0.0, Math.max(g[2][0] - tx1, tx0 - g[2][1]));
-                double bdz = Math.max(0.0, Math.max(g[2][2] - tz1, tz0 - g[2][3]));
-                if (bdx * bdx + bdz * bdz > gTol2) continue;
-                double[] xs = g[0], zs = g[1];
-                for (int i = 0; i + 1 < xs.length; i++) {
-                    double x0 = xs[i], x1 = xs[i + 1], z0 = zs[i], z1 = zs[i + 1];
-                    double dx = Math.max(0.0, Math.max(Math.min(x0, x1) - tx1, tx0 - Math.max(x0, x1)));
-                    double dz = Math.max(0.0, Math.max(Math.min(z0, z1) - tz1, tz0 - Math.max(z0, z1)));
-                    if (dx * dx + dz * dz <= gTol2) gCnt++;
-                }
-            }
-        }
-        double[] gAx = gCnt == 0 ? NO_D : new double[gCnt];
-        double[] gAz = gCnt == 0 ? NO_D : new double[gCnt];
-        double[] gEx = gCnt == 0 ? NO_D : new double[gCnt];
-        double[] gEz = gCnt == 0 ? NO_D : new double[gCnt];
-        double[] gL2 = gCnt == 0 ? NO_D : new double[gCnt];
-        if (gCnt > 0) {
-            int gi = 0;
-            for (double[][] g : candG) {
-                double bdx = Math.max(0.0, Math.max(g[2][0] - tx1, tx0 - g[2][1]));
-                double bdz = Math.max(0.0, Math.max(g[2][2] - tz1, tz0 - g[2][3]));
-                if (bdx * bdx + bdz * bdz > gTol2) continue;
-                double[] xs = g[0], zs = g[1];
-                for (int i = 0; i + 1 < xs.length; i++) {
-                    double x0 = xs[i], x1 = xs[i + 1], z0 = zs[i], z1 = zs[i + 1];
-                    double dx = Math.max(0.0, Math.max(Math.min(x0, x1) - tx1, tx0 - Math.max(x0, x1)));
-                    double dz = Math.max(0.0, Math.max(Math.min(z0, z1) - tz1, tz0 - Math.max(z0, z1)));
-                    if (dx * dx + dz * dz <= gTol2) {
-                        double ex = x1 - x0, ez = z1 - z0;
-                        gAx[gi] = x0; gAz[gi] = z0; gEx[gi] = ex; gEz[gi] = ez; gL2[gi] = ex * ex + ez * ez;
-                        gi++;
                     }
                 }
             }
@@ -1475,7 +1563,7 @@ final class Creeks {
                 }
             }
         }
-        return new TileEd(tx, tz, maxD, gAx, gAz, gEx, gEz, gL2, cObj, cSeg, cAx, cAz, cEx, cEz, cL2, hpX, hpZ, hpR);
+        return new TileEd(tx, tz, maxD, cObj, cSeg, cAx, cAz, cEx, cEz, cL2, hpX, hpZ, hpR);
     }
 
     private static final int[] RING_DX = {
@@ -1493,178 +1581,6 @@ final class Creeks {
     private static final int[] RING3_DZ = {
         0, 3, 1, 3, 2, 3, 3, 0, -3, 1, -3, 3, -1, -1, -3, 2, -3, 3, -2, -2, -3, 3, -3, -3
     };
-
-    private static double edgeDistanceDirect(State st, double x, double z, double maxD, boolean withGullies) {
-        long qx4 = (long) Math.floor(x * 4.0), qz4 = (long) Math.floor(z * 4.0);
-        boolean exactQuant = (qx4 * 0.25 == x) && (qz4 * 0.25 == z);
-        double[] cached = exactQuant ? st.cols.get(com.wegener.util.HashKeys.of(qx4, qz4)) : null;
-        double edge = maxD;
-        if (cached != null) {
-            edge = Math.min(edge, Math.max(0.0, cached[0] - cached[1]));
-            if (edge <= 0) return 0;
-        }
-        boolean checkCreeks = cached == null || maxD > MARGIN - EDGE_W_BOUND;
-        int cx = Math.floorDiv((int) Math.floor(x), CELL), cz = Math.floorDiv((int) Math.floor(z), CELL);
-        int qx = (x - cx * CELL < CELL * 0.5) ? -1 : 1;
-        int qz = (z - cz * CELL < CELL * 0.5) ? -1 : 1;
-        for (int ord = 0; ord < RING_DX.length; ord++) {
-            int odx = RING_DX[ord] * qx;
-            int odz = RING_DZ[ord] * qz;
-            int gx = cx + odx, gz = cz + odz;
-            {
-                double gReach = GULLY_STEPS * GULLY_STEP + edge;
-                double gdx = Math.max(0.0, Math.max(gx * CELL - x, x - (gx + 1) * CELL));
-                double gdz = Math.max(0.0, Math.max(gz * CELL - z, z - (gz + 1) * CELL));
-                if (withGullies && gdx * gdx + gdz * gdz <= gReach * gReach) {
-                    GullyCell gc = gulliesCellOf(st, gx, gz);
-                    double edge2 = edge * edge;
-                    double cbdx = Math.max(0.0, Math.max(gc.minX - x, x - gc.maxX));
-                    double cbdz = Math.max(0.0, Math.max(gc.minZ - z, z - gc.maxZ));
-                    if (gc.lines.length > 0 && cbdx * cbdx + cbdz * cbdz < edge2) {
-                        for (double[][] g : gc.lines) {   // 干沟（无水），宽 0
-                            edge2 = edge * edge;
-                            double bdx = Math.max(0.0, Math.max(g[2][0] - x, x - g[2][1]));
-                            double bdz = Math.max(0.0, Math.max(g[2][2] - z, z - g[2][3]));
-                            if (bdx * bdx + bdz * bdz >= edge2) continue;
-                            double[] xs = g[0], zs = g[1];
-                            for (int i = 0; i + 1 < xs.length; i++) {
-                                double ax = xs[i], az = zs[i], ex = xs[i + 1] - ax, ez = zs[i + 1] - az;
-                                double l2 = ex * ex + ez * ez;
-                                double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
-                                double px = ax + ex * t - x, pz = az + ez * t - z;
-                                double d2 = px * px + pz * pz;
-                                if (d2 < edge2) {
-                                    edge = Math.sqrt(d2);
-                                    edge2 = d2;
-                                }
-                            }
-                        }
-                    }
-                }
-                double cPad = edge + EDGE_W_BOUND - MARGIN;
-                if (checkCreeks && (ord == 0 || canCellReach(st, gx, gz, x, z, cPad))) for (Creek c : creeksOf(st, gx, gz)) {
-                    if (x < c.minX - cPad || x > c.maxX + cPad || z < c.minZ - cPad || z > c.maxZ + cPad) continue;
-                    int ns = c.sx.length;
-                    for (int k = 0; k + 1 < ns; k++) {
-                        double ax = c.sx[k], az = c.sz[k], ex = c.sx[k + 1] - ax, ez = c.sz[k + 1] - az;
-                        double l2 = ex * ex + ez * ez;
-                        double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
-                        double px = ax + ex * t - x, pz = az + ez * t - z;
-                        double d2 = px * px + pz * pz;
-                        double lim = edge + EDGE_W_BOUND;
-                        if (d2 >= lim * lim) continue;
-                        double d = Math.sqrt(d2) - c.halfWidth(c.sp[k] + (c.sp[k + 1] - c.sp[k]) * t);
-                        if (d < edge) {
-                            edge = Math.max(0, d);
-                            if (edge <= 0) return 0;
-                        }
-                    }
-                    cPad = edge + EDGE_W_BOUND - MARGIN;
-                }
-            }
-        }
-        if (checkCreeks && edge + EDGE_W_BOUND > 85.0) {
-            for (int ord = 0; ord < RING3_DX.length; ord++) {
-                double rLim = edge + EDGE_W_BOUND;
-                if (rLim <= 85.0) break;
-                int gx = cx + RING3_DX[ord] * qx, gz = cz + RING3_DZ[ord] * qz;
-                double safeX0 = (gx - 2) * (double) CELL + 85.0, safeX1 = (gx + 3) * (double) CELL - 85.0;
-                double safeZ0 = (gz - 2) * (double) CELL + 85.0, safeZ1 = (gz + 3) * (double) CELL - 85.0;
-                double sdx = Math.max(0.0, Math.max(safeX0 - x, x - safeX1));
-                double sdz = Math.max(0.0, Math.max(safeZ0 - z, z - safeZ1));
-                if (sdx * sdx + sdz * sdz > rLim * rLim) continue;
-                double cPad = rLim - MARGIN;
-                if (canCellReach(st, gx, gz, x, z, cPad)) for (Creek c : creeksOf(st, gx, gz)) {
-                    if (x < c.minX - cPad || x > c.maxX + cPad || z < c.minZ - cPad || z > c.maxZ + cPad) continue;
-                    int ns = c.sx.length;
-                    for (int k = 0; k + 1 < ns; k++) {
-                        double ax = c.sx[k], az = c.sz[k], ex = c.sx[k + 1] - ax, ez = c.sz[k + 1] - az;
-                        double l2 = ex * ex + ez * ez;
-                        double t = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
-                        double px = ax + ex * t - x, pz = az + ez * t - z;
-                        double d2 = px * px + pz * pz;
-                        double lim = edge + EDGE_W_BOUND;
-                        if (d2 >= lim * lim) continue;
-                        double d = Math.sqrt(d2) - c.halfWidth(c.sp[k] + (c.sp[k + 1] - c.sp[k]) * t);
-                        if (d < edge) {
-                            edge = Math.max(0, d);
-                            if (edge <= 0) return 0;
-                        }
-                    }
-                    cPad = edge + EDGE_W_BOUND - MARGIN;
-                }
-            }
-        }
-        return edge;
-    }
-
-    // ===== 0083 干沟（季节性/无水的一级沟谷）=====
-
-    static final double GULLY_PER_P = 22, GULLY_STEP = 20;   // 每格沟源 ≈ 22·降水（小溪 8·降水）；每步 20 格
-    static final int GULLY_STEPS = 12;                      // 最长 240 格（< 1 格，查询窗 3×3）
-    private static final double[][][] NO_GULLY = new double[0][][];
-    private static final GullyCell NO_GULLY_CELL = new GullyCell(NO_GULLY, 1e300, -1e300, 1e300, -1e300);
-
-    /**
-     * 粗格 (cx,cz) 的干沟：{xs, zs, 包围盒 {minX, maxX, minZ, maxZ}}。从格内随机沟源沿廉价面下坡追（同小溪的取向面），碰到河/溪/湖或停滞即止。
-     * 只给谷—岭地形用（不灌水、不下刻）：现实里一级沟谷大多是季节性干沟，地形上照样是一条条汇聚的沟——小溪太稀，谷—岭只在少数溪旁成形。
-     */
-    static double[][][] gulliesOf(State st, int cx, int cz) {
-        return gulliesCellOf(st, cx, cz).lines;
-    }
-
-    private static GullyCell gulliesCellOf(State st, int cx, int cz) {
-        CellMemo m = cellMemo(st);
-        long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
-        int slot = (cx * 31 + cz) & 63;
-        if (m.gk[slot] == kk && m.gv[slot] != null) return m.gv[slot];
-        long k = com.wegener.util.HashKeys.of(cx, cz);
-        GullyCell g = st.gullies.get(k);
-        if (g == null) {
-            g = buildGullies(st, cx, cz);
-            if (st.gullies.size() > 48_000) st.gullies.clear();
-            GullyCell prev = st.gullies.putIfAbsent(k, g);
-            if (prev != null) g = prev;
-        }
-        m.gk[slot] = kk;
-        m.gv[slot] = g;
-        return g;
-    }
-
-    private static GullyCell buildGullies(State st, int cx, int cz) {
-        double ccx = cx * CELL + CELL / 2.0, ccz = cz * CELL + CELL / 2.0;
-        if (MacroHydro.isSeaOrLakeCell(ccx, ccz)) return NO_GULLY_CELL;
-        double p = MacroHydro.cellRunoffP(cx, cz);   // 0086 山地产流
-        int n = (int) Math.floor(GULLY_PER_P * Math.max(0.08, p) + hash01(st.seed, cx, cz, 9001));
-        List<double[][]> out = new ArrayList<>();
-        double[] xs = new double[GULLY_STEPS + 1], zs = new double[GULLY_STEPS + 1];
-        double cMinX = 1e300, cMaxX = -1e300, cMinZ = 1e300, cMaxZ = -1e300;
-        for (int i = 0; i < n; i++) {
-            double x = cx * CELL + hash01(st.seed, cx, cz, 9003 + 2 * i) * CELL;
-            double z = cz * CELL + hash01(st.seed, cx, cz, 9004 + 2 * i) * CELL;
-            int m = 0;
-            for (int step = 0; step <= GULLY_STEPS; step++) {
-                xs[m] = x; zs[m] = z; m++;
-                if (step == GULLY_STEPS || !Double.isNaN(joinLevel(x, z))) break;
-                double px = snap(x), pz = snap(z), s0 = dirSurf(st, px, pz);
-                if (s0 < SEA + 1) break;
-                double gx = dirSurf(st, px + GRAD, pz) - s0, gz = dirSurf(st, px, pz + GRAD) - s0, gl = Math.sqrt(gx * gx + gz * gz);
-                if (gl < 0.05) break;   // 平地/洼地：停
-                x -= gx / gl * GULLY_STEP;
-                z -= gz / gl * GULLY_STEP;
-            }
-            if (m < 3) continue;
-            double[][] sm = smooth(java.util.Arrays.copyOf(xs, m), java.util.Arrays.copyOf(zs, m));   // 0096 切角平滑
-            double[] gx2 = sm[0], gz2 = sm[1];
-            m = gx2.length;
-            double mnx = Double.MAX_VALUE, mxx = -Double.MAX_VALUE, mnz = Double.MAX_VALUE, mxz = -Double.MAX_VALUE;
-            for (int j = 0; j < m; j++) { mnx = Math.min(mnx, gx2[j]); mxx = Math.max(mxx, gx2[j]); mnz = Math.min(mnz, gz2[j]); mxz = Math.max(mxz, gz2[j]); }
-            cMinX = Math.min(cMinX, mnx); cMaxX = Math.max(cMaxX, mxx);
-            cMinZ = Math.min(cMinZ, mnz); cMaxZ = Math.max(cMaxZ, mxz);
-            out.add(new double[][] {gx2, gz2, {mnx, mxx, mnz, mxz}});
-        }
-        return out.isEmpty() ? NO_GULLY_CELL : new GullyCell(out.toArray(NO_GULLY), cMinX, cMaxX, cMinZ, cMaxZ);
-    }
 
     /** 0132 预筛单元 (cx,cz) 的所有潜在溪源条目，免建不可达远邻格。 */
     private static SeedEntry[] cellSeeds(State st, int cx, int cz) {
@@ -1862,10 +1778,8 @@ final class Creeks {
         return sk + maxLift;
     }
 
-    private static double[] atUncached(State st, double x, double z) {
-        int cx = Math.floorDiv((int) Math.floor(x), CELL), cz = Math.floorDiv((int) Math.floor(z), CELL);
+    private static double[] atUncached(State st, CellMemo m, double x, double z, Creek[] cc) {
         double best = Double.MAX_VALUE, bw = 0, blv = 0, bd = 0, bsInc = 0, edge = Double.MAX_VALUE, minS0 = Double.MAX_VALUE;
-        CellMemo m = cellMemo(st);
         double[] brE = m.brE, brP = m.brP, brW = m.brW;
         int[] capIdx = m.capIdx;
         int nBr = 0, nCap = 0;
@@ -1873,10 +1787,7 @@ final class Creeks {
         final double margin2 = MARGIN * MARGIN;
         double[] fadSk = m.fadSk, fadF = m.fadF;
         int nFad = 0;
-        for (int dz = -2; dz <= 2; dz++) {
-            for (int dx = -2; dx <= 2; dx++) {
-                if ((dx != 0 || dz != 0) && !canCellReach(st, cx + dx, cz + dz, x, z, 0.0)) continue;
-                for (Creek c : creeksOf(st, cx + dx, cz + dz)) {
+        for (Creek c : cc) {
                     if (x < c.minX || x > c.maxX || z < c.minZ || z > c.maxZ) continue;
                     boolean nearHead = Math.abs(x - c.xs[0]) <= 32.0 && Math.abs(z - c.zs[0]) <= 32.0;
                     if (nearHead) {
@@ -2042,8 +1953,6 @@ final class Creeks {
                             bsInc = sInc;
                         }
                     }
-                }
-            }
         }
         if (minS0 < Double.MAX_VALUE && nBr > 0 && maxBrP > minS0) {
             minS0 = liftBankFloor(minS0, nBr, brE, brP, brW, nCap, capIdx);
@@ -2061,6 +1970,7 @@ final class Creeks {
             }
         }
         if (keepFad == 0) {
+            if (best == Double.MAX_VALUE && minS0 == Double.MAX_VALUE) return NO_CREEK;
             return new double[]{best, bw, blv, bd, minS0, bsInc};
         }
         double[] res = new double[6 + 2 * keepFad];
@@ -2080,28 +1990,39 @@ final class Creeks {
 
     static Creek[] creeksOf(State st, int cx, int cz) {
         CellMemo m = cellMemo(st);
-        long kk = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        long k = HashKeys.of(cx, cz);
         int slot = (cx * 31 + cz) & 63;
-        if (m.ck[slot] == kk && m.cv[slot] != null) return m.cv[slot];
-        long k = com.wegener.util.HashKeys.of(cx, cz);
+        if (m.ck[slot] == k && m.cv[slot] != null) return m.cv[slot];
         Creek[] c = st.cells.get(k);
         if (c == null) {
-            Object lock = st.cellLocks.computeIfAbsent(k, __ -> new Object());
-            synchronized (lock) {
-                try {
-                    c = st.cells.get(k);
-                    if (c == null) {
-                        c = build(st, cx, cz);
-                        if (st.cells.size() > 48_000) st.cells.clear();
-                        Creek[] prev = st.cells.putIfAbsent(k, c);
-                        if (prev != null) c = prev;
+            CompletableFuture<Creek[]> existing = st.cellInFlight.get(k);
+            if (existing != null) {
+                c = existing.join();
+            } else {
+                CompletableFuture<Creek[]> mine = new CompletableFuture<>();
+                existing = st.cellInFlight.putIfAbsent(k, mine);
+                if (existing != null) {
+                    c = existing.join();
+                } else {
+                    try {
+                        c = st.cells.get(k);
+                        if (c == null) {
+                            c = build(st, cx, cz);
+                            if (st.cells.size() > 48_000) st.cells.clear();
+                            Creek[] prev = st.cells.putIfAbsent(k, c);
+                            if (prev != null) c = prev;
+                        }
+                        mine.complete(c);
+                    } catch (Throwable t) {
+                        mine.completeExceptionally(t);
+                        throw t;
+                    } finally {
+                        st.cellInFlight.remove(k, mine);
                     }
-                } finally {
-                    st.cellLocks.remove(k, lock);
                 }
             }
         }
-        m.ck[slot] = kk;
+        m.ck[slot] = k;
         m.cv[slot] = c;
         return c;
     }
@@ -2423,7 +2344,7 @@ final class Creeks {
                 && com.wegener.terrain.macro.MacroTerrain.isPorousActiveVolcanoUpper(x, z)) {
             return null;
         }
-        if (MacroHydro.finalHeight(snap(x), snap(z)) < SEA + (aimTarget != null ? 0.4 : 2.0)) return null;   // 海/海边（陆海按河槽面判，见下；吸附格点与 dirSurf 共用缓存）
+        if (MacroHydro.finalHeightProbe(snap(x), snap(z)) < SEA + (aimTarget != null ? 0.4 : 2.0)) return null;   // 海/海边（陆海按河槽面判，见下；吸附格点与 dirSurf 共用缓存）
         double h = dirSurf(state, x, z);
         boolean mtnTrace = head == null && maxSteps >= MTN_MAX_STEPS;
         int stepCap = mtnTrace ? maxSteps * 2 : maxSteps;
@@ -2553,8 +2474,8 @@ final class Creeks {
             int cdir = MacroHydro.cellDir(x, z);
             boolean spillSteered = false;
             if (mtnTrace && spillFrom >= 0 && aimTarget == null) {
-                double[] cg = MacroHydro.channelGeom(x, z);
-                if (cg != null && cg[4] < 0.5 && !Double.isNaN(cg[2]) && cg[2] <= lvMin + JOIN_RISE && cg[0] > cg[1] + 2.0) {
+                double[] cg = cellMemo(state).cg5;
+                if (MacroHydro.channelGeomInto(x, z, cg) && cg[4] < 0.5 && !Double.isNaN(cg[2]) && cg[2] <= lvMin + JOIN_RISE && cg[0] > cg[1] + 2.0) {
                     double da = MacroHydro.channelDist(x + 6, z), db = MacroHydro.channelDist(x - 6, z);
                     double dc = MacroHydro.channelDist(x, z + 6), dd = MacroHydro.channelDist(x, z - 6);
                     if (!Double.isNaN(da) && !Double.isNaN(db) && !Double.isNaN(dc) && !Double.isNaN(dd)) {
@@ -2644,8 +2565,8 @@ final class Creeks {
                         if (mtnTrace && inL > 1e-6) {
                             inX /= inL; inZ /= inL;
                             if (nx * inX + nz * inZ < 0.35) {
-                                double[] cg = MacroHydro.channelGeom(x, z);
-                                if (cg != null && cg[4] < 0.5 && !Double.isNaN(cg[2]) && cg[2] <= lvMin + JOIN_RISE) {
+                                double[] cg = cellMemo(state).cg5;
+                                if (MacroHydro.channelGeomInto(x, z, cg) && cg[4] < 0.5 && !Double.isNaN(cg[2]) && cg[2] <= lvMin + JOIN_RISE) {
                                     nx += 0.65 * wb * inX;
                                     nz += 0.65 * wb * inZ;
                                     double l = Math.sqrt(nx * nx + nz * nz);
@@ -2758,8 +2679,8 @@ final class Creeks {
                 if (cliW >= 0.35) {
                     // 海蚀崖入海口：不向外延伸 96 格平缓沙嘴坡道，直接在崖边 12–16 格陡降成瀑布跌入大海
                     double hTop = hs[n - 1];
-                    double stepRun = Math.max(12.0, Math.min(20.0, Math.hypot(dpx0, dpz0)));
-                    double dirLen = Math.hypot(dpx0, dpz0);
+                    double dirLen = hypotFast(dpx0, dpz0);
+                    double stepRun = Math.max(12.0, Math.min(20.0, dirLen));
                     double cux = dirLen > 1e-6 ? dpx0 / dirLen : rx;
                     double cuz = dirLen > 1e-6 ? dpz0 / dirLen : rz;
                     final int cliffSteps = 4;
@@ -2907,9 +2828,8 @@ final class Creeks {
             v = cached;
         } else {
             double sx = kx * 0.25, sz = kz * 0.25;
-            double hm = MacroHydro.finalHeight(sx, sz);
-            double fsH = MountainFastScape.applyMacroBase(sx, sz, hm, 0.0);
-            v = MacroErosion.applyStage2Denudation(sx, sz, hm, hm, fsH);
+            double hm = MacroHydro.finalHeightProbe(sx, sz);
+            v = MountainFastScape.applyMacroBase(sx, sz, hm, 0.0);
             if (st.dirs.size() > 48_000) st.dirs.clear();
             Double prev = st.dirs.putIfAbsent(k, v);
             if (prev != null) v = prev;
@@ -2953,8 +2873,8 @@ final class Creeks {
             while (remLead > 1e-6 && seg + 1 < target.xs.length) {
                 double ex = target.xs[seg + 1] - cx0;
                 double ez = target.zs[seg + 1] - cz0;
-                double remSeg = Math.hypot(ex, ez);
-                double segLenTotal = Math.hypot(target.xs[seg + 1] - target.xs[seg], target.zs[seg + 1] - target.zs[seg]);
+                double remSeg = hypotFast(ex, ez);
+                double segLenTotal = hypotFast(target.xs[seg + 1] - target.xs[seg], target.zs[seg + 1] - target.zs[seg]);
                 if (remSeg >= remLead && segLenTotal > 1e-9) {
                     t = Math.min(1.0, t + remLead / segLenTotal);
                     cx0 = target.xs[seg] + (target.xs[seg + 1] - target.xs[seg]) * t;
@@ -3023,7 +2943,7 @@ final class Creeks {
                         double ax = sx[k], az = sz[k], bx = sx[k + 1], bz = sz[k + 1];
                         if (Math.max(ax, bx) < bx0 || Math.min(ax, bx) > bx1
                                 || Math.max(az, bz) < bz0 || Math.min(az, bz) > bz1) continue;
-                        double segL = Math.hypot(bx - ax, bz - az);
+                        double segL = hypotFast(bx - ax, bz - az);
                         int steps = Math.max(1, (int) Math.ceil(segL / 3.0));
                         for (int s = (k == 0 ? 0 : 1); s <= steps; s++) {
                             double t = s / (double) steps;
@@ -3100,7 +3020,7 @@ final class Creeks {
             double dotFd = inX * fd[0] + inZ * fd[1];
             double fdWeight = dotFd < -0.6 ? 0.57 * Math.max(0.0, (1.0 + dotFd) / 0.4) : 0.57;
             double mx = 0.82 * inX + fdWeight * fd[0], mz = 0.82 * inZ + fdWeight * fd[1];
-            double ml = Math.hypot(mx, mz);
+            double ml = hypotFast(mx, mz);
             double ux = ml > 1e-6 ? mx / ml : inX;
             double uz = ml > 1e-6 ? mz / ml : inZ;
             double inDot = Math.max(0.55, ux * inX + uz * inZ);
