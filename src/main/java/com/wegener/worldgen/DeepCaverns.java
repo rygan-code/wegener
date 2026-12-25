@@ -1,8 +1,6 @@
 package com.wegener.worldgen;
 
 import com.wegener.block.WegenerBlocks;
-import it.unimi.dsi.fastutil.longs.LongIterator;
-import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
@@ -12,7 +10,6 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
@@ -648,50 +645,36 @@ public final class DeepCaverns {
         int z0 = chunk.getPos().getMinBlockZ();
         List<StructureStart> starts = null;
         if (level != null) {
-            it.unimi.dsi.fastutil.longs.LongOpenHashSet seenStarts = null;
-            // 原版 STRUCTURE_REFERENCES 仅覆盖 cityBb 相交区块（零外扩），而穹顶过渡壳 + 2 格水封可达 cityBb 外 18–26 格（1–2 区块），
-            // 因此在 5×5 邻域（25 区块，较旧 17×17 减少 11.5×）聚合远古城市引用，保证无区块边界直墙切缝。
-            for (int dz = -2; dz <= 2; dz++) {
-                for (int dx = -2; dx <= 2; dx++) {
-                    ChunkAccess refChunk;
+            // ChunkPyramid.GENERATION_PYRAMID 在 CARVERS 阶段对半径 1..8 邻居仅保证 STRUCTURE_STARTS（不保证 STRUCTURE_REFERENCES），
+            // 因此必须仅请求 STRUCTURE_STARTS；绝大多数区块 getAllStarts() 为空可直接零哈希跳过，同时完整覆盖外穹顶与 2 格水封。
+            for (int dz = -8; dz <= 8; dz++) {
+                int nz = cz + dz;
+                for (int dx = -8; dx <= 8; dx++) {
+                    int nx = cx + dx;
+                    ChunkAccess nb;
                     if (dx == 0 && dz == 0) {
-                        refChunk = chunk;
+                        nb = chunk;
                     } else {
-                        int rcx = cx + dx, rcz = cz + dz;
-                        if (!level.hasChunk(rcx, rcz)) continue;
-                        refChunk = level.getChunk(rcx, rcz, ChunkStatus.STRUCTURE_REFERENCES, false);
-                        if (refChunk == null) continue;
-                    }
-                    LongSet refs = refChunk.getAllReferences().get(ancientCity);
-                    if (refs == null || refs.isEmpty()) continue;
-                    LongIterator it = refs.iterator();
-                    while (it.hasNext()) {
-                        long packed = it.nextLong();
-                        if (seenStarts == null) {
-                            seenStarts = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(4);
-                        }
-                        if (!seenStarts.add(packed)) continue;
-                        int nx = ChunkPos.getX(packed);
-                        int nz = ChunkPos.getZ(packed);
                         if (!level.hasChunk(nx, nz)) continue;
-                        ChunkAccess nb = level.getChunk(nx, nz, ChunkStatus.STRUCTURE_STARTS, false);
+                        nb = level.getChunk(nx, nz, ChunkStatus.STRUCTURE_STARTS, false);
                         if (nb == null) continue;
-                        StructureStart st = nb.getStartForStructure(ancientCity);
-                        if (st == null || !st.isValid()) continue;
-                        BoundingBox bb = st.getBoundingBox();
-                        double halfW = 0.5 * (bb.maxX() - bb.minX());
-                        double halfD = 0.5 * (bb.maxZ() - bb.minZ());
-                        double reachX = Math.max(48.0, halfW + 10.0) * 1.12 + 4.0;
-                        double reachZ = Math.max(48.0, halfD + 10.0) * 1.12 + 4.0;
-                        double centerX = 0.5 * (bb.minX() + bb.maxX());
-                        double centerZ = 0.5 * (bb.minZ() + bb.maxZ());
-                        if (x0 + 15 < centerX - reachX || x0 > centerX + reachX
-                                || z0 + 15 < centerZ - reachZ || z0 > centerZ + reachZ) {
-                            continue;
-                        }
-                        if (starts == null) starts = new ArrayList<>(2);
-                        starts.add(st);
                     }
+                    if (nb.getAllStarts().isEmpty()) continue;
+                    StructureStart st = nb.getStartForStructure(ancientCity);
+                    if (st == null || !st.isValid()) continue;
+                    BoundingBox bb = st.getBoundingBox();
+                    double halfW = 0.5 * (bb.maxX() - bb.minX());
+                    double halfD = 0.5 * (bb.maxZ() - bb.minZ());
+                    double reachX = Math.max(48.0, halfW + 10.0) * 1.12 + 4.0;
+                    double reachZ = Math.max(48.0, halfD + 10.0) * 1.12 + 4.0;
+                    double centerX = 0.5 * (bb.minX() + bb.maxX());
+                    double centerZ = 0.5 * (bb.minZ() + bb.maxZ());
+                    if (x0 + 15 < centerX - reachX || x0 > centerX + reachX
+                            || z0 + 15 < centerZ - reachZ || z0 > centerZ + reachZ) {
+                        continue;
+                    }
+                    if (starts == null) starts = new ArrayList<>(2);
+                    if (!starts.contains(st)) starts.add(st);
                 }
             }
         } else {
