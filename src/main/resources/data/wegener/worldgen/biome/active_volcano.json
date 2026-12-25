@@ -21,7 +21,7 @@
       "tick_delay": 6000
     },
     "additions_sound": {
-      "sound": "minecraft:ambient.basalt_deltas.additions",
+      "sound": "minecraft:block.lava.ambient",
       "tick_chance": 0.004
     },
     "particle": {

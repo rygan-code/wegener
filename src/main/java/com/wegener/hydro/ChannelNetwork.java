@@ -2211,15 +2211,18 @@ final class ChannelNetwork {
             lv = !Double.isNaN(l1) ? l1 : InlandBasins.height(st, HydroState.cellX(p1x), HydroState.cellZ(p1z));
             vlvFj = lv;
         } else {
-            double b0 = (1 - tv) * (1 - tv), b1 = 2 * tv * (1 - tv), b2 = tv * tv;
+            double tvEff = pc.outletEffT(tv);
+            double b0 = (1 - tvEff) * (1 - tvEff), b1 = 2 * tvEff * (1 - tvEff), b2 = tvEff * tvEff;
             vlvFj = b0 * l0 + b1 * l1 + b2 * l2;
             if (pc.fallDrop > 0) {
-                double tf = pc.fallT, hw = pc.fallHw;
+                double tf = pc.effFallT(), hw = pc.fallHw;
+                double te = pc.outletEffT(t);
                 double uFall = (t - (tf - hw)) / (2.0 * hw);
-                double tw = 0.25 * t + 0.75 * HydroState.sstep01(uFall);
+                double tw = 0.25 * te + 0.75 * HydroState.sstep01(uFall);
                 double a0w = (1 - tw) * (1 - tw), a1w = 2 * tw * (1 - tw), a2w = tw * tw;
                 lv = a0w * l0 + a1w * l1 + a2w * l2;
-                double dTwDt = 0.25 + (uFall > 0.0 && uFall < 1.0 ? 0.75 * 6.0 * uFall * (1.0 - uFall) / (2.0 * hw) : 0.0);
+                double dTeDt = pc.lakeExitT > 0.0 ? (t > pc.lakeExitT ? 1.0 / (1.0 - pc.lakeExitT) : 0.0) : 1.0;
+                double dTwDt = 0.25 * dTeDt + (uFall > 0.0 && uFall < 1.0 ? 0.75 * 6.0 * uFall * (1.0 - uFall) / (2.0 * hw) : 0.0);
                 double dLvDtw = 2.0 * (1.0 - tw) * (l1 - l0) + 2.0 * tw * (l2 - l1);
                 locFallSlope = Math.abs(dLvDtw) * dTwDt / Math.max(1.0, pl.arcLen);
             } else {
@@ -2588,7 +2591,9 @@ final class ChannelNetwork {
             return !Double.isNaN(pc.l1) ? pc.l1 : pc.l2;
         }
         if (pc.fallDrop > 0) {
-            double u = 0.25 * t + 0.75 * HydroState.sstep01((t - (pc.fallT - pc.fallHw)) / (2.0 * pc.fallHw));
+            double tf = pc.effFallT();
+            double te = pc.outletEffT(t);
+            double u = 0.25 * te + 0.75 * HydroState.sstep01((t - (tf - pc.fallHw)) / (2.0 * pc.fallHw));
             double omt = 1.0 - u;
             return omt * omt * pc.l0 + 2.0 * omt * u * pc.l1 + u * u * pc.l2;
         }
@@ -3762,6 +3767,14 @@ final class ChannelNetwork {
         return Double.isFinite(out3[2]) ? out3[2] : pieceLevelAt(pc, clamped);
     }
 
+    private static double outletCrossProbeH(MacroLakes.FineLakeBasin srcLake, double lakeLevel, double rx, double rz) {
+        double h = HydroState.preHydroHeight(rx, rz);
+        if (srcLake != null && h < lakeLevel && srcLake.sampleWetS(rx, rz) > 0.0) {
+            return lakeLevel;
+        }
+        return h;
+    }
+
     static void pieceCrossMinSlopeAndMonoAt(Piece pc, State st, int bi, double bu, double[] out3) {
         double[] arr = pc.crossMinH;
         double[] slp;
@@ -3775,6 +3788,15 @@ final class ChannelNetwork {
             slp = new double[m];
             mlv = new double[m];
             double[] wwArr = new double[m];
+            MacroLakes.FineLakeBasin srcLake = null;
+            if (!pc.wash && pc.inIsSpillLake && Double.isFinite(pc.l0)
+                    && pc.inCx != Integer.MIN_VALUE && pc.inCz != Integer.MIN_VALUE) {
+                MacroLakes.FineLakeBasin candBas = MacroLakes.fineBasinCachedOrResolve(st, pc.inCx, pc.inCz);
+                if (candBas != null && candBas != MacroLakes.NO_FINE_BASIN && !candBas.dry && !candBas.drained) {
+                    srcLake = candBas;
+                }
+            }
+            double[] lakeDistArr = srcLake != null ? new double[m] : null;
             double dT = !Double.isNaN(pc.tMouth) ? Math.min(0.5, 200.0 / Math.max(1.0, pc.pl.arcLen)) : 0.0;
             double tfPool = pc.fallDrop > 0.0 ? pc.fallPoolT : 0.0;
             for (int s = 0; s < m; s++) {
@@ -3823,12 +3845,15 @@ final class ChannelNetwork {
                 double islSc = pc.island != null ? pc.island.scourAt(tk) : 0.0;
                 double wk = hydK[0] + islSc + 2.0;
                 wwArr[s] = Math.max(1.0, hydK[0] + islSc);
-                double minH = HydroState.preHydroHeight(rx, rz);
-                minH = Math.min(minH, HydroState.preHydroHeight(rx + 0.5 * wk * nx, rz + 0.5 * wk * nz));
-                minH = Math.min(minH, HydroState.preHydroHeight(rx - 0.5 * wk * nx, rz - 0.5 * wk * nz));
-                minH = Math.min(minH, HydroState.preHydroHeight(rx + wk * nx, rz + wk * nz));
-                minH = Math.min(minH, HydroState.preHydroHeight(rx - wk * nx, rz - wk * nz));
+                double minH = outletCrossProbeH(srcLake, pc.l0, rx, rz);
+                minH = Math.min(minH, outletCrossProbeH(srcLake, pc.l0, rx + 0.5 * wk * nx, rz + 0.5 * wk * nz));
+                minH = Math.min(minH, outletCrossProbeH(srcLake, pc.l0, rx - 0.5 * wk * nx, rz - 0.5 * wk * nz));
+                minH = Math.min(minH, outletCrossProbeH(srcLake, pc.l0, rx + wk * nx, rz + wk * nz));
+                minH = Math.min(minH, outletCrossProbeH(srcLake, pc.l0, rx - wk * nx, rz - wk * nz));
                 arr[s] = minH;
+                if (lakeDistArr != null) {
+                    lakeDistArr[s] = srcLake.sampleWetDist(rx, rz);
+                }
             }
             double stepVert = pc.pl.arcLen / Math.max(1.0, n - 1.0);
             for (int s = 0; s < m; s++) {
@@ -3841,17 +3866,19 @@ final class ChannelNetwork {
             if (!pc.wash && Double.isFinite(pc.l0) && Double.isFinite(pc.l1) && Double.isFinite(pc.l2)) {
                 double baseEnd = Math.min(pc.l0, Math.min(pc.l1, pc.l2));
                 double seaFloor = Math.min(SEA, baseEnd);
+                double effFallT = pc.fallDrop > 0.0 ? pc.effFallT() : 0.5;
                 for (int s = 0; s < m; s++) {
                     int idx = Math.min(n - 1, s * stStep);
                     double tk = pc.pl.ts[idx];
                     double rawLv;
                     double fallSteepS = 0.0;
                     if (pc.fallDrop > 0.0) {
-                        double uFall = (tk - (pc.fallT - pc.fallHw)) / (2.0 * pc.fallHw);
-                        double tw = 0.25 * tk + 0.75 * HydroState.sstep01(uFall);
+                        double te = pc.outletEffT(tk);
+                        double uFall = (tk - (effFallT - pc.fallHw)) / (2.0 * pc.fallHw);
+                        double tw = 0.25 * te + 0.75 * HydroState.sstep01(uFall);
                         double a0w = (1.0 - tw) * (1.0 - tw), a1w = 2.0 * tw * (1.0 - tw), a2w = tw * tw;
                         rawLv = a0w * pc.l0 + a1w * pc.l1 + a2w * pc.l2;
-                        fallSteepS = 1.0 - HydroState.sstep01((Math.abs(tk - pc.fallT) - Math.max(0.12, pc.fallHw + 0.06)) / 0.08);
+                        fallSteepS = 1.0 - HydroState.sstep01((Math.abs(tk - effFallT) - Math.max(0.12, pc.fallHw + 0.06)) / 0.08);
                     } else {
                         rawLv = pc.nonFallLevelAt(tk);
                     }
@@ -3860,8 +3887,10 @@ final class ChannelNetwork {
                     double sIncS = Math.max(fallSteepS, HydroState.sstep01((locSlope - 0.012) / 0.036));
                     double nonFallSteepS = (1.0 - fallSteepS) * HydroState.sstep01((locSlope - 0.04) / 0.16);
                     double seaRampS = HydroState.sstep01((arr[s] - seaFloor - 1.0) / 3.0);
-                    double capS = Math.max(arr[s] - Math.max(1.45 * seaRampS, 0.2 + 0.8 * reliefS)
-                        - (0.95 * sIncS + 1.15 * nonFallSteepS) * seaRampS, seaFloor);
+                    double lipIncFade = lakeDistArr != null ? HydroState.sstep01(lakeDistArr[s] / 24.0) : 1.0;
+                    double incMargin = (Math.max(1.45 * seaRampS, 0.2 + 0.8 * reliefS)
+                        + (0.95 * sIncS + 1.15 * nonFallSteepS) * seaRampS) * lipIncFade;
+                    double capS = Math.max(arr[s] - incMargin, seaFloor);
                     double targetS = Math.max(baseEnd, Math.min(rawLv, capS));
                     mlv[s] = (s == 0) ? Math.min(pc.l0, targetS) : Math.min(mlv[s - 1], targetS);
                 }

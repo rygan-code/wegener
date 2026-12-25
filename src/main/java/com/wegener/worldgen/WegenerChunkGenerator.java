@@ -416,41 +416,158 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     }
 
     /**
+     * 区块表层群系 1×1 混合解析表（供基础表层、恶地分异、冻原冰缘与蓝冰冰川四阶段共享）：
+     * 同质区块（6×6 quart 外环与 4×4 本块完全一致，约 85–90%）零开销直返单群系；
+     * 跨边界区块仅对 3×3 quart 邻域存在群系变化的 4×4 子格逐格调用 {@link com.wegener.climate.MacroClimate#classify}，
+     * 彻底消除雪块、冻原风积雪斑、蓝冰与恶地边界的 4×4 矩形台阶且保持跨区块零接缝。
+     */
+    private static final class SurfaceZoneMap {
+        final com.wegener.climate.ClimateZone singleZone;
+        final com.wegener.climate.ClimateZone[] fine;
+        final boolean allKnownBiomes;
+        final boolean hasBadlandsOrCaldera;
+        final boolean hasTundra;
+        final boolean hasIceSpikes;
+
+        SurfaceZoneMap(com.wegener.climate.ClimateZone singleZone,
+                       com.wegener.climate.ClimateZone[] fine,
+                       boolean allKnownBiomes,
+                       boolean hasBadlandsOrCaldera,
+                       boolean hasTundra,
+                       boolean hasIceSpikes) {
+            this.singleZone = singleZone;
+            this.fine = fine;
+            this.allKnownBiomes = allKnownBiomes;
+            this.hasBadlandsOrCaldera = hasBadlandsOrCaldera;
+            this.hasTundra = hasTundra;
+            this.hasIceSpikes = hasIceSpikes;
+        }
+
+        com.wegener.climate.ClimateZone at(int lx, int lz) {
+            return singleZone != null ? singleZone : fine[(lz << 4) | lx];
+        }
+    }
+
+    private static SurfaceZoneMap resolveSurfaceZoneMap(net.minecraft.world.level.chunk.ChunkAccess chunk,
+                                                        int x0, int z0,
+                                                        ChunkAnalyticsCache.ChunkAnalytics analytics,
+                                                        int minBuildY, int maxBuildY) {
+        com.wegener.climate.ClimateZone[][] qZone = new com.wegener.climate.ClimateZone[4][4];
+        boolean allKnown = true;
+        boolean allSame = true;
+        com.wegener.climate.ClimateZone first = null;
+        int qx0 = x0 >> 2, qz0 = z0 >> 2;
+        for (int qz = 0; qz < 4; qz++) {
+            for (int qx = 0; qx < 4; qx++) {
+                int sy = Math.max(minBuildY, Math.min(maxBuildY, analytics.solidTopAt(qx << 2, qz << 2)));
+                var bh = chunk.getNoiseBiome(qx0 + qx, sy >> 2, qz0 + qz);
+                var keyOpt = bh.unwrapKey();
+                com.wegener.climate.ClimateZone cz = null;
+                if (keyOpt.isPresent()) {
+                    String id = keyOpt.get().location().toString();
+                    cz = com.wegener.climate.ClimateZone.byBiomeKey(id);
+                    if (cz == null && ("minecraft:dripstone_caves".equals(id)
+                            || "minecraft:lush_caves".equals(id)
+                            || "minecraft:deep_dark".equals(id))) {
+                        cz = com.wegener.climate.ClimateZone.STONY_PEAKS;
+                    }
+                }
+                if (cz == null) {
+                    allKnown = false;
+                    allSame = false;
+                } else {
+                    if (first == null) first = cz;
+                    else if (cz != first) allSame = false;
+                }
+                qZone[qz][qx] = cz;
+            }
+        }
+
+        com.wegener.climate.ClimateZone[][] halo = new com.wegener.climate.ClimateZone[6][6];
+        for (int gz = 0; gz < 6; gz++) {
+            int qzW = qz0 + gz - 1;
+            for (int gx = 0; gx < 6; gx++) {
+                var hz = WegenerBiomeLocator.columnAt(qx0 + gx - 1, qzW).surface();
+                halo[gz][gx] = hz;
+                if (allSame && hz != first) {
+                    allSame = false;
+                }
+            }
+        }
+
+        if (allSame && first != null) {
+            boolean badOrCal = first.isBadlands() || first == com.wegener.climate.ClimateZone.GEOTHERMAL_CALDERA;
+            return new SurfaceZoneMap(first, null, allKnown, badOrCal,
+                first.isTundra(), first == com.wegener.climate.ClimateZone.ICE_SPIKES);
+        }
+
+        com.wegener.climate.ClimateZone[] fine = new com.wegener.climate.ClimateZone[256];
+        boolean hasBadOrCal = false;
+        boolean hasTundra = false;
+        boolean hasIceSpikes = false;
+        for (int qz = 0; qz < 4; qz++) {
+            for (int qx = 0; qx < 4; qx++) {
+                com.wegener.climate.ClimateZone z00 = qZone[qz][qx];
+                boolean uniformSub = z00 != null;
+                if (uniformSub) {
+                    subCheck:
+                    for (int dz = 0; dz <= 2; dz++) {
+                        for (int dx = 0; dx <= 2; dx++) {
+                            if (halo[qz + dz][qx + dx] != z00) {
+                                uniformSub = false;
+                                break subCheck;
+                            }
+                        }
+                    }
+                }
+                int bx = qx << 2, bz = qz << 2;
+                if (uniformSub) {
+                    if (z00.isBadlands() || z00 == com.wegener.climate.ClimateZone.GEOTHERMAL_CALDERA) hasBadOrCal = true;
+                    if (z00.isTundra()) hasTundra = true;
+                    if (z00 == com.wegener.climate.ClimateZone.ICE_SPIKES) hasIceSpikes = true;
+                    for (int dz = 0; dz < 4; dz++) {
+                        int row = (bz + dz) << 4;
+                        for (int dx = 0; dx < 4; dx++) {
+                            fine[row | (bx + dx)] = z00;
+                        }
+                    }
+                } else {
+                    for (int dz = 0; dz < 4; dz++) {
+                        int lz = bz + dz;
+                        int wz = z0 + lz;
+                        int row = lz << 4;
+                        for (int dx = 0; dx < 4; dx++) {
+                            int lx = bx + dx;
+                            com.wegener.climate.ClimateZone fz = com.wegener.climate.MacroClimate.classify(
+                                x0 + lx, wz, analytics.fhAt(lx, lz));
+                            fine[row | lx] = fz;
+                            if (fz.isBadlands() || fz == com.wegener.climate.ClimateZone.GEOTHERMAL_CALDERA) hasBadOrCal = true;
+                            if (fz.isTundra()) hasTundra = true;
+                            if (fz == com.wegener.climate.ClimateZone.ICE_SPIKES) hasIceSpikes = true;
+                        }
+                    }
+                }
+            }
+        }
+        return new SurfaceZoneMap(null, fine, allKnown, hasBadOrCal, hasTundra, hasIceSpikes);
+    }
+
+    /**
      * 快速魏格纳基础表层涂装（替代非 beardifier 区块上的原版 {@code super.buildSurface} 与 576 格 {@code NoiseChunk} 分配）：
      * 若区块内全部 4×4 群系均为魏格纳/原版已知 {@link com.wegener.climate.ClimateZone}，则直接按 {@link SurfaceMaterialResolver}
-     * 涂装全 64 群系基础顶面、浅表土与恶地条带；遇未知第三方模种群系时返回 {@code false} 优雅退回 {@code super.buildSurface}。
+     * 结合 {@link SurfaceZoneMap} 逐格边界精算涂装全 64 群系基础顶面、浅表土与恶地条带；遇未知第三方模种群系时返回 {@code false} 优雅退回 {@code super.buildSurface}。
      */
     private static boolean applyWegenerBaseSurface(net.minecraft.world.level.chunk.ChunkAccess chunk,
                                                    int x0, int z0,
                                                    net.minecraft.core.BlockPos.MutableBlockPos bp,
                                                    ChunkAnalyticsCache.ChunkAnalytics analytics,
-                                                   long seed) {
+                                                   long seed,
+                                                   SurfaceZoneMap zoneMap) {
+        if (!zoneMap.allKnownBiomes) return false;
         int minBuildY = chunk.getMinBuildHeight();
         int maxBuildY = chunk.getMaxBuildHeight() - 1;
         int deepMinY = minBuildY + 5;
-        com.wegener.climate.ClimateZone[][] qZone = new com.wegener.climate.ClimateZone[4][4];
-        boolean anyBadlandsOrCaldera = false;
-        for (int qz = 0; qz < 4; qz++) {
-            for (int qx = 0; qx < 4; qx++) {
-                int sy = Math.max(minBuildY, Math.min(maxBuildY, analytics.solidTopAt(qx << 2, qz << 2)));
-                var bh = chunk.getNoiseBiome((x0 >> 2) + qx, sy >> 2, (z0 >> 2) + qz);
-                var keyOpt = bh.unwrapKey();
-                if (keyOpt.isEmpty()) return false;
-                String id = keyOpt.get().location().toString();
-                com.wegener.climate.ClimateZone cz = com.wegener.climate.ClimateZone.byBiomeKey(id);
-                if (cz == null) {
-                    if ("minecraft:dripstone_caves".equals(id) || "minecraft:lush_caves".equals(id) || "minecraft:deep_dark".equals(id)) {
-                        cz = com.wegener.climate.ClimateZone.STONY_PEAKS;
-                    } else {
-                        return false;
-                    }
-                }
-                qZone[qz][qx] = cz;
-                if (cz.isBadlands() || cz == com.wegener.climate.ClimateZone.GEOTHERMAL_CALDERA) {
-                    anyBadlandsOrCaldera = true;
-                }
-            }
-        }
+        boolean anyBadlandsOrCaldera = zoneMap.hasBadlandsOrCaldera;
 
         double[] h2 = analytics.fhHalo2();
         var subOut = new net.minecraft.world.level.block.state.BlockState[1];
@@ -467,7 +584,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 int hx = lx + 2;
                 int yTop = Math.min(maxBuildY, analytics.solidTopAt(lx, lz));
                 if (yTop < deepMinY) continue;
-                com.wegener.climate.ClimateZone zone = qZone[lz >> 2][lx >> 2];
+                com.wegener.climate.ClimateZone zone = zoneMap.at(lx, lz);
 
                 int ym = (int) Math.ceil(h2[hz * 20 + (hx - 1)]) - 1;
                 int yp = (int) Math.ceil(h2[hz * 20 + (hx + 1)]) - 1;
@@ -545,11 +662,15 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         boolean hasSubSeaBasin = analytics.hasSubSeaBasin;
         net.minecraft.core.BlockPos.MutableBlockPos bp = new net.minecraft.core.BlockPos.MutableBlockPos();
 
+        int minBuildY = chunk.getMinBuildHeight();
+        int maxBuildY = chunk.getMaxBuildHeight() - 1;
+        SurfaceZoneMap zoneMap = resolveSurfaceZoneMap(chunk, x0, z0, analytics, minBuildY, maxBuildY);
+
         boolean alreadyFastFused = isPureMacroSettings(this.settings.value())
-            && chunk.getBlockState(bp.set(x0, chunk.getMinBuildHeight(), z0))
+            && chunk.getBlockState(bp.set(x0, minBuildY, z0))
                 .is(net.minecraft.world.level.block.Blocks.BEDROCK);
         if (alreadyFastFused) {
-            if (!applyWegenerBaseSurface(chunk, x0, z0, bp, analytics, seed)) {
+            if (!applyWegenerBaseSurface(chunk, x0, z0, bp, analytics, seed, zoneMap)) {
                 alreadyFastFused = false;
                 if (hasSubSeaBasin) {
                     preDrainSubSeaFallback(chunk, x0, z0, this.settings.value().seaLevel(), analytics);
@@ -573,7 +694,6 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             }
         }
 
-        int minBuildY = chunk.getMinBuildHeight();
         int deepMinY = minBuildY + 5;
         int[][] floorH = new int[16][16];
         int[] minSkinY = alreadyFastFused ? new int[256] : null;
@@ -606,7 +726,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         if (maxFloor >= 62 || hasSubSeaBasin) {
             steepSlopeExposure(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, analytics);
             applyWeatheringProfile(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, analytics);
-            badlandsSurfaceDifferentiation(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, analytics);
+            badlandsSurfaceDifferentiation(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, analytics, zoneMap);
             alpineSnowRockSurface(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava, hasVolcano, analytics);
             tablelandSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, analytics);
             dryBeds(chunk, x0, z0, bp, waterTop, lava, analytics);
@@ -619,13 +739,13 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
         coastalReefs(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, analytics);
         marineKarstNotches(chunk, x0, z0, bp, floorH, maxFloor, analytics);
         if (maxFloor >= 62 || hasSubSeaBasin) {
-            tundraPeriglacialSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, analytics);
+            tundraPeriglacialSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, analytics, zoneMap);
         }
         // 阶段 3：地球地貌表层修饰、河弯凹岸陡坎与极地冰雪冰川
         WegenerSurfaceFeatures.applyAll(chunk, x0, z0, bp, floorH, minFloor, maxFloor, waterTop, lava, analytics);
         outerCutBankBluffs(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, hasSubSeaBasin, analytics, minSkinY);
         frozenOceanSurface(chunk, x0, z0, bp, floorH, minFloor, waterTop, lava);
-        blueIceGlacierSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava);
+        blueIceGlacierSurface(chunk, x0, z0, bp, floorH, maxFloor, waterTop, lava, zoneMap);
 
         // 阶段 4：地下围岩补涂（快速融合区块仅扫描表层薄壳；beardifier 兜底区块全深度扫描）+ 河湖灌水
         minFloor = Integer.MAX_VALUE;
@@ -904,24 +1024,15 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     /** Wave 4F (Branch 4): 极寒下降风蓝冰原、顺风雪浪脊、拉张浅裂隙与剪切带分层冰塔林（取代原版卡通冰锥）。 */
     private static void blueIceGlacierSurface(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
                                               net.minecraft.core.BlockPos.MutableBlockPos bp,
-                                              int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava) {
-        if (maxFloor < 65) return;
+                                              int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava,
+                                              SurfaceZoneMap zoneMap) {
+        if (maxFloor < 65 || !zoneMap.hasIceSpikes) return;
         if (com.wegener.climate.MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, 72.0) > -11.0) return;
         int minBuildY = chunk.getMinBuildHeight();
-        boolean[][] iceSpikesQ = new boolean[4][4];
-        for (int qz = 0; qz < 4; qz++) {
-            for (int qx = 0; qx < 4; qx++) {
-                int sy = Math.max(minBuildY, floorH[qz << 2][qx << 2]);
-                if (chunk.getNoiseBiome((x0 >> 2) + qx, sy >> 2, (z0 >> 2) + qz)
-                        .is(net.minecraft.world.level.biome.Biomes.ICE_SPIKES)) {
-                    iceSpikesQ[qz][qx] = true;
-                }
-            }
-        }
         boolean[][] isIceSpikesCol = new boolean[16][16];
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
-                isIceSpikesCol[lz][lx] = iceSpikesQ[lz >> 2][lx >> 2];
+                isIceSpikesCol[lz][lx] = zoneMap.at(lx, lz) == com.wegener.climate.ClimateZone.ICE_SPIKES;
             }
         }
         BlueIcePlanner.ChunkPlan plan = BlueIcePlanner.evaluateChunk(
@@ -1872,28 +1983,9 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     private static void badlandsSurfaceDifferentiation(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
                                                        net.minecraft.core.BlockPos.MutableBlockPos bp,
                                                        int[][] floorH, int maxFloor, int[][] waterTop, boolean[][] lava,
-                                                       ChunkAnalyticsCache.ChunkAnalytics analytics) {
-        if (maxFloor < 63) return;
-        int minBuildY = chunk.getMinBuildHeight();
-        byte[][] qBad = new byte[4][4];
-        boolean anyBad = false;
-        for (int qz = 0; qz < 4; qz++) {
-            for (int qx = 0; qx < 4; qx++) {
-                int sy = Math.max(minBuildY, floorH[qz << 2][qx << 2]);
-                var bh = chunk.getNoiseBiome((x0 >> 2) + qx, sy >> 2, (z0 >> 2) + qz);
-                if (bh.is(net.minecraft.world.level.biome.Biomes.ERODED_BADLANDS)) {
-                    qBad[qz][qx] = 2;
-                    anyBad = true;
-                } else if (bh.is(net.minecraft.world.level.biome.Biomes.BADLANDS)) {
-                    qBad[qz][qx] = 1;
-                    anyBad = true;
-                } else if (bh.is(net.minecraft.world.level.biome.Biomes.WOODED_BADLANDS)) {
-                    qBad[qz][qx] = 3;
-                    anyBad = true;
-                }
-            }
-        }
-        if (!anyBad) return;
+                                                       ChunkAnalyticsCache.ChunkAnalytics analytics,
+                                                       SurfaceZoneMap zoneMap) {
+        if (maxFloor < 63 || !zoneMap.hasBadlandsOrCaldera) return;
 
         double[] h2 = analytics.fhHalo2();
         long seed = com.wegener.climate.MacroClimate.seed();
@@ -1904,7 +1996,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             int z = z0 + lz;
             int row2 = (lz + 2) * 20;
             for (int lx = 0; lx < 16; lx++) {
-                byte tag = qBad[lz >> 2][lx >> 2];
+                var zCol = zoneMap.at(lx, lz);
+                byte tag = zCol == com.wegener.climate.ClimateZone.ERODED_BADLANDS ? (byte) 2
+                    : (zCol == com.wegener.climate.ClimateZone.BADLANDS ? (byte) 1
+                        : (zCol == com.wegener.climate.ClimateZone.WOODED_BADLANDS ? (byte) 3 : (byte) 0));
                 if (tag == 0) continue;
                 int y0 = floorH[lz][lx];
                 if (y0 < 63 || waterTop[lz][lx] != WaterFill.NONE || lava[lz][lx]) continue;
@@ -2879,19 +2974,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
     private static void tundraPeriglacialSurface(net.minecraft.world.level.chunk.ChunkAccess chunk, int x0, int z0,
                                                  net.minecraft.core.BlockPos.MutableBlockPos bp,
                                                  int[][] h, int maxH, int[][] waterTop,
-                                                 ChunkAnalyticsCache.ChunkAnalytics analytics) {
+                                                 ChunkAnalyticsCache.ChunkAnalytics analytics,
+                                                 SurfaceZoneMap zoneMap) {
         boolean subSeaCand = analytics.hasSubSeaBasin;
-        if ((maxH < 62 && !subSeaCand) || chunkOutsideTundraRange(x0, z0)) return;
-        var qZone = new com.wegener.climate.ClimateZone[4][4];
-        boolean hasTundra = false;
-        for (int qz = 0; qz < 4; qz++) {
-            for (int qx = 0; qx < 4; qx++) {
-                var z = com.wegener.climate.MacroClimate.classify(x0 + (qx << 2) + 2, z0 + (qz << 2) + 2);
-                qZone[qz][qx] = z;
-                if (z.isTundra()) hasTundra = true;
-            }
-        }
-        if (!hasTundra) return;
+        if ((maxH < 62 && !subSeaCand) || !zoneMap.hasTundra || chunkOutsideTundraRange(x0, z0)) return;
 
         double[] h2 = analytics.fhHalo2();
         int[][] hPad = new int[18][18];
@@ -2915,8 +3001,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             for (int lx = 0; lx < 16; lx++) {
                 int y0 = h[lz][lx];
                 if (y0 < 62 && !subSeaCand) continue;
-                var zone = qZone[lz >> 2][lx >> 2];
-                if (!zone.isTundra()) continue;
+                var zone = zoneMap.at(lx, lz);
+                if (zone == null || !zone.isTundra()) continue;
                 int x = x0 + lx, z = z0 + lz;
                 if (waterTop[lz][lx] != WaterFill.NONE) continue;
                 if (y0 < 62 && WaterFill.columnSeaOrInlandTop(x, z, analytics.fhAt(lx, lz), 63) != WaterFill.NONE) {
@@ -3091,7 +3177,7 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             int bx = x0 + lxB, bz = z0 + lzB;
             int yB = h[lzB][lxB];
             if ((yB >= 62 || (subSeaCand && WaterFill.columnSeaOrInlandTop(bx, bz, yB + 0.5, 63) == WaterFill.NONE))
-                    && qZone[lzB >> 2][lxB >> 2].isTundra()
+                    && zoneMap.at(lxB, lzB) != null && zoneMap.at(lxB, lzB).isTundra()
                     && waterTop[lzB][lxB] == WaterFill.NONE
                     && !com.wegener.hydro.MacroHydro.isRiverWetColumn(bx, bz)
                     && com.wegener.erosion.Drainage.creekSignedEdgeDistance(bx, bz) > 2.5
@@ -3143,8 +3229,8 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
             for (int lx = 0; lx < 16; lx++) {
                 int y0 = h[lz][lx];
                 if (y0 < 62 && !subSeaCand) continue;
-                var zone = qZone[lz >> 2][lx >> 2];
-                if (!zone.isTundra()) continue;
+                var zone = zoneMap.at(lx, lz);
+                if (zone == null || !zone.isTundra()) continue;
                 int x = x0 + lx, z = z0 + lz;
                 if (waterTop[lz][lx] != WaterFill.NONE) continue;
                 if (y0 < 62 && WaterFill.columnSeaOrInlandTop(x, z, analytics.fhAt(lx, lz), 63) != WaterFill.NONE) {

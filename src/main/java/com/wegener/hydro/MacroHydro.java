@@ -387,6 +387,8 @@ public final class MacroHydro {
         final boolean karstResurg;
         final boolean dnKarst;
         final boolean karstHead;
+        final boolean inIsSpillLake;
+        final double lakeExitT;
         final double[] qSx = new double[9], qSz = new double[9];
         final int ownerCx, ownerCz, inCx, inCz, outCx, outCz;
         Piece(State st, int ownerCx, int ownerCz,
@@ -550,6 +552,38 @@ public final class MacroHydro {
             }
             boolean hasInCell = inCx != Integer.MIN_VALUE && inCz != Integer.MIN_VALUE;
             boolean inIsSpillLake = hasInCell && MacroLakes.isExorheicWetLakeCell(st, inCx, inCz);
+            this.inIsSpillLake = inIsSpillLake;
+            double exitT = 0.0;
+            if (!wash && inIsSpillLake && Double.isFinite(l0) && this.pl != null && this.pl.xs.length >= 2) {
+                MacroLakes.FineLakeBasin srcBas = MacroLakes.fineBasinCachedOrResolve(st, inCx, inCz);
+                if (srcBas != null && srcBas != MacroLakes.NO_FINE_BASIN && !srcBas.dry && !srcBas.drained) {
+                    int pn = this.pl.xs.length;
+                    int lastWet = -1;
+                    double lastPre = Double.NaN;
+                    for (int k = 0; k < pn; k++) {
+                        double[] rk = ChannelNetwork.unwarp(st, this.pl.xs[k], this.pl.zs[k]);
+                        double ws = srcBas.sampleWetS(rk[0], rk[1]);
+                        double pre = HydroState.preHydroHeight(rk[0], rk[1]);
+                        if (ws >= 0.04 && pre < l0) {
+                            lastWet = k;
+                            lastPre = pre;
+                        } else {
+                            if (lastWet >= 0) {
+                                double t0e = this.pl.ts[lastWet], t1e = this.pl.ts[k];
+                                double frac = (pre > lastPre + 1e-6)
+                                    ? Math.max(0.0, Math.min(1.0, (l0 - lastPre) / (pre - lastPre))) : 0.5;
+                                exitT = t0e + (t1e - t0e) * frac;
+                            }
+                            break;
+                        }
+                    }
+                    if (lastWet == pn - 1) {
+                        exitT = this.pl.ts[pn - 1];
+                    }
+                    exitT = Math.max(0.0, Math.min(0.85, exitT));
+                }
+            }
+            this.lakeExitT = exitT;
             this.sf2 = !wash ? HydroSolver.cellSedFlux(ownerCx, ownerCz) : 0.0;
             this.sf0 = (!wash && hasInCell) ? HydroSolver.cellSedFlux(inCx, inCz) : this.sf2;
             this.sf1 = 0.5 * (this.sf0 + this.sf2);
@@ -710,8 +744,19 @@ public final class MacroHydro {
             }
         }
 
+        double outletEffT(double t) {
+            if (lakeExitT <= 0.0) return t;
+            if (t <= lakeExitT) return 0.0;
+            return Math.min(1.0, (t - lakeExitT) / (1.0 - lakeExitT));
+        }
+
+        double effFallT() {
+            return lakeExitT > 0.0 ? Math.max(fallT, Math.min(0.92, lakeExitT + fallHw)) : fallT;
+        }
+
         double nonFallLevelAt(double t) {
-            double tb = backwaterT < 0.999 ? (t >= backwaterT ? 1.0 : HydroState.sstep01(t / backwaterT)) : t;
+            double te = outletEffT(t);
+            double tb = backwaterT < 0.999 ? (te >= backwaterT ? 1.0 : HydroState.sstep01(te / backwaterT)) : te;
             double omt = 1.0 - tb;
             return omt * omt * l0 + 2.0 * omt * tb * l1 + tb * tb * l2;
         }

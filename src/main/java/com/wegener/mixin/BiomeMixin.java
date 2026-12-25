@@ -9,9 +9,9 @@ import com.wegener.climate.TundraColors;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.worldgen.ChunkAnalyticsCache;
 import com.wegener.worldgen.SurfaceBlockPredicates;
 import com.wegener.worldgen.SurfaceMaterialResolver;
-import com.wegener.worldgen.WegenerBiomeLocator;
 import com.wegener.worldgen.WegenerBiomeSource;
 import com.wegener.worldgen.WegenerChunkGenerator;
 import com.wegener.worldgen.WegenerClimateState;
@@ -77,10 +77,13 @@ public abstract class BiomeMixin {
                 cir.setReturnValue(t > 0.5);
                 return;
             }
-            if (self.getBaseTemperature() <= 0.0F
-                    && (WegenerBiomeSource.isFrozenRiverBiome(self)
-                        || (MacroHydro.isBound()
-                            && WegenerBiomeLocator.columnAt(pos.getX() >> 2, pos.getZ() >> 2).surface() == ClimateZone.FROZEN_RIVER))) {
+            if (MacroHydro.isBound() && MacroHydro.isRiverWetColumn(pos.getX(), pos.getZ())) {
+                double tr = MacroClimate.riverTemperatureAtHeight(pos.getX(), pos.getZ(), pos.getY() + 0.5);
+                cir.setReturnValue(tr > 0.0);
+                return;
+            }
+            if (!MacroHydro.isBound() && self.getBaseTemperature() <= 0.0F
+                    && WegenerBiomeSource.isFrozenRiverBiome(self)) {
                 double tr = MacroClimate.riverTemperatureAtHeight(pos.getX(), pos.getZ(), pos.getY() + 0.5);
                 cir.setReturnValue(tr > 0.0);
                 return;
@@ -103,20 +106,31 @@ public abstract class BiomeMixin {
                 WegenerClimateState.exitNonWegenerBiomeCall();
             }
         }
-        var opt = specialEffects.getGrassColorOverride();
-        if (opt.isPresent() && TundraColors.isTundraGrassSentinel(opt.get())) {
-            return false;
-        }
         try {
             if (MacroClimate.isBound() && isWegenerOverworld(level)) {
-                boolean coldZone = ((Biome) (Object) this).getBaseTemperature() < 0.15F;
-                boolean aboveSnow = MacroClimate.isAboveSnowLine(pos.getX(), pos.getZ(), pos.getY());
+                int px = pos.getX(), py = pos.getY(), pz = pos.getZ();
+                boolean aboveSnow = MacroClimate.isAboveSnowLine(px, pz, py);
                 if (!aboveSnow) {
-                    if (!coldZone
-                            || MacroClimate.winterTemp(pos.getX(), pos.getZ(), pos.getY()) > -4.0
-                            || MacroClimate.precipitation(pos.getX(), pos.getZ()) < 0.14) {
+                    if (MacroClimate.winterTemp(px, pz, py) > -4.0
+                            || MacroClimate.precipitation(px, pz) < 0.14) {
                         return false;
                     }
+                }
+                double hSurf = ChunkAnalyticsCache.fhAt(px, pz);
+                ClimateZone colZone = MacroClimate.classify(px, pz, hSurf);
+                if (colZone.isTundra()) {
+                    return false;
+                }
+                if (!aboveSnow && !colZone.isColdSnowZone()
+                        && colZone != ClimateZone.FROZEN_RIVER
+                        && colZone != ClimateZone.FROZEN_OCEAN
+                        && colZone != ClimateZone.DEEP_FROZEN_OCEAN) {
+                    return false;
+                }
+            } else {
+                var opt = specialEffects.getGrassColorOverride();
+                if (opt.isPresent() && TundraColors.isTundraGrassSentinel(opt.get())) {
+                    return false;
                 }
             }
             if (pos.getY() >= 64 && MacroClimate.isBound() && isWegenerOverworld(level)) {
@@ -152,23 +166,32 @@ public abstract class BiomeMixin {
             }
         }
         try {
-            var opt = specialEffects.getGrassColorOverride();
-            if (opt.isPresent() && TundraColors.isTundraGrassSentinel(opt.get())) {
-                if (!MacroClimate.isBound() || !isWegenerOverworld(level)) {
+            if (MacroClimate.isBound() && isWegenerOverworld(level)) {
+                int px = pos.getX(), py = pos.getY(), pz = pos.getZ();
+                if (py == 62 && com.wegener.worldgen.FrozenOceanPlanner.isOpenLeadWater(px, pz)) {
                     return false;
                 }
-                double tTundra = MacroClimate.temperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
-                if (tTundra >= -4.5) {
+                if (MacroClimate.temperatureAtHeight(px, pz, py) > 0.5
+                        && MacroClimate.riverTemperatureAtHeight(px, pz, py) > 0.5) {
                     return false;
                 }
-            }
-            if (pos.getY() == 62 && MacroClimate.isBound() && isWegenerOverworld(level)
-                    && com.wegener.worldgen.FrozenOceanPlanner.isOpenLeadWater(pos.getX(), pos.getZ())) {
-                return false;
-            }
-            if (((Biome) (Object) this).getBaseTemperature() >= 0.15F && MacroClimate.isBound() && isWegenerOverworld(level)) {
-                double t = MacroClimate.riverTemperatureAtHeight(pos.getX(), pos.getZ(), pos.getY());
-                if (t > -2.0) {
+                double hSurf = ChunkAnalyticsCache.fhAt(px, pz);
+                ClimateZone colZone = MacroClimate.classify(px, pz, hSurf);
+                if (colZone.isTundra()) {
+                    if (MacroClimate.temperatureAtHeight(px, pz, py) >= -4.5) {
+                        return false;
+                    }
+                } else if (!colZone.isColdSnowZone()
+                        && colZone != ClimateZone.FROZEN_RIVER
+                        && colZone != ClimateZone.FROZEN_OCEAN
+                        && colZone != ClimateZone.DEEP_FROZEN_OCEAN) {
+                    if (MacroClimate.riverTemperatureAtHeight(px, pz, py) > -2.0) {
+                        return false;
+                    }
+                }
+            } else {
+                var opt = specialEffects.getGrassColorOverride();
+                if (opt.isPresent() && TundraColors.isTundraGrassSentinel(opt.get())) {
                     return false;
                 }
             }

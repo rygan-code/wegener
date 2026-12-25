@@ -2353,8 +2353,23 @@ final class MacroLakes {
                 chanClear = HydroState.sstep01((minWetEdgeClear - 1.0) / clearSpan);
                 if (chanClear <= 1e-4) continue;
             }
+            // 单侧临湖分水岭门控：将低河最近中线点反畸变至世界坐标，仅保护临湖侧（dLake <= dLakeRiv）与垂直贴岸侧，
+            // 跨过低河到达背湖对岸（dLake > dLakeRiv）平滑归零，杜绝在背湖对岸凭空抬出孤立假山脊
+            double sideW = 1.0;
+            for (Channel c = ch; c != null; c = c.second) {
+                if (L - c.level <= 0.8) continue;
+                double[] rc = ChannelNetwork.unwarp(st, c.cpx, c.cpz);
+                double dLakeRiv = bas.sampleWetDist(rc[0], rc[1]);
+                double farExcess = dLake - dLakeRiv;
+                if (farExcess > 0.0) {
+                    double ww = Math.max(1.0, c.width);
+                    double cSide = 1.0 - HydroState.sstep01(farExcess / Math.max(2.0, 0.65 * ww));
+                    if (cSide < sideW) sideW = cSide;
+                }
+            }
+            if (sideW <= 1e-4) continue;
             double dropGate = HydroState.sstep01((drop - 0.8) / 2.2);
-            double wKeep = dropGate * wDist * chanClear;
+            double wKeep = dropGate * wDist * chanClear * sideW;
             double cand = h + hDiff * wKeep;
             if (cand > hOut) hOut = cand;
         }
