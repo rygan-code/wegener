@@ -208,8 +208,12 @@ final class RiverCarver {
                 if (ho < h) h = ho;
             }
         }
-        // 连续湖域场（64 角点双线性 + 3×3 距离包络）：无 64/512 格边界台阶，低鞍部平缓收口
-        if (MacroLakes.wetBoxesAt(st, HydroState.cellX(x), HydroState.cellZ(z)).length > 0) {
+        // 连续湖域场（64 角点双线性 + 3×3 距离包络）：先以高位湖基岩分水岭约束低河谷侧削，再刻湖床并平缓收口
+        MacroLakes.WetLake[] lakeBoxes = MacroLakes.wetBoxesAt(st, HydroState.cellX(x), HydroState.cellZ(z));
+        if (lakeBoxes.length > 0) {
+            if (ch != null && h < h1) {
+                h = MacroLakes.protectLakeDivideFromLowRiver(st, x, z, h1, h, ch, lakeBoxes);
+            }
             h = MacroLakes.applyShoreBed(x, z, h, ch);
         }
         return h;

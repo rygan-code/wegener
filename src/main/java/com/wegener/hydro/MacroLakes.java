@@ -33,6 +33,8 @@ final class MacroLakes {
         private volatile boolean fine16Built;
         private int sx16, sz16, w16, h16;
         private byte[] wetMask16;
+        private short[] distOut16;
+        private volatile short[] distOut64;
         private double world16MinX, world16MinZ, world16MaxX, world16MaxZ;
         final long[] coveredCoarseKeys;
         final float[] hGrid;
@@ -91,6 +93,7 @@ final class MacroLakes {
                     this.world16MaxX = (built.sx16 + built.w16) * 16.0;
                     this.world16MaxZ = (built.sz16 + built.h16) * 16.0;
                     this.wetMask16 = built.wetMask16;
+                    this.distOut16 = built.distOut16;
                 }
                 this.fine16Built = true;
             }
@@ -388,6 +391,65 @@ final class MacroLakes {
             if (m00 + m10 + m01 + m11 <= 0.0) return 0.0;
             return ((m00 + (m10 - m00) * tx) * (1.0 - tz))
                  + ((m01 + (m11 - m01) * tx) * tz);
+        }
+
+        private short[] ensureDistOut64() {
+            short[] d = this.distOut64;
+            if (d != null) return d;
+            synchronized (this) {
+                d = this.distOut64;
+                if (d != null) return d;
+                d = buildChamferDistOut(wetMask, w, gh, 256, 362);
+                this.distOut64 = d;
+                return d;
+            }
+        }
+
+        /** 到 16m（或 64m 回退）湿湖格中心的连续外延欧氏近似距离（格；湿格内部为 0，格界外按真实欧氏距离平滑递增）。 */
+        double sampleWetDist(double x, double z) {
+            if (drained || dry) return Double.POSITIVE_INFINITY;
+            if (x < worldMinX - 240.0 || x > worldMaxX + 240.0 || z < worldMinZ - 240.0 || z > worldMaxZ + 240.0) {
+                return Double.POSITIVE_INFINITY;
+            }
+            if (!fine16Built) ensureFine16();
+            short[] d16 = this.distOut16;
+            if (d16 != null && w16 >= 2 && h16 >= 2) {
+                if (x < world16MinX - 144.0 || x > world16MaxX + 144.0 || z < world16MinZ - 144.0 || z > world16MaxZ + 144.0) {
+                    return Double.POSITIVE_INFINITY;
+                }
+                double gx = (x - 8.0) / 16.0 - sx16;
+                double gz = (z - 8.0) / 16.0 - sz16;
+                double cx = gx < 0.0 ? 0.0 : (gx > w16 - 1.0 ? w16 - 1.0 : gx);
+                double cz = gz < 0.0 ? 0.0 : (gz > h16 - 1.0 ? h16 - 1.0 : gz);
+                double outD = (gx == cx && gz == cz) ? 0.0 : HydroState.hypotFast((gx - cx) * 16.0, (gz - cz) * 16.0);
+                if (outD >= 144.0) return Double.POSITIVE_INFINITY;
+                int ix = Math.min(w16 - 2, (int) Math.floor(cx));
+                int iz = Math.min(h16 - 2, (int) Math.floor(cz));
+                double tx = cx - ix, tz = cz - iz;
+                int idx = iz * w16 + ix;
+                double d00 = d16[idx], d10 = d16[idx + 1];
+                double d01 = d16[idx + w16], d11 = d16[idx + w16 + 1];
+                double dIn = 0.25 * (((d00 + (d10 - d00) * tx) * (1.0 - tz))
+                                   + ((d01 + (d11 - d01) * tx) * tz));
+                return dIn + outD;
+            }
+            if (wetMask == null || w < 2 || gh < 2) return Double.POSITIVE_INFINITY;
+            short[] d64 = ensureDistOut64();
+            double gx = (x - 32.0) / 64.0 - fx0;
+            double gz = (z - 32.0) / 64.0 - fz0;
+            double cx = gx < 0.0 ? 0.0 : (gx > w - 1.0 ? w - 1.0 : gx);
+            double cz = gz < 0.0 ? 0.0 : (gz > gh - 1.0 ? gh - 1.0 : gz);
+            double outD = (gx == cx && gz == cz) ? 0.0 : HydroState.hypotFast((gx - cx) * 64.0, (gz - cz) * 64.0);
+            if (outD >= 192.0) return Double.POSITIVE_INFINITY;
+            int ix = Math.min(w - 2, (int) Math.floor(cx));
+            int iz = Math.min(gh - 2, (int) Math.floor(cz));
+            double tx = cx - ix, tz = cz - iz;
+            int idx = iz * w + ix;
+            double d00 = d64[idx], d10 = d64[idx + 1];
+            double d01 = d64[idx + w], d11 = d64[idx + w + 1];
+            double dIn = 0.25 * (((d00 + (d10 - d00) * tx) * (1.0 - tz))
+                               + ((d01 + (d11 - d01) * tx) * tz));
+            return dIn + outD;
         }
 
         HydroState.BasinBalance toBalance() {
@@ -1823,15 +1885,81 @@ final class MacroLakes {
         }
     }
 
-    /** Wave 4G: 16m 连通湿掩膜惰性构建结果（仅在区块实际访问该湖岸带时按需构建并缓存）。 */
+    /** Wave 4G: 16m 连通湿掩膜与外延距离场惰性构建结果（仅在区块实际访问该湖岸带时按需构建并缓存）。 */
     static final class Fine16MaskBuilt {
         final int sx16, sz16, w16, h16;
         final byte[] wetMask16;
+        final short[] distOut16;
 
-        Fine16MaskBuilt(int sx16, int sz16, int w16, int h16, byte[] wetMask16) {
+        Fine16MaskBuilt(int sx16, int sz16, int w16, int h16, byte[] wetMask16, short[] distOut16) {
             this.sx16 = sx16; this.sz16 = sz16; this.w16 = w16; this.h16 = h16;
             this.wetMask16 = wetMask16;
+            this.distOut16 = distOut16;
         }
+    }
+
+    private static final short DIST_OUT_CAP = 1024; // 0.25 格单位，对应 256 格封顶
+
+    /** 两遍 8 邻域 Chamfer 外延距离变换（0.25 格整数单位，单湖一次性构建，零每列搜索开销）。 */
+    static short[] buildChamferDistOut(byte[] mask, int w, int h, int orthoStep, int diagStep) {
+        int n = w * h;
+        short[] dist = new short[n];
+        for (int i = 0; i < n; i++) {
+            dist[i] = mask[i] != 0 ? (short) 0 : DIST_OUT_CAP;
+        }
+        for (int z = 0; z < h; z++) {
+            int row = z * w;
+            int prevRow = row - w;
+            for (int x = 0; x < w; x++) {
+                int idx = row + x;
+                int d = dist[idx];
+                if (d == 0) continue;
+                if (x > 0) {
+                    int c = dist[idx - 1] + orthoStep;
+                    if (c < d) d = c;
+                }
+                if (z > 0) {
+                    int c = dist[prevRow + x] + orthoStep;
+                    if (c < d) d = c;
+                    if (x > 0) {
+                        int cd = dist[prevRow + x - 1] + diagStep;
+                        if (cd < d) d = cd;
+                    }
+                    if (x + 1 < w) {
+                        int cd = dist[prevRow + x + 1] + diagStep;
+                        if (cd < d) d = cd;
+                    }
+                }
+                dist[idx] = (short) d;
+            }
+        }
+        for (int z = h - 1; z >= 0; z--) {
+            int row = z * w;
+            int nextRow = row + w;
+            for (int x = w - 1; x >= 0; x--) {
+                int idx = row + x;
+                int d = dist[idx];
+                if (d == 0) continue;
+                if (x + 1 < w) {
+                    int c = dist[idx + 1] + orthoStep;
+                    if (c < d) d = c;
+                }
+                if (z + 1 < h) {
+                    int c = dist[nextRow + x] + orthoStep;
+                    if (c < d) d = c;
+                    if (x + 1 < w) {
+                        int cd = dist[nextRow + x + 1] + diagStep;
+                        if (cd < d) d = cd;
+                    }
+                    if (x > 0) {
+                        int cd = dist[nextRow + x - 1] + diagStep;
+                        if (cd < d) d = cd;
+                    }
+                }
+                dist[idx] = (short) d;
+            }
+        }
+        return dist;
     }
 
     /** 构建 64m 湿湖的 ±2 格（128m）岸带拓扑：{dist64, kind16, minBx, minBz, sx16, sz16, w16, h16}。 */
@@ -2091,7 +2219,8 @@ final class MacroLakes {
         for (int i = 0; i < n16; i++) {
             if (state16[i] != 1) state16[i] = 0;
         }
-        return new Fine16MaskBuilt(tp.sx16, tp.sz16, w16, h16, state16);
+        short[] distOut16 = buildChamferDistOut(state16, w16, h16, 64, 91);
+        return new Fine16MaskBuilt(tp.sx16, tp.sz16, w16, h16, state16, distOut16);
     }
 
     /**
@@ -2162,6 +2291,76 @@ final class MacroLakes {
         SHORE_STATE = new ShoreState(SHORE_GEN.incrementAndGet());
     }
 
+    /**
+     * 高位湖泊—邻近低河谷基岩分水岭保护：禁止低水位河谷宽谷坡横向削穿相邻高位湿湖的天然分水岭，
+     * 沿 16m 湿湖外延距离场按自然岩坡率（~33°）平稳降向低河谷，同时严格退让低河主河道（dist <= ww + 1）不堵河、不堵出湖口。
+     */
+    static double protectLakeDivideFromLowRiver(State st, double x, double z, double h1, double h,
+                                                Channel ch, WetLake[] boxes) {
+        if (h >= h1 || ch == null || boxes == null || boxes.length == 0) return h;
+        double minLowLevel = Double.POSITIVE_INFINITY;
+        double minWetEdgeClear = Double.POSITIVE_INFINITY;
+        for (Channel c = ch; c != null; c = c.second) {
+            if (c.level < minLowLevel) minLowLevel = c.level;
+            if (!c.wash) {
+                double ec = c.dist - Math.max(1.0, c.width);
+                if (ec < minWetEdgeClear) minWetEdgeClear = ec;
+            }
+        }
+        if (minWetEdgeClear <= 1.0 || !Double.isFinite(minLowLevel)) return h;
+
+        double hOut = h;
+        long s0 = 0L, s1 = 0L, s2 = 0L, s3 = 0L;
+        int seenCnt = 0;
+        for (WetLake b : boxes) {
+            FineLakeBasin bas = b.basin;
+            if (bas == null || bas.dry || bas.drained) continue;
+            long ak = bas.anchorKey;
+            if ((seenCnt > 0 && s0 == ak) || (seenCnt > 1 && s1 == ak)
+                    || (seenCnt > 2 && s2 == ak) || (seenCnt > 3 && s3 == ak)) {
+                continue;
+            }
+            if (seenCnt == 0) s0 = ak;
+            else if (seenCnt == 1) s1 = ak;
+            else if (seenCnt == 2) s2 = ak;
+            else if (seenCnt == 3) s3 = ak;
+            else break;
+            seenCnt++;
+
+            double L = b.level;
+            double drop = L - minLowLevel;
+            if (drop <= 0.8) continue;
+            // C1 光滑分水岭护顶：h1 <= L+1.5 完整保原地形，高山区平滑封顶于 L+4.0（不干扰远离湖面的高山河谷）
+            double ref = (h1 <= L + 1.5)
+                ? h1
+                : (L + 1.5 + 2.5 * Math.tanh((h1 - (L + 1.5)) / 2.5));
+            if (h >= ref) continue;
+
+            double dLake = bas.sampleWetDist(x, z);
+            if (dLake >= 96.0) continue;
+            double hDiff = ref - h;
+            double shoulder = bas.hasFine16() ? 16.0 : 32.0;
+            double span = Math.max(18.0, Math.min(72.0, hDiff / 0.65));
+            double wDist = (dLake <= shoulder)
+                ? 1.0
+                : (1.0 - HydroState.sstep01((dLake - shoulder) / span));
+            if (wDist <= 1e-4) continue;
+
+            // 紧贴湖岸处允许 4.5 格陡崖退让低河主槽；远离湖岸的山坡随距离展宽退让带宽（最高 28 格），杜绝低河岸边二次竖崖
+            double chanClear = 1.0;
+            if (Double.isFinite(minWetEdgeClear)) {
+                double clearSpan = 4.5 + 0.65 * Math.min(36.0, Math.max(0.0, dLake - shoulder));
+                chanClear = HydroState.sstep01((minWetEdgeClear - 1.0) / clearSpan);
+                if (chanClear <= 1e-4) continue;
+            }
+            double dropGate = HydroState.sstep01((drop - 0.8) / 2.2);
+            double wKeep = dropGate * wDist * chanClear;
+            double cand = h + hDiff * wKeep;
+            if (cand > hOut) hOut = cand;
+        }
+        return hOut;
+    }
+
     /** 连续湖床雕刻与低鞍部闭合（供 finalHeightUncached 使用；按湖成因平滑分档刻深，多湖交汇平滑融合，消除单胜者截断）。 */
     static double applyShoreBed(double x, double z, double h, Channel ch) {
         ShoreState st = SHORE_STATE;
@@ -2209,16 +2408,23 @@ final class MacroLakes {
         return hOut;
     }
 
-    /** 连续湖面水位判定（非湖返回 NaN），与 applyBed 共用完全相同的多湖 (s, L) 场。 */
+    /** 连续湖面水位判定（非湖返回 NaN），与 applyBed 共用完全相同的多湖 (s, L) 场；16m 双线性外晕禁越原始干分水岭（preH >= L）。 */
     static double shoreLevel(double x, double z, double bed) {
         ShoreState st = SHORE_STATE;
         QuadMemo m = QM.get();
         int cnt = sampleAllLakes(st, x, z, m);
         double bestL = Double.NaN;
+        double preH = Double.NaN;
         for (int i = 0; i < cnt; i++) {
             double L = m.outL[i];
-            double sMin = m.outFine16[i] ? FINE16_LEVEL_MIN : RIM_PEAK;
-            if (m.outS[i] >= sMin && bed < L && (Double.isNaN(bestL) || L > bestL)) {
+            boolean fine16 = m.outFine16[i];
+            double s = m.outS[i];
+            double sMin = fine16 ? FINE16_LEVEL_MIN : RIM_PEAK;
+            if (s >= sMin && bed < L && (Double.isNaN(bestL) || L > bestL)) {
+                if (fine16 && s < 0.999) {
+                    if (Double.isNaN(preH)) preH = HydroState.preHydroHeight(x, z);
+                    if (preH >= L) continue;
+                }
                 bestL = L;
             }
         }
