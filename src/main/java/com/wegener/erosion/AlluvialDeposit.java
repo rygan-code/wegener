@@ -359,13 +359,29 @@ final class AlluvialDeposit {
                 if (c[3] < 0.5 || c[0] < 0) continue;
                 double lvlC = c[2];
                 if (Double.isNaN(lvlC)) continue;
+                int srcIbKind = MacroHydro.inlandBasinKind(cxp, czp);
+                if (srcIbKind == MacroHydro.INLAND_HIGH_OVERFLOW) {
+                    double srcIbW = MacroHydro.inlandBasinWaterLevel(cxp, czp);
+                    if (Double.isFinite(srcIbW) && lvlC < srcIbW - 0.25) continue;
+                }
                 double q = Math.max(0, c[1]), sq = Math.sqrt(q);
                 double rDelta = DELTA_R0 + DELTA_RQ * sq, rFan = FAN_R0 + FAN_RQ * sq;
                 int nx = ax + nb8[(int) c[0]][0], nz = az + nb8[(int) c[0]][1];
-                double[] dn = MacroHydro.cellInfo(nx * 512 + 256, nz * 512 + 256);
+                double nxp0 = nx * 512.0 + 256.0, nzp0 = nz * 512.0 + 256.0;
+                double[] dn = MacroHydro.cellInfo(nxp0, nzp0);
+                int dnIbKind = MacroHydro.INLAND_NONE;
                 double deltaW = Double.NaN;
-                if (dn[4] > 0.5 && dn[5] < 0.5 && !Double.isNaN(dn[2])) deltaW = dn[2];
-                else if (dn[0] == -1) deltaW = 63.0;
+                if (dn[4] > 0.5 && dn[5] < 0.5 && !Double.isNaN(dn[2])) {
+                    deltaW = dn[2];
+                } else {
+                    dnIbKind = MacroHydro.inlandBasinKind(nxp0, nzp0);
+                    if (dnIbKind == MacroHydro.INLAND_HIGH_OVERFLOW || dnIbKind == MacroHydro.INLAND_SUB_SEA_LAKE) {
+                        double ibW = MacroHydro.inlandBasinWaterLevel(nxp0, nzp0);
+                        if (Double.isFinite(ibW)) deltaW = ibW;
+                    } else if (dn[0] == -1 && dnIbKind == MacroHydro.INLAND_NONE) {
+                        deltaW = 63.0;
+                    }
+                }
                 if (outer) {
                     double maxEffR = Math.min(1480.0, MAX_SED_SCALE * (!Double.isNaN(deltaW) ? rDelta : rFan));
                     if (maxEffR <= 1024.0 || boxD >= maxEffR) continue;
@@ -408,7 +424,8 @@ final class AlluvialDeposit {
                     double wz = mo != null ? mo[1] : 0.5 * (czp + nzp);
                     double dxm = mo != null ? mo[2] : nb8[(int) c[0]][0];
                     double dzm = mo != null ? mo[3] : nb8[(int) c[0]][1];
-                    if (dn[4] < 0.5) {
+                    boolean isOpenOcean = dn[4] < 0.5 && dn[0] == -1 && dnIbKind == MacroHydro.INLAND_NONE;
+                    if (isOpenOcean) {
                         seaCliffW = CoastalDynamics.seaCliffMouthWeight(wx, wz, dxm, dzm);
                         if (seaCliffW >= 0.35) continue;
                     }
@@ -515,6 +532,13 @@ final class AlluvialDeposit {
         return new double[]{bestU, best[6], best[5], al};
     }
 
+    /** C1 平滑最小：保持对原始床面 h3 的偏导严格落在 [0, 1]，杜绝沉积权重反向放大地形陡崖。 */
+    private static double softMin(double a, double b, double k) {
+        if (k <= 1e-9) return Math.min(a, b);
+        double d = Math.max(0.0, k - Math.abs(a - b)) / k;
+        return Math.min(a, b) - 0.25 * k * d * d;
+    }
+
     /** Exner 沉积填方：冲积扇（出山口）+ 入湖/入海三角洲扇（含 O'Brien 分汊潮沟）+ 河口水下楔。 */
     static double deposit(double x, double z, double h3) {
         final double h3Orig = h3;
@@ -526,30 +550,35 @@ final class AlluvialDeposit {
         if (deps.length == 0 && fans.isEmpty() && lakeDs.isEmpty()) return h3;
         double[] prof = MacroHydro.channelGeom(x, z);
         double inThreadW = (prof != null && prof[4] < 0.5)
-            ? (1.0 - MacroErosion.sstep(prof[1] + 0.5, prof[1] + 4.5, prof[0])) : 0.0;
+            ? (1.0 - MacroErosion.sstep(prof[1] + 1.0, prof[1] + 10.0, prof[0])) : 0.0;
         double threadFade = 1.0 - inThreadW * MacroErosion.sstep(61.5, 62.5, h3Orig);
-        if (threadFade <= 0.0 && lakeDs.isEmpty()) return h3;
-        for (double[] ld : lakeDs) {
-            double u = lakeDeltaU(ld, x, z);
-            if (u >= 1.55) continue;
-            double lakeLv = ld[6], sedFlux = ld[5], lr = ld[7];
-            double al = (x - ld[0]) * ld[2] + (z - ld[1]) * ld[3];
-            double fwdW = MacroErosion.sstep(-0.20 * lr, 0.15 * lr, al);
-            if (fwdW <= 0.0) continue;
-            double upCap = 1.0 - MacroErosion.sstep(lakeLv + 0.2, lakeLv + 2.5, h3);
-            if (upCap <= 0.0) continue;
-            double lakeThreadFade = 1.0 - inThreadW;
-            if (lakeThreadFade <= 0.0) continue;
-            double depthFade = MacroErosion.sstep(lakeLv - 18.0, lakeLv - 3.0, h3);
-            if (depthFade <= 0.0) continue;
-            double top = lakeLv + 0.25 + 0.42 * MacroErosion.sstep(6.0, 55.0, sedFlux);
-            double surf = top - 2.8 * MacroErosion.sstep(0.22, 1.45, u);
-            if (surf > h3) {
-                double apW = 1.0 - MacroErosion.sstep(0.35, 1.55, u);
-                h3 += (surf - h3) * apW * fwdW * upCap * depthFade * lakeThreadFade;
+        if (!lakeDs.isEmpty()) {
+            double baseLkH = h3;
+            double bestLkH = h3;
+            for (double[] ld : lakeDs) {
+                double u = lakeDeltaU(ld, x, z);
+                if (u >= 1.55) continue;
+                double lakeLv = ld[6], sedFlux = ld[5], lr = ld[7];
+                double al = (x - ld[0]) * ld[2] + (z - ld[1]) * ld[3];
+                double fwdW = MacroErosion.sstep(-0.20 * lr, 0.15 * lr, al);
+                if (fwdW <= 0.0) continue;
+                double lakeThreadFade = 1.0 - inThreadW;
+                if (lakeThreadFade <= 0.0) continue;
+                double top = lakeLv + 0.25 + 0.42 * MacroErosion.sstep(6.0, 55.0, sedFlux);
+                double surf = top - 2.8 * MacroErosion.sstep(0.22, 1.45, u);
+                if (surf > baseLkH) {
+                    double apW = 1.0 - MacroErosion.sstep(0.35, 1.55, u);
+                    double wSpatial = apW * fwdW * lakeThreadFade;
+                    double maxFill = (4.5 + 3.5 * MacroErosion.sstep(6.0, 55.0, sedFlux)) * wSpatial;
+                    if (maxFill > 1e-4) {
+                        double cand = baseLkH + Math.max(0.0, softMin(surf - baseLkH, maxFill, Math.min(2.5, maxFill)));
+                        if (cand > bestLkH) bestLkH = cand;
+                    }
+                }
             }
+            h3 = bestLkH;
         }
-        if (threadFade <= 0.0) return h3;
+        if (threadFade > 0.0) {
         for (double[] mo : fans) {
             double scale = mo.length > 5 ? mo[5] : 1.0;
             double estW = mo.length > 6 ? mo[6] : 0.0;
@@ -603,30 +632,44 @@ final class AlluvialDeposit {
                 h3 = h3 + (nh - h3) * fanBlend;
             }
         }
+        }
+        double baseDeltaH = h3;
+        double bestDeltaH = h3;
         for (double[] dc : deps) {
             double d = Math.sqrt((x - dc[0]) * (x - dc[0]) + (z - dc[1]) * (z - dc[1]));
             double rDelta = dc[2], rFan = dc[3], lvlC = dc[4], deltaW = dc[5], slope = dc[6], fanLip = dc[7];
             if (!Double.isNaN(deltaW)) {
-                if (d <= rDelta && h3 < deltaW - DELTA_SUB) {
-                    double surf = Math.min(deltaW - 1 - DELTA_SLOPE * d, deltaW - DELTA_SUB);
-                    if (surf > h3) {
-                        double t = (1.0 - MacroErosion.sstep(0.72 * rDelta, rDelta, d))
-                                 * (1.0 - MacroErosion.sstep(0.45 * DELTA_MAX_DEPTH, DELTA_MAX_DEPTH, deltaW - h3Orig))
-                                 * threadFade;
-                        h3 += (surf - h3) * t;
+                if (d <= rDelta && baseDeltaH < deltaW - DELTA_SUB) {
+                    double surf = Math.min(deltaW - 1.0 - DELTA_SLOPE * d, deltaW - DELTA_SUB);
+                    if (surf > baseDeltaH) {
+                        double deltaThreadFade = 1.0 - inThreadW * MacroErosion.sstep(deltaW - 1.5, deltaW - 0.5, h3Orig);
+                        double wDep = (1.0 - MacroErosion.sstep(0.65 * rDelta, rDelta, d)) * deltaThreadFade;
+                        double maxWedge = 7.5 * wDep;
+                        if (maxWedge > 1e-4) {
+                            double cand = baseDeltaH + Math.max(0.0, softMin(surf - baseDeltaH, maxWedge, Math.min(2.5, maxWedge)));
+                            if (cand > bestDeltaH) bestDeltaH = cand;
+                        }
                     }
                 }
                 continue;
             }
-            if (d <= rFan && h3 > 61.0 && h3 < lvlC + fanLip - FAN_SLOPE_MIN * d) {
-                double dirW = alluvialFanSectorWeight(dc, x, z);
-                if (dirW <= 0.0) continue;
-                double lakeFade = MacroHydro.lakeShoreFade(x, z, h3, 12.0) * MacroHydro.lakeProtectFade(x, z, h3, 16.0);
-                double coastalFan = MacroErosion.sstep(61.0, 62.5, h3);
-                double chRamp = (prof != null && prof[4] < 0.5) ? MacroErosion.sstep(prof[1] + 2.0, prof[1] + 34.0, prof[0]) : 1.0;
-                double surf = lvlC + fanLip - slope * d;
-                if (lakeFade > 0.0 && chRamp > 0.0 && coastalFan > 0.0 && surf > h3) {
-                    h3 += (Math.min(surf, lvlC + fanLip) - h3) * (1.0 - MacroErosion.sstep(0.7 * rFan, rFan, d)) * dirW * chRamp * coastalFan * lakeFade * threadFade;
+        }
+        h3 = bestDeltaH;
+        if (threadFade > 0.0) {
+            for (double[] dc : deps) {
+                if (!Double.isNaN(dc[5])) continue;
+                double d = Math.sqrt((x - dc[0]) * (x - dc[0]) + (z - dc[1]) * (z - dc[1]));
+                double rFan = dc[3], lvlC = dc[4], slope = dc[6], fanLip = dc[7];
+                if (d <= rFan && h3 > 61.0 && h3 < lvlC + fanLip - FAN_SLOPE_MIN * d) {
+                    double dirW = alluvialFanSectorWeight(dc, x, z);
+                    if (dirW <= 0.0) continue;
+                    double lakeFade = MacroHydro.lakeShoreFade(x, z, h3, 12.0) * MacroHydro.lakeProtectFade(x, z, h3, 16.0);
+                    double coastalFan = MacroErosion.sstep(61.0, 62.5, h3);
+                    double chRamp = (prof != null && prof[4] < 0.5) ? MacroErosion.sstep(prof[1] + 2.0, prof[1] + 34.0, prof[0]) : 1.0;
+                    double surf = lvlC + fanLip - slope * d;
+                    if (lakeFade > 0.0 && chRamp > 0.0 && coastalFan > 0.0 && surf > h3) {
+                        h3 += (Math.min(surf, lvlC + fanLip) - h3) * (1.0 - MacroErosion.sstep(0.7 * rFan, rFan, d)) * dirW * chRamp * coastalFan * lakeFade * threadFade;
+                    }
                 }
             }
         }

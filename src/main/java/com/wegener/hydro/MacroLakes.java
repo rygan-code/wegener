@@ -516,12 +516,8 @@ final class MacroLakes {
         return res;
     }
 
-    /** 3×3 邻域内湿湖最高水位（仅在距湿湖格 < LAKE_SHORE_RANGE 内或落入 64m 连通湿域内生效），无湖返回 NaN。 */
-    public static double nearWetLakeLevel(double x, double z) {
-        return nearWetLakeLevel(HydroState.state(), x, z);
-    }
-
-    static double nearWetLakeLevel(State st, double x, double z) {
+    /** 仅查高位湿湖（WetLake 盒）的 3×3 邻域最高水位（供水体层 MacroLakes.shoreLevel 快路径使用），无则返回 NaN。 */
+    static double nearMacroWetLakeLevel(State st, double x, double z) {
         WetLake[] boxes = wetBoxesAt(st, HydroState.cellX(x), HydroState.cellZ(z));
         if (boxes.length == 0) return Double.NaN;
         double lv = Double.NaN;
@@ -532,45 +528,274 @@ final class MacroLakes {
         return lv;
     }
 
+    /** 统一湿湖近邻最高水位（覆盖高位 MacroLakes 湿湖 + InlandBasins 高溢流/海下湖），无湖返回 NaN。 */
+    public static double nearWetLakeLevel(double x, double z) {
+        return nearWetLakeLevel(HydroState.state(), x, z);
+    }
+
+    static double nearWetLakeLevel(State st, double x, double z) {
+        int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
+        double lv = nearMacroWetLakeLevel(st, x, z);
+        InlandBasins.InlandBasinState[] inls = InlandBasins.wetInlandBasinsNear(st, cx, cz);
+        for (InlandBasins.InlandBasinState ibs : inls) {
+            if (ibs.sampleWetS(st, x, z) > 0.0) {
+                double eq = ibs.eqLevel();
+                if (Double.isNaN(lv) || eq > lv) lv = eq;
+            }
+        }
+        return lv;
+    }
+
+    /**
+     * 统一湿湖岸距查询（MacroLakes 16m/64m + InlandBasins 32m）：
+     * 若存在距 (x, z) 小于 {@code maxDist} 的湿湖，写入 {@code out3 = {minDist, lakeLevel, wetS}} 并返回 true。
+     */
+    static boolean nearestWetLakeAt(State st, double x, double z, double maxDist, double[] out3) {
+        int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
+        WetLake[] boxes = wetBoxesAt(st, cx, cz);
+        InlandBasins.InlandBasinState[] inls = InlandBasins.wetInlandBasinsNear(st, cx, cz);
+        if (boxes.length == 0 && inls.length == 0) return false;
+        double bestD = maxDist;
+        double bestL = Double.NaN;
+        double bestS = 0.0;
+        long s0 = 0L, s1 = 0L, s2 = 0L, s3 = 0L;
+        int seenCnt = 0;
+        for (WetLake b : boxes) {
+            FineLakeBasin bas = b.basin;
+            double d, s;
+            if (bas != null && !bas.dry && !bas.drained) {
+                long ak = bas.anchorKey;
+                if ((seenCnt > 0 && s0 == ak) || (seenCnt > 1 && s1 == ak)
+                        || (seenCnt > 2 && s2 == ak) || (seenCnt > 3 && s3 == ak)) {
+                    continue;
+                }
+                if (seenCnt == 0) s0 = ak;
+                else if (seenCnt == 1) s1 = ak;
+                else if (seenCnt == 2) s2 = ak;
+                else if (seenCnt == 3) s3 = ak;
+                seenCnt++;
+                d = bas.sampleWetDist(x, z);
+                if (d >= bestD) continue;
+                s = bas.sampleWetS(x, z);
+            } else {
+                d = b.distToBox(x, z);
+                if (d >= bestD) continue;
+                s = d <= 0.0 ? 1.0 : 0.0;
+            }
+            if (d < bestD - 1e-6 || (Math.abs(d - bestD) <= 1e-6 && (Double.isNaN(bestL) || b.level > bestL))) {
+                bestD = d;
+                bestL = b.level;
+                bestS = s;
+            }
+        }
+        for (InlandBasins.InlandBasinState ibs : inls) {
+            double d = ibs.sampleWetDist(st, x, z);
+            if (d >= bestD) continue;
+            double s = ibs.sampleWetS(st, x, z);
+            double eq = ibs.eqLevel();
+            if (d < bestD - 1e-6 || (Math.abs(d - bestD) <= 1e-6 && (Double.isNaN(bestL) || eq > bestL))) {
+                bestD = d;
+                bestL = eq;
+                bestS = s;
+            }
+        }
+        if (Double.isNaN(bestL)) return false;
+        out3[0] = bestD;
+        out3[1] = bestL;
+        out3[2] = bestS;
+        return true;
+    }
+
+    /** 公开统一湿湖岸距探针（供 Creeks 等跨包调用）：写入 {minDist, lakeLevel, wetS}，超出 maxDist 返回 false。 */
+    public static boolean nearestWetLakeInfo(double x, double z, double maxDist, double[] out3) {
+        return nearestWetLakeAt(HydroState.state(), x, z, maxDist, out3);
+    }
+
+    /** 判别 (cx, cz) 是否属于指定高位湿湖或其一步下游直连（用于排除河段自身连通的入/出湖）。 */
+    private static boolean isConnectedMacroLake(State st, FineLakeBasin bas, int inCx, int inCz, int outCx, int outCz) {
+        if (inCx != Integer.MIN_VALUE && bas.coversCoarse(inCx, inCz)) return true;
+        if (outCx != Integer.MIN_VALUE && bas.coversCoarse(outCx, outCz)) return true;
+        if (outCx != Integer.MIN_VALUE) {
+            HCell oc = st.cells.get(HydroState.key(outCx, outCz));
+            if (oc == null) oc = HydroSolver.cell(st, outCx, outCz);
+            if (oc != null && oc.dir >= 0 && oc.dir <= 7
+                    && bas.coversCoarse(outCx + NEIGHBORS[oc.dir][0], outCz + NEIGHBORS[oc.dir][1])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 判别 (cx, cz) 是否属于指定内陆湿湖或其一步下游直连（覆盖 63..eqLevel 外环入湖格）。 */
+    private static boolean isConnectedInlandLake(State st, InlandBasins.InlandBasinState ibs,
+                                                 int inCx, int inCz, int outCx, int outCz) {
+        if (inCx != Integer.MIN_VALUE && ibs.coversCell(inCx, inCz)) return true;
+        if (outCx != Integer.MIN_VALUE && ibs.coversCell(outCx, outCz)) return true;
+        if (outCx != Integer.MIN_VALUE) {
+            HCell oc = st.cells.get(HydroState.key(outCx, outCz));
+            if (oc == null) oc = HydroSolver.cell(st, outCx, outCz);
+            if (oc != null && oc.dir >= 0 && oc.dir <= 7
+                    && ibs.coversCell(outCx + NEIGHBORS[oc.dir][0], outCz + NEIGHBORS[oc.dir][1])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 到最近“非本河连通”湿湖（含 MacroLakes 与 InlandBasins）的真实岸线距离（格），用于河道走廊与曲流避湖。 */
+    static double foreignWetLakeDist(State st, double x, double z, int inCx, int inCz, int outCx, int outCz) {
+        int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
+        WetLake[] boxes = wetBoxesAt(st, cx, cz);
+        InlandBasins.InlandBasinState[] inls = InlandBasins.wetInlandBasinsNear(st, cx, cz);
+        if (boxes.length == 0 && inls.length == 0) return Double.POSITIVE_INFINITY;
+        double best = Double.POSITIVE_INFINITY;
+        long s0 = 0L, s1 = 0L, s2 = 0L, s3 = 0L;
+        int seenCnt = 0;
+        for (WetLake b : boxes) {
+            FineLakeBasin bas = b.basin;
+            if (bas == null || bas.dry || bas.drained) continue;
+            long ak = bas.anchorKey;
+            if ((seenCnt > 0 && s0 == ak) || (seenCnt > 1 && s1 == ak)
+                    || (seenCnt > 2 && s2 == ak) || (seenCnt > 3 && s3 == ak)) {
+                continue;
+            }
+            if (seenCnt == 0) s0 = ak;
+            else if (seenCnt == 1) s1 = ak;
+            else if (seenCnt == 2) s2 = ak;
+            else if (seenCnt == 3) s3 = ak;
+            seenCnt++;
+            if (isConnectedMacroLake(st, bas, inCx, inCz, outCx, outCz)) continue;
+            double d = bas.sampleWetDist(x, z);
+            if (d < best) best = d;
+        }
+        for (InlandBasins.InlandBasinState ibs : inls) {
+            if (isConnectedInlandLake(st, ibs, inCx, inCz, outCx, outCz)) continue;
+            double d = ibs.sampleWetDist(st, x, z);
+            if (d < best) best = d;
+        }
+        return best;
+    }
+
+    /** 判别 (x, z) 是否被非本河连通的邻近湿湖物理淹没（用于根绝湿湖水下幽灵源头河与过境穿湖）。 */
+    static boolean isSubmergedInForeignWetLake(State st, double x, double z, double preH,
+                                               int inCx, int inCz, int outCx, int outCz) {
+        int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
+        WetLake[] boxes = wetBoxesAt(st, cx, cz);
+        for (WetLake b : boxes) {
+            FineLakeBasin bas = b.basin;
+            if (bas == null || bas.dry || bas.drained) continue;
+            if (isConnectedMacroLake(st, bas, inCx, inCz, outCx, outCz)) continue;
+            if (preH < b.level && bas.sampleWetS(x, z) >= FINE16_LEVEL_MIN) return true;
+        }
+        InlandBasins.InlandBasinState[] inls = InlandBasins.wetInlandBasinsNear(st, cx, cz);
+        for (InlandBasins.InlandBasinState ibs : inls) {
+            if (isConnectedInlandLake(st, ibs, inCx, inCz, outCx, outCz)) continue;
+            if (preH < ibs.eqLevel() && ibs.contains(st, x, z)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 检索某河段目标入湖的湿湖实体（支持 MacroLakes 湿湖与 InlandBasins 高溢流/海下湖，含外环 1 步直连格），
+     * 返回 {@code FineLakeBasin} 或 {@code InlandBasins.InlandBasinState}，非入湖段返回 null。
+     */
+    static Object resolveTargetWetLake(State st, int outCx, int outCz) {
+        return resolveTargetWetLake(st, Integer.MIN_VALUE, Integer.MIN_VALUE, outCx, outCz);
+    }
+
+    /**
+     * 检索某河段目标入湖的湿湖实体（兼容 taper==5 汇流支流及干河床：当 out 未显式设置时，先检查 owner 格自身，
+     * 再沿 owner.dir 追随下游目标格及其 1 步外环直连湿湖）。
+     */
+    static Object resolveTargetWetLake(State st, int ownerCx, int ownerCz, int outCx, int outCz) {
+        int tCx = outCx, tCz = outCz;
+        if ((tCx == Integer.MIN_VALUE || tCz == Integer.MIN_VALUE)
+                && ownerCx != Integer.MIN_VALUE && ownerCz != Integer.MIN_VALUE) {
+            Object selfLk = directWetLakeAtCell(st, ownerCx, ownerCz);
+            if (selfLk != null) return selfLk;
+            HCell oc = st.cells.get(HydroState.key(ownerCx, ownerCz));
+            if (oc == null) oc = HydroSolver.cell(st, ownerCx, ownerCz);
+            if (oc != null && oc.dir >= 0 && oc.dir <= 7) {
+                tCx = ownerCx + NEIGHBORS[oc.dir][0];
+                tCz = ownerCz + NEIGHBORS[oc.dir][1];
+            }
+        }
+        if (tCx == Integer.MIN_VALUE || tCz == Integer.MIN_VALUE) return null;
+        Object direct = directWetLakeAtCell(st, tCx, tCz);
+        if (direct != null) return direct;
+        // 外环半淹格：目标格本身是 63..eqLevel 过渡河/干沟格，其一步下游直入 INLAND_HIGH_OVERFLOW / SUB_SEA 湿湖
+        HCell dn = st.cells.get(HydroState.key(tCx, tCz));
+        if (dn == null) dn = HydroSolver.cell(st, tCx, tCz);
+        if (dn != null && (dn.river || dn.wash) && dn.dir >= 0 && dn.dir <= 7) {
+            int nnx = tCx + NEIGHBORS[dn.dir][0], nnz = tCz + NEIGHBORS[dn.dir][1];
+            Object nextLk = directWetLakeAtCell(st, nnx, nnz);
+            if (nextLk instanceof InlandBasins.InlandBasinState) {
+                return nextLk;
+            }
+        }
+        return null;
+    }
+
+    private static Object directWetLakeAtCell(State st, int cx, int cz) {
+        HCell c = st.cells.get(HydroState.key(cx, cz));
+        if (c == null) c = HydroSolver.cell(st, cx, cz);
+        if (c == null) return null;
+        if (c.lake && !c.dryLake) {
+            FineLakeBasin fb = fineBasinCachedOrResolve(st, cx, cz);
+            return (fb != null && fb != NO_FINE_BASIN && !fb.dry && !fb.drained) ? fb : null;
+        }
+        if (c.dir < 0 && !c.lake && !InlandBasins.isRawAtLeastSea(st, cx, cz)
+                && InlandBasins.isRawEnclosed(st, cx, cz)) {
+            InlandBasins.InlandBasinState ibs = InlandBasins.inlandBasinState(st, cx, cz);
+            if ((ibs.kind() == INLAND_HIGH_OVERFLOW || ibs.kind() == INLAND_SUB_SEA_LAKE)
+                    && Double.isFinite(ibs.eqLevel())) {
+                return ibs;
+            }
+        }
+        return null;
+    }
+
+    /** 查询 (x, z) 是否落入指定目标湿湖（MacroLakes 或 InlandBasins）的真实湿域内。 */
+    static boolean isPointInTargetLake(State st, Object targetLake, double x, double z, double preH) {
+        if (targetLake instanceof FineLakeBasin fb) {
+            return preH < fb.eqLevel && fb.sampleWetS(x, z) >= FINE16_LEVEL_MIN;
+        }
+        if (targetLake instanceof InlandBasins.InlandBasinState ibs) {
+            return preH < ibs.eqLevel() && ibs.contains(st, x, z);
+        }
+        return false;
+    }
+
+    static double targetLakeLevel(Object targetLake) {
+        if (targetLake instanceof FineLakeBasin fb) return fb.eqLevel;
+        if (targetLake instanceof InlandBasins.InlandBasinState ibs) return ibs.eqLevel();
+        return Double.NaN;
+    }
+
     /**
      * 为 MountainFastScape 负向下切提供按湖面侵蚀基准面感知的严格连续（C⁰ 逐湖取最大）湖岸护底抬升：
-     * 仅按水平距离衰减（d<=320 满权，[320, 504] 平滑归零）并在基准面 floor=min(preBaseH, level+0.8)
-     * 之上施加双曲饱和约束，避免按高程门控的 lakeFade 乘性截断导致山坡向上突降。
+     * 使用真实 16m/32m 湖岸距离（而非 512m 粗格包围盒）以防外圈湖床被蚀穿，并在基准面 floor=min(preBaseH, level+0.8)
+     * 之上施加双曲饱和约束。
      */
     public static double lakeBankFloorLift(double x, double z, double preBaseH, double out0) {
         if (out0 >= preBaseH) return 0.0;
         State st = HydroState.state();
         int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
         WetLake[] boxes = wetBoxesAt(st, cx, cz);
-        boolean hasEnclosed = InlandBasins.hasEnclosedBasinNear(st, cx, cz);
-        if (boxes.length == 0 && !hasEnclosed) return 0.0;
+        InlandBasins.InlandBasinState[] inls = InlandBasins.wetInlandBasinsNear(st, cx, cz);
+        if (boxes.length == 0 && inls.length == 0) return 0.0;
 
         double drop = preBaseH - out0;
         double bestLift = 0.0;
         for (WetLake b : boxes) {
-            double d = b.distToBox(x, z);
+            double d = b.basin != null ? Math.min(b.distToBox(x, z), b.basin.sampleWetDist(x, z)) : b.distToBox(x, z);
             double lift = lakeFloorLiftForLevel(preBaseH, out0, drop, d, b.level);
             if (lift > bestLift) bestLift = lift;
         }
-        if (hasEnclosed) {
-            for (int dz = -1; dz <= 1; dz++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    int nx = cx + dx, nz = cz + dz;
-                    if (!InlandBasins.isRawAtLeastSea(st, nx, nz) && InlandBasins.isRawEnclosed(st, nx, nz)) {
-                        InlandBasins.InlandBasinState s = InlandBasins.inlandBasinState(st, nx, nz);
-                        if ((s.kind() != INLAND_HIGH_OVERFLOW && s.kind() != INLAND_SUB_SEA_LAKE)
-                                || !Double.isFinite(s.eqLevel())) {
-                            continue;
-                        }
-                        double rx0 = nx * (double) CELL, rz0 = nz * (double) CELL;
-                        double ddx = x < rx0 ? (rx0 - x) : (x > rx0 + CELL ? x - (rx0 + CELL) : 0.0);
-                        double ddz = z < rz0 ? (rz0 - z) : (z > rz0 + CELL ? z - (rz0 + CELL) : 0.0);
-                        double d = HydroState.hypotFast(ddx, ddz);
-                        double lift = lakeFloorLiftForLevel(preBaseH, out0, drop, d, s.eqLevel());
-                        if (lift > bestLift) bestLift = lift;
-                    }
-                }
-            }
+        for (InlandBasins.InlandBasinState s : inls) {
+            double d = s.sampleWetDist(st, x, z);
+            double lift = lakeFloorLiftForLevel(preBaseH, out0, drop, d, s.eqLevel());
+            if (lift > bestLift) bestLift = lift;
         }
         return bestLift;
     }
@@ -788,44 +1013,48 @@ final class MacroLakes {
         return minFade;
     }
 
-    /** 连续距离衰减的湖域侵蚀/起伏保护系数 ∈ [0,1]（d=0 全保护，d≥448 平滑恢复至 1.0，消灭 512 边界陡坎）。 */
+    /** 连续距离衰减的湖域侵蚀/起伏保护系数 ∈ [0,1]（覆盖 MacroLakes + InlandBasins 真实岸距，d=0 全保护，d≥448 平滑恢复至 1.0）。 */
     public static double lakeProtectFade(double x, double z, double h, double fadeHead) {
         State st = HydroState.state();
         int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
         double minFade = wetBoxLakeProtectFade(x, z, h, fadeHead);
-        if (InlandBasins.hasEnclosedBasinNear(st, cx, cz)) {
+        InlandBasins.InlandBasinState[] inls = InlandBasins.wetInlandBasinsNear(st, cx, cz);
+        if (inls.length > 0) {
             double span = Math.max(0.5, fadeHead - 0.5);
-            for (int dz = -1; dz <= 1; dz++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    int nx = cx + dx, nz = cz + dz;
-                    if (!InlandBasins.isRawAtLeastSea(st, nx, nz) && InlandBasins.isRawEnclosed(st, nx, nz)) {
-                        InlandBasins.InlandBasinState s = InlandBasins.inlandBasinState(st, nx, nz);
-                        if ((s.kind() != INLAND_HIGH_OVERFLOW && s.kind() != INLAND_SUB_SEA_LAKE)
-                                || !Double.isFinite(s.eqLevel())) {
-                            continue;
-                        }
-                        double rx0 = nx * (double) CELL, rz0 = nz * (double) CELL;
-                        double ddx = x < rx0 ? (rx0 - x) : (x > rx0 + CELL ? x - (rx0 + CELL) : 0.0);
-                        double ddz = z < rz0 ? (rz0 - z) : (z > rz0 + CELL ? z - (rz0 + CELL) : 0.0);
-                        double d = HydroState.hypotFast(ddx, ddz);
-                        if (d >= LAKE_SHORE_RANGE) continue;
-                        double wd = 1.0 - HydroState.sstep01(d / LAKE_SHORE_RANGE);
-                        double hf = HydroState.sstep01((h - (s.eqLevel() + 0.5)) / span);
-                        minFade = Math.min(minFade, 1.0 - wd * (1.0 - hf));
-                    }
-                }
+            for (InlandBasins.InlandBasinState s : inls) {
+                double d = s.sampleWetDist(st, x, z);
+                if (d >= LAKE_SHORE_RANGE) continue;
+                double wd = 1.0 - HydroState.sstep01(d / LAKE_SHORE_RANGE);
+                double hf = HydroState.sstep01((h - (s.eqLevel() + 0.5)) / span);
+                minFade = Math.min(minFade, 1.0 - wd * (1.0 - hf));
             }
         }
         return minFade;
     }
 
-    /** 湖面水位（渲染/度量用，不含河道水），非湖 NaN。 */
+    /** 统一湖面水位（覆盖高位 MacroLakes 湿湖 + InlandBasins 高溢流/海下湖，不含河道水），非湖 NaN。 */
     public static double lakeWaterLevel(double x, double z) {
         State st = HydroState.state();
-        double nw = nearWetLakeLevel(st, x, z);
-        if (Double.isNaN(nw)) return Double.NaN;
-        double bed = RiverCarver.finalHeight(st, x, z);
-        return bed < nw ? lakeLevelAt(x, z, bed) : Double.NaN;
+        double nw = nearMacroWetLakeLevel(st, x, z);
+        double bed = Double.NaN;
+        if (!Double.isNaN(nw)) {
+            bed = RiverCarver.finalHeight(st, x, z);
+            if (bed < nw) {
+                double ll = lakeLevelAt(x, z, bed);
+                if (!Double.isNaN(ll)) return ll;
+            }
+        }
+        if (InlandBasins.hasEnclosedBasinNear(st, HydroState.cellX(x), HydroState.cellZ(z))) {
+            if (Double.isNaN(bed)) bed = RiverCarver.finalHeight(st, x, z);
+            if (bed < SEA + 15.0) {
+                InlandBasins.InlandBasinState ibs = InlandBasins.resolveInlandBasinForBed(st, x, z, bed);
+                if ((ibs.kind() == INLAND_HIGH_OVERFLOW || ibs.kind() == INLAND_SUB_SEA_LAKE)
+                        && Double.isFinite(ibs.eqLevel()) && bed < ibs.eqLevel()) {
+                    return ibs.eqLevel();
+                }
+            }
+        }
+        return Double.NaN;
     }
 
     /** 连续湖域水位判定（64 角点双线性 + 距湿湖平滑包络），非湖 NaN。h=床高。 */
@@ -834,14 +1063,16 @@ final class MacroLakes {
     }
 
     /**
-     * Wave 4E (Branch 6): O(1) 湖泊/河道结冰物理上下文查询（供 MacroClimate 统一湖河冰缘热惯性与盐度降冰点使用）。
+     * Wave 4E (Branch 6): O(1) 湖泊/河道结冰物理上下文查询（统一覆盖 MacroLakes 与 InlandBasins 湿湖）。
      * out4 = {waterLevel, bedHeight, isSalineShrinking(0/1), isMacroLake(0/1)}；若不在宏观湖域内返回 false。
      */
     public static boolean lakeFreezeInfo(double x, double z, double[] out4) {
         State st = MacroHydro.STATE;
         if (st == null) return false;
-        WetLake[] boxes = wetBoxesAt(st, HydroState.cellX(x), HydroState.cellZ(z));
-        if (boxes.length == 0) return false;
+        int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
+        WetLake[] boxes = wetBoxesAt(st, cx, cz);
+        InlandBasins.InlandBasinState[] inls = InlandBasins.wetInlandBasinsNear(st, cx, cz);
+        if (boxes.length == 0 && inls.length == 0) return false;
         double bed = RiverCarver.finalHeight(st, x, z);
         double bestLv = Double.NaN;
         boolean bestSaline = false;
@@ -860,6 +1091,15 @@ final class MacroLakes {
                 }
             }
         }
+        if (Double.isNaN(bestLv) && inls.length > 0 && bed < SEA + 15.0) {
+            for (InlandBasins.InlandBasinState ibs : inls) {
+                double eq = ibs.eqLevel();
+                if (bed < eq && ibs.contains(st, x, z) && (Double.isNaN(bestLv) || eq > bestLv)) {
+                    bestLv = eq;
+                    bestSaline = (ibs.kind() == INLAND_SUB_SEA_LAKE && eq < SEA - 0.5);
+                }
+            }
+        }
         if (Double.isNaN(bestLv)) return false;
         out4[0] = bestLv;
         out4[1] = bed;
@@ -868,10 +1108,12 @@ final class MacroLakes {
         return true;
     }
 
-    /** 辅助：查询任意世界坐标处大型湿湖（>= 2 粗格）的平滑湖域权重 ∈ [0, 1]，同时写回湖面高程（若命中）。 */
+    /** 辅助：查询任意世界坐标处大型湿湖（>= 2 粗格，覆盖 MacroLakes + InlandBasins）的平滑湖域权重 ∈ [0, 1]，同时写回湖面高程。 */
     static double largeWetLakeSAt(State st, double x, double z, double[] lvOut) {
-        WetLake[] boxes = wetBoxesAt(st, HydroState.cellX(x), HydroState.cellZ(z));
-        if (boxes.length == 0) return 0.0;
+        int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
+        WetLake[] boxes = wetBoxesAt(st, cx, cz);
+        InlandBasins.InlandBasinState[] inls = InlandBasins.wetInlandBasinsNear(st, cx, cz);
+        if (boxes.length == 0 && inls.length == 0) return 0.0;
         double bestS = 0.0;
         for (WetLake b : boxes) {
             if (b.basin == null || b.basin.dry || b.basin.drained || b.basin.coveredCoarseKeys.length < 2) continue;
@@ -881,6 +1123,14 @@ final class MacroLakes {
                 if (lvOut != null) lvOut[0] = b.level;
             }
         }
+        for (InlandBasins.InlandBasinState ibs : inls) {
+            if (ibs.compCells == null || ibs.compCells.length < 2) continue;
+            double s = ibs.sampleWetS(st, x, z);
+            if (s > bestS) {
+                bestS = s;
+                if (lvOut != null) lvOut[0] = ibs.eqLevel();
+            }
+        }
         return bestS;
     }
 
@@ -888,6 +1138,10 @@ final class MacroLakes {
         WetLake[] boxes = wetBoxesAt(st, cx, cz);
         for (WetLake b : boxes) {
             if (b.basin != null && !b.basin.dry && !b.basin.drained && b.basin.coveredCoarseKeys.length >= 2) return true;
+        }
+        InlandBasins.InlandBasinState[] inls = InlandBasins.wetInlandBasinsNear(st, cx, cz);
+        for (InlandBasins.InlandBasinState ibs : inls) {
+            if (ibs.compCells != null && ibs.compCells.length >= 2) return true;
         }
         return false;
     }
@@ -2292,12 +2546,20 @@ final class MacroLakes {
     }
 
     /**
-     * 高位湖泊—邻近低河谷基岩分水岭保护：禁止低水位河谷宽谷坡横向削穿相邻高位湿湖的天然分水岭，
-     * 沿 16m 湿湖外延距离场按自然岩坡率（~33°）平稳降向低河谷，同时严格退让低河主河道（dist <= ww + 1）不堵河、不堵出湖口。
+     * 高位湖泊（MacroLakes + InlandBasins 高溢流湖）—邻近低河谷基岩分水岭连续保护：
+     * <ul>
+     *   <li>彻底移除基于硬最近点 (c.cpx, c.cpz) 的 Voronoi 中轴跳变，改用 C∞ 平滑参考点 (c.smX, c.smZ) 与 Lipschitz 有界过渡带宽；</li>
+     *   <li>背湖衰减仅在远离湖岸（dLake &gt; shoulder 且 dLakeRiv &gt; 4）时生效，永不误关湖岸自身护顶；</li>
+     *   <li>叠加 1-Lipschitz 河道休止角包络上限（s_wall = 0.85），从数学上根绝近河垂直假崖。</li>
+     * </ul>
      */
     static double protectLakeDivideFromLowRiver(State st, double x, double z, double h1, double h,
-                                                Channel ch, WetLake[] boxes) {
-        if (h >= h1 || ch == null || boxes == null || boxes.length == 0) return h;
+                                                Channel ch, WetLake[] boxes,
+                                                InlandBasins.InlandBasinState[] inls) {
+        if (h >= h1 || ch == null) return h;
+        boolean hasBoxes = boxes != null && boxes.length > 0;
+        boolean hasInls = inls != null && inls.length > 0;
+        if (!hasBoxes && !hasInls) return h;
         double minLowLevel = Double.POSITIVE_INFINITY;
         double minWetEdgeClear = Double.POSITIVE_INFINITY;
         for (Channel c = ch; c != null; c = c.second) {
@@ -2310,70 +2572,107 @@ final class MacroLakes {
         if (minWetEdgeClear <= 1.0 || !Double.isFinite(minLowLevel)) return h;
 
         double hOut = h;
-        long s0 = 0L, s1 = 0L, s2 = 0L, s3 = 0L;
-        int seenCnt = 0;
-        for (WetLake b : boxes) {
-            FineLakeBasin bas = b.basin;
-            if (bas == null || bas.dry || bas.drained) continue;
-            long ak = bas.anchorKey;
-            if ((seenCnt > 0 && s0 == ak) || (seenCnt > 1 && s1 == ak)
-                    || (seenCnt > 2 && s2 == ak) || (seenCnt > 3 && s3 == ak)) {
-                continue;
-            }
-            if (seenCnt == 0) s0 = ak;
-            else if (seenCnt == 1) s1 = ak;
-            else if (seenCnt == 2) s2 = ak;
-            else if (seenCnt == 3) s3 = ak;
-            else break;
-            seenCnt++;
-
-            double L = b.level;
-            double drop = L - minLowLevel;
-            if (drop <= 0.8) continue;
-            // C1 光滑分水岭护顶：h1 <= L+1.5 完整保原地形，高山区平滑封顶于 L+4.0（不干扰远离湖面的高山河谷）
-            double ref = (h1 <= L + 1.5)
-                ? h1
-                : (L + 1.5 + 2.5 * Math.tanh((h1 - (L + 1.5)) / 2.5));
-            if (h >= ref) continue;
-
-            double dLake = bas.sampleWetDist(x, z);
-            if (dLake >= 96.0) continue;
-            double hDiff = ref - h;
-            double shoulder = bas.hasFine16() ? 16.0 : 32.0;
-            double span = Math.max(18.0, Math.min(72.0, hDiff / 0.65));
-            double wDist = (dLake <= shoulder)
-                ? 1.0
-                : (1.0 - HydroState.sstep01((dLake - shoulder) / span));
-            if (wDist <= 1e-4) continue;
-
-            // 紧贴湖岸处允许 4.5 格陡崖退让低河主槽；远离湖岸的山坡随距离展宽退让带宽（最高 28 格），杜绝低河岸边二次竖崖
-            double chanClear = 1.0;
-            if (Double.isFinite(minWetEdgeClear)) {
-                double clearSpan = 4.5 + 0.65 * Math.min(36.0, Math.max(0.0, dLake - shoulder));
-                chanClear = HydroState.sstep01((minWetEdgeClear - 1.0) / clearSpan);
-                if (chanClear <= 1e-4) continue;
-            }
-            // 单侧临湖分水岭门控：将低河最近中线点反畸变至世界坐标，仅保护临湖侧（dLake <= dLakeRiv）与垂直贴岸侧，
-            // 跨过低河到达背湖对岸（dLake > dLakeRiv）平滑归零，杜绝在背湖对岸凭空抬出孤立假山脊
-            double sideW = 1.0;
-            for (Channel c = ch; c != null; c = c.second) {
-                if (L - c.level <= 0.8) continue;
-                double[] rc = ChannelNetwork.unwarp(st, c.cpx, c.cpz);
-                double dLakeRiv = bas.sampleWetDist(rc[0], rc[1]);
-                double farExcess = dLake - dLakeRiv;
-                if (farExcess > 0.0) {
-                    double ww = Math.max(1.0, c.width);
-                    double cSide = 1.0 - HydroState.sstep01(farExcess / Math.max(2.0, 0.65 * ww));
-                    if (cSide < sideW) sideW = cSide;
+        if (hasBoxes) {
+            long s0 = 0L, s1 = 0L, s2 = 0L, s3 = 0L;
+            int seenCnt = 0;
+            for (WetLake b : boxes) {
+                FineLakeBasin bas = b.basin;
+                if (bas == null || bas.dry || bas.drained) continue;
+                long ak = bas.anchorKey;
+                if ((seenCnt > 0 && s0 == ak) || (seenCnt > 1 && s1 == ak)
+                        || (seenCnt > 2 && s2 == ak) || (seenCnt > 3 && s3 == ak)) {
+                    continue;
                 }
+                if (seenCnt == 0) s0 = ak;
+                else if (seenCnt == 1) s1 = ak;
+                else if (seenCnt == 2) s2 = ak;
+                else if (seenCnt == 3) s3 = ak;
+                else break;
+                seenCnt++;
+                double dLake = bas.sampleWetDist(x, z);
+                double shoulder = bas.hasFine16() ? 16.0 : 32.0;
+                double cand = evalLakeDivideProtect(st, h1, h, ch, b.level, dLake, shoulder,
+                    minLowLevel, minWetEdgeClear, bas, null);
+                if (cand > hOut) hOut = cand;
             }
-            if (sideW <= 1e-4) continue;
-            double dropGate = HydroState.sstep01((drop - 0.8) / 2.2);
-            double wKeep = dropGate * wDist * chanClear * sideW;
-            double cand = h + hDiff * wKeep;
-            if (cand > hOut) hOut = cand;
+        }
+        if (hasInls) {
+            for (InlandBasins.InlandBasinState ibs : inls) {
+                if (ibs.kind() != INLAND_HIGH_OVERFLOW) continue;
+                double dLake = ibs.sampleWetDist(st, x, z);
+                double cand = evalLakeDivideProtect(st, h1, h, ch, ibs.eqLevel(), dLake, 32.0,
+                    minLowLevel, minWetEdgeClear, null, ibs);
+                if (cand > hOut) hOut = cand;
+            }
         }
         return hOut;
+    }
+
+    private static double evalLakeDivideProtect(State st, double h1, double h, Channel ch,
+                                                double L, double dLake, double shoulder,
+                                                double minLowLevel, double minWetEdgeClear,
+                                                FineLakeBasin bas, InlandBasins.InlandBasinState ibs) {
+        double drop = L - minLowLevel;
+        if (drop <= 0.8 || dLake >= 96.0) return h;
+        double ref = (h1 <= L + 1.5)
+            ? h1
+            : (L + 1.5 + 2.5 * Math.tanh((h1 - (L + 1.5)) / 2.5));
+        if (h >= ref) return h;
+
+        double hDiff = ref - h;
+        double span = Math.max(18.0, Math.min(72.0, hDiff / 0.65));
+        double wDist = (dLake <= shoulder)
+            ? 1.0
+            : (1.0 - HydroState.sstep01((dLake - shoulder) / span));
+        if (wDist <= 1e-4) return h;
+
+        // 退让带宽随 hDiff 自适应展宽（斜率 ≤ 0.85），杜绝紧岸陡崖
+        double chanClear = 1.0;
+        if (Double.isFinite(minWetEdgeClear)) {
+            double clearSpan = Math.max(6.0, Math.min(32.0, hDiff / 0.85))
+                + 0.45 * Math.min(36.0, Math.max(0.0, dLake - shoulder));
+            chanClear = HydroState.sstep01((minWetEdgeClear - 1.0) / clearSpan);
+            if (chanClear <= 1e-4) return h;
+        }
+
+        // C∞ 平滑单侧分水岭门控：仅在远离湖岸（dLake > shoulder）且低河远离湖面（dLakeRiv > 4）时衰减背湖对岸，
+        // 带宽 >= max(14, hDiff / 0.70) 保证最大坡度 <= 0.70，零 Voronoi 中轴断崖
+        double sideW = 1.0;
+        double outShoreGate = dLake > shoulder ? HydroState.sstep01((dLake - shoulder) / 10.0) : 0.0;
+        double reposeCap = Double.POSITIVE_INFINITY;
+        for (Channel c = ch; c != null; c = c.second) {
+            if (L - c.level <= 0.8) continue;
+            double ww = Math.max(1.0, c.width);
+            if (!c.wash) {
+                double dEdge = Math.max(0.0, c.dist - ww - 1.0);
+                double rc = c.level + 0.85 * dEdge;
+                if (rc < reposeCap) reposeCap = rc;
+            }
+            if (outShoreGate > 1e-4) {
+                double rx = (c.smX != 0.0 || c.smZ != 0.0) ? c.smX : c.cpx;
+                double rz = (c.smX != 0.0 || c.smZ != 0.0) ? c.smZ : c.cpz;
+                double[] ru = ChannelNetwork.unwarp(st, rx, rz);
+                double dLakeRiv = bas != null ? bas.sampleWetDist(ru[0], ru[1]) : ibs.sampleWetDist(st, ru[0], ru[1]);
+                if (dLakeRiv > 4.0) {
+                    double farExcess = dLake - (dLakeRiv + Math.max(4.0, 0.5 * ww));
+                    if (farExcess > 0.0) {
+                        double sideSpan = Math.max(14.0, hDiff / 0.70);
+                        double rivSepGate = HydroState.sstep01((dLakeRiv - 4.0) / 8.0);
+                        double cSide = 1.0 - outShoreGate * rivSepGate * HydroState.sstep01(farExcess / sideSpan);
+                        if (cSide < sideW) sideW = cSide;
+                    }
+                }
+            }
+        }
+        if (sideW <= 1e-4) return h;
+        double dropGate = HydroState.sstep01((drop - 0.8) / 2.2);
+        double wKeep = dropGate * wDist * chanClear * sideW;
+        double cand = h + hDiff * wKeep;
+        if (Double.isFinite(reposeCap)) {
+            double capLim = Math.max(h, reposeCap);
+            if (cand > capLim) cand = capLim;
+        }
+        return cand;
     }
 
     /** 连续湖床雕刻与低鞍部闭合（供 finalHeightUncached 使用；按湖成因平滑分档刻深，多湖交汇平滑融合，消除单胜者截断）。 */
@@ -2387,8 +2686,9 @@ final class MacroLakes {
             double L = m.outL[i];
             if (h < L) {
                 double maxD = m.outDepth[i];
-                double kSh = m.outK[i];
-                double cut = maxD * Math.tanh((kSh * (L - h)) / Math.max(1.0, maxD));
+                // 抑制陡岸近岸斜率放大：∂h_bed/∂h = kEff，仅压低超额斜率并保留深湖底 maxD 完整深度
+                double kEff = 1.0 + 0.42 * Math.max(0.0, m.outK[i] - 1.0);
+                double cut = maxD * Math.tanh((kEff * (L - h)) / Math.max(1.0, maxD));
                 double cand = Math.min(h, Math.max(-48.0, L - m.outS[i] * cut));
                 if (cand < hCarved) hCarved = cand;
             }
@@ -2446,18 +2746,27 @@ final class MacroLakes {
         return bestL;
     }
 
-    /** 基于连续湖岸权重 s 的平滑保护衰减 ∈ [0, 1]（在 s→0 处平稳回到 1，避免岸线硬切）。 */
+    /** 基于连续湖岸权重 s 的平滑保护衰减 ∈ [0, 1]（统一覆盖 MacroLakes + InlandBasins，在 s→0 处平稳回到 1）。 */
     static double shoreFade(double x, double z, double h, double span) {
         ShoreState st = SHORE_STATE;
         QuadMemo m = QM.get();
         int cnt = sampleAllLakes(st, x, z, m);
-        if (cnt == 0) return 1.0;
         double sp = Math.max(0.5, span);
         double fade = 1.0;
         for (int i = 0; i < cnt; i++) {
             double sRef = m.outFine16[i] ? 0.16 : RIM_PEAK;
             double wLake = HydroState.sstep01(m.outS[i] / sRef);
             double hf = HydroState.sstep01((h - (m.outL[i] + 0.5)) / sp);
+            double f = 1.0 - wLake * (1.0 - hf);
+            if (f < fade) fade = f;
+        }
+        State hst = HydroState.state();
+        InlandBasins.InlandBasinState[] inls = InlandBasins.wetInlandBasinsNear(hst, HydroState.cellX(x), HydroState.cellZ(z));
+        for (InlandBasins.InlandBasinState ibs : inls) {
+            double s = ibs.sampleWetS(hst, x, z);
+            if (s <= 0.0) continue;
+            double wLake = HydroState.sstep01(s / RIM_PEAK);
+            double hf = HydroState.sstep01((h - (ibs.eqLevel() + 0.5)) / sp);
             double f = 1.0 - wLake * (1.0 - hf);
             if (f < fade) fade = f;
         }
@@ -2475,7 +2784,7 @@ final class MacroLakes {
             double L = m.outL[i];
             double sRef = m.outFine16[i] ? 0.16 : RIM_PEAK;
             double sW = HydroState.sstep01(m.outS[i] / sRef);
-            double hW = HydroState.sstep01((h - (L - 4.2)) / 3.4) * (1.0 - HydroState.sstep01((h - (L + 0.6)) / 3.2));
+            double hW = HydroState.sstep01((h - (L - 8.5)) / 7.5) * (1.0 - HydroState.sstep01((h - (L + 0.8)) / 3.6));
             double cand = sW * hW;
             if (cand > env) env = cand;
         }

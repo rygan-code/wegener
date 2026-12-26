@@ -457,7 +457,7 @@ public final class MacroErosion {
         double n = com.wegener.terrain.Relief.fbmPublic(seed ^ 0x540E3L, wx, wz, 210.0, 3, 0.52);
         double cape;
         if (highLake) {
-            cape = 3.6 * Math.max(0.0, n);
+            cape = 2.4 * Math.max(0.0, n);
         } else {
             double raw = 3.4 * n - 0.15;
             double negFade = 1.0 - sstep(63.6, 64.2, h);

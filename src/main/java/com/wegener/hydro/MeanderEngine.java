@@ -2515,10 +2515,12 @@ final class MeanderEngine {
                 }
             }
         }
+        double dLk = MacroLakes.foreignWetLakeDist(st, x, z, skipInX, skipInZ, skipOutX, skipOutZ);
+        if (dLk < best) best = dLk;
         return best;
     }
 
-    /** 到非本支脉静态 D8 骨架走廊的最近距离（只读 cell 与 d8InMask，严格几何剪枝以防外扩冷求解）。 */
+    /** 到非本支脉静态 D8 骨架走廊与非连通湿湖的最近距离（只读 cell、d8InMask 与湿湖距离场，严格几何剪枝以防外扩冷求解）。 */
     static double corridorClearance(State st, double x, double z, int skipAx, int skipAz, int skipBx, int skipBz) {
         int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
         double best = 525.0;
@@ -2550,6 +2552,8 @@ final class MeanderEngine {
                 }
             }
         }
+        double dLk = MacroLakes.foreignWetLakeDist(st, x, z, skipAx, skipAz, skipBx, skipBz);
+        if (dLk < best) best = dLk;
         return best;
     }
 

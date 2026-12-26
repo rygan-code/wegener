@@ -963,6 +963,7 @@ final class Creeks {
         final double[][] atV = new double[128][];
         final TileEd[] tiles = new TileEd[16];
         final double[] cg5 = new double[5];
+        final double[] lkInfo3 = new double[3];
         double[] brE = new double[64], brP = new double[64], brW = new double[64];
         int[] capIdx = new int[64];
         double[] fadSk = new double[16], fadF = new double[16];
@@ -1098,6 +1099,25 @@ final class Creeks {
                         if (carveDepth > 0.0) {
                             double lift = Math.min(carveDepth, underCutGm);
                             carved = carved + lift * (wGm * wCr);
+                        }
+                    }
+                }
+            }
+            double[] lk = cellMemo(st).lkInfo3;
+            if (MacroHydro.nearestWetLakeInfo(x, z, 14.0, lk)) {
+                double dLk = lk[0], lkLv = lk[1];
+                if (dLk > 0.0 && dLk <= 14.0 && Double.isFinite(lkLv) && lv < lkLv - 0.35) {
+                    double wLk = sstep01(dLk / 2.5) * (1.0 - sstep01((dLk - 4.0) / 10.0));
+                    double wCr = Math.max(sstep01((d - w) / 4.0), sstep01(((lkLv - 0.35) - lv) / 1.0));
+                    if (wLk > 1e-6 && wCr > 1e-6) {
+                        double minRim = lkLv + 0.45;
+                        double underCutLk = minRim - carved;
+                        if (underCutLk > 0.0) {
+                            double carveDepth = out - carved;
+                            if (carveDepth > 0.0) {
+                                double lift = Math.min(carveDepth, underCutLk);
+                                carved = carved + lift * (wLk * wCr);
+                            }
                         }
                     }
                 }

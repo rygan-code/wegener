@@ -22,6 +22,7 @@ final class InlandBasins {
         final double minX, minZ, maxX, maxZ, fillThresh;
         final int step, nx, nz;
         final byte[] mark;   // 0=unvisited, 1=wall(>=fillThresh or open sea), 2=wet/interior(<fillThresh)
+        private volatile short[] distOut;
 
         InlandBasinMask(double minX, double minZ, double maxX, double maxZ, double fillThresh,
                         int step, int nx, int nz, byte[] mark) {
@@ -30,6 +31,95 @@ final class InlandBasins {
             this.fillThresh = fillThresh;
             this.step = step; this.nx = nx; this.nz = nz;
             this.mark = mark;
+        }
+
+        private short[] ensureDistOut() {
+            short[] d = this.distOut;
+            if (d != null) return d;
+            synchronized (this) {
+                d = this.distOut;
+                if (d != null) return d;
+                int n = nx * nz;
+                short[] dist = new short[n];
+                final short cap = 2048; // 0.25-block units -> 512 blocks cap
+                int ortho = Math.min(1024, step * 4);
+                int diag = Math.min(1448, (int) Math.round(step * 4.0 * Math.sqrt(2.0)));
+                for (int i = 0; i < n; i++) {
+                    dist[i] = mark[i] == 2 ? (short) 0 : cap;
+                }
+                for (int z = 0; z < nz; z++) {
+                    int row = z * nx, prevRow = row - nx;
+                    for (int x = 0; x < nx; x++) {
+                        int idx = row + x;
+                        int v = dist[idx];
+                        if (v == 0) continue;
+                        if (x > 0) { int c = dist[idx - 1] + ortho; if (c < v) v = c; }
+                        if (z > 0) {
+                            int c = dist[prevRow + x] + ortho; if (c < v) v = c;
+                            if (x > 0) { int cd = dist[prevRow + x - 1] + diag; if (cd < v) v = cd; }
+                            if (x + 1 < nx) { int cd = dist[prevRow + x + 1] + diag; if (cd < v) v = cd; }
+                        }
+                        dist[idx] = (short) v;
+                    }
+                }
+                for (int z = nz - 1; z >= 0; z--) {
+                    int row = z * nx, nextRow = row + nx;
+                    for (int x = nx - 1; x >= 0; x--) {
+                        int idx = row + x;
+                        int v = dist[idx];
+                        if (v == 0) continue;
+                        if (x + 1 < nx) { int c = dist[idx + 1] + ortho; if (c < v) v = c; }
+                        if (z + 1 < nz) {
+                            int c = dist[nextRow + x] + ortho; if (c < v) v = c;
+                            if (x > 0) { int cd = dist[nextRow + x - 1] + diag; if (cd < v) v = cd; }
+                            if (x + 1 < nx) { int cd = dist[nextRow + x + 1] + diag; if (cd < v) v = cd; }
+                        }
+                        dist[idx] = (short) v;
+                    }
+                }
+                this.distOut = dist;
+                return dist;
+            }
+        }
+
+        double sampleWetS(double x, double z) {
+            if (x < minX || x >= maxX || z < minZ || z >= maxZ || nx < 2 || nz < 2) return 0.0;
+            double gx = (x - minX) / step;
+            double gz = (z - minZ) / step;
+            int ix = Math.min(nx - 2, Math.max(0, (int) Math.floor(gx)));
+            int iz = Math.min(nz - 2, Math.max(0, (int) Math.floor(gz)));
+            double tx = gx - ix, tz = gz - iz;
+            int idx = iz * nx + ix;
+            double m00 = mark[idx] == 2 ? 1.0 : 0.0;
+            double m10 = mark[idx + 1] == 2 ? 1.0 : 0.0;
+            double m01 = mark[idx + nx] == 2 ? 1.0 : 0.0;
+            double m11 = mark[idx + nx + 1] == 2 ? 1.0 : 0.0;
+            if (m00 + m10 + m01 + m11 <= 0.0) return 0.0;
+            return ((m00 + (m10 - m00) * tx) * (1.0 - tz))
+                 + ((m01 + (m11 - m01) * tx) * tz);
+        }
+
+        double sampleWetDist(double x, double z) {
+            if (nx < 2 || nz < 2) return Double.POSITIVE_INFINITY;
+            if (x < minX - 512.0 || x > maxX + 512.0 || z < minZ - 512.0 || z > maxZ + 512.0) {
+                return Double.POSITIVE_INFINITY;
+            }
+            short[] dArr = ensureDistOut();
+            double gx = (x - minX) / step;
+            double gz = (z - minZ) / step;
+            double cx = gx < 0.0 ? 0.0 : (gx > nx - 1.0 ? nx - 1.0 : gx);
+            double cz = gz < 0.0 ? 0.0 : (gz > nz - 1.0 ? nz - 1.0 : gz);
+            double outD = (gx == cx && gz == cz) ? 0.0 : HydroState.hypotFast((gx - cx) * step, (gz - cz) * step);
+            if (outD >= 512.0) return Double.POSITIVE_INFINITY;
+            int ix = Math.min(nx - 2, (int) Math.floor(cx));
+            int iz = Math.min(nz - 2, (int) Math.floor(cz));
+            double tx = cx - ix, tz = cz - iz;
+            int idx = iz * nx + ix;
+            double d00 = dArr[idx], d10 = dArr[idx + 1];
+            double d01 = dArr[idx + nx], d11 = dArr[idx + nx + 1];
+            double dIn = 0.25 * (((d00 + (d10 - d00) * tx) * (1.0 - tz))
+                               + ((d01 + (d11 - d01) * tx) * tz));
+            return dIn + outD;
         }
 
         boolean contains(double x, double z) {
@@ -85,8 +175,8 @@ final class InlandBasins {
         long spillKey() { return spillKey; }
         double qOut() { return qOut; }
 
-        boolean contains(State st, double x, double z) {
-            if (compCells == null || compCells.length == 0) return false;
+        InlandBasinMask mask(State st) {
+            if (compCells == null || compCells.length == 0) return null;
             InlandBasinMask m = this.mask;
             if (m == null) {
                 synchronized (this.maskLock) {
@@ -97,7 +187,30 @@ final class InlandBasins {
                     }
                 }
             }
-            return m.contains(x, z);
+            return m;
+        }
+
+        boolean contains(State st, double x, double z) {
+            InlandBasinMask m = mask(st);
+            return m != null && m.contains(x, z);
+        }
+
+        double sampleWetS(State st, double x, double z) {
+            InlandBasinMask m = mask(st);
+            return m != null ? m.sampleWetS(x, z) : 0.0;
+        }
+
+        double sampleWetDist(State st, double x, double z) {
+            InlandBasinMask m = mask(st);
+            return m != null ? m.sampleWetDist(x, z) : Double.POSITIVE_INFINITY;
+        }
+
+        boolean coversCell(int cx, int cz) {
+            if (compCells == null) return false;
+            for (int[] c : compCells) {
+                if (c[0] == cx && c[1] == cz) return true;
+            }
+            return false;
         }
     }
 
@@ -729,6 +842,43 @@ final class InlandBasins {
         if (st.enclosedNear.size() > CACHE_MAX) st.enclosedNear.clear();
         Boolean prev = st.enclosedNear.putIfAbsent(k, found);
         return prev != null ? prev : found;
+    }
+
+    static final InlandBasinState[] NO_WET_INLAND = new InlandBasinState[0];
+
+    /** 5×5 粗格邻域内全部湿润内陆盆地（高溢流湖 + 海下湖）去重列表（与 32m 掩膜 ±2 粗格外扩范围精确对齐，O(1) 缓存）。 */
+    static InlandBasinState[] wetInlandBasinsNear(State st, int cx, int cz) {
+        if (!hasEnclosedBasinNear(st, cx, cz)) return NO_WET_INLAND;
+        long k = HydroState.key(cx, cz);
+        InlandBasinState[] cached = st.wetInlandNear.get(k);
+        if (cached != null) return cached;
+        java.util.ArrayList<InlandBasinState> found = null;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                int nx = cx + dx, nz = cz + dz;
+                if (!isRawAtLeastSea(st, nx, nz) && isRawEnclosed(st, nx, nz)) {
+                    InlandBasinState s = inlandBasinState(st, nx, nz);
+                    if ((s.kind() != INLAND_HIGH_OVERFLOW && s.kind() != INLAND_SUB_SEA_LAKE)
+                            || !Double.isFinite(s.eqLevel())) {
+                        continue;
+                    }
+                    boolean dup = false;
+                    if (found != null) {
+                        for (int i = 0; i < found.size(); i++) {
+                            if (found.get(i) == s) { dup = true; break; }
+                        }
+                    }
+                    if (!dup) {
+                        if (found == null) found = new java.util.ArrayList<>(2);
+                        found.add(s);
+                    }
+                }
+            }
+        }
+        InlandBasinState[] res = found == null ? NO_WET_INLAND : found.toArray(NO_WET_INLAND);
+        if (st.wetInlandNear.size() > CACHE_MAX) st.wetInlandNear.clear();
+        InlandBasinState[] prev = st.wetInlandNear.putIfAbsent(k, res);
+        return prev != null ? prev : res;
     }
 
     /** 0.5.0 极速区块级门控：判断 [x0..x0+15]×[z0..z0+15] 区块近旁是否存在 &lt;63 闭合盆地候选（绝大多数区块 1 次查表早退）。 */

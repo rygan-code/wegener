@@ -259,6 +259,7 @@ public final class MacroHydro {
         double rawLevel = Double.NaN;   // 0080k 探针：逐列封顶前的水位
         volatile double shoal = Double.NaN;    // 0080l：本侧河边是浅滩（1）还是陡岸（0）
         double side, kap, cpx, cpz;            // 0132 惰性求 shoal 参数
+        double smX, smZ;                       // C∞ 平滑河轴参考点（消除曲折 Voronoi 中轴跳变，供分水岭护坡与背山悬崖侧判使用）
         double tx = 1.0, tz = 0.0;             // Wave 4D：河槽局部水流单位切向量（供辫状流线心滩定向）
         double arid;     // 0080m：干旱度（0 湿 … 1 干；峡谷判据）
         double vdist;    // 0080n：到本段平滑中线（不带蜿蜒）的距离——河谷（谷底宽、谷坡）按它，河槽/岸按 dist（到蜿蜒折线）
@@ -305,6 +306,7 @@ public final class MacroHydro {
             rawLevel = Double.NaN;
             shoal = Double.NaN;
             side = 0.0; kap = 0.0; cpx = 0.0; cpz = 0.0;
+            smX = 0.0; smZ = 0.0;
             tx = 1.0; tz = 0.0;
             arid = 0.0;
             vdist = 0.0;
@@ -389,6 +391,9 @@ public final class MacroHydro {
         final boolean karstHead;
         final boolean inIsSpillLake;
         final double lakeExitT;
+        final double lakeEntryT;
+        final double lakeFadeLenT;
+        final double lakeFadeOffset;
         final double[] qSx = new double[9], qSz = new double[9];
         final int ownerCx, ownerCz, inCx, inCz, outCx, outCz;
         Piece(State st, int ownerCx, int ownerCz,
@@ -540,6 +545,54 @@ public final class MacroHydro {
             } else {
                 this.wMouthX = 0; this.wMouthZ = 0; this.wMouthDx = 1; this.wMouthDz = 0;
             }
+            // 对称入湖岸线锚定与湖内平滑退场（统一覆盖 MacroLakes 16m 湿湖与 InlandBasins 高溢流/海下湖）
+            double entryT = 1.0;
+            double fadeLenT = 0.0;
+            double fadeOff = 0.0;
+            Object targetLake = (!off && !straitPiece && (taper == 0 || taper == 3 || taper == 5) && this.pl != null && this.pl.xs.length >= 2)
+                ? MacroLakes.resolveTargetWetLake(st, ownerCx, ownerCz, outCx, outCz) : null;
+            if (targetLake != null) {
+                double tLv = MacroLakes.targetLakeLevel(targetLake);
+                int pn = this.pl.xs.length;
+                int firstWet = -1;
+                boolean allWet = true;
+                double prevPre = Double.NaN;
+                double pre0 = Double.NaN;
+                for (int k = 0; k < pn; k++) {
+                    double[] rk = ChannelNetwork.unwarp(st, this.pl.xs[k], this.pl.zs[k]);
+                    double pre = HydroState.preHydroHeight(rk[0], rk[1]);
+                    if (k == 0) pre0 = pre;
+                    boolean inLk = MacroLakes.isPointInTargetLake(st, targetLake, rk[0], rk[1], pre);
+                    if (inLk) {
+                        if (firstWet < 0) firstWet = k;
+                    } else {
+                        allWet = false;
+                    }
+                    if (firstWet < 0) prevPre = pre;
+                }
+                if (firstWet == 0) {
+                    if (allWet && Double.isFinite(pre0) && pre0 < tLv - 3.5) {
+                        off = true;
+                        entryT = 0.0;
+                    } else {
+                        entryT = 0.0;
+                        fadeLenT = Math.min(0.45, 42.0 / Math.max(40.0, this.pl.arcLen));
+                        fadeOff = Double.isFinite(pre0) ? Math.max(0.0, Math.min(1.0, (tLv - pre0) / 3.5)) : 0.0;
+                    }
+                } else if (firstWet > 0) {
+                    double t0e = this.pl.ts[firstWet - 1], t1e = this.pl.ts[firstWet];
+                    double[] rWet = ChannelNetwork.unwarp(st, this.pl.xs[firstWet], this.pl.zs[firstWet]);
+                    double preWet = HydroState.preHydroHeight(rWet[0], rWet[1]);
+                    double frac = (Double.isFinite(prevPre) && prevPre > preWet + 1e-6)
+                        ? Math.max(0.0, Math.min(1.0, (prevPre - tLv) / (prevPre - preWet))) : 0.5;
+                    entryT = Math.max(0.0, Math.min(1.0, t0e + (t1e - t0e) * frac));
+                    fadeLenT = Math.min(0.45, 42.0 / Math.max(40.0, this.pl.arcLen));
+                    fadeOff = 0.0;
+                }
+            }
+            this.lakeEntryT = entryT;
+            this.lakeFadeLenT = fadeLenT;
+            this.lakeFadeOffset = fadeOff;
             this.offshore = off;
             this.rh1 = ChannelNetwork.rockHardnessAt(this.p1x, this.p1z);
             this.rockHard = this.rh1;
@@ -559,20 +612,15 @@ public final class MacroHydro {
                 if (srcBas != null && srcBas != MacroLakes.NO_FINE_BASIN && !srcBas.dry && !srcBas.drained) {
                     int pn = this.pl.xs.length;
                     int lastWet = -1;
-                    double lastPre = Double.NaN;
                     for (int k = 0; k < pn; k++) {
                         double[] rk = ChannelNetwork.unwarp(st, this.pl.xs[k], this.pl.zs[k]);
                         double ws = srcBas.sampleWetS(rk[0], rk[1]);
-                        double pre = HydroState.preHydroHeight(rk[0], rk[1]);
-                        if (ws >= 0.04 && pre < l0) {
+                        double dLk = srcBas.sampleWetDist(rk[0], rk[1]);
+                        if (ws >= 0.04 || dLk < 10.0) {
                             lastWet = k;
-                            lastPre = pre;
                         } else {
                             if (lastWet >= 0) {
-                                double t0e = this.pl.ts[lastWet], t1e = this.pl.ts[k];
-                                double frac = (pre > lastPre + 1e-6)
-                                    ? Math.max(0.0, Math.min(1.0, (l0 - lastPre) / (pre - lastPre))) : 0.5;
-                                exitT = t0e + (t1e - t0e) * frac;
+                                exitT = this.pl.ts[k];
                             }
                             break;
                         }
@@ -612,8 +660,21 @@ public final class MacroHydro {
             this.seaCliffW = rawCliffW * (1.0 - HydroState.sstep01((fjMouth - 0.15) / 0.25));
             double qMouth = Math.max(0.0, Math.max(c.q, q2 + MeanderEngine.jnPosSum(jn)));
             this.mouthEstScale = ChannelNetwork.computeMouthEstScale(mo, qMouth, this.sedFlux, est, tm, wash, this.seaCliffW, deltaBranched);
-            double[] wf = ChannelNetwork.computeWaterfall(st, pl, this.p1x, this.p1z, l0, l1, l2, wash, off, tm, taper, isConfluenceTrib,
-                this.canFjord, this.rockHard, this.seaCliffW, qMouth);
+            double[] wf = (this.lakeEntryT < 0.32)
+                ? null
+                : ChannelNetwork.computeWaterfall(st, pl, this.p1x, this.p1z, l0, l1, l2, wash, off, tm, taper, isConfluenceTrib,
+                    this.canFjord, this.rockHard, this.seaCliffW, qMouth);
+            if (wf != null && this.lakeEntryT < 0.999) {
+                double maxFT = this.lakeEntryT - wf[2] - 0.05;
+                if (maxFT <= Math.max(0.10, this.lakeExitT + wf[2])) {
+                    wf = null;
+                } else if (wf[1] > maxFT) {
+                    wf[1] = maxFT;
+                    wf[4] = Math.min(this.lakeEntryT - 0.02, wf[1] + Math.max(0.05, wf[2] + 0.02));
+                } else if (wf[4] > this.lakeEntryT - 0.02) {
+                    wf[4] = Math.max(wf[1] + 0.02, this.lakeEntryT - 0.02);
+                }
+            }
             this.fallDrop = wf != null ? wf[0] : 0.0;
             this.fallT = wf != null ? wf[1] : 0.5;
             this.fallHw = wf != null ? wf[2] : 0.035;
@@ -630,6 +691,10 @@ public final class MacroHydro {
                 if (poolLen > 4.0) {
                     bwT = Math.max(0.35, Math.min(1.0, 1.0 - poolLen / this.pl.arcLen));
                 }
+            }
+            if (!wash && this.lakeEntryT < 0.999) {
+                double limEntry = Math.max(this.lakeExitT + 0.12, Math.max(0.20, this.lakeEntryT));
+                if (limEntry < bwT) bwT = limEntry;
             }
             this.backwaterT = bwT;
             this.segSlope = (Double.isFinite(l0) && Double.isFinite(l2))
@@ -745,20 +810,57 @@ public final class MacroHydro {
         }
 
         double outletEffT(double t) {
-            if (lakeExitT <= 0.0) return t;
+            double endT = lakeEntryT < 0.999 ? Math.max(lakeExitT + 0.12, Math.max(0.20, lakeEntryT)) : 1.0;
+            if (lakeExitT <= 0.0 && endT >= 0.999) return t;
             if (t <= lakeExitT) return 0.0;
-            return Math.min(1.0, (t - lakeExitT) / (1.0 - lakeExitT));
+            if (t >= endT) return 1.0;
+            double u = Math.min(1.0, (t - lakeExitT) / Math.max(1e-6, endT - lakeExitT));
+            if (lakeExitT > 0.0) {
+                // C1 宽顶堰平滑起步：出湖口零初斜率柔和起坡，杜绝岸缘 2 格内水位陡跌
+                double launch = u < 0.18 ? (u * u / 0.36) : (u - 0.09);
+                return Math.min(1.0, launch / 0.91);
+            }
+            return u;
         }
 
         double effFallT() {
-            return lakeExitT > 0.0 ? Math.max(fallT, Math.min(0.92, lakeExitT + fallHw)) : fallT;
+            double f = lakeExitT > 0.0 ? Math.max(fallT, Math.min(0.92, lakeExitT + fallHw)) : fallT;
+            if (lakeEntryT < 0.999) {
+                f = Math.min(f, Math.max(lakeExitT + fallHw, lakeEntryT - fallHw - 0.05));
+            }
+            return f;
         }
 
         double nonFallLevelAt(double t) {
+            if (lakeEntryT < 0.999 && t >= lakeEntryT) return l2;
             double te = outletEffT(t);
-            double tb = backwaterT < 0.999 ? (te >= backwaterT ? 1.0 : HydroState.sstep01(te / backwaterT)) : te;
+            double tb = (backwaterT < 0.999 && lakeEntryT >= 0.999)
+                ? (te >= backwaterT ? 1.0 : HydroState.sstep01(te / backwaterT))
+                : (lakeEntryT < 0.999 ? HydroState.sstep01(te) : te);
             double omt = 1.0 - tb;
             return omt * omt * l0 + 2.0 * omt * tb * l1 + tb * tb * l2;
+        }
+
+        /** 含瀑布真实阶梯水面的纵剖面水位（供 riverBankFloorLift 保护瀑布上游河岸免被 FastScape 削穿）。 */
+        double levelAt(double t) {
+            if (lakeEntryT < 0.999 && t >= lakeEntryT) return l2;
+            if (fallDrop > 0.0) {
+                double tf = effFallT(), hw = fallHw;
+                double te = outletEffT(t);
+                double uFall = (t - (tf - hw)) / (2.0 * hw);
+                double tw = 0.25 * te + 0.75 * HydroState.sstep01(uFall);
+                double a0 = (1.0 - tw) * (1.0 - tw), a1 = 2.0 * tw * (1.0 - tw), a2 = tw * tw;
+                return a0 * l0 + a1 * l1 + a2 * l2;
+            }
+            return nonFallLevelAt(t);
+        }
+
+        /** 入湖后平滑退场系数 ∈ [0, 1]：在真实湿湖岸线 lakeEntryT 之前恒为 1，入湖约 42 格内 C1 归零，杜绝湖中悬河与河道群系条带。 */
+        double lakeInteriorFadeAt(double t) {
+            if (lakeFadeLenT <= 1e-6) return 1.0;
+            if (t <= lakeEntryT && lakeFadeOffset <= 1e-6) return 1.0;
+            double u = lakeFadeOffset + Math.max(0.0, t - lakeEntryT) / lakeFadeLenT;
+            return 1.0 - HydroState.sstep01(u);
         }
 
         static final int CROSS_STRIDE = 4;
@@ -1015,6 +1117,10 @@ public final class MacroHydro {
     static MacroLakes.WetLake[] wetBoxesAt(int cx, int cz) { return MacroLakes.wetBoxesAt(cx, cz); }
 
     public static double nearWetLakeLevel(double x, double z) { return MacroLakes.nearWetLakeLevel(x, z); }
+
+    public static boolean nearestWetLakeInfo(double x, double z, double maxDist, double[] out3) {
+        return MacroLakes.nearestWetLakeInfo(x, z, maxDist, out3);
+    }
 
     public static double lakeBankFloorLift(double x, double z, double preBaseH, double out0) {
         return MacroLakes.lakeBankFloorLift(x, z, preBaseH, out0);

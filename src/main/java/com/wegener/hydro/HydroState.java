@@ -68,6 +68,8 @@ class HydroState {
     final ConcurrentHashMap<Long, Integer> endoSlopeDir = new ConcurrentHashMap<>(512);
     final ConcurrentHashMap<Long, InlandBasins.InlandBasinState> inlandBasins = new ConcurrentHashMap<>(512);
     final ConcurrentHashMap<Long, Boolean> enclosedNear = new ConcurrentHashMap<>(512);
+    final ConcurrentHashMap<Long, InlandBasins.InlandBasinState[]> wetInlandNear = new ConcurrentHashMap<>(512);
+    final ConcurrentHashMap<Long, Boolean> submergedHead = new ConcurrentHashMap<>(512);
     final ConcurrentHashMap<Long, MacroLakes.WetLake[]> wetBoxes = new ConcurrentHashMap<>(2048);
     final ConcurrentHashMap<Long, Double> lakeLv = new ConcurrentHashMap<>(2048);
     final ConcurrentHashMap<Long, MacroLakes.WetLake[]> dryBoxes = new ConcurrentHashMap<>();
@@ -296,6 +298,7 @@ class HydroState {
         final double[] wbOut = new double[5];
         final double[] hydOut = new double[4];
         final double[] hydVOut = new double[3];
+        final double[] lkInfoOut = new double[3];
     }
 
     static final ThreadLocal<CMemo> CMEMO = ThreadLocal.withInitial(CMemo::new);

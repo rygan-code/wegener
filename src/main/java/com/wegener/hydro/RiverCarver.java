@@ -143,11 +143,15 @@ final class RiverCarver {
                         double farCliffW = 0.0;
                         double sepVal = 0.0;
                         if (!oDry && drop > 2.0 && o.dist > ow + 1.0 && h1 > hi.level + 3.5) {
-                            double ohx = hi.cpx - o.cpx, ohz = hi.cpz - o.cpz;
+                            double hiRx = (hi.smX != 0.0 || hi.smZ != 0.0) ? hi.smX : hi.cpx;
+                            double hiRz = (hi.smX != 0.0 || hi.smZ != 0.0) ? hi.smZ : hi.cpz;
+                            double oRx = (o.smX != 0.0 || o.smZ != 0.0) ? o.smX : o.cpx;
+                            double oRz = (o.smX != 0.0 || o.smZ != 0.0) ? o.smZ : o.cpz;
+                            double ohx = hiRx - oRx, ohz = hiRz - oRz;
                             double sep = HydroState.hypotFast(ohx, ohz);
                             sepVal = sep;
                             if (sep > hiW + ow) {
-                                double sFar = ((x - hi.cpx) * ohx + (z - hi.cpz) * ohz) / sep;
+                                double sFar = ((x - hiRx) * ohx + (z - hiRz) * ohz) / sep;
                                 double sideW = HydroState.sstep01((sFar + 0.5 * hiW) / Math.max(4.0, hiW));
                                 double noTrenchW = HydroState.sstep01((sep + hi.valleyW - o.valleyW + 12.0) / 24.0);
                                 double dropGate = HydroState.sstep01((drop - 2.0) / 4.0);
@@ -174,19 +178,19 @@ final class RiverCarver {
                             double slackRimHold = slackRimLift
                                 ? (1.0 - HydroState.sstep01((h1 - ho0) / 0.5))
                                 : 0.0;
-                            // 河槽内湿床护肩（hi.dist <= hiW + 0.5）+ 深切基岩分水岭山嘴连续斜坡（~36°–40°，受河间净宽与低河退让约束）
-                            double bedHold = (!oDry && o.dist > ow + 1.0)
-                                ? (1.0 - HydroState.sstep01((hi.dist - hiW - 0.5) / 3.5)) * HydroState.sstep01((o.dist - ow - 1.0) / 5.0)
+                            // 河槽内湿床护肩（hi.dist <= hiW + 1.5）+ 深切基岩分水岭山嘴连续斜坡（消除双重 sstep 过衰减导致的紧岸削空）
+                            double bedHold = (!oDry && o.dist > ow)
+                                ? (1.0 - HydroState.sstep01((hi.dist - hiW - 1.5) / 3.5))
                                 : 0.0;
                             double spurW = 0.0;
                             double inciseGate = HydroState.sstep01((h1 - hi.level - 2.5) / 5.0);
-                            if (!oDry && drop > 2.0 && o.dist > ow + 1.5 && inciseGate > 1e-4 && sepVal > hiW + ow + 2.0) {
-                                double availGap = Math.max(4.0, sepVal - hiW - ow - 3.0);
+                            if (!oDry && drop > 2.0 && o.dist > ow + 0.5 && inciseGate > 1e-4 && sepVal > hiW + ow + 1.0) {
+                                double availGap = Math.max(4.0, sepVal - hiW - ow - 2.0);
                                 double targetSpan = Math.max(8.0, Math.min(26.0, hDiff / 0.72));
                                 double spurSpan = Math.max(4.0, Math.min(availGap, targetSpan));
-                                double oClearSpur = HydroState.sstep01((o.dist - ow - 1.5) / Math.max(5.0, Math.min(14.0, 0.45 * availGap)));
+                                double oClearSpur = HydroState.sstep01((o.dist - ow - 0.5) / Math.max(3.0, Math.min(12.0, 0.40 * availGap)));
                                 spurW = inciseGate * HydroState.sstep01((drop - 2.0) / 3.0)
-                                    * (1.0 - HydroState.rampC1((hi.dist - hiW - 0.5) / spurSpan)) * oClearSpur;
+                                    * (1.0 - HydroState.rampC1((hi.dist - hiW - 1.0) / spurSpan)) * oClearSpur;
                             }
                             double wEff = Math.max(Math.max(Math.max(Math.max(release + (1.0 - release) * bpRel, slackRimHold), bedHold), spurW), farCliffW);
                             if (wEff > 1e-4) {
@@ -198,7 +202,10 @@ final class RiverCarver {
                                 double lateralW = Math.max(Math.max(1.0 - HydroState.rampC1((hi.dist - hiW - 2.0) / ramp), spurW), farCliffW);
                                 double wKeep = hi.endFade * HydroState.sstep01((effDropUse - 0.10) / 0.30)
                                     * lateralW * normFade * wEff;
-                                if (!oDry) wKeep *= HydroState.sstep01((o.dist - ow) / 4.0);
+                                if (!oDry) {
+                                    double oSpan = 2.0 + 2.0 * HydroState.sstep01((hi.dist - hiW - 1.5) / 3.0);
+                                    wKeep *= HydroState.sstep01((o.dist - ow) / oSpan);
+                                }
                                 double cand = ho0 + hDiff * wKeep;
                                 if (cand > ho) ho = cand;
                             }
@@ -208,13 +215,17 @@ final class RiverCarver {
                 if (ho < h) h = ho;
             }
         }
-        // 连续湖域场（64 角点双线性 + 3×3 距离包络）：先以高位湖基岩分水岭约束低河谷侧削，再刻湖床并平缓收口
-        MacroLakes.WetLake[] lakeBoxes = MacroLakes.wetBoxesAt(st, HydroState.cellX(x), HydroState.cellZ(z));
-        if (lakeBoxes.length > 0) {
+        // 统一湖域场（MacroLakes + InlandBasins 高溢流湖）：先以连续 Lipschitz 分水岭护顶约束低河谷侧削，再刻湖床收口
+        int lcx = HydroState.cellX(x), lcz = HydroState.cellZ(z);
+        MacroLakes.WetLake[] lakeBoxes = MacroLakes.wetBoxesAt(st, lcx, lcz);
+        InlandBasins.InlandBasinState[] inlandLakes = InlandBasins.wetInlandBasinsNear(st, lcx, lcz);
+        if (lakeBoxes.length > 0 || inlandLakes.length > 0) {
             if (ch != null && h < h1) {
-                h = MacroLakes.protectLakeDivideFromLowRiver(st, x, z, h1, h, ch, lakeBoxes);
+                h = MacroLakes.protectLakeDivideFromLowRiver(st, x, z, h1, h, ch, lakeBoxes, inlandLakes);
             }
-            h = MacroLakes.applyShoreBed(x, z, h, ch);
+            if (lakeBoxes.length > 0) {
+                h = MacroLakes.applyShoreBed(x, z, h, ch);
+            }
         }
         return h;
     }
@@ -359,9 +370,7 @@ final class RiverCarver {
         double carveFloor = WET_SEA;
         if (Double.isFinite(ch.level)) carveFloor = Math.min(carveFloor, ch.level);
         if (Double.isFinite(ch.vlevel)) carveFloor = Math.min(carveFloor, ch.vlevel);
-        if (h1 < carveFloor) {
-            f *= HydroState.sstep01((h1 - (carveFloor - 3.0)) / 3.0);
-        }
+        double seaSubFade = h1 < carveFloor ? HydroState.sstep01((h1 - (carveFloor - 3.0)) / 3.0) : 1.0;
         double[] cq = HydroState.CARVE_Q.get();
         double coneW = MacroTerrain.youngVolcanoMask(cq[0], cq[1]);
         if (coneW > 0.0) {
@@ -389,9 +398,31 @@ final class RiverCarver {
                 double tSm = k > 1e-9 ? Math.max(0.0, k - Math.abs(hIn - hBack)) / k : 0.0;
                 hIn = Math.min(h1, Math.max(hIn, hBack) + tSm * tSm * k * 0.25);
             }
-            out = f >= 1.0 ? hIn : h1 + (hIn - h1) * f;
+            // 对下切段保持原 3 格海床退场；对抬升段按高度自展退场带宽，禁止 62→59 硬截断把护堤劈成 14 格水下直崖
+            double fUse = f;
+            if (h1 < carveFloor) {
+                if (hIn > h1) {
+                    double liftSpan = Math.max(4.0, 0.85 * (hIn - h1));
+                    fUse *= HydroState.sstep01((h1 - (carveFloor - liftSpan)) / liftSpan);
+                } else {
+                    fUse *= seaSubFade;
+                }
+            }
+            out = fUse >= 1.0 ? hIn : h1 + (hIn - h1) * fUse;
         }
         return out;
+    }
+
+    /** 统一湿湖禁堤门控 ∈ [0, 1]：进入任意湿湖（MacroLakes 或 InlandBasins 高溢流/海下湖）严格为 0，岸外 C1 平滑恢复（无 16m wetS 阶跃）。 */
+    private static double embankLakeFade(State st, double x, double z, double embLv) {
+        double[] lkInfo = HydroState.cmemo(st).lkInfoOut;
+        if (!MacroLakes.nearestWetLakeAt(st, x, z, 28.0, lkInfo)) return 1.0;
+        double dLk = lkInfo[0], lkLv = lkInfo[1], wetS = lkInfo[2];
+        if (dLk <= 0.5 || wetS >= 0.50) return 0.0;
+        double distFade = HydroState.sstep01((dLk - 2.0) / 18.0);
+        double sFade = 1.0 - HydroState.sstep01((wetS - 0.02) / 0.38);
+        double lvFade = HydroState.sstep01((embLv - lkLv - 0.5) / 1.5);
+        return distFade * sFade * lvFade;
     }
 
     static double carveInner(State st, Channel ch, double h1) {
@@ -566,8 +597,7 @@ final class RiverCarver {
             double bedOut = Math.min(bedCap, bed);
             if (!ch.wash && ch.bedMorph < 0.5 && lvFade > 1e-4 && fallFade > 1e-4 && !ch.subSeaBasin && bed > bedOut) {
                 double[] cqLev = HydroState.CARVE_Q.get();
-                double nearLk = MacroLakes.nearWetLakeLevel(st, cqLev[0], cqLev[1]);
-                double lakeFade = Double.isNaN(nearLk) ? 1.0 : HydroState.sstep01((embLv - nearLk - 0.5) / 1.5);
+                double lakeFade = embankLakeFade(st, cqLev[0], cqLev[1], embLv);
                 if (lakeFade > 1e-4) {
                     double bedMorphFade = 1.0 - HydroState.sstep01((ch.bedMorph - 0.25) / 0.25);
                     double rw = Math.max(ww, ch.slackMaxW);
@@ -726,8 +756,7 @@ final class RiverCarver {
             double depGate = HydroState.sstep01((rimTarget - h1) / 0.90);
             if (depGate > 1e-4 && out < rimTarget) {
                 double[] cqLev = HydroState.CARVE_Q.get();
-                double nearLk = MacroLakes.nearWetLakeLevel(st, cqLev[0], cqLev[1]);
-                double lakeFade = Double.isNaN(nearLk) ? 1.0 : HydroState.sstep01((embLv - nearLk - 0.5) / 1.5);
+                double lakeFade = embankLakeFade(st, cqLev[0], cqLev[1], embLv);
                 if (lakeFade > 1e-4) {
                     double bedMorphFade = 1.0 - HydroState.sstep01((ch.bedMorph - 0.25) / 0.25);
                     double wGate = fallFade * lvFade * lakeFade * bedMorphFade * depGate;
@@ -1020,7 +1049,7 @@ final class RiverCarver {
 
     static double waterLevelInternal(double x, double z, double finalBed, boolean applyCap) {
         State st = HydroState.state();
-        double nw = MacroLakes.nearWetLakeLevel(st, x, z);
+        double nw = MacroLakes.nearMacroWetLakeLevel(st, x, z);
         double bed = Double.NaN;
         if (!Double.isNaN(nw)) {
             bed = finalHeight(st, x, z);
@@ -1100,6 +1129,18 @@ final class RiverCarver {
                 cBed = applyCap ? ElevationCap.softTopCap(bed) : bed;
             }
             double rawSurf = effWaterSurf(c);
+            // 宽干流汇流平滑对齐：小支流进入宽干流（w2 > 1.25*ww）主槽前 20m 内水位顺接干流水面，杜绝压淹干流河心洲与 4 格水面断崖
+            if (ch.second != null && c.fallSteep < 0.25) {
+                for (Channel c2 = ch; c2 != null; c2 = c2.second) {
+                    if (c2 == c || c2.wash) continue;
+                    double w2 = effWetWidth(c2);
+                    if (w2 > Math.max(18.0, ww * 1.25) && c2.level < rawSurf - 0.25 && c2.dist < w2 + 20.0) {
+                        double blend = 1.0 - HydroState.sstep01((c2.dist - (w2 - 2.0)) / 22.0);
+                        double targetSurf = rawSurf + (c2.level - rawSurf) * blend;
+                        if (targetSurf < rawSurf) rawSurf = targetSurf;
+                    }
+                }
+            }
             double surf = applyCap ? ElevationCap.softTopCap(rawSurf) : rawSurf;
             if (inSlack && cBed >= surf - (c.enclosedTrench ? 0.0 : 0.15)) continue;
             if (inMain && cBed >= surf) continue;
@@ -1123,11 +1164,14 @@ final class RiverCarver {
                 ? (c.depth + 13.0)
                 : (embankedMain ? Math.max(c.depth + 3.0, 14.5) : (c.depth + 3.0));
             if (surf - cBed > maxDepthTol) continue;
-            // Wave 4E (Branch 9) + Wave 4F (Branch 1) + Wave 5: 封闭断层深槽与 1:5 护堤开放凹槽保留完整主槽水面，仅超限悬崖/瀑布收槽防悬空
+            // Wave 4E (Branch 9) + Wave 4F (Branch 1) + Wave 5: 封闭断层深槽与 1:5 护堤开放凹槽保留完整主槽水面，
+            // 仅超限悬崖/瀑布收槽防悬空；湖盆内（rawSurf <= nearWetLakeLevel）属淹没河口而非悬崖，绝不误删深潭水体
             if (inMain && !enclosedTrench && rawSurf > SEA + 2.5 && !c.subSeaBasin && c.dist > 0.30 * ww) {
                 double hPre = HydroState.preHydroHeight(x, z);
+                double nwAll = MacroLakes.nearWetLakeLevel(st, x, z);
+                double baseH = Double.isFinite(nwAll) ? Math.max(hPre, nwAll) : hPre;
                 double cliffMargin = embankedMain ? 14.0 : (c.slackMaxW > 0.0 ? 2.6 : 1.8);
-                if (hPre < rawSurf - cliffMargin) continue;
+                if (baseH < rawSurf - cliffMargin) continue;
             }
             if (inMain) {
                 double mKey = c.dist - ww;
@@ -1326,7 +1370,9 @@ final class RiverCarver {
                         }
                     }
                     double t = ts[i] + (ts[i + 1] - ts[i]) * bu;
-                    double lvPre = hasL ? pc.nonFallLevelAt(t) : fallbackL;
+                    double lvNonFall = hasL ? pc.nonFallLevelAt(t) : fallbackL;
+                    double lvFall = (hasL && pc.fallDrop > 0.0) ? pc.levelAt(t) : lvNonFall;
+                    double lvPre = Math.max(lvNonFall, lvFall);
                     double rwl = ElevationCap.softTopCap(lvPre);
                     double floor = Math.min(preBaseH, rwl + 2.5);
                     if (out0 >= floor + delta) continue;
@@ -1369,7 +1415,23 @@ final class RiverCarver {
                     if (ed >= maxDist) continue;
                     double wH = (1.0 - HydroState.sstep01((ed - innerDist) / fadeSpan)) * loseFade;
                     if (wH <= 1e-6) continue;
-                    double lift = (target - out0) * wH;
+                    double targetEff = target;
+                    if (lvFall > lvNonFall + 1e-4) {
+                        // 瀑布上游阶梯水位超额托底仅作用于紧岸 ed ∈ [8, 32] 走廊，防止 184m 广域逐段 max 将上游台地向下游山坡投射
+                        double wfBankW = 1.0 - HydroState.sstep01((ed - 8.0) / 24.0);
+                        double lvEff = lvNonFall + (lvFall - lvNonFall) * wfBankW;
+                        double rwlEff = ElevationCap.softTopCap(lvEff);
+                        double floorEff = Math.min(preBaseH, rwlEff + 2.5);
+                        if (out0 >= floorEff + delta) continue;
+                        if (out0 <= floorEff - delta) {
+                            targetEff = floorEff;
+                        } else {
+                            double uEff = out0 - (floorEff - delta);
+                            targetEff = floorEff + (uEff * uEff) / (4.0 * delta);
+                        }
+                        if (targetEff > preBaseH) targetEff = preBaseH;
+                    }
+                    double lift = (targetEff - out0) * wH;
                     if (lift > bestLift) bestLift = lift;
                 }
             }
