@@ -21,7 +21,7 @@ public final class Discharge {
     public static final double MANNING_ALPHA = 0.25, MANNING_BETA = 0.15;
     public static final double THALWEG_MULT = 1.54; // 与 Drainage.carveBed 抛物槽 (1 - u^1.85) 截面积守恒：D_max / D̄ = (1.85+1)/1.85 ≈ 1.5405
     public static final double RW_MIN = 0.72, RW_MAX = 1.38;
-    static final double KM_PER_BLOCK = 0.83, HACK_C = 1.4, HACK_E = 0.6, Q_AREA = 256.0 * 256.0;
+    static final double KM_PER_BLOCK = 0.83, HACK_C = 1.4, HACK_E = 0.6, Q_AREA = 160.0 * 160.0;
 
     public static double halfWidth(double q) {
         return HW0 + HWK * Math.pow(Math.max(0.0, q), HWE);

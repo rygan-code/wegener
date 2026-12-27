@@ -239,7 +239,14 @@ final class InlandBasins {
 
     static final int[][] CARDINAL4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
-    /** 32 格网中尺度连通性（仅基于 MacroTerrain.height，绝不回调 MacroErosion 以免成环）：0=陆(>62), 1=封闭洼地(<=62), 2=开阔海(<=62)。 */
+    /** 32m 尺度湿润封闭海岸/内陆低湖与干旱封闭低洼单例状态（取代事后 liftShallowInlandSag 填坑补丁）。 */
+    private static final InlandBasinState ENCLOSED_HUMID_LAKE_STATE =
+        new InlandBasinState(INLAND_SUB_SEA_LAKE, SEA, SEA - 12.0, SEA, Long.MIN_VALUE, 0.0, null);
+    private static final InlandBasinState ENCLOSED_DRY_PIT_STATE =
+        new InlandBasinState(INLAND_DRY_DEPRESSION, Double.NaN, SEA - 12.0, SEA, Long.MIN_VALUE, 0.0, null);
+
+    /** 32 格网中尺度连通性与组分水量平衡（仅基于 MacroTerrain.height 与 MacroClimate，绝不回调 MacroErosion 以免成环）：
+     *  0=陆(>62), 1=湿润封闭洼地(<=62, P/PET≥0.75 成淡水湖), 2=开阔大洋(<=62), 3=干旱封闭洼地(<=62, P/PET<0.75 干盆阻水)。 */
     static byte seaNode32State(State st, int gx, int gz) {
         long k0 = HydroState.key(gx, gz);
         Byte cached = st.openSea32.get(k0);
@@ -258,6 +265,7 @@ final class InlandBasins {
         vis.add(k0);
         int popped = 0;
         boolean openOcean = false;
+        byte inheritedEnclosed = 0;
         outer:
         while (!q.isEmpty()) {
             int[] p = q.poll();
@@ -281,6 +289,7 @@ final class InlandBasins {
                 Byte nb = st.openSea32.get(nk);
                 if (nb != null) {
                     if (nb == 2) { openOcean = true; break outer; }
+                    if (nb == 1 || nb == 3) inheritedEnclosed = nb;
                     continue;
                 }
                 double nh = MacroTerrain.height((nx + 0.5) * OPEN_SEA_GRID, (nz + 0.5) * OPEN_SEA_GRID);
@@ -290,38 +299,72 @@ final class InlandBasins {
             }
         }
         if (st.openSea32.size() > CACHE_MAX * 4) st.openSea32.clear();
-        byte val = openOcean ? (byte) 2 : (byte) 1;
+        byte val;
+        if (openOcean) {
+            val = 2;
+        } else if (inheritedEnclosed != 0) {
+            val = inheritedEnclosed;
+        } else {
+            // 整组分坐标确定性 Budyko 水量平衡：P/PET >= 0.75 为湿润封闭海岸/内陆湖(1)，否则为干旱干洼地(3)，杜绝单洼地半干半湿水墙
+            double[] wb = new double[5];
+            double sumP = 0.0, sumPet = 0.0;
+            int cntSample = 0;
+            boolean decimate = enqueued.size() > 256;
+            for (long[] e : enqueued) {
+                if (decimate && (((e[0] & 3L) != 0L) || ((e[1] & 3L) != 0L))) continue;
+                MacroClimate.waterBalanceMmInto((e[0] + 0.5) * OPEN_SEA_GRID, (e[1] + 0.5) * OPEN_SEA_GRID, SEA, wb);
+                sumP += wb[0];
+                sumPet += Math.max(60.0, wb[1]);
+                cntSample++;
+            }
+            if (cntSample == 0) {
+                for (long[] e : enqueued) {
+                    MacroClimate.waterBalanceMmInto((e[0] + 0.5) * OPEN_SEA_GRID, (e[1] + 0.5) * OPEN_SEA_GRID, SEA, wb);
+                    sumP += wb[0];
+                    sumPet += Math.max(60.0, wb[1]);
+                    cntSample++;
+                }
+            }
+            val = (cntSample > 0 && (sumP / Math.max(1.0, sumPet)) >= 0.75) ? (byte) 1 : (byte) 3;
+        }
         for (long[] e : enqueued) st.openSea32.put(HydroState.key((int) e[0], (int) e[1]), val);
         return val;
     }
 
-    /** 世界坐标 (x, z) 是否连通开阔大洋（在 32 格尺度排除沿岸闭合构造洼地）。 */
-    public static boolean isOpenOceanAt(double x, double z) {
-        State st = HydroState.state();
+    /** 查询世界坐标 (x, z) 在 32m 尺度（含 48m 岸缘邻域）的连通状态：0=纯陆地, 1=湿润封闭湖, 2=开阔大洋, 3=干旱封闭低洼。 */
+    static byte sea32StateAt(State st, double x, double z) {
         int gx = Math.floorDiv((int) Math.floor(x), OPEN_SEA_GRID);
         int gz = Math.floorDiv((int) Math.floor(z), OPEN_SEA_GRID);
         byte sCenter = seaNode32State(st, gx, gz);
-        if (sCenter != 0) {
-            return sCenter == 2;
-        }
-        int bestGx = gx, bestGz = gz;
+        if (sCenter != 0) return sCenter;
+        byte bestState = 0;
         double bestD2 = Double.POSITIVE_INFINITY;
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 if (dx == 0 && dz == 0) continue;
                 int nx = gx + dx, nz = gz + dz;
-                if (seaNode32State(st, nx, nz) != 0) {
+                byte ns = seaNode32State(st, nx, nz);
+                if (ns != 0) {
                     double cx = (nx + 0.5) * OPEN_SEA_GRID, cz = (nz + 0.5) * OPEN_SEA_GRID;
                     double d2 = (cx - x) * (cx - x) + (cz - z) * (cz - z);
-                    if (d2 < bestD2) { bestD2 = d2; bestGx = nx; bestGz = nz; }
+                    if (d2 < bestD2 - 1e-6 || (Math.abs(d2 - bestD2) <= 1e-6 && ns == 2)) {
+                        bestD2 = d2;
+                        bestState = ns;
+                    }
                 }
             }
         }
-        return bestD2 <= 48.0 * 48.0 && seaNode32State(st, bestGx, bestGz) == 2;
+        return bestD2 <= 48.0 * 48.0 ? bestState : 0;
+    }
+
+    /** 世界坐标 (x, z) 是否连通开阔大洋（在 32 格尺度排除沿岸闭合构造洼地）。 */
+    public static boolean isOpenOceanAt(double x, double z) {
+        return sea32StateAt(HydroState.state(), x, z) == 2;
     }
 
     static double enclosedPitNode(State st, int gx, int gz) {
-        return seaNode32State(st, gx, gz) == 1 ? 1.0 : 0.0;
+        byte s = seaNode32State(st, gx, gz);
+        return (s == 1 || s == 3) ? 1.0 : 0.0;
     }
 
     /** 32 格网封闭海滨凹陷平滑遮罩 [0, 1]（双三次顺滑插值，消除 32 格方框边界）。 */
@@ -889,15 +932,27 @@ final class InlandBasins {
         int c1x = HydroState.cellX(x0 + 15), c1z = HydroState.cellZ(z0 + 15);
         if (c1x != c0x && hasEnclosedBasinNear(st, c1x, c0z)) return true;
         if (c1z != c0z && hasEnclosedBasinNear(st, c0x, c1z)) return true;
-        return c1x != c0x && c1z != c0z && hasEnclosedBasinNear(st, c1x, c1z);
+        if (c1x != c0x && c1z != c0z && hasEnclosedBasinNear(st, c1x, c1z)) return true;
+        if (MacroClimate.smoothedHeight(x0 + 8.0, z0 + 8.0) > 85.0) return false;
+        byte s32 = sea32StateAt(st, x0 + 8.0, z0 + 8.0);
+        return s32 == 1 || s32 == 3;
+    }
+
+    private static InlandBasinState resolveSmallEnclosedSubSea(State st, double x, double z) {
+        byte s32 = sea32StateAt(st, x, z);
+        if (s32 == 2) return INLAND_NONE_STATE;
+        if (s32 == 1) return ENCLOSED_HUMID_LAKE_STATE;
+        if (s32 == 3) return ENCLOSED_DRY_PIT_STATE;
+        return inlandSea(x, z) ? ENCLOSED_DRY_PIT_STATE : INLAND_NONE_STATE;
     }
 
     static InlandBasinState resolveInlandBasinForBed(State st, double x, double z, double hBed) {
         if (hBed >= SEA + 15.0) return INLAND_NONE_STATE;
         int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
-        if (!hasEnclosedBasinNear(st, cx, cz)) return INLAND_NONE_STATE;
+        boolean hasNear = hasEnclosedBasinNear(st, cx, cz);
         if (hBed < SEA) {
             if (isOpenOceanAt(x, z)) return INLAND_NONE_STATE;
+            if (!hasNear) return resolveSmallEnclosedSubSea(st, x, z);
             if (!isRawAtLeastSea(st, cx, cz)) {
                 InlandBasinState s = inlandBasinState(st, cx, cz);
                 if (s.kind() != INLAND_NONE && s.contains(st, x, z)) {
@@ -953,8 +1008,10 @@ final class InlandBasins {
                     }
                 }
             }
-            return best;
+            if (best.kind() != INLAND_NONE) return best;
+            return resolveSmallEnclosedSubSea(st, x, z);
         }
+        if (!hasNear) return INLAND_NONE_STATE;
         if (!isRawAtLeastSea(st, cx, cz)) {
             InlandBasinState s = inlandBasinState(st, cx, cz);
             if (s.kind() == INLAND_HIGH_OVERFLOW && hBed < s.eqLevel() && s.contains(st, x, z)) {

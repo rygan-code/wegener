@@ -139,10 +139,10 @@ final class RiverCarver {
                         double hiW = Math.max(Math.max(1.0, hi.width), hi.slackMaxW);
                         double bankRef = Math.min(hHi, hi.level + 0.65 + 0.80 * hi.slopeInc + 1.85 * steepHi);
                         // Wave 4E (Branch 3) + Wave 4F (Branch 2): 背山侧 farCliffW 保留悬谷山崖，
-                        // 临谷侧消除水边凸唇并由基岩分水岭连续斜坡 spurW 取代 3.5 格薄水渠墙
+                        // 临谷侧消除水边凸唇并由基岩分水岭连续斜坡 spurW 取代 3.5 格薄水渠墙（全部以平滑 C1 门控，杜绝硬阈值跳崖）
                         double farCliffW = 0.0;
                         double sepVal = 0.0;
-                        if (!oDry && drop > 2.0 && o.dist > ow + 1.0 && h1 > hi.level + 3.5) {
+                        if (!oDry && drop > 1.5 && o.dist > ow + 0.5) {
                             double hiRx = (hi.smX != 0.0 || hi.smZ != 0.0) ? hi.smX : hi.cpx;
                             double hiRz = (hi.smX != 0.0 || hi.smZ != 0.0) ? hi.smZ : hi.cpz;
                             double oRx = (o.smX != 0.0 || o.smZ != 0.0) ? o.smX : o.cpx;
@@ -150,13 +150,14 @@ final class RiverCarver {
                             double ohx = hiRx - oRx, ohz = hiRz - oRz;
                             double sep = HydroState.hypotFast(ohx, ohz);
                             sepVal = sep;
-                            if (sep > hiW + ow) {
+                            double inciseFarGate = HydroState.sstep01((h1 - hi.level - 1.0) / 3.5);
+                            if (inciseFarGate > 1e-4 && drop > 2.0 && o.dist > ow + 1.0 && sep > hiW + ow) {
                                 double sFar = ((x - hiRx) * ohx + (z - hiRz) * ohz) / sep;
                                 double sideW = HydroState.sstep01((sFar + 0.5 * hiW) / Math.max(4.0, hiW));
                                 double noTrenchW = HydroState.sstep01((sep + hi.valleyW - o.valleyW + 12.0) / 24.0);
                                 double dropGate = HydroState.sstep01((drop - 2.0) / 4.0);
                                 double oClear = HydroState.sstep01((o.dist - ow - 1.0) / 5.0);
-                                farCliffW = sideW * noTrenchW * dropGate * oClear;
+                                farCliffW = inciseFarGate * sideW * noTrenchW * dropGate * oClear;
                             }
                         }
                         double refBase = bankRef + (hHi - bankRef) * (1.0 - HydroState.sstep01((hi.dist - hiW) / 6.0));
@@ -178,17 +179,18 @@ final class RiverCarver {
                             double slackRimHold = slackRimLift
                                 ? (1.0 - HydroState.sstep01((h1 - ho0) / 0.5))
                                 : 0.0;
-                            // 河槽内湿床护肩（hi.dist <= hiW + 1.5）+ 深切基岩分水岭山嘴连续斜坡（消除双重 sstep 过衰减导致的紧岸削空）
+                            // 河槽内湿床护肩（hi.dist <= hiW + 1.5，随高差自适配展宽以守住坡度上限）+ 深切基岩分水岭山嘴连续斜坡
+                            double availGap = sepVal > hiW + ow + 1.0 ? Math.max(4.0, sepVal - hiW - ow - 2.0) : 16.0;
+                            double bedSpan = Math.max(3.5, Math.min(availGap, 3.5 + 0.45 * Math.max(0.0, hDiff - 4.0)));
                             double bedHold = (!oDry && o.dist > ow)
-                                ? (1.0 - HydroState.sstep01((hi.dist - hiW - 1.5) / 3.5))
+                                ? (1.0 - HydroState.sstep01((hi.dist - hiW - 1.5) / bedSpan))
                                 : 0.0;
                             double spurW = 0.0;
-                            double inciseGate = HydroState.sstep01((h1 - hi.level - 2.5) / 5.0);
+                            double inciseGate = HydroState.sstep01((h1 - hi.level - 0.5) / 2.5);
                             if (!oDry && drop > 2.0 && o.dist > ow + 0.5 && inciseGate > 1e-4 && sepVal > hiW + ow + 1.0) {
-                                double availGap = Math.max(4.0, sepVal - hiW - ow - 2.0);
-                                double targetSpan = Math.max(8.0, Math.min(26.0, hDiff / 0.72));
+                                double targetSpan = Math.max(8.0, Math.min(48.0, hDiff / 0.90));
                                 double spurSpan = Math.max(4.0, Math.min(availGap, targetSpan));
-                                double oClearSpur = HydroState.sstep01((o.dist - ow - 0.5) / Math.max(3.0, Math.min(12.0, 0.40 * availGap)));
+                                double oClearSpur = HydroState.sstep01((o.dist - ow - 0.5) / Math.max(3.0, Math.min(14.0, 0.40 * availGap)));
                                 spurW = inciseGate * HydroState.sstep01((drop - 2.0) / 3.0)
                                     * (1.0 - HydroState.rampC1((hi.dist - hiW - 1.0) / spurSpan)) * oClearSpur;
                             }
@@ -1269,13 +1271,7 @@ final class RiverCarver {
                 }
                 halfW = (WASH_W0 + WASH_WQ * Math.sqrt(q)) * wf;
             } else {
-                double fw;
-                if (!Double.isNaN(pc.tMouth)) {
-                    double dT = Math.min(0.5, 200.0 / Math.max(1.0, pl.arcLen));
-                    fw = 1.0 + pc.mouthEstScale * HydroState.sstep01((t - (pc.tMouth - dT)) / dT);
-                } else {
-                    fw = 1.0 + pc.est * t * t;
-                }
+                double fw = pc.mouthFlareAt(t);
                 double lvPre = (Double.isNaN(pc.l0) || Double.isNaN(pc.l1) || Double.isNaN(pc.l2))
                     ? (!Double.isNaN(pc.l1) ? pc.l1 : InlandBasins.height(st, HydroState.cellX(pc.p1x), HydroState.cellZ(pc.p1z)))
                     : pc.nonFallLevelAt(t);
@@ -1395,13 +1391,7 @@ final class RiverCarver {
                     double wHMax = (1.0 - HydroState.sstep01((edLb - innerDist) / fadeSpan)) * loseFade;
                     if (wHMax <= 1e-6 || (target - out0) * wHMax <= bestLift) continue;
                     double q = Math.max(0.0, MeanderEngine.qAt(t, pc.q0, pc.q1, pc.q2, pc.jn));
-                    double fw;
-                    if (!Double.isNaN(pc.tMouth)) {
-                        double dT = Math.min(0.5, 200.0 / Math.max(1.0, pl.arcLen));
-                        fw = 1.0 + pc.mouthEstScale * HydroState.sstep01((t - (pc.tMouth - dT)) / dT);
-                    } else {
-                        fw = 1.0 + pc.est * t * t;
-                    }
+                    double fw = pc.mouthFlareAt(t);
                     double relief = 1.0 - ((1.0 - t) * (1.0 - t) * pl.lw0 + 2.0 * t * (1.0 - t) * pl.lw1 + t * t * pl.lw2);
                     if (hyd == null) hyd = new double[3];
                     ChannelNetwork.evalPieceHydraulics(pc, t, q, 0.0, lvPre, relief, 0.0, 0.0, fw, 0.0, true, hyd);
@@ -1573,14 +1563,14 @@ final class RiverCarver {
         if (DELTA_BRANCHES_OFF || wash || est != EST_SEA || mainPc == null || mainPc.offshore) return;
         if (Double.isNaN(mainPc.tMouth) || mainPc.mouth == null) return;
         double qMouth = Math.max(0.0, MeanderEngine.qAt(mainPc.tMouth, q0, q1, qOut, jn));
-        if (qMouth < DELTA_Q || mainPc.sedFlux < 20.0) return;
+        if (qMouth < DELTA_Q || mainPc.sedFlux < 18.0) return;
 
         double[] mo = mainPc.mouth;
         double waveE = com.wegener.erosion.CoastalDynamics.mouthWaveEnergy(mo[0], mo[1], mo[2], mo[3]);
         if (waveE >= 0.62) return;
         double sedNorm = HydroState.sstep01((mainPc.sedFlux - 12.0) / 83.0);
         double estuaryW = HydroState.sstep01((waveE - 0.32) / 0.40) * (1.0 - 0.65 * sedNorm);
-        if (estuaryW >= 0.38) return;
+        if (estuaryW >= 0.42) return;
 
         double hMo = HydroState.preHydroHeight(mo[0], mo[1]);
         if (hMo > WET_SEA) return;
@@ -1592,51 +1582,60 @@ final class RiverCarver {
         double[] apexCands = {
             Math.max(0.06, mainPc.tMouth - 0.24),
             Math.max(0.06, mainPc.tMouth - 0.16),
-            Math.max(0.06, mainPc.tMouth - 0.10)
+            Math.max(0.06, mainPc.tMouth - 0.10),
+            Math.max(0.06, mainPc.tMouth - 0.30)
         };
         double tApex = Double.NaN;
         double[] sp = null;
+        double qFork = 0.0;
+        double ls = SEA + 0.5;
+        double ux = 0.0, uz = 0.0;
+        java.util.List<DeltaCand> candPrims = null;
+        java.util.List<Poly> extraBlocked = null;
         for (double tc : apexCands) {
             double[] candSp = MeanderEngine.polyAt(parentPl, tc);
             double[] rCand = ChannelNetwork.unwarp(st, candSp[0], candSp[1]);
             double hCand = HydroState.preHydroHeight(rCand[0], rCand[1]);
-            if (hCand >= SEA - 0.5 && hCand < SEA + 5.5) {
+            if (hCand < SEA - 0.5 || hCand >= SEA + 8.5) continue;
+            double qF = Math.max(0.0, MeanderEngine.qAt(tc, q0, q1, qOut, jn));
+            if (qF < 20.0) continue;
+            double lsCand = ChannelNetwork.quadLevel(l0, l1, l2, tc);
+            if (Double.isNaN(lsCand)) lsCand = SEA + 0.5;
+            double[] mp = MeanderEngine.polyAt(parentPl, mainPc.tMouth);
+            double vx = mp[0] - candSp[0], vz = mp[1] - candSp[1];
+            double vl = HydroState.hypotFast(vx, vz);
+            if (vl < 25.0) {
+                vx = parentPl.xs[parentPl.xs.length - 1] - candSp[0];
+                vz = parentPl.zs[parentPl.zs.length - 1] - candSp[1];
+                vl = HydroState.hypotFast(vx, vz);
+            }
+            if (vl < 1e-6) continue;
+            double uxCand = vx / vl, uzCand = vz / vl;
+            double baseLen = Math.max(145.0, Math.min(280.0, Math.max(vl * 1.1, HydroState.hypotFast(p2x - candSp[0], p2z - candSp[1]) * 0.95)));
+            java.util.List<DeltaCand> tryPrims = new java.util.ArrayList<>(2);
+            java.util.List<Poly> tryBlocked = new java.util.ArrayList<>(4);
+            double qEstPrim = qF * 0.28;
+            for (int sgn = -1; sgn <= 1; sgn += 2) {
+                DeltaCand cand = findDeltaBranchCandidate(st, list, tryBlocked, mainPc, parentPl, tc,
+                    candSp[0], candSp[1], lsCand, uxCand, uzCand, baseLen, sgn, qEstPrim, c, true);
+                if (cand != null) {
+                    tryPrims.add(cand);
+                    tryBlocked.add(cand.poly());
+                }
+            }
+            if (!tryPrims.isEmpty()) {
                 tApex = tc;
                 sp = candSp;
+                qFork = qF;
+                ls = lsCand;
+                ux = uxCand;
+                uz = uzCand;
+                candPrims = tryPrims;
+                extraBlocked = tryBlocked;
                 break;
             }
         }
-        if (sp == null) return;
-
-        double qFork = Math.max(0.0, MeanderEngine.qAt(tApex, q0, q1, qOut, jn));
-        if (qFork < 20.0) return;
-
-        double ls = ChannelNetwork.quadLevel(l0, l1, l2, tApex);
-        if (Double.isNaN(ls)) ls = SEA + 0.5;
-        double[] mp = MeanderEngine.polyAt(parentPl, mainPc.tMouth);
-        double vx = mp[0] - sp[0], vz = mp[1] - sp[1];
-        double vl = HydroState.hypotFast(vx, vz);
-        if (vl < 25.0) {
-            vx = parentPl.xs[parentPl.xs.length - 1] - sp[0];
-            vz = parentPl.zs[parentPl.zs.length - 1] - sp[1];
-            vl = HydroState.hypotFast(vx, vz);
-        }
-        if (vl < 1e-6) return;
-        double ux = vx / vl, uz = vz / vl;
-        double baseLen = Math.max(145.0, Math.min(280.0, Math.max(vl * 1.1, HydroState.hypotFast(p2x - sp[0], p2z - sp[1]) * 0.95)));
-
-        java.util.List<DeltaCand> candPrims = new java.util.ArrayList<>(2);
-        java.util.List<Poly> extraBlocked = new java.util.ArrayList<>(4);
-        double qEstPrim = qFork * 0.28;
-        for (int sgn = -1; sgn <= 1; sgn += 2) {
-            DeltaCand cand = findDeltaBranchCandidate(st, list, extraBlocked, mainPc, parentPl, tApex,
-                sp[0], sp[1], ls, ux, uz, baseLen, sgn, qEstPrim, c, true);
-            if (cand != null) {
-                candPrims.add(cand);
-                extraBlocked.add(cand.poly());
-            }
-        }
-        if (candPrims.isEmpty()) return;
+        if (sp == null || candPrims == null || candPrims.isEmpty()) return;
 
         double mainRemLen = Math.max(20.0, parentPl.arcLen * Math.max(0.05, mainPc.tMouth - tApex));
         double wMain = Math.pow(mainRemLen, -0.5);
@@ -2091,10 +2090,22 @@ final class RiverCarver {
                 ch = channelAtIfWetHit(st, x, z, extraReach);
             }
         }
+        double bestInW = Double.POSITIVE_INFINITY;
+        double bestNear = Double.POSITIVE_INFINITY;
         for (Channel c = ch; c != null; c = c.second) {
-            if (!c.wash && c.dist <= c.width + extraReach && !Double.isNaN(c.level)) return c.level;
+            if (c.wash) continue;
+            double ww = effWetWidth(c);
+            if (ww <= 0.0 || c.dist > ww + extraReach) continue;
+            double surf = effWaterSurf(c);
+            if (!Double.isFinite(surf)) continue;
+            if (c.dist <= ww) {
+                if (surf < bestInW) bestInW = surf;
+            } else if (surf < bestNear) {
+                bestNear = surf;
+            }
         }
-        return Double.NaN;
+        if (bestInW < Double.POSITIVE_INFINITY) return bestInW;
+        return bestNear < Double.POSITIVE_INFINITY ? bestNear : Double.NaN;
     }
 
     static double effWetWidth(Channel c) {
@@ -2601,7 +2612,7 @@ final class RiverCarver {
         double[] hwHead = pc.headWorld(st);
         double rawBackPlane = (hwHead[0] - x) * hwHead[2] + (hwHead[1] - z) * hwHead[3];
         if (pc.isHead && pc.headTaperWidth) {
-            double hwHeadTip = Math.max(Discharge.HW0, Discharge.halfWidth(pc.q0) * 0.45);
+            double hwHeadTip = Math.max(Discharge.HW0, Discharge.halfWidth(pc.q0) * 0.85);
             double headPad = Math.min(4.5, 0.85 * hwHeadTip) * (1.0 - HydroState.sstep01(Math.max(0.0, dRaw - hwHeadTip) / 6.0));
             rawBackPlane -= headPad;
         }
@@ -2617,13 +2628,7 @@ final class RiverCarver {
         double[] jn = pc.jn;
         double q0 = pc.q0, q1 = pc.q1, q2 = pc.q2, est = pc.est;
         double qV = MeanderEngine.qAt(tv, q0, q1, q2, jn);
-        double fwV;
-        if (!Double.isNaN(pc.tMouth)) {
-            double dTV = Math.min(0.5, 200.0 / Math.max(1.0, pl.arcLen));
-            fwV = 1 + pc.mouthEstScale * HydroState.sstep01((tv - (pc.tMouth - dTV)) / dTV);
-        } else {
-            fwV = 1 + est * tv * tv;
-        }
+        double fwV = pc.mouthFlareAt(tv);
         double l0 = pc.l0, l1 = pc.l1, l2 = pc.l2;
         double vlvFj = (Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2))
             ? (!Double.isNaN(l1) ? l1 : InlandBasins.height(st, HydroState.cellX(p1x), HydroState.cellZ(p1z)))
@@ -2658,9 +2663,8 @@ final class RiverCarver {
                 lv = pc.nonFallLevelAt(t);
             }
         }
-        double fw, endFade = ownerFade;
+        double fw = pc.mouthFlareAt(t), endFade = ownerFade;
         if (!Double.isNaN(pc.tMouth)) {
-            double segLen = Math.max(1.0, pl.arcLen);
             double fanLen = pc.seaCliffW >= 0.35
                 ? 24.0 + 18.0 * (1.0 - pc.seaCliffW)
                 : 1.65 * (30.0 + 14.0 * Math.sqrt(Math.max(0.0, pc.c.q))) + pl.amax + 36.0;
@@ -2671,10 +2675,6 @@ final class RiverCarver {
                 endFade *= 1.0 - gSea * HydroState.sstep01((proj - fanLen) / fadeSpan);
                 if (endFade <= 1e-4) return false;
             }
-            double dT = Math.min(0.5, 200.0 / segLen);
-            fw = 1 + pc.mouthEstScale * HydroState.sstep01((t - (pc.tMouth - dT)) / dT);
-        } else {
-            fw = 1 + est * t * t;
         }
         double dpT = 0, longPool = 0, poolWid = 0;
         double chFallSteep = 0.0;

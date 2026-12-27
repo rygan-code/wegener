@@ -64,16 +64,17 @@ final class AlluvialDeposit {
         return m;
     }
 
-    /** 三角洲穿扇主水道展宽半宽（{@code deposit}、{@code mouthCap} 与 {@code inDeltaWaterwayBuffer} 共用同一口径）。 */
+    /** 三角洲穿扇主水道展宽半宽（{@code deposit}、{@code mouthCap} 与 {@code inDeltaWaterwayBuffer} 共用同一口径；已移除与 Savenije 喇叭口重复连乘的双重展宽）。 */
     private static double deltaMouthHalfWidth(double hw0, double fr, double uSea, double seaW, double estW) {
-        double widthDamp = 0.25 + 0.75 / (1.0 + Math.pow(Math.max(0.0, hw0) / 24.0, 1.5));
-        double flare = 1.0 + (1.5 + 1.2 * estW) * widthDamp * MacroErosion.sstep(0.22, 0.95, uSea) * seaW;
+        double widthDamp = 0.30 + 0.70 / (1.0 + Math.pow(Math.max(0.0, hw0) / 28.0, 1.5));
+        // hw0 已包含 MacroHydro Piece.mouthFlareAt 的 Savenije 指数展宽，此处仅作离岸射流外缘的温和扩散（不二次倍乘）
+        double flare = 1.0 + (0.28 + 0.32 * estW) * widthDamp * MacroErosion.sstep(0.32, 1.0, uSea) * seaW;
         double rawHw = hw0 * flare;
-        double maxHw = Math.max(hw0 * 1.15, (0.34 + 0.14 * estW) * fr);
+        double maxHw = Math.max(hw0 * 1.20, (0.34 + 0.14 * estW) * fr);
         return Math.min(rawHw, maxHw);
     }
 
-    /** 求三角洲扇内点相对穿扇主水道的有效几何 {@code {dEff, hw0Eff, jetWeight, isJetExt}}（无命中返回 {@code null}）。 */
+    /** 求三角洲扇内点相对穿扇主水道的有效几何 {@code {dEff, hw0Eff, jetWeight, isJetExt}}（无命中返回 {@code null}；离岸延长段在 0.55·fr 内平顺淡出，避免硬拉笔直运河切穿外扇）。 */
     private static double[] deltaChannelGeom(double[] mo, double[] prof, double x, double z,
                                              double al, double seaW, double preBedOrNaN) {
         boolean hasProf = prof != null && prof[4] < 0.5;
@@ -82,11 +83,13 @@ final class AlluvialDeposit {
         if (mo.length >= 12 && al > 0.0 && seaW > 1e-4) {
             double ex = mo[7], ez = mo[8], tx = mo[9], tz = mo[10], endHw = Math.max(1.5, mo[11]);
             double s = (x - ex) * tx + (z - ez) * tz;
-            if (s > 0.0) {
+            double fr = fanRadius(mo[4], mo.length > 5 ? mo[5] : 1.0);
+            if (s > 0.0 && s < 0.65 * fr) {
                 double dPerp = Math.abs(-(x - ex) * tz + (z - ez) * tx);
                 if (!hasProf || dPerp < dProf) {
                     double preBed = Double.isNaN(preBedOrNaN) ? MacroHydro.finalHeight(x, z) : preBedOrNaN;
-                    double jetW = 1.0 - MacroErosion.sstep(61.2, 62.0, preBed);
+                    double jetW = (1.0 - MacroErosion.sstep(61.2, 62.0, preBed))
+                        * (1.0 - MacroErosion.sstep(0.18 * fr, 0.65 * fr, s));
                     if (jetW > 1e-4) {
                         return new double[]{dPerp, endHw, jetW, 1.0};
                     }
@@ -96,7 +99,84 @@ final class AlluvialDeposit {
         return hasProf ? new double[]{dProf, hwProf, 1.0, 0.0} : null;
     }
 
-    /** 0089 河口展宽水道（喇叭口内、沙洲岛外）的地面上限 61.80（y62 保持海水畅通），否则 +∞。 */
+    /**
+     * Leuven et al. (2016) 潮汐/波浪河口沙坝模态统一几何评估（{@code deposit}、{@code mouthCap} 与 {@code inDeltaWaterwayBuffer} 单一真相，彻底消灭三处脱节与裙边削毁）：
+     * 返回 {@code {uBarMin, emergent(0=水下浅滩沙脊, 1=露水梭形洲岛), barSurf}}；无命中返回 {@code null}。
+     */
+    private static double[] evalEstuarineBar(double[] mo, double[] prof, double x, double z) {
+        double sedFluxM = mo.length > 12 ? mo[12] : 0.0;
+        double estWm = mo.length > 6 ? mo[6] : 0.0;
+        if (sedFluxM < 12.0 || mo[4] < 24.0 || estWm < 0.26) return null;
+        double mx = mo.length > 8 ? mo[7] : mo[0];
+        double mz = mo.length > 8 ? mo[8] : mo[1];
+        double tx = mo.length > 10 ? mo[9] : mo[2];
+        double tz = mo.length > 10 ? mo[10] : mo[3];
+        double hwEnd = mo.length > 11 ? mo[11] : com.wegener.hydro.Discharge.halfWidth(mo[4]);
+        double hwRef = (prof != null && prof[4] < 0.5) ? Math.max(hwEnd, prof[1]) : hwEnd;
+        if (hwRef < 16.0) return null;
+        double scale = mo.length > 5 ? mo[5] : 1.0;
+        double fr = fanRadius(mo[4], scale);
+        double eAl = (x - mx) * tx + (z - mz) * tz;
+        double eAc = -(x - mx) * tz + (z - mz) * tx;
+        if (eAl < -1.15 * fr || eAl > 1.25 * fr || Math.abs(eAc) > 1.25 * hwRef) return null;
+
+        // Leuven 2016 模态门槛：仅宽展大河口（hwRef >= 26，露水岛宽 >= 11 格、长宽比 L/W ∈ [3.2, 4.2]）形成露水梭形洲岛；
+        // 中等宽河口（16 <= hwRef < 26）处于水下浅滩模态（barSurf <= 61.2），绝不长出细针状木签。
+        double emergentW = MacroErosion.sstep(25.0, 31.0, hwRef);
+        double sedBarW = MacroErosion.sstep(12.0, 52.0, sedFluxM);
+        double ph = Math.sin(mx * 0.0031 + mz * 0.0027);
+        double bHw0 = Math.max(5.5, Math.min(16.0, 0.23 * hwRef));
+        double bHl0 = 3.4 * bHw0; // 严格满足自然流线型长宽比 L/W = 3.4（杜绝 30:1 细针）
+        double al0 = -0.32 * hwRef + 0.14 * fr;
+        double ac0 = 0.06 * ph * hwRef;
+        int nBars = hwRef >= 36.0 ? 3 : 1;
+
+        double bestU = 999.0;
+        double bestSurf = Double.NEGATIVE_INFINITY;
+        for (int bi = 0; bi < nBars; bi++) {
+            double cAl, cAc, bHw, bHl;
+            if (bi == 0) {
+                cAl = al0; cAc = ac0; bHw = bHw0; bHl = bHl0;
+            } else if (bi == 1) {
+                bHw = Math.max(5.2, Math.min(11.5, 0.16 * hwRef));
+                bHl = 3.2 * bHw;
+                cAl = al0 - 1.15 * bHl0;
+                cAc = (ph >= 0.0 ? 1.0 : -1.0) * 0.46 * hwRef;
+            } else {
+                bHw = Math.max(5.5, Math.min(12.0, 0.17 * hwRef));
+                bHl = 3.3 * bHw;
+                cAl = al0 + 0.90 * bHl0;
+                cAc = (ph >= 0.0 ? -1.0 : 1.0) * 0.46 * hwRef;
+            }
+            // 纯流体力学梭形/泪滴轮廓（无装饰噪声）：上游迎水端钝圆（du < 0），下游尾流端平顺收尖（du > 0）
+            double du = (eAl - cAl) / Math.max(1.0, bHl);
+            if (Math.abs(du) >= 1.35) continue;
+            double widthProfile = du <= 0.0
+                ? Math.sqrt(Math.max(0.0, 1.0 - du * du * 0.85))
+                : Math.pow(Math.max(0.0, 1.0 - Math.min(1.0, du)), 0.72) * (1.0 + 0.28 * Math.min(1.0, du));
+            double effHw = Math.max(0.6, bHw * Math.max(0.08, widthProfile));
+            double dv = (eAc - cAc) / effHw;
+            double uBar = Math.sqrt(du * du + dv * dv * (du <= 0.0 ? 0.55 : 0.75));
+            if (uBar >= 1.25) continue;
+            double crest = emergentW > 0.01
+                ? (61.2 + (2.35 + 1.05 * sedBarW) * emergentW)
+                : (60.6 + 0.65 * sedBarW);
+            double barSurf;
+            if (uBar < 0.85) {
+                double q = uBar / 0.85;
+                barSurf = 63.0 * emergentW + 60.4 * (1.0 - emergentW)
+                    + Math.max(0.0, crest - (63.0 * emergentW + 60.4 * (1.0 - emergentW))) * (1.0 - q * q);
+            } else {
+                double rimH = 63.0 * emergentW + 60.4 * (1.0 - emergentW);
+                barSurf = rimH - 2.4 * MacroErosion.sstep(0.85, 1.25, uBar);
+            }
+            if (uBar < bestU) bestU = uBar;
+            if (barSurf > bestSurf) bestSurf = barSurf;
+        }
+        return bestU < 1.25 ? new double[]{bestU, emergentW, bestSurf} : null;
+    }
+
+    /** 0089 河口展宽水道（喇叭口内、沙洲岛外）的地面上限 61.80（y62 保持海水畅通），与 {@link #evalEstuarineBar} 严格同源，绝不削毁露水沙洲裙边。 */
     static double mouthCap(double x, double z, double h) {
         if (h <= 61.80 || h > 63.6) return Double.POSITIVE_INFINITY;
         List<double[]> fans = fansNear((int) Math.floor(x / 512.0), (int) Math.floor(z / 512.0));
@@ -129,11 +209,22 @@ final class AlluvialDeposit {
             double bankFadeEst = estW > 0.01 ? (1.0 - MacroErosion.sstep(hwEst * 0.82, hwEst * 1.18, dEff)) : bankFade;
             double effBank = estW > 0.01 ? Math.max(bankFade, bankFadeEst * estW) : bankFade;
             if (effBank <= 0.0) continue;
-            double barW = 0.38 * hw * MacroErosion.sstep(6, 10, mo[4]) * (1 - MacroErosion.sstep(24, 30, mo[4]))
-                * MacroErosion.sstep(0.60, 0.80, uSea) * (1 - MacroErosion.sstep(1.02, 1.18, uSea)) * seaW;
-            double barClear = barW > 0.5
-                ? (1.0 - MacroErosion.sstep(0.5, 1.5, barW) * (1.0 - MacroErosion.sstep(barW * 0.75, barW * 1.15, dEff)))
-                : 1.0;
+            double barClear = 1.0;
+            // 同步避让纯径流单股拦门沙（estW < 0.26）与宽河口露水潮汐梭形洲岛（evalEstuarineBar）
+            if (estW < 0.26) {
+                double sedFluxM = mo.length > 12 ? mo[12] : 18.0;
+                double sedBarW = MacroErosion.sstep(6.0, 22.0, sedFluxM);
+                double barW = 0.34 * hw * MacroErosion.sstep(6.0, 10.0, mo[4]) * (1.0 - MacroErosion.sstep(28.0, 40.0, mo[4]))
+                    * sedBarW * MacroErosion.sstep(0.55, 0.78, uSea) * (1.0 - MacroErosion.sstep(1.02, 1.22, uSea)) * seaW;
+                if (barW > 0.5) {
+                    barClear = 1.0 - MacroErosion.sstep(0.5, 1.5, barW) * (1.0 - MacroErosion.sstep(barW * 0.75, barW * 1.15, dEff));
+                }
+            } else {
+                double[] eb = evalEstuarineBar(mo, prof, x, z);
+                if (eb != null && eb[1] > 0.01) {
+                    barClear = 1.0 - eb[1] * (1.0 - MacroErosion.sstep(0.85, 1.22, eb[0]));
+                }
+            }
             bestCapW = Math.max(bestCapW, baseW * uFade * seaW * effBank * barClear);
         }
         return bestCapW > 0.0 ? h + (61.80 - h) * bestCapW : Double.POSITIVE_INFINITY;
@@ -170,7 +261,8 @@ final class AlluvialDeposit {
                 double nz = Math.max(cz * 512.0, Math.min(cz * 512.0 + 512, mz));
                 double dxm = nx - mx, dzm = nz - mz, d2m = dxm * dxm + dzm * dzm;
                 if (d2m < reach * reach) {
-                    double seaCliffW = rec[12];
+                    double cliffQGate = 1.0 - MacroErosion.sstep(45.0, 73.0, q);
+                    double seaCliffW = rec[12] * cliffQGate;
                     if (seaCliffW >= 0.35) continue;
                     double cliffScale = 1.0 - MacroErosion.sstep(0.12, 0.35, seaCliffW);
                     double sedFlux = rec[5];
@@ -181,7 +273,7 @@ final class AlluvialDeposit {
                     double scale = Math.max(0.32 * cliffScale, Math.min(MAX_SED_SCALE, baseScale * (1.12 - 0.56 * estuaryW)) * cliffScale);
                     double exactReach = 1.8 * 1.25 * 1.15 * fanRadius(q, scale);
                     if (d2m < exactReach * exactReach) {
-                        v.add(new double[]{mx, mz, mdx, mdz, q, scale, estuaryW, rec[6], rec[7], rec[8], rec[9], rec[10]});
+                        v.add(new double[]{mx, mz, mdx, mdz, q, scale, estuaryW, rec[6], rec[7], rec[8], rec[9], rec[10], sedFlux});
                     }
                 }
             }
@@ -314,11 +406,20 @@ final class AlluvialDeposit {
             if (dg != null) {
                 double estW = mo.length > 6 ? mo[6] : 0.0;
                 double hw = deltaMouthHalfWidth(dg[1], fr, uSea, seaW, estW);
-                double barW = 0.38 * hw * MacroErosion.sstep(6, 10, mo[4]) * (1 - MacroErosion.sstep(24, 30, mo[4]))
-                    * MacroErosion.sstep(0.60, 0.80, uSea) * (1 - MacroErosion.sstep(1.02, 1.18, uSea)) * seaW;
-                if (!(barW > 2.5 && dg[0] < barW - 2.0) && dg[0] <= hw + buf) return true;
+                boolean onBar = false;
+                if (estW < 0.26) {
+                    double sedFluxM = mo.length > 12 ? mo[12] : 18.0;
+                    double barW = 0.34 * hw * MacroErosion.sstep(6.0, 10.0, mo[4]) * (1.0 - MacroErosion.sstep(28.0, 40.0, mo[4]))
+                        * MacroErosion.sstep(6.0, 22.0, sedFluxM)
+                        * MacroErosion.sstep(0.55, 0.78, uSea) * (1.0 - MacroErosion.sstep(1.02, 1.22, uSea)) * seaW;
+                    if (barW > 2.5 && dg[0] < barW - 2.0) onBar = true;
+                } else {
+                    double[] eb = evalEstuarineBar(mo, prof, x, z);
+                    if (eb != null && eb[1] > 0.25 && eb[0] < 0.88) onBar = true;
+                }
+                if (!onBar && dg[0] <= hw + buf) return true;
             }
-            if (seaW > 0.15 && mo[4] >= 12.0 && u > 0.10 && u < 1.16) {
+            if (seaW > 0.15 && mo[4] >= 12.0 && u > 0.10 && u < 1.04) {
                 if (CoastalDynamics.deltaTidalCreekStrength(x, z, mo, fr, u, buf) > creekThresh) return true;
             }
         }
@@ -426,7 +527,8 @@ final class AlluvialDeposit {
                     double dzm = mo != null ? mo[3] : nb8[(int) c[0]][1];
                     boolean isOpenOcean = dn[4] < 0.5 && dn[0] == -1 && dnIbKind == MacroHydro.INLAND_NONE;
                     if (isOpenOcean) {
-                        seaCliffW = CoastalDynamics.seaCliffMouthWeight(wx, wz, dxm, dzm);
+                        double cliffQGate = 1.0 - MacroErosion.sstep(45.0, 73.0, c[1]);
+                        seaCliffW = CoastalDynamics.seaCliffMouthWeight(wx, wz, dxm, dzm) * cliffQGate;
                         if (seaCliffW >= 0.35) continue;
                     }
                     double waveE = CoastalDynamics.mouthWaveEnergy(0.5 * (cxp + nxp), 0.5 * (czp + nzp),
@@ -486,14 +588,16 @@ final class AlluvialDeposit {
                 double[] lm = MacroHydro.lakeMouthAt(cx + dx, cz + dz);
                 if (lm == null || lm[4] < 3.5 || lm[5] < 6.0) continue;
                 double sedNorm = MacroErosion.sstep(6.0, 48.0, lm[5]);
-                double lr = Math.min(72.0, 20.0 + 4.2 * Math.sqrt(lm[4]) * (0.65 + 0.55 * sedNorm));
-                double reach = 1.75 * 1.30 * 1.25 * lr;
+                double lr = Math.min(115.0, 24.0 + 5.6 * Math.sqrt(lm[4]) * (0.60 + 0.65 * sedNorm));
+                double reach = 1.75 * 1.35 * 1.25 * lr;
                 double nx = Math.max(cx * 512.0, Math.min(cx * 512.0 + 512.0, lm[0]));
                 double nz = Math.max(cz * 512.0, Math.min(cz * 512.0 + 512.0, lm[1]));
                 double dxm = nx - lm[0], dzm = nz - lm[1];
                 if (dxm * dxm + dzm * dzm < reach * reach) {
                     if (list == null) list = new ArrayList<>(4);
-                    list.add(new double[]{lm[0], lm[1], lm[2], lm[3], lm[4], lm[5], lm[6], lr});
+                    double lakeDepth = lm.length > 7 ? lm[7] : 6.0;
+                    double hwEntry = lm.length > 8 ? lm[8] : Math.max(3.5, com.wegener.hydro.Discharge.halfWidth(lm[4]) * 1.45);
+                    list.add(new double[]{lm[0], lm[1], lm[2], lm[3], lm[4], lm[5], lm[6], lr, lakeDepth, hwEntry});
                 }
             }
         }
@@ -506,10 +610,22 @@ final class AlluvialDeposit {
     private static double lakeDeltaU(double[] ld, double x, double z) {
         double fx = x - ld[0], fz = z - ld[1];
         double al = fx * ld[2] + fz * ld[3], ac = -fx * ld[3] + fz * ld[2];
-        double ang = Math.atan2(ac, al);
-        double lobe = 1.0 + 0.14 * Math.cos(2.0 * ang + ld[0] * 0.013) + 0.08 * Math.cos(3.0 * ang + ld[1] * 0.017);
         double ua = al / (1.30 * ld[7]), uc = ac / (0.85 * ld[7]);
-        return Math.sqrt(ua * ua + uc * uc) / lobe;
+        return Math.sqrt(ua * ua + uc * uc);
+    }
+
+    /** 供 shorelineIrregularity 屏蔽活跃入湖三角洲顶积面与分流槽（防止随机岬角封堵入湖分汊）。 */
+    static double lakeDeltaReliefFade(double x, double z) {
+        State st = STATE;
+        int cx = (int) Math.floor(x / 512.0), cz = (int) Math.floor(z / 512.0);
+        List<double[]> lds = lakeDeltasNear(st, cx, cz);
+        if (lds.isEmpty()) return 1.0;
+        double minU = Double.POSITIVE_INFINITY;
+        for (double[] ld : lds) {
+            double u = lakeDeltaU(ld, x, z);
+            if (u < minU) minU = u;
+        }
+        return minU >= 1.45 ? 1.0 : MacroErosion.sstep(0.95, 1.45, minU);
     }
 
     /** 入湖三角洲查询：返回 {u, lakeLevel, sedFlux, axialNorm}，不在入湖扇区返回 null。 */
@@ -555,28 +671,116 @@ final class AlluvialDeposit {
         if (!lakeDs.isEmpty()) {
             double baseLkH = h3;
             double bestLkH = h3;
+            double minChanBed = h3;
+            boolean carvedChan = false;
             for (double[] ld : lakeDs) {
                 double u = lakeDeltaU(ld, x, z);
                 if (u >= 1.55) continue;
-                double lakeLv = ld[6], sedFlux = ld[5], lr = ld[7];
-                double al = (x - ld[0]) * ld[2] + (z - ld[1]) * ld[3];
-                double fwdW = MacroErosion.sstep(-0.20 * lr, 0.15 * lr, al);
-                if (fwdW <= 0.0) continue;
-                double lakeThreadFade = 1.0 - inThreadW;
-                if (lakeThreadFade <= 0.0) continue;
-                double top = lakeLv + 0.25 + 0.42 * MacroErosion.sstep(6.0, 55.0, sedFlux);
-                double surf = top - 2.8 * MacroErosion.sstep(0.22, 1.45, u);
-                if (surf > baseLkH) {
-                    double apW = 1.0 - MacroErosion.sstep(0.35, 1.55, u);
-                    double wSpatial = apW * fwdW * lakeThreadFade;
-                    double maxFill = (4.5 + 3.5 * MacroErosion.sstep(6.0, 55.0, sedFlux)) * wSpatial;
-                    if (maxFill > 1e-4) {
-                        double cand = baseLkH + Math.max(0.0, softMin(surf - baseLkH, maxFill, Math.min(2.5, maxFill)));
-                        if (cand > bestLkH) bestLkH = cand;
+                double lakeLv = ld[6], sedFlux = ld[5], lr = ld[7], qLk = ld[4];
+                double lakeDepth = ld.length > 8 ? ld[8] : 6.0;
+                double hwEntry = ld.length > 9 ? ld[9] : Math.max(3.5, com.wegener.hydro.Discharge.halfWidth(qLk) * 1.45);
+                double fx = x - ld[0], fz = z - ld[1];
+                double al = fx * ld[2] + fz * ld[3];
+                double ac = -fx * ld[3] + fz * ld[2];
+                // 第一性流体-泥沙动力学（Bates 湍流射流 + Edmonds–Slingerland 2007 楔形心滩 + 可容空间比 Λ = h_lake/D_river）：
+                // ① 紧贴 ChannelNetwork.lakeMouthAt 真实展宽口门半宽 hwEntry 从陆岸线 al=-0.46·lr 焊接向前淤积成连岸天然堤翼，杜绝脱岸悬浮碎岛
+                if (al < -0.48 * lr || al > 1.45 * lr) continue;
+                double subLkGate = 1.0 - MacroErosion.sstep(lakeLv - 0.10, lakeLv + 1.85, baseLkH);
+                if (subLkGate <= 0.0) continue;
+                double sedW = MacroErosion.sstep(6.0, 52.0, sedFlux);
+                double dRiv = Math.max(1.2, com.wegener.hydro.Discharge.baseMeanDepth(qLk));
+                double hwBase = com.wegener.hydro.Discharge.halfWidth(qLk);
+                double hwMouth = Math.max(3.5, Math.min(0.45 * lr, hwEntry));
+                // 无量纲可容空间比 Λ = h_lake/D_river：仅真浅水宽盆湖（Λ <= 1.85，如 St. Clair/Wax Lake）形成楔形心滩分汊；
+                // 深水湖（Λ > 1.85，如 Tasman/贝加尔）呈连岸弧形天然堤翼 + 光滑水下 Gilbert 前积扇坡，不浮出孤立中心圆点
+                double lambda = lakeDepth / dRiv;
+                double shallowW = (1.0 - MacroErosion.sstep(1.15, 1.85, lambda))
+                    * MacroErosion.sstep(18.0, 36.0, qLk) * MacroErosion.sstep(18.0, 42.0, sedFlux);
+
+                // A. 连岸天然堤翼（Levee Wings）：从 al=-0.45·lr 紧贴真实展宽河岸 hwMouth 向湖内平顺伸出，斜交湖岸亦可 100% 焊接连陆
+                double jetExpand = hwMouth + 0.14 * Math.max(0.0, al);
+                double xTip = Math.max(0.85 * hwMouth, 0.14 * lr);
+                double wingLen = Math.max(xTip + 0.30 * lr, (0.46 + 0.36 * sedW) * lr);
+                double wingAlEnv = MacroErosion.sstep(-0.46 * lr, -0.08 * lr, al)
+                    * (1.0 - MacroErosion.sstep(0.56 * wingLen, 1.12 * wingLen, al));
+                double shoreWeldBonus = 0.24 * lr * (1.0 - MacroErosion.sstep(-0.22 * lr, 0.12 * lr, al));
+                double wingOuter = jetExpand + shoreWeldBonus
+                    + Math.max(12.0, (0.36 + 0.24 * sedW) * lr * (1.0 - 0.48 * MacroErosion.sstep(0.0, wingLen, al)));
+                double absAc = Math.abs(ac);
+                double wingLatEnv = MacroErosion.sstep(0.86 * jetExpand, 1.20 * jetExpand, absAc)
+                    * (1.0 - MacroErosion.sstep(0.68 * wingOuter, 1.18 * wingOuter, absAc));
+                double wingW = wingAlEnv * wingLatEnv;
+
+                // B. 真浅湖大河口迎水尖楔形心滩（Chevron Mouth Bar）：特大浅湖大河才露水成洲，中小口门统一呈光滑水下浅滩沙脊（零孤立碎点）
+                double barW = 0.0;
+                double barEmergentW = 0.0;
+                double brMask = 0.0;
+                double phLk = Math.sin(ld[0] * 0.0043 + ld[1] * 0.0037);
+                double xTail = xTip + (0.48 + 0.26 * sedW) * lr;
+                if (shallowW > 0.02 && al >= xTip - 0.16 * lr && al <= xTail + 0.28 * lr) {
+                    double uBarX = (al - xTip) / Math.max(1.0, xTail - xTip);
+                    double barShift = 0.10 * hwMouth * phLk * Math.max(0.0, Math.min(1.0, uBarX));
+                    double wBarMax = Math.max(4.0, Math.min(0.28 * lr, (0.72 + 0.32 * sedW) * hwBase));
+                    barEmergentW = MacroErosion.sstep(11.5, 16.0, wBarMax)
+                        * MacroErosion.sstep(0.55, 0.85, shallowW)
+                        * MacroErosion.sstep(48.0, 72.0, qLk);
+                    if (uBarX > 0.0 && uBarX < 1.12) {
+                        double chevW = wBarMax * Math.pow(Math.min(1.0, uBarX), 0.62)
+                            * (1.0 - MacroErosion.sstep(0.64, 1.12, uBarX));
+                        if (chevW > 0.4) {
+                            double dChev = Math.abs(ac - barShift) / chevW;
+                            barW = shallowW * (1.0 - MacroErosion.sstep(0.45, 1.15, dChev))
+                                * MacroErosion.sstep(0.0, 0.16, uBarX);
+                        }
+                        double hwBr = hwMouth * (0.58 - 0.12 * MacroErosion.sstep(0.0, 0.65, uBarX));
+                        double splitC = chevW + 0.92 * hwBr;
+                        double dBr = Math.min(Math.abs((ac - barShift) - splitC), Math.abs((ac - barShift) + splitC));
+                        brMask = shallowW * (1.0 - MacroErosion.sstep(0.55 * hwBr, 1.38 * hwBr, dBr))
+                            * (1.0 - MacroErosion.sstep(0.78, 1.10, uBarX));
+                    }
+                }
+                // C. Gilbert 水下前积弧形底坡（平缓水下浅滩从湖面下 -0.8m 连续斜坡入深湖，杜绝任何 >=4m 陡坎）
+                double apronAl = MacroErosion.sstep(-0.14 * lr, 0.10 * lr, al)
+                    * (1.0 - MacroErosion.sstep(0.60 * lr, 1.32 * lr, al));
+                double apronLat = 1.0 - MacroErosion.sstep(0.50 * lr, 1.15 * lr, absAc);
+                double apronW = apronAl * apronLat;
+
+                // 仅保护真实湿航道核心（absAc < jetExpand），严禁用 prof[1]+10 宽缓冲抹除紧岸连陆天然堤翼根部！
+                double coreJetOpen = (1.0 - MacroErosion.sstep(0.76 * jetExpand, 1.02 * jetExpand, absAc))
+                    * MacroErosion.sstep(-0.34 * lr, -0.10 * lr, al)
+                    * (1.0 - MacroErosion.sstep(Math.max(xTip * 1.05, 0.50 * lr), Math.max(xTip * 1.55, 0.95 * lr), al));
+                double chanOpen = Math.max(coreJetOpen * (1.0 - 0.85 * barW), brMask);
+
+                double dryBarW = barW * barEmergentW;
+                double subaerialW = Math.max(wingW, dryBarW);
+                double shoalW = Math.max(apronW, barW * (1.0 - barEmergentW));
+                double landWeight = Math.max(0.0, 1.0 - chanOpen);
+                double depthBelow = Math.max(0.0, lakeLv - baseLkH);
+                double deepFade = 1.0 - MacroErosion.sstep(20.0, 38.0, depthBelow);
+
+                // 露水顶积面（连岸天然堤翼 / 宽口浅湖心滩）与平缓水下前积斜坡（apron）连续衔接，保证前积坡度 <= 0.45
+                double topDry = lakeLv + 0.30 + 0.75 * sedW - 0.45 * MacroErosion.sstep(0.0, wingLen, Math.max(0.0, al));
+                double apronSurf = lakeLv - 0.90 - 7.2 * MacroErosion.sstep(0.55, 1.42, u) + 0.45 * barW * (1.0 - barEmergentW);
+                double surf = subaerialW > 0.01
+                    ? (apronSurf + (topDry - apronSurf) * MacroErosion.sstep(0.0, 0.85, subaerialW))
+                    : apronSurf;
+                double fillEnv = Math.max(subaerialW, 0.68 * shoalW);
+                double maxFill = (7.5 + 12.0 * sedW) * fillEnv * deepFade * subLkGate * landWeight;
+                if (surf > baseLkH && maxFill > 1e-4) {
+                    double cand = baseLkH + Math.max(0.0, softMin(surf - baseLkH, maxFill, Math.min(2.8, maxFill)));
+                    if (cand > bestLkH) bestLkH = cand;
+                }
+                if (chanOpen > 0.05 && al > 0.02 * lr && baseLkH < lakeLv + 0.10) {
+                    double minDepth = Math.max(1.5, 0.55 * dRiv);
+                    double brBed = lakeLv - minDepth;
+                    double targetBed = baseLkH + (Math.min(baseLkH, brBed) - baseLkH) * (chanOpen * subLkGate);
+                    if (targetBed < minChanBed) {
+                        minChanBed = targetBed;
+                        carvedChan = true;
                     }
                 }
             }
-            h3 = bestLkH;
+            h3 = carvedChan ? Math.min(bestLkH, minChanBed) : bestLkH;
         }
         if (threadFade > 0.0) {
         for (double[] mo : fans) {
@@ -595,7 +799,8 @@ final class AlluvialDeposit {
             double fdep = (1 - MacroErosion.sstep(32, 48, 63.0 - h3Orig)) * (1 - MacroErosion.sstep(1.25, 1.8, u)) * fwdW * threadFade;
             if (land > h3) {
                 double nh = h3 + (land - h3) * fdep;
-                double[] dg = u < 1.3 ? deltaChannelGeom(mo, prof, x, z, al, seaW, h3Orig) : null;
+                double dgFade = 1.0 - MacroErosion.sstep(1.22, 1.52, u);
+                double[] dg = dgFade > 1e-4 ? deltaChannelGeom(mo, prof, x, z, al, seaW, h3Orig) : null;
                 if (dg != null) {
                     double hw0 = dg[1], d = dg[0], jetW = dg[2];
                     boolean isJetExt = dg[3] > 0.5;
@@ -604,54 +809,107 @@ final class AlluvialDeposit {
                     double depth = (1.2 + 0.15 * Math.sqrt(mo[4]) + 1.1 * estW) * (1 - MacroErosion.sstep(0.65, 1.20, uSea) * seaW) / Math.sqrt(flare);
                     double rb = 1.45 * hw + 1.5;
                     double bed = 63.0 - depth + (depth + 1.2) * Math.min(1, (d / rb) * (d / rb));
-                    double barW = 0.38 * hw * MacroErosion.sstep(6, 10, mo[4]) * (1 - MacroErosion.sstep(24, 30, mo[4]))
-                        * MacroErosion.sstep(0.60, 0.80, uSea) * (1 - MacroErosion.sstep(1.02, 1.18, uSea)) * seaW;
+                    double sedFluxM = mo.length > 12 ? mo[12] : 18.0;
+                    double sedBarW = MacroErosion.sstep(6.0, 22.0, sedFluxM);
+                    // 单一端元分配：纯径流中小河口（estW < 0.26 且非大型分汊）才起中央拦门沙；宽潮汐河口交由 evalEstuarineBar 统一处理，零叠加
+                    double barW = estW < 0.26
+                        ? (0.34 * hw * MacroErosion.sstep(6.0, 10.0, mo[4]) * (1.0 - MacroErosion.sstep(28.0, 40.0, mo[4]))
+                            * sedBarW * MacroErosion.sstep(0.55, 0.78, uSea) * (1.0 - MacroErosion.sstep(1.02, 1.22, uSea))
+                            * (1.0 - MacroErosion.sstep(1.02, 1.24, u)) * seaW)
+                        : 0.0;
                     double levee = 0.6 * Math.exp(-Math.pow((d - 1.4 * hw - 1) / (0.7 * hw + 1.5), 2))
                         * (1 - MacroErosion.sstep(0.15, 0.35, u)) * (1.0 - 0.85 * estW) * seaW;
                     double chanW = 1.0 - MacroErosion.sstep(0.85 * hw, 1.15 * hw, d);
                     double clampedBed = bed + (Math.min(bed, 61.80) - bed) * chanW;
                     double rawSideBed = Math.min(nh + levee * fdep, clampedBed);
                     double sideBed = isJetExt ? nh + (Math.max(h3Orig, rawSideBed) - nh) * jetW : rawSideBed;
+                    double dgNh;
                     if (barW > 1.0 && d < barW) {
                         double t = d / barW;
                         double barFrac = (1 - t * t) * MacroErosion.sstep(1.0, 2.5, barW) * fdep;
-                        nh = sideBed + Math.max(0.0, 63.3 - sideBed) * barFrac;
+                        dgNh = sideBed + Math.max(0.0, 63.3 - sideBed) * barFrac;
                     } else {
-                        nh = sideBed;
+                        dgNh = sideBed;
                     }
-                    double tidalW = MacroErosion.sstep(rb - 1.5, rb + 2.5, d) * seaW;
-                    if (tidalW > 1e-4 && nh > 61.35 && mo[4] >= 12.0 && u < 1.16) {
+                    nh = nh + (dgNh - nh) * dgFade;
+                    // 潮沟严格避让全部主河与弯曲分汊航道（prof），且在 u=1.04 前退场避免与外侧 tidalCreekMask 叠切
+                    boolean inAnyRiverChannel = prof != null && prof[4] < 0.5 && prof[0] < prof[1] + 8.0;
+                    double tidalW = inAnyRiverChannel ? 0.0 : MacroErosion.sstep(rb - 1.5, rb + 2.5, d) * seaW;
+                    if (tidalW > 1e-4 && nh > 61.35 && mo[4] >= 12.0 && u < 1.04) {
                         double tf = deltaTidalFactor(x, z, mo, u) * tidalW;
                         if (tf > 0) nh = Math.min(nh, nh + (61.35 - nh) * tf);
                     }
-                } else if (seaW > 1e-4 && nh > 61.35 && mo[4] >= 12.0 && u < 1.16) {
-                    double tf = deltaTidalFactor(x, z, mo, u) * seaW;
-                    if (tf > 0) nh = Math.min(nh, nh + (61.35 - nh) * tf);
+                } else if (seaW > 1e-4 && nh > 61.35 && mo[4] >= 12.0 && u < 1.04) {
+                    boolean inAnyRiverChannel = prof != null && prof[4] < 0.5 && prof[0] < prof[1] + 8.0;
+                    if (!inAnyRiverChannel) {
+                        double tf = deltaTidalFactor(x, z, mo, u) * seaW;
+                        if (tf > 0) nh = Math.min(nh, nh + (61.35 - nh) * tf);
+                    }
+                }
+                // 波浪沿岸漂沙弧形沙堤唇（Danube 型中波能三角洲外缘平滑弧线，水道口门自动断开）
+                if (estW > 0.10 && estW < 0.58 && u > 0.78 && u < 1.06 && dg == null) {
+                    double waveLipW = MacroErosion.sstep(0.10, 0.28, estW) * (1.0 - MacroErosion.sstep(0.42, 0.58, estW))
+                        * Math.exp(-Math.pow((u - 0.92) / 0.075, 2)) * seaW;
+                    if (waveLipW > 1e-4 && nh < 63.75) {
+                        nh = Math.max(nh, nh + (63.75 - nh) * 0.55 * waveLipW);
+                    }
                 }
                 double fanBlend = MacroErosion.sstep(0.0, 0.5, land - h3);
                 h3 = h3 + (nh - h3) * fanBlend;
             }
         }
         }
-        double baseDeltaH = h3;
-        double bestDeltaH = h3;
-        for (double[] dc : deps) {
-            double d = Math.sqrt((x - dc[0]) * (x - dc[0]) + (z - dc[1]) * (z - dc[1]));
-            double rDelta = dc[2], rFan = dc[3], lvlC = dc[4], deltaW = dc[5], slope = dc[6], fanLip = dc[7];
-            if (!Double.isNaN(deltaW)) {
-                if (d <= rDelta && baseDeltaH < deltaW - DELTA_SUB) {
-                    double surf = Math.min(deltaW - 1.0 - DELTA_SLOPE * d, deltaW - DELTA_SUB);
-                    if (surf > baseDeltaH) {
-                        double deltaThreadFade = 1.0 - inThreadW * MacroErosion.sstep(deltaW - 1.5, deltaW - 0.5, h3Orig);
-                        double wDep = (1.0 - MacroErosion.sstep(0.65 * rDelta, rDelta, d)) * deltaThreadFade;
-                        double maxWedge = 7.5 * wDep;
-                        if (maxWedge > 1e-4) {
-                            double cand = baseDeltaH + Math.max(0.0, softMin(surf - baseDeltaH, maxWedge, Math.min(2.5, maxWedge)));
-                            if (cand > bestDeltaH) bestDeltaH = cand;
-                        }
+        // Galloway / Leuven 2016 潮汐-波浪宽河口梭形沙洲（单一真相 evalEstuarineBar：宽口露水梭形岛 L/W≈3.4，中口水下浅滩沙脊）
+        if (!fans.isEmpty() && h3Orig < 63.1) {
+            double estWaterGate = 1.0 - MacroErosion.sstep(62.4, 63.1, h3Orig);
+            if (estWaterGate > 1e-4) {
+                double estBarTop = h3;
+                for (double[] mo : fans) {
+                    double[] eb = evalEstuarineBar(mo, prof, x, z);
+                    if (eb == null) continue;
+                    double uBar = eb[0], barSurf = eb[2];
+                    if (barSurf > h3Orig) {
+                        double barMask = (1.0 - MacroErosion.sstep(0.80, 1.25, uBar)) * estWaterGate;
+                        double maxBarFill = 12.0 * barMask;
+                        double cand = h3Orig + Math.max(0.0, softMin(barSurf - h3Orig, maxBarFill, Math.min(2.5, maxBarFill)));
+                        if (cand > estBarTop) estBarTop = cand;
                     }
                 }
-                continue;
+                if (estBarTop > h3) h3 = estBarTop;
+            }
+        }
+        // 旧 512m 格心水下楔仅作远场前三角洲底坡（自动避让已覆盖的新版口门对齐入海扇与入湖三角洲，杜绝回填分流槽）
+        double minModernDeltaU = Double.POSITIVE_INFINITY;
+        for (double[] mo : fans) {
+            double uu = fanU(mo, x, z);
+            if (uu < minModernDeltaU) minModernDeltaU = uu;
+        }
+        for (double[] ld : lakeDs) {
+            double uu = lakeDeltaU(ld, x, z);
+            if (uu < minModernDeltaU) minModernDeltaU = uu;
+        }
+        double legacyWedgeGate = Double.isFinite(minModernDeltaU) ? MacroErosion.sstep(1.35, 1.85, minModernDeltaU) : 1.0;
+        double baseDeltaH = h3;
+        double bestDeltaH = h3;
+        if (legacyWedgeGate > 1e-4) {
+            for (double[] dc : deps) {
+                double d = Math.sqrt((x - dc[0]) * (x - dc[0]) + (z - dc[1]) * (z - dc[1]));
+                double rDelta = dc[2], lvlC = dc[4], deltaW = dc[5];
+                if (!Double.isNaN(deltaW)) {
+                    if (d <= rDelta && baseDeltaH < deltaW - DELTA_SUB) {
+                        double surf = Math.min(deltaW - 1.0 - DELTA_SLOPE * d, deltaW - DELTA_SUB);
+                        if (surf > baseDeltaH) {
+                            double deltaThreadFade = 1.0 - inThreadW * MacroErosion.sstep(deltaW - 1.5, deltaW - 0.5, h3Orig);
+                            double wDep = (1.0 - MacroErosion.sstep(0.65 * rDelta, rDelta, d)) * deltaThreadFade * legacyWedgeGate;
+                            double maxWedge = 7.5 * wDep;
+                            if (maxWedge > 1e-4) {
+                                double cand = baseDeltaH + Math.max(0.0, softMin(surf - baseDeltaH, maxWedge, Math.min(2.5, maxWedge)));
+                                if (cand > bestDeltaH) bestDeltaH = cand;
+                            }
+                        }
+                    }
+                    continue;
+                }
             }
         }
         h3 = bestDeltaH;

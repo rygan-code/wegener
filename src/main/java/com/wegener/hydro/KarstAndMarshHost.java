@@ -78,7 +78,20 @@ final class KarstAndMarshHost {
             return 1;
         }
         if (c.river && !c.wash && Double.isFinite(c.level)) {
-            outLv[0] = Math.max(SEA + 0.5, ElevationCap.softTopCap(c.level));
+            double lv0 = Math.max(SEA + 0.5, ElevationCap.softTopCap(c.level));
+            outLv[0] = lv0;
+            if (outLv.length >= 4) {
+                if (c.dir >= 0 && c.dir < 8) {
+                    int nx = cx + NEIGHBORS[c.dir][0], nz = cz + NEIGHBORS[c.dir][1];
+                    HCell dn = HydroSolver.cell(st, nx, nz);
+                    double dnLv = Double.isFinite(dn.level) ? Math.max(SEA + 0.5, ElevationCap.softTopCap(dn.level)) : lv0;
+                    outLv[1] = NEIGHBORS[c.dir][0] * 256.0;
+                    outLv[2] = NEIGHBORS[c.dir][1] * 256.0;
+                    outLv[3] = Math.min(lv0, 0.5 * (lv0 + dnLv));
+                } else {
+                    outLv[1] = 0.0; outLv[2] = 0.0; outLv[3] = lv0;
+                }
+            }
             return 2;
         }
         return 0;
@@ -105,6 +118,12 @@ final class KarstAndMarshHost {
         double bestDistEdge = 9999.0;
         double bestWL = Double.NaN;
         double bestHW = 0.0;
+        // 流域侵蚀基准面控制：以水平主河水位 wlPiece 为基准，用 C1 平滑权重 wP = 1-sstep(65,140,distEdge) 的
+        // Boltzmann 软最小融合多条相邻河段（既杜绝 dist=140 处硬切换断崖，又绝不抬高远岸喀斯特/山谷）
+        double baseRef = Double.POSITIVE_INFINITY;
+        double baseSumW = 0.0;
+        double baseSumWL = 0.0;
+        double maxBaseW = 0.0;
         boolean found = false;
         for (Piece pc : win) {
             if (pc.offshore || pc.wash || pc.pl == null || pc.pl.xs.length < 2) continue;
@@ -131,7 +150,7 @@ final class KarstAndMarshHost {
             }
             if (d > pc.wMax + maxDist) continue;
             double t = pl.ts[bi] + (pl.ts[bi + 1] - pl.ts[bi]) * bu;
-            double fw;
+            double fw = pc.mouthFlareAt(t);
             if (!Double.isNaN(pc.tMouth)) {
                 double fanLen = pc.seaCliffW >= 0.35
                     ? 24.0 + 18.0 * (1.0 - pc.seaCliffW)
@@ -142,10 +161,6 @@ final class KarstAndMarshHost {
                     double fadeSpan = pc.seaCliffW >= 0.35 ? 32.0 : 96.0;
                     if (1.0 - gSea * HydroState.sstep01((proj - fanLen) / fadeSpan) <= 0.05) continue;
                 }
-                double dT = Math.min(0.5, 200.0 / Math.max(1.0, pl.arcLen));
-                fw = 1.0 + pc.mouthEstScale * HydroState.sstep01((t - (pc.tMouth - dT)) / dT);
-            } else {
-                fw = 1.0 + pc.est * t * t;
             }
             double q = Math.max(0.0, MeanderEngine.qAt(t, pc.q0, pc.q1, pc.q2, pc.jn));
             double lvPre;
@@ -171,15 +186,41 @@ final class KarstAndMarshHost {
             }
             halfW = Math.max(1.0, halfW);
             double distEdge = d - halfW;
-            if (distEdge <= maxDist && (!found || distEdge < bestDistEdge)) {
-                found = true;
-                bestDistEdge = distEdge;
-                bestHW = halfW;
-                bestWL = ElevationCap.softTopCap(RiverCarver.seaSnapFor(lvPre, pc.seaSnapFloor));
+            if (distEdge <= maxDist) {
+                double wlPiece = ElevationCap.softTopCap(RiverCarver.seaSnapFor(lvPre, pc.seaSnapFloor));
+                double wP = 1.0 - HydroState.sstep01((Math.max(0.0, distEdge) - 65.0) / 75.0);
+                if (wP > 1e-6) {
+                    if (wP > maxBaseW) maxBaseW = wP;
+                    if (!Double.isFinite(baseRef)) {
+                        baseRef = wlPiece;
+                        baseSumW = wP;
+                        baseSumWL = wP * wlPiece;
+                    } else if (wlPiece < baseRef) {
+                        double scale = Math.exp((wlPiece - baseRef) / 14.0);
+                        baseSumW = baseSumW * scale + wP;
+                        baseSumWL = baseSumWL * scale + wP * wlPiece;
+                        baseRef = wlPiece;
+                    } else {
+                        double bw = wP * Math.exp((baseRef - wlPiece) / 14.0);
+                        baseSumW += bw;
+                        baseSumWL += bw * wlPiece;
+                    }
+                }
+                if (!found || distEdge < bestDistEdge) {
+                    found = true;
+                    bestDistEdge = distEdge;
+                    bestHW = halfW;
+                    bestWL = wlPiece;
+                }
             }
         }
+        double softBaseLevel = baseSumW > 1e-9 ? (baseSumWL / baseSumW) : Double.NaN;
         if (!found) {
             out4[0] = 9999.0; out4[1] = Double.NaN; out4[2] = 0.0; out4[3] = 1.0;
+            if (out4.length >= 6) {
+                out4[4] = softBaseLevel;
+                out4[5] = maxBaseW;
+            }
             return;
         }
         double hm = Double.isNaN(hmOrNaN) ? MacroTerrain.heightMacro(x, z) : hmOrNaN;
@@ -192,6 +233,10 @@ final class KarstAndMarshHost {
         out4[1] = bestWL;
         out4[2] = bestHW;
         out4[3] = fpFade;
+        if (out4.length >= 6) {
+            out4[4] = softBaseLevel;
+            out4[5] = maxBaseW;
+        }
     }
 
     static boolean isKarstStaticCandidate(State st, int cx, int cz) {

@@ -304,31 +304,6 @@ public final class SaltPlayas {
         return out;
     }
 
-    /** 防止 liftShallowInlandSag 抬升干盐滩闭合低洼区。 */
-    static double sagProtectFade(double x, double z) {
-        return sagProtectInternal(x, z, true);
-    }
-
-    /** 防止 liftShallowInlandSagCoarse 抬升宏观干盐湖闭合洼地。 */
-    static double sagProtectFadeCoarse(double x, double z) {
-        return sagProtectInternal(x, z, false);
-    }
-
-    private static double sagProtectInternal(double x, double z, boolean includeMeso) {
-        double prec = MacroClimate.precipitation(x, z);
-        if (prec >= 0.38) return 1.0;
-        if (MacroHydro.dryLakePrimaryPlaya(x, z) != null && prec <= 0.36 && MacroClimate.temperature(x, z) >= -4.0) {
-            return 0.0;
-        }
-        if (includeMeso && prec < 0.34) {
-            PlayaBasin[] win = winBasins(STATE, x, z);
-            for (PlayaBasin b : win) {
-                if (b.inBox(x, z) && b.maskAt(x, z) > 0.10) return 0.0;
-            }
-        }
-        return 1.0;
-    }
-
     /** 查询 {@code (x, z)} 处的干盐湖盐滩状态：{intensity(0..1), isBrineCenter(0/1), edgeRho}，无返回 {@code null}。 */
     public static double[] infoAt(double x, double z) {
         return infoAtForBed(x, z, Double.NaN, false);

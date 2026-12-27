@@ -180,15 +180,36 @@ public final class CoastalDynamics {
         if (MacroTerrain.heightMacro(x, z) >= 70.0) return 0.0;
         Scratch sc = SCRATCH.get();
         double[] c = evalRawInfo(st, x, z, true, includeFineHydro, sc.sub15);
-        if (c == NO_COAST || c[1] <= 0.12) return 0.0;
+        if (c == NO_COAST) return 0.0;
         double d = c[5];
-        if (d >= -0.5) return 0.0;
-        double bar = c[1];
-        double[] bp = sc.bp3;
-        barrierParamsInto(st, x, z, bar, c[8], bp);
-        double dBar = bp[0], barHW = bp[1], inletOpen = bp[2];
-        return clamp01(bar * sstep(dBar - 2.0, dBar + barHW, d)
-            * (1.0 - sstep(-10.0, -1.0, d)) * (1.0 - 0.85 * inletOpen));
+        double best = 0.0;
+        if (c[1] > 0.12 && d < -0.5) {
+            double bar = c[1];
+            double[] bp = sc.bp3;
+            barrierParamsInto(st, x, z, bar, c[8], bp);
+            double dBar = bp[0], barHW = bp[1], inletOpen = bp[2];
+            best = clamp01(bar * sstep(dBar - 2.0, dBar + barHW, d)
+                * (1.0 - sstep(-10.0, -1.0, d)) * (1.0 - 0.85 * inletOpen));
+        }
+        // 沙嘴背海侧封闭/半封闭泻湖（与 apply() 中沙嘴脊线 dSpit 同源）
+        if (c[2] > 0.22 && d < 14.0) {
+            double spt = c[2], prog = c[11];
+            if (prog > 0.20) {
+                long s = st.seed;
+                double nSpit = 0.5 + 0.5 * Relief.fbmPublic(s ^ 0x59172L, x, z, 140.0, 2, 0.5);
+                double sweep = (18.0 + 10.0 * nSpit) * sstep(0.0, 0.75, prog);
+                double hook = 11.0 * sstep(0.68, 1.0, prog);
+                double dSpit = 2.0 - sweep + hook;
+                double spitHW = (5.0 + 4.2 * spt) * (1.0 - 0.35 * sstep(0.70, 1.0, prog));
+                if (d > dSpit + 0.4 * spitHW) {
+                    double spitLag = clamp01(spt * sstep(0.20, 0.55, prog)
+                        * sstep(dSpit + 0.4 * spitHW, dSpit + 1.6 * spitHW, d)
+                        * (1.0 - sstep(2.0, 14.0, d)));
+                    if (spitLag > best) best = spitLag;
+                }
+            }
+        }
+        return best;
     }
 
     /** 0.5.0 / Wave 4B 高产沙大河河口离岸浑浊泥沙羽流权重 ∈ [0, 1]（含切变浮力锋面卷曲），用于压制近河口清水珊瑚与巨藻。 */
@@ -264,7 +285,7 @@ public final class CoastalDynamics {
      * @param extraBuf 额外无根缓冲宽（格）：雕刻传 {@code 0.0}，红树林航道净空传 {@code buf}
      */
     public static double deltaTidalCreekStrength(double x, double z, double[] mo, double fr, double u, double extraBuf) {
-        if (mo == null || mo.length < 5 || mo[4] < 12.0 || u <= 0.10 || u >= 1.16 || fr < 16.0) return 0.0;
+        if (mo == null || mo.length < 5 || mo[4] < 12.0 || u <= 0.10 || u >= 1.04 || fr < 16.0) return 0.0;
         State st = STATE;
         double buf = Math.max(0.0, extraBuf);
         TidalCreekTree tr = getDeltaTidalCreekTree(st, mo, fr);
@@ -272,7 +293,8 @@ public final class CoastalDynamics {
         if (x < tr.minX - buf || x > tr.maxX + buf || z < tr.minZ - buf || z > tr.maxZ + buf) return 0.0;
         double bestStrength = sampleTreeStrengthOnly(tr, x, z, buf);
         if (bestStrength <= 0.0) return 0.0;
-        double env = sstep(10.0, 18.0, mo[4]) * sstep(0.10, 0.26, u) * (1.0 - sstep(0.95, 1.16, u));
+        // 在 u=1.04 前平顺退场，与外侧潮坪 tidalCreekMask (deltaU > 1.05) 零叠切
+        double env = sstep(10.0, 18.0, mo[4]) * sstep(0.10, 0.26, u) * (1.0 - sstep(0.88, 1.04, u));
         return env * bestStrength;
     }
 
@@ -572,13 +594,15 @@ public final class CoastalDynamics {
                 int ri = brRoots[b];
                 if (ri >= nT - 1) continue;
                 double tDir = Math.atan2(tAc[ri] - tAc[ri - 1], tAl[ri] - tAl[ri - 1]);
-                double forkAng = tDir + bSign * (0.64 + 0.16 * hash01(s, rx + ti * 19, rz + b * 23, 0xDE1710L));
+                double deltaAng = bSign * (0.58 + 0.16 * hash01(s, rx + ti * 19, rz + b * 23, 0xDE1710L));
                 bSign = -bSign;
                 brAl[b][0] = tAl[ri]; brAc[b][0] = tAc[ri];
                 int bn = 1;
                 int bSteps = 3 + (int) Math.floor(2.5 * hash01(s, rx + ti * 37, rz + b * 41, 0xDE1720L));
                 for (int k = 1; k <= bSteps; k++) {
-                    double a = forkAng + 0.22 * Math.sin(k * 1.1 + ph + b);
+                    // 支沟根部沿主沟切向渐进偏转（k=1 仅偏 38%，k=2 偏 78%），配合两遍 Chaikin 彻底消除生硬 V 字折角
+                    double turnF = k == 1 ? 0.38 : (k == 2 ? 0.78 : 1.0);
+                    double a = tDir + deltaAng * turnF + 0.20 * Math.sin(k * 1.1 + ph + b);
                     double nAl = brAl[b][bn - 1] + bSegLen * Math.cos(a);
                     double nAc = brAc[b][bn - 1] + bSegLen * Math.sin(a);
                     if (nAl < 0.05 * fr) break;
@@ -604,47 +628,91 @@ public final class CoastalDynamics {
                 tHw[i] = 1.35 + (2.35 + qWidthBonus) * Math.pow(prism, 0.50);
                 tBed[i] = 61.85 - 0.50 * Math.pow(prism, 0.38);
             }
-            for (int i = 0; i < nT - 1; i++) {
-                double ax = mx + tAl[i] * ux + tAc[i] * px;
-                double az = mz + tAl[i] * uz + tAc[i] * pz;
-                double bx = mx + tAl[i + 1] * ux + tAc[i + 1] * px;
-                double bz = mz + tAl[i + 1] * uz + tAc[i + 1] * pz;
-                double pad = Math.max(tHw[i], tHw[i + 1]) + 3.5;
+            // 两遍 Chaikin 切角平滑，使潮沟沿势流弧线自然弯曲（彻底消除生硬直线折角网格）
+            double[][] smT = smoothTidalPolyline(tAl, tAc, tHw, tBed, nT);
+            int snT = smT[0].length;
+            for (int i = 0; i < snT - 1; i++) {
+                double ax = mx + smT[0][i] * ux + smT[1][i] * px;
+                double az = mz + smT[0][i] * uz + smT[1][i] * pz;
+                double bx = mx + smT[0][i + 1] * ux + smT[1][i + 1] * px;
+                double bz = mz + smT[0][i + 1] * uz + smT[1][i + 1] * pz;
+                double pad = Math.max(smT[2][i], smT[2][i + 1]) + 3.5;
                 minX = Math.min(minX, Math.min(ax, bx) - pad);
                 maxX = Math.max(maxX, Math.max(ax, bx) + pad);
                 minZ = Math.min(minZ, Math.min(az, bz) - pad);
                 maxZ = Math.max(maxZ, Math.max(az, bz) + pad);
                 if (ptr + 8 > segBuf.length) segBuf = java.util.Arrays.copyOf(segBuf, segBuf.length * 2);
                 segBuf[ptr++] = ax; segBuf[ptr++] = az; segBuf[ptr++] = bx; segBuf[ptr++] = bz;
-                segBuf[ptr++] = tHw[i]; segBuf[ptr++] = tHw[i + 1]; segBuf[ptr++] = tBed[i]; segBuf[ptr++] = tBed[i + 1];
+                segBuf[ptr++] = smT[2][i]; segBuf[ptr++] = smT[2][i + 1]; segBuf[ptr++] = smT[3][i]; segBuf[ptr++] = smT[3][i + 1];
             }
             for (int b = 0; b < brRoots.length; b++) {
                 int bn = brN[b];
                 if (bn < 2) continue;
-                for (int k = 0; k < bn - 1; k++) {
-                    double pA = clamp01(((bn - 1 - k) * bSegLen) / prismRef);
-                    double pB = clamp01(((bn - 2 - k) * bSegLen) / prismRef);
-                    double hwA = 1.15 + (1.75 + 0.55 * qWidthBonus) * Math.pow(pA, 0.50);
-                    double hwB = 1.15 + (1.75 + 0.55 * qWidthBonus) * Math.pow(pB, 0.50);
-                    double bedA = 61.95 - 0.45 * Math.pow(pA, 0.38);
-                    double bedB = 61.95 - 0.45 * Math.pow(pB, 0.38);
-                    double ax = mx + brAl[b][k] * ux + brAc[b][k] * px;
-                    double az = mz + brAl[b][k] * uz + brAc[b][k] * pz;
-                    double bx = mx + brAl[b][k + 1] * ux + brAc[b][k + 1] * px;
-                    double bz = mz + brAl[b][k + 1] * uz + brAc[b][k + 1] * pz;
-                    double pad = Math.max(hwA, hwB) + 3.5;
+                double[] bHwArr = new double[bn];
+                double[] bBedArr = new double[bn];
+                for (int k = 0; k < bn; k++) {
+                    double pK = clamp01(((bn - 1 - k) * bSegLen) / prismRef);
+                    bHwArr[k] = 1.15 + (1.75 + 0.55 * qWidthBonus) * Math.pow(pK, 0.50);
+                    bBedArr[k] = 61.95 - 0.45 * Math.pow(pK, 0.38);
+                }
+                double[][] smB = smoothTidalPolyline(brAl[b], brAc[b], bHwArr, bBedArr, bn);
+                int sbn = smB[0].length;
+                for (int k = 0; k < sbn - 1; k++) {
+                    double ax = mx + smB[0][k] * ux + smB[1][k] * px;
+                    double az = mz + smB[0][k] * uz + smB[1][k] * pz;
+                    double bx = mx + smB[0][k + 1] * ux + smB[1][k + 1] * px;
+                    double bz = mz + smB[0][k + 1] * uz + smB[1][k + 1] * pz;
+                    double pad = Math.max(smB[2][k], smB[2][k + 1]) + 3.5;
                     minX = Math.min(minX, Math.min(ax, bx) - pad);
                     maxX = Math.max(maxX, Math.max(ax, bx) + pad);
                     minZ = Math.min(minZ, Math.min(az, bz) - pad);
                     maxZ = Math.max(maxZ, Math.max(az, bz) + pad);
                     if (ptr + 8 > segBuf.length) segBuf = java.util.Arrays.copyOf(segBuf, segBuf.length * 2);
                     segBuf[ptr++] = ax; segBuf[ptr++] = az; segBuf[ptr++] = bx; segBuf[ptr++] = bz;
-                    segBuf[ptr++] = hwA; segBuf[ptr++] = hwB; segBuf[ptr++] = bedA; segBuf[ptr++] = bedB;
+                    segBuf[ptr++] = smB[2][k]; segBuf[ptr++] = smB[2][k + 1]; segBuf[ptr++] = smB[3][k]; segBuf[ptr++] = smB[3][k + 1];
                 }
             }
         }
         if (ptr == 0) return null;
         return new TidalCreekTree(minX, maxX, minZ, maxZ, java.util.Arrays.copyOf(segBuf, ptr));
+    }
+
+    /** 2 遍 Chaikin 切角细分，消除三角洲潮沟折线尖角。 */
+    private static double[][] smoothTidalPolyline(double[] al, double[] ac, double[] hw, double[] bed, int len) {
+        double[] a = java.util.Arrays.copyOf(al, len);
+        double[] b = java.util.Arrays.copyOf(ac, len);
+        double[] w = java.util.Arrays.copyOf(hw, len);
+        double[] d = java.util.Arrays.copyOf(bed, len);
+        for (int pass = 0; pass < 2 && a.length >= 3; pass++) {
+            int n = a.length;
+            int m = (n - 1) * 2;
+            double[] na = new double[m], nb = new double[m], nw = new double[m], nd = new double[m];
+            na[0] = a[0]; nb[0] = b[0]; nw[0] = w[0]; nd[0] = d[0];
+            int k = 1;
+            for (int i = 0; i < n - 1; i++) {
+                if (i > 0) {
+                    na[k] = 0.75 * a[i] + 0.25 * a[i + 1];
+                    nb[k] = 0.75 * b[i] + 0.25 * b[i + 1];
+                    nw[k] = 0.75 * w[i] + 0.25 * w[i + 1];
+                    nd[k] = 0.75 * d[i] + 0.25 * d[i + 1];
+                    k++;
+                }
+                if (i < n - 2) {
+                    na[k] = 0.25 * a[i] + 0.75 * a[i + 1];
+                    nb[k] = 0.25 * b[i] + 0.75 * b[i + 1];
+                    nw[k] = 0.25 * w[i] + 0.75 * w[i + 1];
+                    nd[k] = 0.25 * d[i] + 0.75 * d[i + 1];
+                    k++;
+                }
+            }
+            na[k] = a[n - 1]; nb[k] = b[n - 1]; nw[k] = w[n - 1]; nd[k] = d[n - 1];
+            k++;
+            a = java.util.Arrays.copyOf(na, k);
+            b = java.util.Arrays.copyOf(nb, k);
+            w = java.util.Arrays.copyOf(nw, k);
+            d = java.util.Arrays.copyOf(nd, k);
+        }
+        return new double[][]{a, b, w, d};
     }
 
     private static double sampleTreeStrengthOnly(TidalCreekTree tr, double x, double z, double extraBuf) {
@@ -1101,13 +1169,15 @@ public final class CoastalDynamics {
             double cf = WaterMask.calderaFloor(x, z, 0.0);
             if (cf <= 1e-4) return NO_COAST;
             double baseMask = af * lp * gmf * cf;
-            double erPre = (e0 > 1e-4 || e13 > 1e-4) ? MacroHydro.riverChannelFade(x, z) : 0.0;
+            double duMouth = MacroErosion.deltaU(x, z);
+            // 大河口湾/三角洲内抑制海蚀崖退蚀切割，消除 Ria 大河口侧岸的红色垂直海蚀断崖（中小海蚀崖瀑布河口 deltaU=+∞ 不受影响）
+            double erMouthFade = sstep(0.55, 1.35, duMouth);
+            double erPre = (e0 > 1e-4 || e13 > 1e-4) ? (MacroHydro.riverChannelFade(x, z) * erMouthFade) : 0.0;
             double depoPre = 0.0;
             if (e1 + e2 + e3 + e4 + e12 > 1e-4) {
-                double du = MacroErosion.deltaU(x, z);
-                if (du > 1.05) {
+                if (duMouth > 1.05) {
                     double rrf = MacroHydro.riverReliefFade(x, z);
-                    if (rrf > 1e-4) depoPre = sstep(1.05, 1.85, du) * rrf;
+                    if (rrf > 1e-4) depoPre = sstep(1.05, 1.85, duMouth) * rrf;
                 }
             }
             if (erPre <= 1e-4 && depoPre <= 1e-4) return NO_COAST;

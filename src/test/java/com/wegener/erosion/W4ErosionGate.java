@@ -279,6 +279,19 @@ public final class W4ErosionGate {
             shear14, shear12, worstShear, localSpawnDrop, shearOk ? "[PASS]" : "[FAIL]");
         if (!shearOk) failures.add(String.format("终稿陡墙越界 ≥14:%d ≥12:%d (-1201,-1258):%.2f", shear14, shear12, localSpawnDrop));
 
+        // ⑩ 河/溪/湖干岸筑壁分级门禁（精确复刻 WegenerChunkGenerator.applyBankSealing：无限水提升 + 跌水波及 + 干岸 wallHeight = need - from + 1）
+        int[] bwStats = scanBankWallsMultiSeed(
+            new long[][]{{1000L, 0, 0}, {2115L, -4608, -4608}, {7L, 5120, 5120}, {42L, -3584, -4608}, {-7861301519670440826L, 0, 1536}},
+            45, 35);
+        int bwEdges = bwStats[0], bwRiv4 = bwStats[1], bwCrk4 = bwStats[2], bwLake4 = bwStats[3], bwAny6 = bwStats[4], bwMaxH = bwStats[5];
+        boolean bwOk = bwEdges >= 2500 && bwRiv4 == 0 && bwAny6 == 0 && (bwCrk4 + bwLake4) <= 2;
+        System.out.printf("河溪筑壁  湿干岸边=%d 主河≥4=%d 小溪≥4=%d 湖岸≥4=%d 全局≥6=%d 最大壁高=%d %s%n",
+            bwEdges, bwRiv4, bwCrk4, bwLake4, bwAny6, bwMaxH, bwOk ? "[PASS]" : "[FAIL]");
+        if (!bwOk) {
+            failures.add(String.format("河溪筑壁越界 edges=%d riv4=%d crk4=%d lake4=%d any6=%d maxH=%d",
+                bwEdges, bwRiv4, bwCrk4, bwLake4, bwAny6, bwMaxH));
+        }
+
         // ④ P6
         MacroTerrain.bindSeed(2115L); MacroClimate.bindSeed(2115L); MacroHydro.bindSeed(2115L); MacroErosion.bindSeed(2115L);
         double a = MacroErosion.finalHeight(1234.5, -987.5);
@@ -346,5 +359,209 @@ public final class W4ErosionGate {
             }
         }
         return mx;
+    }
+
+    /**
+     * 多种子河/溪/湖干岸筑壁分级门禁扫描（精确复刻 {@code WegenerChunkGenerator.applyBankSealing} 的无限水提升、
+     * 跌水波及与干岸挡水壁高 {@code wallHeight = need - from + 1}，跳过封冰与槽内瀑布跌坎）。
+     * {@code seedCenters} 每项为 {@code {seed, centerX, centerZ}}（锚定真实大陆河湖流域，避免在深海空跑）。
+     * 返回 {@code {bankEdgesChecked, rivWall4, crkWall4, lakeWall4, anyWall6, maxWallH}}。
+     */
+    public static int[] scanBankWallsMultiSeed(long[][] seedCenters, int maxRivChunksPerSeed, int maxCrkLkChunksPerSeed) {
+        int[] stats = new int[6];
+        for (long[] sc : seedCenters) {
+            long seed = sc[0];
+            int midX = (int) sc[1], midZ = (int) sc[2];
+            com.wegener.worldgen.WegenerWorldLifecycle.clearPureCaches();
+            MacroTerrain.bindSeed(seed);
+            MacroClimate.bindSeed(seed);
+            MacroHydro.bindSeed(seed);
+            MacroErosion.bindSeed(seed);
+            java.util.LinkedHashSet<Long> rivChunks = new java.util.LinkedHashSet<>();
+            java.util.LinkedHashSet<Long> crkLkChunks = new java.util.LinkedHashSet<>();
+            int midCx = Math.floorDiv(midX, 512), midCz = Math.floorDiv(midZ, 512);
+            // 在 ±2048m 陆域内直接锁定活跃内陆水位（wl >= 63.1）的主河岸线区块（rEdge ∈ [-4, 8]）
+            for (int cz = midCz - 4; cz <= midCz + 3 && rivChunks.size() < maxRivChunksPerSeed; cz++) {
+                for (int cx = midCx - 4; cx <= midCx + 3 && rivChunks.size() < maxRivChunksPerSeed; cx++) {
+                    double[] ci = MacroHydro.cellInfo(cx * 512.0 + 256.0, cz * 512.0 + 256.0);
+                    if (ci[3] < 0.5 || Double.isNaN(ci[2]) || ci[2] < 63.2) continue;
+                    int xBase = cx * 512, zBase = cz * 512;
+                    for (int oz = 16; oz < 512 && rivChunks.size() < maxRivChunksPerSeed; oz += 32) {
+                        for (int ox = 16; ox < 512 && rivChunks.size() < maxRivChunksPerSeed; ox += 32) {
+                            int wx = xBase + ox, wz = zBase + oz;
+                            double rEdge = MacroHydro.riverEdgeDistance(wx, wz);
+                            if (rEdge >= -4.0 && rEdge <= 8.0) {
+                                int bx = wx >> 4, bz = wz >> 4;
+                                rivChunks.add((((long) bz) << 32) ^ (bx & 0xFFFFFFFFL));
+                            }
+                        }
+                    }
+                }
+            }
+            // 在 ±1536m 陆域内锁定活跃小溪（cEdge ∈ [-3, 6]）与高海拔湿湖岸线区块（lakeLv >= 63.1）
+            for (int z = midZ - 1536; z <= midZ + 1536 && crkLkChunks.size() < maxCrkLkChunksPerSeed; z += 48) {
+                for (int x = midX - 1536; x <= midX + 1536 && crkLkChunks.size() < maxCrkLkChunksPerSeed; x += 48) {
+                    double ce = Drainage.creekSignedEdgeDistance(x, z);
+                    boolean hitCrk = ce >= -3.0 && ce <= 6.0 && MacroTerrain.height(x, z) >= 63.5;
+                    boolean hitLk = false;
+                    if (!hitCrk) {
+                        double lk = MacroHydro.lakeWaterLevel(x, z);
+                        if (Double.isFinite(lk) && lk >= 63.2) {
+                            double h = MacroErosion.finalHeight(x, z);
+                            hitLk = h >= lk - 4.0 && h <= lk + 2.5;
+                        }
+                    }
+                    if (hitCrk || hitLk) {
+                        int bx = x >> 4, bz = z >> 4;
+                        crkLkChunks.add((((long) bz) << 32) ^ (bx & 0xFFFFFFFFL));
+                    }
+                }
+            }
+            java.util.LinkedHashSet<Long> chunks = new java.util.LinkedHashSet<>(rivChunks);
+            chunks.addAll(crkLkChunks);
+            for (long ck : chunks) {
+                scanChunkBankWalls(((int) ck) << 4, ((int) (ck >> 32)) << 4, stats);
+            }
+        }
+        return stats;
+    }
+
+    private static void scanChunkBankWalls(int x0, int z0, int[] stats) {
+        final int R = 6, W = 16 + 2 * R;
+        final int[][] dirs4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        int[][] wt = new int[W][W];
+        int[][] of = new int[W][W];
+        boolean[][] ice = new boolean[W][W];
+        boolean any = false;
+        for (int j = 0; j < W; j++) {
+            int z = z0 + j - R;
+            for (int i = 0; i < W; i++) {
+                int x = x0 + i - R;
+                double h = MacroErosion.finalHeight(x, z);
+                of[j][i] = (int) Math.ceil(h);
+                int t = com.wegener.worldgen.WaterFill.topForBed(x, z, h, false);
+                if (t == com.wegener.worldgen.WaterFill.NONE) {
+                    t = com.wegener.worldgen.WaterFill.columnSeaOrInlandTop(x, z, h, 63);
+                }
+                wt[j][i] = t;
+                if (t != Integer.MIN_VALUE && t >= 63) {
+                    any = true;
+                    ice[j][i] = MacroClimate.temperatureAtHeight(x, z, t) < 0.0;
+                }
+            }
+        }
+        if (!any) return;
+
+        int[][] wtProm = new int[W][W];
+        for (int j = 0; j < W; j++) System.arraycopy(wt[j], 0, wtProm[j], 0, W);
+        boolean hasStep = false;
+        for (int j = 0; j < W && !hasStep; j++) {
+            for (int i = 0; i < W; i++) {
+                int t = wt[j][i];
+                if (t < 62) continue;
+                if ((i > 0 && wt[j][i - 1] > t && wt[j][i - 1] >= 63)
+                        || (i + 1 < W && wt[j][i + 1] > t && wt[j][i + 1] >= 63)
+                        || (j > 0 && wt[j - 1][i] > t && wt[j - 1][i] >= 63)
+                        || (j + 1 < W && wt[j + 1][i] > t && wt[j + 1][i] >= 63)) {
+                    hasStep = true;
+                    break;
+                }
+            }
+        }
+        if (hasStep) {
+            for (int pass = 0; pass < W; pass++) {
+                boolean ch = false;
+                for (int j = 1; j < W - 1; j++) {
+                    for (int i = 1; i < W - 1; i++) {
+                        int cur = wtProm[j][i];
+                        if (cur < 63 || ice[j][i]) continue;
+                        int nh = cur + 1, sup = 0;
+                        if (!ice[j][i - 1] && wtProm[j][i - 1] >= nh && of[j][i - 1] <= nh) sup++;
+                        if (!ice[j][i + 1] && wtProm[j][i + 1] >= nh && of[j][i + 1] <= nh) sup++;
+                        if (!ice[j - 1][i] && wtProm[j - 1][i] >= nh && of[j - 1][i] <= nh) sup++;
+                        if (!ice[j + 1][i] && wtProm[j + 1][i] >= nh && of[j + 1][i] <= nh) sup++;
+                        if (sup >= 2) { wtProm[j][i] = nh; ch = true; }
+                    }
+                }
+                if (!ch) break;
+            }
+        }
+        int[][] eff = new int[W][W];
+        for (int j = 0; j < W; j++) System.arraycopy(wtProm[j], 0, eff[j], 0, W);
+        if (hasStep) {
+            int[] sx = new int[W * W * 2], sz = new int[W * W * 2];
+            byte[][] sd = new byte[W][W], sc = new byte[W][W];
+            int hd = 0, tl = 0;
+            for (int j = 1; j < W - 1; j++) {
+                for (int i = 1; i < W - 1; i++) {
+                    int t = wtProm[j][i];
+                    if (t < 62 || ice[j][i]) continue;
+                    int maxWn = Integer.MIN_VALUE;
+                    for (int[] d : dirs4) {
+                        int ni = i + d[0], nj = j + d[1];
+                        if (ice[nj][ni]) continue;
+                        int wn = wtProm[nj][ni];
+                        if (wn >= t + 1 && wn >= 63 && wn > maxWn) maxWn = wn;
+                    }
+                    if (maxWn != Integer.MIN_VALUE) {
+                        byte cap = maxWn >= t + 2 ? (byte) 7 : (t == 62 ? (byte) 2 : (byte) 5);
+                        eff[j][i] = t + 1;
+                        sd[j][i] = 1;
+                        sc[j][i] = cap;
+                        sx[tl] = i; sz[tl] = j; tl++;
+                    }
+                }
+            }
+            while (hd < tl) {
+                int ci = sx[hd], cj = sz[hd]; hd++;
+                int step = sd[cj][ci], cap0 = sc[cj][ci];
+                if (step >= cap0) continue;
+                int t0 = wtProm[cj][ci];
+                for (int[] d : dirs4) {
+                    int ni = ci + d[0], nj = cj + d[1];
+                    if (ni < 0 || ni >= W || nj < 0 || nj >= W || ice[nj][ni]) continue;
+                    if (wtProm[nj][ni] == t0 && (sd[nj][ni] == 0 || (sc[nj][ni] < cap0 && step + 1 <= cap0))) {
+                        sd[nj][ni] = (byte) (sd[nj][ni] == 0 ? (step + 1) : Math.min(sd[nj][ni], step + 1));
+                        sc[nj][ni] = (byte) cap0;
+                        eff[nj][ni] = t0 + 1;
+                        sx[tl] = ni; sz[tl] = nj; tl++;
+                    }
+                }
+            }
+        }
+
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int i = lx + R, j = lz + R;
+                if (wt[j][i] != Integer.MIN_VALUE) continue;
+                int need = Integer.MIN_VALUE;
+                int adjWX = 0, adjWZ = 0;
+                for (int[] d : dirs4) {
+                    int ni = i + d[0], nj = j + d[1];
+                    if (ice[nj][ni]) continue;
+                    int wn = eff[nj][ni];
+                    if (wn >= 63 && wn > need) { need = wn; adjWX = x0 + lx + d[0]; adjWZ = z0 + lz + d[1]; }
+                }
+                if (need < 63) continue;
+                int x = x0 + lx, z = z0 + lz;
+                if (MacroHydro.isRiverWetColumn(x, z)) continue;
+                if (Drainage.creekSignedEdgeDistance(x, z) < -1e-6) continue;
+                stats[0]++; // 实际检验的陆岸邻水列计数（防空过）
+                int from = of[j][i];
+                if (need < from) continue;
+                int wh = need - from + 1;
+                if (wh > stats[5]) stats[5] = wh;
+                if (wh >= 6) stats[4]++;
+                if (wh >= 4) {
+                    double lkW = MacroHydro.lakeWaterLevel(adjWX, adjWZ);
+                    boolean isLake = Double.isFinite(lkW) && !MacroHydro.isRiverWetColumn(adjWX, adjWZ);
+                    boolean isRiver = !isLake && (MacroHydro.isRiverWetColumn(adjWX, adjWZ)
+                        || MacroHydro.riverEdgeDistance(adjWX, adjWZ) <= 2.5);
+                    if (isRiver) stats[1]++;
+                    else if (isLake) stats[3]++;
+                    else stats[2]++;
+                }
+            }
+        }
     }
 }

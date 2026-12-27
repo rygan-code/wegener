@@ -193,7 +193,7 @@ final class ChannelNetwork {
                             endTz = tdz / tl;
                         }
                         double qEnd = Math.max(0.0, MeanderEngine.qAt(1.0, pc.q0, pc.q1, pc.q2, pc.jn));
-                        double fwEnd = !Double.isNaN(pc.tMouth) ? (1.0 + pc.mouthEstScale) : (1.0 + pc.est);
+                        double fwEnd = pc.mouthFlareAt(1.0);
                         double lvEnd = Double.isFinite(pc.l2) ? pc.l2 : SEA;
                         double[] wd = new double[3];
                         evalPieceHydraulics(pc, 1.0, qEnd, 0.0, lvEnd, 1.0 - pc.pl.lw2, 0.0, 0.0, fwEnd, 0.0, true, wd);
@@ -228,31 +228,36 @@ final class ChannelNetwork {
                         Object targetLk = MacroLakes.resolveTargetWetLake(st, nx, nz);
                         double lakeLv = targetLk != null ? MacroLakes.targetLakeLevel(targetLk) : Double.NaN;
                         if (!Double.isFinite(lakeLv)) continue;
-                        double[] w0 = MeanderEngine.polyAt(pc.pl, 0.0), r0 = unwarp(st, w0[0], w0[1]);
-                        double h0 = HydroState.preHydroHeight(r0[0], r0[1]);
                         double tCross = -1.0;
-                        if (h0 <= lakeLv) {
-                            tCross = 0.15;
+                        // 统一锚点：优先直接复用 Piece 构造期基于 16m FineLakeBasin 精准湿湖岸求得的 lakeEntryT，彻底消除与粗扫双锚点脱节
+                        if (pc.lakeEntryT < 0.999) {
+                            tCross = Math.max(0.02, Math.min(0.96, pc.lakeEntryT));
                         } else {
-                            double prevT = 0.0, hPrev = h0;
-                            for (int s = 1; s <= 8; s++) {
-                                double curT = s / 8.0;
-                                double[] wCur = MeanderEngine.polyAt(pc.pl, curT), rCur = unwarp(st, wCur[0], wCur[1]);
-                                double hCur = HydroState.preHydroHeight(rCur[0], rCur[1]);
-                                if (hCur <= lakeLv) {
-                                    double lo = prevT, hi = curT;
-                                    for (int b = 0; b < 8; b++) {
-                                        double mid = 0.5 * (lo + hi);
-                                        double[] wm = MeanderEngine.polyAt(pc.pl, mid), rm = unwarp(st, wm[0], wm[1]);
-                                        if (HydroState.preHydroHeight(rm[0], rm[1]) > lakeLv) lo = mid; else hi = mid;
+                            double[] w0 = MeanderEngine.polyAt(pc.pl, 0.0), r0 = unwarp(st, w0[0], w0[1]);
+                            double h0 = HydroState.preHydroHeight(r0[0], r0[1]);
+                            if (h0 <= lakeLv) {
+                                tCross = 0.15;
+                            } else {
+                                double prevT = 0.0, hPrev = h0;
+                                for (int s = 1; s <= 8; s++) {
+                                    double curT = s / 8.0;
+                                    double[] wCur = MeanderEngine.polyAt(pc.pl, curT), rCur = unwarp(st, wCur[0], wCur[1]);
+                                    double hCur = HydroState.preHydroHeight(rCur[0], rCur[1]);
+                                    if (hCur <= lakeLv) {
+                                        double lo = prevT, hi = curT;
+                                        for (int b = 0; b < 8; b++) {
+                                            double mid = 0.5 * (lo + hi);
+                                            double[] wm = MeanderEngine.polyAt(pc.pl, mid), rm = unwarp(st, wm[0], wm[1]);
+                                            if (HydroState.preHydroHeight(rm[0], rm[1]) > lakeLv) lo = mid; else hi = mid;
+                                        }
+                                        tCross = 0.5 * (lo + hi);
+                                        break;
                                     }
-                                    tCross = 0.5 * (lo + hi);
-                                    break;
+                                    prevT = curT;
+                                    hPrev = hCur;
                                 }
-                                prevT = curT;
-                                hPrev = hCur;
+                                if (tCross < 0.0 && hPrev <= lakeLv + 3.5) tCross = 0.90;
                             }
-                            if (tCross < 0.0 && hPrev <= lakeLv + 3.5) tCross = 0.90;
                         }
                         if (tCross < 0.0) continue;
                         double[] wc = MeanderEngine.polyAt(pc.pl, tCross), rc = unwarp(st, wc[0], wc[1]);
@@ -265,7 +270,18 @@ final class ChannelNetwork {
                             dx = nx - cx; dz = nz - cz;
                             len = Math.max(1e-6, HydroState.hypotFast(dx, dz));
                         }
-                        v = new double[]{rc[0], rc[1], dx / len, dz / len, Math.max(0.0, c.q), HydroSolver.cellSedFlux(cx, cz), lakeLv};
+                        double dux = dx / len, duz = dz / len;
+                        // 实测离岸 48m 与 88m 处湖盆真实水深（避开近岸浅坡，用于无量纲可容空间比 Λ = h_lake / D_river 驱动深/浅湖端元分化）
+                        double d1 = Math.max(0.5, lakeLv - HydroState.preHydroHeight(rc[0] + 48.0 * dux, rc[1] + 48.0 * duz));
+                        double d2 = Math.max(0.5, lakeLv - HydroState.preHydroHeight(rc[0] + 88.0 * dux, rc[1] + 88.0 * duz));
+                        double lakeDepth = 0.40 * d1 + 0.60 * d2;
+                        double[] hydEntry = new double[4];
+                        double qEntry = Math.max(0.0, MeanderEngine.qAt(tCross, pc.q0, pc.q1, pc.q2, pc.jn));
+                        double reliefEntry = 1.0 - ((1.0 - tCross) * (1.0 - tCross) * pc.pl.lw0
+                            + 2.0 * tCross * (1.0 - tCross) * pc.pl.lw1 + tCross * tCross * pc.pl.lw2);
+                        evalPieceHydraulics(pc, tCross, qEntry, 0.0, lakeLv, reliefEntry, 0.0, 0.0, pc.mouthFlareAt(tCross), 0.0, true, hydEntry);
+                        double hwEntry = Math.max(3.0, hydEntry[0]);
+                        v = new double[]{rc[0], rc[1], dux, duz, Math.max(0.0, c.q), HydroSolver.cellSedFlux(cx, cz), lakeLv, lakeDepth, hwEntry};
                         break;
                     }
                 }
@@ -339,9 +355,9 @@ final class ChannelNetwork {
             * (1.0 - HydroState.sstep01((relief - 0.75) / 0.10)) * HydroState.sstep01((wAlluv - 5.5) / 2.5)
             * HydroState.sstep01((hLvl - SEA - 8.0) / 8.0) * (1.0 - fallSteep) * (1.0 - HydroState.sstep01((s - 0.012) / 0.018));
         double wBraid = wAlluv * (1.0 + 0.22 * brEnv);
-        double headScale = (applyHeadTaper && pc.headTaperWidth) ? (0.28 + 0.72 * HydroState.sstep01(t / 0.45)) : 1.0;
-        if (applyHeadTaper && pc.headTaperWidth && t < 0.25) {
-            dMean *= 0.70 + 0.30 * HydroState.sstep01(t / 0.25);
+        double headScale = (applyHeadTaper && pc.headTaperWidth) ? (0.85 + 0.15 * HydroState.sstep01(t / 0.16)) : 1.0;
+        if (applyHeadTaper && pc.headTaperWidth && t < 0.14) {
+            dMean *= 0.92 + 0.08 * HydroState.sstep01(t / 0.14);
         }
         outWD[0] = Math.max(Discharge.HW0, wBraid * fw * headScale) + poolWid;
         outWD[1] = Discharge.thalwegDepth(dMean);
@@ -530,19 +546,19 @@ final class ChannelNetwork {
         return null;
     }
 
-    /** 随河宽温和收敛的单口潮汐喇叭口（中小河 ×2.0–2.4，巨河收敛至 ~130–140 格全宽软封顶；分汊三角洲同步压低 0.35×）。 */
+    /** Savenije 指数河口 / 溺谷喇叭口展宽系数（由波浪–产沙 Galloway 博弈与流量驱动；分汊三角洲同步压低 0.35×）。 */
     static double computeMouthEstScale(double[] mo, double q, double sedFlux, double est, double tm,
                                                boolean wash, double seaCliffW, boolean deltaBranched) {
         if (wash || Double.isNaN(tm) || mo == null) return est;
         double waveE = com.wegener.erosion.CoastalDynamics.mouthWaveEnergy(mo[0], mo[1], mo[2], mo[3]);
         double sedNorm = HydroState.sstep01((sedFlux - 12.0) / 83.0);
-        double estuaryF = HydroState.sstep01((waveE - 0.32) / 0.40) * (1.0 - 0.65 * sedNorm);
+        double estuaryF = HydroState.sstep01((waveE - 0.25) / 0.42) * (1.0 - 0.65 * sedNorm);
         double wRef = Discharge.halfWidth(Math.max(0.0, q));
-        double estBase = 0.36 + 0.96 / (1.0 + Math.pow(wRef / 14.0, 1.5));
-        double rawScale = estBase * (1.0 + 0.32 * estuaryF) * (1.0 - HydroState.sstep01(seaCliffW / 0.40));
+        double estBase = 0.42 + 0.96 / (1.0 + Math.pow(wRef / 16.0, 1.45));
+        double rawScale = estBase * (1.0 + 0.42 * estuaryF) * (1.0 - HydroState.sstep01(seaCliffW / 0.40));
         if (deltaBranched) rawScale *= 0.35;
         double wPlainEst = Discharge.manningHalfWidth(Math.max(0.0, q), Discharge.S_MIN, Discharge.N_MIN, 1.15);
-        double maxScale = Math.max(0.25, 70.0 / Math.max(1.0, wPlainEst) - 1.0);
+        double maxScale = Math.max(0.45, 92.0 / Math.max(1.0, wPlainEst) - 1.0);
         return Math.min(rawScale, maxScale);
     }
 
@@ -2076,7 +2092,7 @@ final class ChannelNetwork {
         double[] hwHead = pc.headWorld(st);
         double rawBackPlane = (hwHead[0] - x) * hwHead[2] + (hwHead[1] - z) * hwHead[3];
         if (pc.isHead && pc.headTaperWidth) {
-            double hwHeadTip = Math.max(Discharge.HW0, Discharge.halfWidth(pc.q0) * 0.45);
+            double hwHeadTip = Math.max(Discharge.HW0, Discharge.halfWidth(pc.q0) * 0.85);
             double headPad = Math.min(4.5, 0.85 * hwHeadTip) * (1.0 - HydroState.sstep01(Math.max(0.0, dRaw - hwHeadTip) / 6.0));
             rawBackPlane -= headPad;
         }
@@ -2104,15 +2120,7 @@ final class ChannelNetwork {
         double tv = MeanderEngine.smoothQuadParam(wx, wz, pc, vd, tvHard);
         double behindWeight = backPlane > 0.0 ? HydroState.sstep01(backPlane / 36.0) * (1.0 - HydroState.sstep01(tv / 0.12)) : 0.0;
         double qV = MeanderEngine.qAt(tv, q0, q1, q2, jn);
-        double fwV;
-        if (wash) {
-            fwV = 1.0;
-        } else if (!Double.isNaN(pc.tMouth)) {
-            double dTV = Math.min(0.5, 200.0 / Math.max(1.0, pl.arcLen));
-            fwV = 1 + pc.mouthEstScale * HydroState.sstep01((tv - (pc.tMouth - dTV)) / dTV);
-        } else {
-            fwV = 1 + est * tv * tv;
-        }
+        double fwV = wash ? 1.0 : pc.mouthFlareAt(tv);
         double vlvPre = lvNan
             ? (!Double.isNaN(l1) ? l1 : InlandBasins.height(st, HydroState.cellX(p1x), HydroState.cellZ(p1z)))
             : (1 - tv) * (1 - tv) * l0 + 2 * tv * (1 - tv) * l1 + tv * tv * l2;
@@ -2123,7 +2131,7 @@ final class ChannelNetwork {
         }
         double wBaseV = wash ? 10.0 : hydV[0];
         double endFade = ownerFade;
-        if (!wash && pc.lakeFadeLenT > 1e-6) {
+        if (!wash && pc.hasLakeInteriorFade()) {
             double lkFadeV = pc.lakeInteriorFadeAt(tv);
             if (lkFadeV <= 1e-4) return best;
             endFade *= lkFadeV;
@@ -2196,7 +2204,7 @@ final class ChannelNetwork {
         double tSm = (dRaw > tStart || needPoolSmooth) ? smoothPolyParam(pl, wx, wz, dRaw, tHard) : tHard;
         double wallSmooth = dRaw > tStart ? HydroState.sstep01((dRaw - tStart) / 18.0) : 0.0;
         double t = wallSmooth > 0.0 ? tHard + (tSm - tHard) * wallSmooth : tHard;
-        if (!wash && pc.lakeFadeLenT > 1e-6) {
+        if (!wash && pc.hasLakeInteriorFade()) {
             double lkFadeT = pc.lakeInteriorFadeAt(t);
             double lkFadeV = pc.lakeInteriorFadeAt(tv);
             if (lkFadeT < lkFadeV) {
@@ -2267,7 +2275,7 @@ final class ChannelNetwork {
                 ownerFade *= termFade;
                 if (ownerFade <= 1e-4) { mCh.scratchCh = ch; return best; }
             }
-            if (pc.lakeFadeLenT > 1e-6) {
+            if (pc.hasLakeInteriorFade()) {
                 double lkFadeW = pc.lakeInteriorFadeAt(t);
                 if (lkFadeW <= 1e-4) { mCh.scratchCh = ch; return best; }
                 ownerFade *= lkFadeW;
@@ -2351,15 +2359,8 @@ final class ChannelNetwork {
                 lv = pc.nonFallLevelAt(t);
             }
         }
-        // 0080m 河口展宽；0080u 改按真实入海点：入海前 ~200 格内平滑展成随宽收敛的潮汐喇叭口，最宽处在海岸线上。
-        double fw;
-        if (!Double.isNaN(pc.tMouth)) {
-            double segLen = Math.max(1.0, pl.arcLen);
-            double dT = Math.min(0.5, 200.0 / segLen);
-            fw = 1 + pc.mouthEstScale * HydroState.sstep01((t - (pc.tMouth - dT)) / dT);
-        } else {
-            fw = 1 + est * t * t;
-        }
+        // 统一物理河口/入湖/出湖展宽倍率（Savenije 指数河口 + M1 回水入湖 + 势流出湖漏斗）。
+        double fw = pc.mouthFlareAt(t);
         double dpT = 0, longPool = 0, poolWid = 0;
         if (pc.fallDrop > 0) {
             double tfPool = pc.fallPoolT;
@@ -2533,6 +2534,7 @@ final class ChannelNetwork {
         }
         double monoReach = Math.max(bankEdge, slackBound) + monoExtra;
         ch.enclosedTrench = false;
+        ch.ownOutflowLakeAnchor = pc.ownOutflowLakeAnchor;
         if (!coarse && !wash && d <= monoReach) {
             double[] co = HydroState.cmemo(st).crossOut;
             if (lvSpan >= 2.0) {
@@ -3728,9 +3730,7 @@ final class ChannelNetwork {
                             if (tLen >= 1e-6) {
                                 double nx = -tz / tLen, nz = tx / tLen;
                                 double qk = Math.max(0.0, MeanderEngine.qAt(tk, pc.q0, pc.q1, pc.q2, pc.jn));
-                                double fwk = !Double.isNaN(pc.tMouth)
-                                    ? 1.0 + pc.mouthEstScale * HydroState.sstep01((tk - (pc.tMouth - dT)) / dT)
-                                    : 1.0 + pc.est * tk * tk;
+                                double fwk = pc.mouthFlareAt(tk);
                                 double relk = 1.0 - ((1.0 - tk) * (1.0 - tk) * pc.pl.lw0 + 2.0 * tk * (1.0 - tk) * pc.pl.lw1 + tk * tk * pc.pl.lw2);
                                 evalPieceHydraulics(pc, tk, qk, 0.0, lvAt, relk, 0.0, 0.0, fwk, 0.0, false, hydK);
                                 double edgeOff = Math.max(1.0, hydK[0]) + 6.0;
@@ -3966,9 +3966,7 @@ final class ChannelNetwork {
                 double nz = tl > 1e-9 ? tx / tl : 1.0;
                 double tk = pc.pl.ts[idx];
                 double qk = Math.max(0.0, MeanderEngine.qAt(tk, pc.q0, pc.q1, pc.q2, pc.jn));
-                double fwk = !Double.isNaN(pc.tMouth)
-                    ? 1.0 + pc.mouthEstScale * HydroState.sstep01((tk - (pc.tMouth - dT)) / dT)
-                    : 1.0 + pc.est * tk * tk;
+                double fwk = pc.mouthFlareAt(tk);
                 double poolWk = 0.0;
                 if (pc.fallDrop > 0.0) {
                     double dp = (tk - tfPool) / 0.045;

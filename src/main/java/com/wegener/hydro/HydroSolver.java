@@ -118,15 +118,26 @@ final class HydroSolver {
                 double upBase = dnAng + Math.PI;
                 int target = (cnt >= 2 || InlandBasins.height(st, cx, cz) >= 110.0) ? 3 : 2;
                 double[] angs = new double[3];
+                double[] branchW = new double[3];
                 int nOut = 0;
+                double realQSum = 0.0;
+                int realQCnt = 0;
                 for (int i = 0; i < cnt && nOut < target; i++) {
                     boolean sepOk = true;
                     for (int k = 0; k < nOut; k++) {
                         double diff = Math.abs(Math.atan2(Math.sin(candAng[i] - angs[k]), Math.cos(candAng[i] - angs[k])));
                         if (diff < 0.45) { sepOk = false; break; }
                     }
-                    if (sepOk) angs[nOut++] = candAng[i];
+                    if (sepOk) {
+                        double wq = Math.max(0.15, candQ[i]);
+                        angs[nOut] = candAng[i];
+                        branchW[nOut] = wq;
+                        realQSum += wq;
+                        realQCnt++;
+                        nOut++;
+                    }
                 }
+                double fbWeight = realQCnt > 0 ? 0.35 * (realQSum / realQCnt) : Math.max(0.25, c.q / Math.max(1, target));
                 double[] fallbacks = {upBase, upBase + 0.65, upBase - 0.65, upBase + 1.15, upBase - 1.15};
                 for (double fa : fallbacks) {
                     if (nOut >= target) break;
@@ -135,9 +146,14 @@ final class HydroSolver {
                         double diff = Math.abs(Math.atan2(Math.sin(fa - angs[k]), Math.cos(fa - angs[k])));
                         if (diff < 0.45) { sepOk = false; break; }
                     }
-                    if (sepOk) angs[nOut++] = fa;
+                    if (sepOk) {
+                        angs[nOut] = fa;
+                        branchW[nOut] = fbWeight;
+                        nOut++;
+                    }
                 }
                 double[] rw = null;
+                double qHead = Math.max(0.0, c.q);
                 Piece[] pcs = ChannelNetwork.cellPieces(st, cx, cz);
                 for (Piece pc : pcs) {
                     if (pc.isHead && !pc.wash && pc.pl != null && pc.pl.xs.length >= 2) {
@@ -147,6 +163,7 @@ final class HydroSolver {
                         if (ddx * ddx + ddz * ddz > 1e-6) {
                             dnAng = Math.atan2(ddz, ddx);
                         }
+                        if (pc.q0 > 0.0) qHead = pc.q0;
                         break;
                     }
                 }
@@ -163,6 +180,7 @@ final class HydroSolver {
                             if (ddx * ddx + ddz * ddz > 1e-6) {
                                 dnAng = Math.atan2(ddz, ddx);
                             }
+                            if (pc.q0 > 0.0) qHead = pc.q0;
                             break;
                         }
                     }
@@ -170,7 +188,13 @@ final class HydroSolver {
                 if (rw == null) {
                     rw = ChannelNetwork.unwarp(st, HydroState.cellCenter(cx), HydroState.cellCenter(cz));
                 }
-                res = new double[]{rw[0], rw[1], nOut, angs[0], angs[1], angs[2], c.level, dnAng};
+                double wTot = 0.0;
+                for (int k = 0; k < nOut; k++) wTot += branchW[k];
+                double[] qShares = new double[3];
+                if (wTot > 1e-9 && qHead > 0.0) {
+                    for (int k = 0; k < nOut; k++) qShares[k] = qHead * (branchW[k] / wTot);
+                }
+                res = new double[]{rw[0], rw[1], nOut, angs[0], angs[1], angs[2], c.level, dnAng, qHead, qShares[0], qShares[1], qShares[2]};
             }
         }
         if (st.headwaters.size() > CACHE_MAX) st.headwaters.clear();

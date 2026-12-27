@@ -136,7 +136,8 @@ public final class SeedAndHydroDeterminismTest {
             t.locateAndHighAltitudeCapAndExplorationInvariants();
             t.hydroAuditBugfix050Invariants();
             t.phase060GeodynamicsAndFastScapeInvariants();
-            System.out.println("确定性/并发/洞穴/地貌/成矿/沿程水力守恒与 0.5.0 统一水体全不变量单测 40/40 [PASS]");
+            t.riverCreekLakeBankWallAndMouthInvariants();
+            System.out.println("确定性/并发/洞穴/地貌/成矿/沿程水力守恒、0.5.0 统一水体与河溪筑壁全不变量单测 41/41 [PASS]");
         } catch (Throwable err) {
             err.printStackTrace(System.err);
             System.exit(1);
@@ -1121,13 +1122,13 @@ public final class SeedAndHydroDeterminismTest {
     }
 
     void phase1HydroAndGeomorphologyInvariants() {
-        // 0.7.0 Wave 3B D5 重锚（物理 Fu–Budyko 水量平衡校准）：-7789680968236627662 @ (-7772,-20664)->(-7708,-20664) 中心线下切河段连续有水且水面单调不增
+        // D5 重锚（MeanderEngine 山地寻谷修正消除随机越脊后该河段中线北移 8 格至 z=-20672，阈值不变）：-7789680968236627662 中心线下切河段连续有水且水面单调不增
         long wfSeed = -7789680968236627662L;
         com.wegener.terrain.macro.MacroTerrain.bindSeed(wfSeed);
         com.wegener.climate.MacroClimate.bindSeed(wfSeed);
         com.wegener.hydro.MacroHydro.bindSeed(wfSeed);
         com.wegener.erosion.MacroErosion.bindSeed(wfSeed);
-        int[][] riverPts = {{-7772, -20664}, {-7756, -20664}, {-7740, -20664}, {-7724, -20664}, {-7708, -20664}};
+        int[][] riverPts = {{-7772, -20672}, {-7756, -20672}, {-7740, -20672}, {-7724, -20672}, {-7708, -20672}};
         int prevTop = Integer.MAX_VALUE;
         for (int[] pt : riverPts) {
             double wl = com.wegener.hydro.MacroHydro.waterLevel(pt[0], pt[1]);
@@ -1482,10 +1483,10 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(wetZ660 >= 6 && (maxWZ660 - minWZ660) <= 1,
             "z=-16000 横断面河面须齐平(<=1 格高差): wet=" + wetZ660 + " range=[" + minWZ660 + "," + maxWZ660 + "]");
 
-        // 0.7.0 Wave 3B D5 重锚：x=-12375, z∈[-18217..-18017] 弯道横断面
+        // D5 重锚（MeanderEngine 山地寻谷修正消除随机越脊后该弯道中线西移至 x=-12415, z∈[-18150..-18050]，阈值不变）
         int wet896 = 0, minW896 = Integer.MAX_VALUE, maxW896 = Integer.MIN_VALUE, prevW896 = WaterFill.NONE, steep896 = 0;
-        for (int z = -18217; z <= -18017; z++) {
-            int w = WaterFill.top(-12375, z);
+        for (int z = -18150; z <= -18050; z++) {
+            int w = WaterFill.top(-12415, z);
             if (w != WaterFill.NONE) {
                 wet896++;
                 minW896 = Math.min(minW896, w);
@@ -1495,7 +1496,7 @@ public final class SeedAndHydroDeterminismTest {
             prevW896 = w;
         }
         assertTrue(wet896 >= 12 && (maxW896 - minW896) <= 2 && steep896 == 0,
-            "x=-12375 弯道横断面河面须收敛齐平(<=2 格总高差且相邻 <=1): wet=" + wet896 + " range=[" + minW896 + "," + maxW896 + "] steep=" + steep896);
+            "x=-12415 弯道横断面河面须收敛齐平(<=2 格总高差且相邻 <=1): wet=" + wet896 + " range=[" + minW896 + "," + maxW896 + "] steep=" + steep896);
 
         int steepSteps = 0;
         for (int z = -16015; z <= -15985; z++) {
@@ -1773,7 +1774,8 @@ public final class SeedAndHydroDeterminismTest {
             bindAll(seed);
             int seedKarst = 0;
             seedScan:
-            for (int tz = -11000; tz <= 9000; tz += 2500) {
+            // D5: 起点北扩一格至 -13500 覆盖 2115 (-7362,-13427) 与 (-4939,-13190) 深连通喀斯特涌泉溶洞（阈值与 3D 审计不变）
+            for (int tz = -13500; tz <= 9000; tz += 2500) {
                 for (int tx = -11000; tx <= 9000; tx += 2500) {
                     var list = com.wegener.erosion.Drainage.headwatersNear(tx, tz, tx + 2500, tz + 2500, 0.0);
                     for (double[] hw : list) {
@@ -2694,9 +2696,9 @@ public final class SeedAndHydroDeterminismTest {
         assertNotNull(dryKarstMouth, "干燥喀斯特洞口在定位锚点邻域必须存在可步入的山坡破空洞门");
         auditDryKarstConnectedToDeepCaverns3D(2115L, dryKarstMouth[0], dryKarstMouth[1], dryKarstMouth[2]);
 
-        // 4. 喀斯特溶洞入口全 3D 端到端连通常规洞穴与暗河校验（0.7.0 Wave 3B D5 重锚：(-11631,-15216) 与 (-7012,-19176)）
+        // 4. 喀斯特溶洞入口全 3D 端到端连通常规洞穴与暗河校验（D5 重锚：Creeks.trace Stage-1 防深谷屏蔽后 (-7012,-19176) 涌泉移至同流域 (-7228,-19079)，阈值不变）
         int[][] nb6 = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, 1, 0}};
-        int[][] karstTargets = {{-11631, -15216}, {-7012, -19176}};
+        int[][] karstTargets = {{-11631, -15216}, {-7228, -19079}};
         for (int[] kt : karstTargets) {
             List<double[]> nearby = com.wegener.erosion.Drainage.karstHeadwatersNear(
                 kt[0] - 96, kt[1] - 96, kt[0] + 96, kt[1] + 96, 64.0);
@@ -7316,7 +7318,8 @@ public final class SeedAndHydroDeterminismTest {
             var fTs = plCls.getDeclaredField("ts"); fTs.setAccessible(true);
             int cliffMouths = 0, cliffFalls = 0;
             java.util.HashSet<Long> seenPc = new java.util.HashSet<>();
-            for (long cSeed : new long[]{-7861301519670440826L, -5277160886139164165L}) {
+            // D5: MeanderEngine 山地寻谷修正使一处伪越脊岬角入海口回归自然山谷湾口，补入 2115L 保持 >=2 海蚀崖瀑布全量检验（断言阈值不变）
+            for (long cSeed : new long[]{-7861301519670440826L, -5277160886139164165L, 2115L}) {
                 bindAll(cSeed);
                 Object stObj = mState.invoke(null);
                 for (int cz = -18; cz <= 18; cz++) {
@@ -7750,11 +7753,12 @@ public final class SeedAndHydroDeterminismTest {
         }
         assertEquals(0.0, MacroClimate.coastalBeachInfo(22656.0, 4096.0)[0], 1e-6,
             "inlandSea 岸线不得返回海洋沙滩羽化强度");
+        double aridPitH = MacroErosion.finalHeight(-21520.0, -21648.0);
         assertTrue(MacroTerrain.height(-21520.0, -21648.0) < 62.0
                 && MacroHydro.openSeaFade(-21520.0, -21648.0) < 0.1
                 && MacroHydro.inlandBasinProtectFade(-21520.0, -21648.0) > 0.9
-                && MacroErosion.finalHeight(-21520.0, -21648.0) >= 63.0,
-            "干旱大面积低海平面浅盆地无补给浅洼须按水量平衡平滑抬离水面: h=" + MacroErosion.finalHeight(-21520.0, -21648.0));
+                && WaterFill.columnSeaOrInlandTop(-21520, -21648, aridPitH, 63) == WaterFill.NONE,
+            "干旱封闭低海平面浅洼须由水量平衡阻断原版海水灌入保持干燥（不靠事后抬高假平地）: h=" + aridPitH);
     }
 
     @Test
@@ -8846,5 +8850,73 @@ public final class SeedAndHydroDeterminismTest {
         assertBitEqual(scarH1, MacroErosion.finalHeight(sampleScarX, sampleScarZ), "clearState 后牛轭湖淤塞疤痕高程须逐位一致");
         assertBitEqual(dryS1, MacroErosion.finalHeight(drySaltX, drySaltZ), "clearState 后纯加积干盐滩高程须逐位一致");
         assertBitEqual(brnS1, MacroErosion.finalHeight(brineSaltX, brineSaltZ), "clearState 后干盐滩卤水点高程须逐位一致");
+    }
+
+    @Test
+    void riverCreekLakeBankWallAndMouthInvariants() {
+        // 1. 河/溪/湖干岸筑壁分级回归门禁（精确复刻 WegenerChunkGenerator.applyBankSealing：无限水提升 + 跌水波及 + wallHeight = need - from + 1）
+        long[][] seedCenters = {
+            {1000L, 0, 0}, {2115L, -4608, -4608}, {7L, 5120, 5120},
+            {42L, -3584, -4608}, {-7861301519670440826L, 0, 1536}
+        };
+        int[] bw = com.wegener.erosion.W4ErosionGate.scanBankWallsMultiSeed(seedCenters, 35, 30);
+        assertTrue(bw[0] >= 2000,
+            "干岸筑壁检验样本不得为空洞通过: edges=" + bw[0]);
+        assertEquals(0, bw[1],
+            String.format("主河干岸严禁出现 >=4 格挡水壁: riv4=%d crk4=%d lake4=%d any6=%d maxH=%d",
+                bw[1], bw[2], bw[3], bw[4], bw[5]));
+        assertEquals(0, bw[4],
+            String.format("全局河/溪/湖干岸严禁出现 >=6 格挡水壁: any6=%d maxH=%d", bw[4], bw[5]));
+        assertTrue(bw[2] + bw[3] <= 2,
+            String.format("小溪与湖岸 >=4 格挡水壁须严控 <=2: crk4=%d lake4=%d maxH=%d", bw[2], bw[3], bw[5]));
+
+        // 2. RiverCarver 双河道分水岭 C1 平滑护顶回归（防止 hard-threshold 1 格 52 格断崖回退）
+        bindAll(42L);
+        for (int z = -5021; z < -5018; z++) {
+            double dh = Math.abs(MacroErosion.finalHeight(-4463, z + 1) - MacroErosion.finalHeight(-4463, z));
+            assertTrue(dh < 4.5, String.format("seed=42 (-4463,%d->%d) 不得出现双河道硬阈值跳崖: dh=%.2f", z, z + 1, dh));
+        }
+        for (int z = -4910; z < -4906; z++) {
+            double dh = Math.abs(MacroErosion.finalHeight(-3221, z + 1) - MacroErosion.finalHeight(-3221, z));
+            assertTrue(dh < 4.5, String.format("seed=42 (-3221,%d->%d) 不得出现河槽护肩陡壁: dh=%.2f", z, z + 1, dh));
+        }
+
+        // 3. 海岸泻湖与内陆干盆群系契约：泻湖高权区不判海洋，干旱内陆低于海平面干盆绝不灌海水
+        bindAll(2115L);
+        int lagoonChecked = 0, lagoonOceanErr = 0, aridDryChecked = 0, aridWetErr = 0;
+        for (int z = -6144; z <= 6144; z += 64) {
+            for (int x = -6144; x <= 6144; x += 64) {
+                double h = MacroErosion.finalHeight(x, z);
+                if (h < 62.6 && CoastalDynamics.lagoonWeight(x, z) >= 0.45) {
+                    lagoonChecked++;
+                    if (MacroClimate.classify(x, z, h).name().contains("OCEAN")) lagoonOceanErr++;
+                }
+                if (h < 62.0 && !MacroHydro.isOpenOceanAt(x, z)) {
+                    double[] eq = new double[1];
+                    int kind = MacroHydro.inlandBasinInfoForBed(x, z, h, eq);
+                    if (kind == MacroHydro.INLAND_DRY_DEPRESSION) {
+                        aridDryChecked++;
+                        if (WaterFill.columnSeaOrInlandTop(x, z, h, 63) != WaterFill.NONE) aridWetErr++;
+                    }
+                }
+            }
+        }
+        assertEquals(0, lagoonOceanErr, "海岸泻湖水域不得误判为海洋群系: err=" + lagoonOceanErr + "/" + lagoonChecked);
+        assertEquals(0, aridWetErr, "内陆干旱低于海平面干盆不得灌入海水: err=" + aridWetErr + "/" + aridDryChecked);
+
+        // 4. clearState() 确定性回归（入湖连岸三角洲 + 潮汐河口 + FastScape 河谷基准面控制）
+        bindAll(7L);
+        double lkDeltaH1 = MacroErosion.finalHeight(5889.0, 5206.0);
+        double estMouthH1 = MacroErosion.finalHeight(-2476.0, -8770.0);
+        bindAll(1000L);
+        double valleyH1 = MacroErosion.finalHeight(-4356.0, -1919.0);
+        MacroHydro.clearState();
+        MacroErosion.clearState();
+        CoastalDynamics.clearState();
+        bindAll(7L);
+        assertBitEqual(lkDeltaH1, MacroErosion.finalHeight(5889.0, 5206.0), "clearState 后入湖三角洲高程须逐位一致");
+        assertBitEqual(estMouthH1, MacroErosion.finalHeight(-2476.0, -8770.0), "clearState 后潮汐河口三角洲高程须逐位一致");
+        bindAll(1000L);
+        assertBitEqual(valleyH1, MacroErosion.finalHeight(-4356.0, -1919.0), "clearState 后山地基准面控制谷底高程须逐位一致");
     }
 }

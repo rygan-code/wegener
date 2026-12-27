@@ -132,8 +132,13 @@ final class MeanderEngine {
                 : taper == 5 ? 0.0
                 : taper == 6 ? HydroState.sstep01(t / 0.30) * (1 - HydroState.sstep01((t - 0.70) / 0.30))
                 : 1;
+            double lw = a0 * lw0 + a1 * lw1 + a2 * lw2;
             if (est == EST_SEA && (taper == 0 || taper == 3)) {
-                tf *= 1.0 - HydroState.sstep01((t - 0.45) / 0.55);
+                // 平原入海段（lw 高）保留 42% 残余惯性弯曲消除尺画运河；陡崖海岸（lw 低）仍完整压直保持悬崖瀑布入海口
+                double plainSeaW = HydroState.sstep01((lw - 0.35) / 0.35);
+                double seaDamp = 1.0 - 0.42 * plainSeaW;
+                double tStart = 0.45 + 0.10 * plainSeaW;
+                tf *= 1.0 - seaDamp * HydroState.sstep01((t - tStart) / (1.0 - tStart));
             } else if (est == EST_LAKE && (taper == 0 || taper == 3)) {
                 tf *= 1.0 - HydroState.sstep01((t - 0.55) / 0.45);
             }
@@ -150,7 +155,6 @@ final class MeanderEngine {
             }
             double tx = tgx / tl, tz = tgz / tl;
             double nx = -tz, nz = tx;
-            double lw = a0 * lw0 + a1 * lw1 + a2 * lw2;
             double lat = meanderOffset(st, bx, bz, w) * lw * tf;
             double absLat = Math.abs(lat);
             double corCap = 220.0;
@@ -362,9 +366,12 @@ final class MeanderEngine {
                     double uK = Math.max(0.0, Math.min(1.0, fK - ks));
                     double thDelta = thArr[i];
                     double capI = stCap[ks] + (stCap[ks + 1] - stCap[ks]) * uK;
-                    if (Math.abs(thDelta) > 1e-9) {
+                    // thDelta 已以无蜿蜒基线 (bxW,bzW) 为原点寻得谷底，山地段以两端 C1 平滑包络抑制原随机蜿蜒避免越谷上脊与过零跳变
+                    double seekEnv = HydroState.sstep01(t / 0.14) * (1.0 - HydroState.sstep01((t - 0.86) / 0.14));
+                    double seekW = seekEnv * HydroState.sstep01(((1.0 - lwArr[i]) - 0.12) / 0.38);
+                    if (Math.abs(thDelta) > 1e-9 || seekW > 1e-6) {
                         double thCap = Math.max(Math.abs(latArr[i]), Math.min(capI, 154.0));
-                        double latNew = Math.max(-thCap, Math.min(thCap, latArr[i] + thDelta));
+                        double latNew = Math.max(-thCap, Math.min(thCap, thDelta + latArr[i] * (1.0 - 0.80 * seekW)));
                         double kapB = kapBArr[i];
                         if (kapB != 0.0) {
                             double prod = latNew * kapB;

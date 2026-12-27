@@ -2589,10 +2589,24 @@ final class MacroLakes {
                 else if (seenCnt == 3) s3 = ak;
                 else break;
                 seenCnt++;
+                // 排除本湖自身溢流出湖河（ownOutflowLakeAnchor == ak）：严禁把湖泊自己的出流河误当成邻近敌对低河反向筑堤掐紧出湖漏斗
+                double basMinLow = Double.POSITIVE_INFINITY;
+                double basMinClear = Double.POSITIVE_INFINITY;
+                boolean anyForeign = false;
+                for (Channel c = ch; c != null; c = c.second) {
+                    if (c.ownOutflowLakeAnchor == ak) continue;
+                    anyForeign = true;
+                    if (c.level < basMinLow) basMinLow = c.level;
+                    if (!c.wash) {
+                        double ec = c.dist - Math.max(1.0, c.width);
+                        if (ec < basMinClear) basMinClear = ec;
+                    }
+                }
+                if (!anyForeign || basMinClear <= 1.0 || !Double.isFinite(basMinLow)) continue;
                 double dLake = bas.sampleWetDist(x, z);
                 double shoulder = bas.hasFine16() ? 16.0 : 32.0;
                 double cand = evalLakeDivideProtect(st, h1, h, ch, b.level, dLake, shoulder,
-                    minLowLevel, minWetEdgeClear, bas, null);
+                    basMinLow, basMinClear, bas, null);
                 if (cand > hOut) hOut = cand;
             }
         }
@@ -2641,6 +2655,7 @@ final class MacroLakes {
         double outShoreGate = dLake > shoulder ? HydroState.sstep01((dLake - shoulder) / 10.0) : 0.0;
         double reposeCap = Double.POSITIVE_INFINITY;
         for (Channel c = ch; c != null; c = c.second) {
+            if (bas != null && c.ownOutflowLakeAnchor == bas.anchorKey) continue;
             if (L - c.level <= 0.8) continue;
             double ww = Math.max(1.0, c.width);
             if (!c.wash) {

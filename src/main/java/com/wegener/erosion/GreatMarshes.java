@@ -244,7 +244,7 @@ public final class GreatMarshes {
                 out = cBed;
             }
         } else if (dChan >= 0.0 && dChan <= 10.0 && Double.isFinite(chanLv)) {
-            double cutBank = (containFloor(chanLv) + 0.15) + dChan * 0.40;
+            double cutBank = (containFloor(chanLv + 0.06) + 0.15) + dChan * 0.40;
             if (cutBank < out) {
                 double wCut = (1.0 - sstep(4.0, 10.0, dChan)) * hostBedFade;
                 out = out + (cutBank - out) * wCut;
@@ -255,7 +255,7 @@ public final class GreatMarshes {
         double dryHydroW = sstep(0.5, 4.5, riverEdge) * MacroHydro.lakeProtectFade(x, z, out, 2.5);
         if (dryHydroW > 1e-4 && out >= SEA - 4.0) {
             if (dChan >= 0.0 && dChan <= CHAN_BANK_MARGIN && Double.isFinite(chanLv)) {
-                double minContain = containFloor(Math.max(chanLv, domVal > 0.1 ? localWL : chanLv));
+                double minContain = containFloor(Math.max(chanLv + 0.06, domVal > 0.1 ? localWL + 0.06 : chanLv + 0.06));
                 double gap = minContain - out;
                 if (gap > 0.0 && gap <= MAX_LEVEE_LIFT) {
                     double wGrid = domVal <= 0.05 ? 1.0 : sstep(0.0, 3.0, distGrid);
@@ -264,7 +264,7 @@ public final class GreatMarshes {
                 }
             }
             if (distGrid > -1.0 && distGrid <= 4.5 && dChan >= 0.0 && hDepGrid >= containFloor(localWL) - 0.50) {
-                double minContain = containFloor(localWL);
+                double minContain = containFloor(localWL + 0.06);
                 double gap = minContain - out;
                 if (gap > 0.0 && gap <= MAX_LEVEE_LIFT) {
                     double wRim = sstep(-1.2, 0.0, distGrid) * (1.0 - sstep(2.0, 4.5, distGrid))

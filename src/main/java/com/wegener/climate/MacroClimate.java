@@ -2071,10 +2071,39 @@ public final class MacroClimate {
                 }
             } else {
                 double td = temperatureAtHeight(x, z, hL);
-                if (mh >= 62.6
-                        && ((!coarse && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5)
-                            || com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z))) {
+                // 河口盐水楔动量锋面（Salt Wedge）：深槽中心轴淡水前推更远（mh≥60.4），两岸浅水盐水回楔（mh≈62.6），消除 32m 直角水色阶梯
+                if (com.wegener.hydro.MacroHydro.isRiverWetColumn(x, z)) {
+                    double[] cg = com.wegener.hydro.MacroHydro.channelGeom(x, z);
+                    double saltThresh = 62.6;
+                    if (cg != null && cg[4] < 0.5 && cg[1] > 1.0) {
+                        double axF = Math.min(1.0, cg[0] / Math.max(1.5, cg[1]));
+                        saltThresh = 60.4 + 2.2 * axF * axF;
+                    }
+                    if (mh >= saltThresh) {
+                        return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+                    }
+                } else if (!coarse && mh >= 62.6 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5) {
                     return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+                }
+                // 障壁岛/沙嘴围蔽泻湖生态归类（热带红树林、温带沼泽、寒带河道），杜绝封闭泻湖刷出珊瑚/巨藻开阔海
+                double lagW = coarse
+                    ? com.wegener.erosion.CoastalDynamics.lagoonWeightCoarse(x, z)
+                    : com.wegener.erosion.CoastalDynamics.lagoonWeight(x, z);
+                if (lagW >= 0.35) {
+                    if (td >= 18.0) return ClimateZone.MANGROVE_SWAMP;
+                    if (td >= 3.0) return ClimateZone.SWAMP;
+                    return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+                }
+                // MacroTerrain 原为陆地（mh > 63）且未连通 32m 开阔海、非海蚀岸波切台的后置低洼口袋，归类为沿岸湿地/淡咸水而非开阔 OCEAN
+                if (mh > 63.0 && !com.wegener.hydro.MacroHydro.isOpenOceanAt(x, z)) {
+                    double[] cdLag = coarse
+                        ? com.wegener.erosion.CoastalDynamics.infoCoarseInto(x, z, hMemo(requireState().epoch).cd15)
+                        : com.wegener.erosion.CoastalDynamics.infoInto(x, z, hMemo(requireState().epoch).cd15);
+                    if (cdLag[0] <= 0.35) {
+                        if (td >= 18.0 && cdLag[2] + cdLag[1] + cdLag[4] > 0.15) return ClimateZone.MANGROVE_SWAMP;
+                        if (td >= 3.0 && cdLag[2] + cdLag[1] + cdLag[4] > 0.15) return ClimateZone.SWAMP;
+                        return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
+                    }
                 }
                 boolean inlandFreshBypass = false;
                 if (!coarse && mh >= 62.6) {

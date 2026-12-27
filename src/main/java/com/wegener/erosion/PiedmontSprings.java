@@ -197,19 +197,6 @@ public final class PiedmontSprings {
         return out;
     }
 
-    /** 防止 liftShallowInlandSag 抬升并填平低海拔山前泉眼凹床。 */
-    static double sagProtectFade(double x, double z) {
-        SpringSite sp = at(x, z);
-        if (sp == null) return 1.0;
-        if (sp.poolRho(x, z) < 1.15) return 0.0;
-        if (sp.vx.length >= 2) {
-            double[] rs = RS_SCRATCH.get();
-            sp.runnelSample(x, z, rs);
-            if (rs[0] < 1.25) return 0.0;
-        }
-        return 1.0;
-    }
-
     /** 山前泉池及溢出细流的水面高程；非水柱或床面未低于水面返回 {@code NaN}。 */
     static double water(double x, double z, double ground) {
         SpringSite sp = at(x, z);

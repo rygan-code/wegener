@@ -331,7 +331,9 @@ public final class MountainFastScape {
         final double[] mfdSlopes = new double[8];
         final double[] mfdDist = new double[8];
         final int[] mfdNb = new int[8];
-        final double[] sink4 = new double[4];
+        final double[] sink6 = new double[6];
+        final double[] valleyFloor = new double[NN];
+        final double[] valleyFloorW = new double[NN];
         final double[] runoffNodeC = new double[CN_C * CN_C];
         final double[] bIceNodeC = new double[CN_C * CN_C];
         final double[] extIceNodeC = new double[CN_C * CN_C];
@@ -348,7 +350,10 @@ public final class MountainFastScape {
         final double[] wb5 = new double[5];
         final byte[] macroSinkState = new byte[64];
         final double[] macroSinkLv = new double[64];
-        final double[] macroSinkTmp = new double[1];
+        final double[] macroSinkDx = new double[64];
+        final double[] macroSinkDz = new double[64];
+        final double[] macroSinkDnLv = new double[64];
+        final double[] macroSinkTmp = new double[4];
     }
 
     private static final class SampleScratch {
@@ -705,7 +710,7 @@ public final class MountainFastScape {
                     int hcz = Math.floorDiv((int) Math.floor(wz), 512);
                     int lix = hcx - mSinkCx0, liz = hcz - mSinkCz0;
                     int sKind;
-                    double sLv;
+                    double sLv, sDx, sDz, sDnLv;
                     if ((lix | liz) >= 0 && lix < 8 && liz < 8) {
                         int sSlot = (liz << 3) | lix;
                         byte stB = mSinkState[sSlot];
@@ -714,20 +719,32 @@ public final class MountainFastScape {
                             stB = (byte) (k + 1);
                             mSinkState[sSlot] = stB;
                             mSinkLv[sSlot] = mSinkTmp[0];
+                            sc.macroSinkDx[sSlot] = mSinkTmp[1];
+                            sc.macroSinkDz[sSlot] = mSinkTmp[2];
+                            sc.macroSinkDnLv[sSlot] = mSinkTmp[3];
                         }
                         sKind = stB - 1;
                         sLv = mSinkLv[sSlot];
+                        sDx = sc.macroSinkDx[sSlot];
+                        sDz = sc.macroSinkDz[sSlot];
+                        sDnLv = sc.macroSinkDnLv[sSlot];
                     } else {
                         sKind = MacroHydro.fastScapeMacroCellSink(hcx, hcz, mSinkTmp);
                         sLv = mSinkTmp[0];
+                        sDx = mSinkTmp[1];
+                        sDz = mSinkTmp[2];
+                        sDnLv = mSinkTmp[3];
                     }
                     if (sKind == 1) {
                         if (hm <= sLv + 2.5) macroSink = sLv;
                     } else if (sKind == 2) {
-                        double dxS = wx - (hcx * 512.0 + 256.0);
-                        double dzS = wz - (hcz * 512.0 + 256.0);
-                        if (dxS * dxS + dzS * dzS <= 165.0 * 165.0) {
-                            macroSink = sLv;
+                        double cx0 = hcx * 512.0 + 256.0, cz0 = hcz * 512.0 + 256.0;
+                        double dxS = wx - cx0, dzS = wz - cz0;
+                        double segL2 = sDx * sDx + sDz * sDz;
+                        double uSeg = segL2 > 1.0 ? Math.max(0.0, Math.min(1.0, (dxS * sDx + dzS * sDz) / segL2)) : 0.0;
+                        double pdx = dxS - uSeg * sDx, pdz = dzS - uSeg * sDz;
+                        if (pdx * pdx + pdz * pdz <= 175.0 * 175.0) {
+                            macroSink = sLv + (sDnLv - sLv) * uSeg;
                         }
                     }
                 }
@@ -877,7 +894,7 @@ public final class MountainFastScape {
         solveFastScapeGrid(sc, NC, NB_IDX_29, N_STEPS_C, DT_C, EXP_M, 64.0, gNodeC, 320.0,
             DT_C * 0.008, 0.032, 0.095,
             vxC, vzC, zC, zInitC, zCeilC, sinkZC, precipWC, bIceC, extIceC, uActC, kEffC, kIceC, dDiffC, sMaxC,
-            volcProtC, platWC, strataWC, capIntC, etchWC, inselCoreC, qIceBufC, isSinkC, isOceanC);
+            volcProtC, platWC, strataWC, capIntC, etchWC, inselCoreC, qIceBufC, isSinkC, isOceanC, null, null);
 
         float[] slope128C = new float[NNC];
         float[] localCutC = new float[NNC];
@@ -978,7 +995,9 @@ public final class MountainFastScape {
         MacroHydro.FastScapeTileHydro tileHydro = MacroHydro.fastScapeTileHydro(tx, tz);
 
         SolverScratch sc = SOLVER_SCRATCH.get();
-        double[] sink4 = sc.sink4;
+        double[] sink6 = sc.sink6;
+        double[] valleyFloor = sc.valleyFloor;
+        double[] valleyFloorW = sc.valleyFloorW;
 
         // =========================================================================
         // STAGE 2: Meso-Scale Refinement FastScape (STEP=16, HALO=128, N=49)
@@ -1210,13 +1229,16 @@ public final class MountainFastScape {
                 volcWOut[idx] = (float) volc;
 
                 double dRiv = 9999.0, wlRiv = Double.NaN, fpFade = 1.0, carvedH = Double.NaN;
+                double baseLv = Double.NaN, baseDist = 9999.0;
                 double lakeWL = Double.NaN;
                 boolean wetLake = false, wetRiver = false, ocean = false;
                 if (hm >= SEA - 6.0) {
-                    tileHydro.evalSink(wx, wz, hm, sink4);
-                    dRiv = sink4[0];
-                    wlRiv = sink4[1];
-                    fpFade = sink4[3];
+                    tileHydro.evalSink(wx, wz, hm, sink6);
+                    dRiv = sink6[0];
+                    wlRiv = sink6[1];
+                    fpFade = sink6[3];
+                    baseLv = sink6[4];
+                    baseDist = sink6[5];
                     carvedH = Double.isFinite(wlRiv) ? (wlRiv + (hm - wlRiv) * fpFade) : Double.NaN;
                     lakeWL = tileHydro.lakeWaterLevel(wx, wz, hm);
                     wetLake = Double.isFinite(lakeWL);
@@ -1225,6 +1247,13 @@ public final class MountainFastScape {
                     ocean = true;
                 }
                 fpFadeArr[idx] = (float) fpFade;
+                double vFloor = Double.NaN, vFloorW = 0.0;
+                if (!ocean && !wetLake && !wetRiver && Double.isFinite(baseLv) && baseDist > 1e-6) {
+                    vFloor = Math.min(hm, baseLv);
+                    vFloorW = baseDist;
+                }
+                valleyFloor[idx] = vFloor;
+                valleyFloorW[idx] = vFloorW;
 
                 double activeReliefMask = Math.min(1.0, wy + wfo + wbl + woh + wpl * sstep(72.0, 96.0, hm)
                     + wStratReg * sstep(72.0, 90.0, hm) + ew * sstep(72.0, 88.0, hm));
@@ -1281,6 +1310,9 @@ public final class MountainFastScape {
                     fineSymBreak += wStratReg * fpFade * (0.65 * Relief.fbmPublic(seed ^ 0xB8A9C6L, wx, wz, 56.0, 2, 0.5) - 1.35 * (1.0 - ci));
                 }
                 double zFineInit = zMacroUp + foldAdd + fineSymBreak;
+                if (vFloorW > 1e-4 && zFineInit < vFloor) {
+                    zFineInit += (vFloor - zFineInit) * vFloorW;
+                }
                 if (Double.isFinite(carvedH)) {
                     zFineInit = zFineInit + (Math.min(zFineInit, carvedH) - zFineInit) * (1.0 - fpFade);
                 }
@@ -1359,7 +1391,7 @@ public final class MountainFastScape {
         solveFastScapeGrid(sc, N, NB_IDX_49, N_STEPS_F, DT_F, EXP_M, 1.0, gNode, 12.0,
             DT_F * 0.018, 0.030, 0.090,
             vx, vz, z, zInitial, zCeil, sinkZ, precipW, bIce, extIce, uActive, kEff, kIce, dDiff, sMaxArr,
-            volcProt, platW, strataW, capInt, etchW, inselCore, qIce, isSink, isOcean);
+            volcProt, platW, strataW, capInt, etchW, inselCore, qIce, isSink, isOcean, valleyFloor, valleyFloorW);
 
         // Compute true ±64m (±4 nodes) Stage-2 local summit zTop and active topographic relief (zTop - zLo) for strata/etch tiles
         double[] localCutBuf = sc.localCutBuf;
@@ -1486,7 +1518,7 @@ public final class MountainFastScape {
             double[] precipW, double[] bIce, double[] extIce, double[] uActive, double[] kEff, double[] kIce,
             double[] dDiff, double[] sMaxArr, double[] volcProt, double[] platW,
             double[] strataW, double[] capInt, double[] etchW, double[] inselCore, double[] qIce,
-            boolean[] isSink, boolean[] isOcean) {
+            boolean[] isSink, boolean[] isOcean, double[] valleyFloor, double[] valleyFloorW) {
         int nn = n * n;
         double[] nbDist = sc.nbDist;
         for (int u = 0; u < nn; u++) {
@@ -1795,6 +1827,9 @@ public final class MountainFastScape {
                     if (capHit > 1e-4) {
                         zSol = zu - dzStep * (1.0 - 0.86 * strataW[u] * capHit);
                     }
+                }
+                if (valleyFloor != null && valleyFloorW[u] > 1e-4 && zSol < valleyFloor[u]) {
+                    zSol += (valleyFloor[u] - zSol) * valleyFloorW[u];
                 }
                 double sMaxU = anyStratOrEtch ? stepSMax[u] : sMaxArr[u];
                 double maxAllowedZ = zNext[bestV] + sMaxU * bestD;

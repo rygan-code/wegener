@@ -134,10 +134,9 @@ public final class MacroErosion {
         return ElevationCap.softTopCap(h);
     }
 
-    /** 海岸动力学与海洋地貌施加后的连续高程面（Stage 7；喀斯特落水洞已于 Wave 3 迁入 Stage 4 {@link #finalNoCrater}）。 */
+    /** 海岸动力学与海洋地貌施加后的连续高程面（Stage 7；已彻底废除事后填坑层，改由 InlandBasins 32m 连通组分水量平衡统一裁决水体与干盆）。 */
     static double postCoastHeight(double x, double z) {
         double result = preTarnHeight(x, z);
-        result = liftShallowInlandSag(x, z, result);
         result = CoralAtolls.apply(x, z, result);
         result = CoastalDynamics.apply(x, z, result);
         return OceanLandforms.apply(x, z, result);
@@ -146,87 +145,6 @@ public final class MacroErosion {
     /** 火山口叠加后的内陆连续高程面。 */
     static double preTarnHeight(double x, double z) {
         return withCrater(x, z, finalNoCrater(x, z));
-    }
-
-    private static double liftShallowInlandSag(double x, double z, double h) {
-        return liftShallowInlandSagInternal(x, z, h, true);
-    }
-
-    private static double liftShallowInlandSagCoarse(double x, double z, double h) {
-        return liftShallowInlandSagInternal(x, z, h, false);
-    }
-
-    private static double liftShallowInlandSagInternal(double x, double z, double h, boolean includeFineHydro) {
-        if (h <= 36.0 || h >= 64.5) return h;
-        double[] rg = com.wegener.terrain.Relief.geology(x, z);
-        double riftW = 1.0 - sstep(1.2, 2.0, rg[7]);
-        if (riftW <= 1e-4) return h;
-        double crustW = sstep(0.76, 0.86, rg[8]);
-        double geoW = crustW * riftW;
-        double pitGeoW = sstep(0.35, 0.55, rg[8]) * riftW;
-        double osFade = MacroHydro.openSeaFade(x, z);
-        double coarseOs = MacroHydro.coarseOpenSeaFade(x, z);
-        double pitFade = (pitGeoW > 1e-4 && coarseOs > 1e-4) ? MacroHydro.enclosedCoastalPitFade(x, z) * coarseOs : 0.0;
-        double landMask = 0.0;
-        if (h > 51.0 && h < 64.2 && geoW > 1e-4) {
-            double macroLandW = sstep(63.6, 65.5, MacroTerrain.heightMacro(x, z));
-            double inlandW = 1.0 - osFade;
-            landMask = macroLandW + (1.0 - macroLandW) * inlandW;
-        }
-        if (landMask * geoW <= 1e-4 && pitFade * pitGeoW <= 1e-4) return h;
-        double lakeW = MacroHydro.wetBoxLakeProtectFade(x, z, h, 3.0);
-        if (lakeW <= 1e-4) return h;
-        double pondW = 1.0;
-        double crkW = 1.0;
-        double oxW = 1.0;
-        if (includeFineHydro) {
-            double[] pn = Ponds.nearWithin(x, z, 1.65);
-            pondW = pn == null ? 1.0 : sstep(1.30, 1.65, pn[0]);
-            if (pondW <= 1e-4) return h;
-            crkW = sstep(2.0, 12.0, Drainage.creekSignedEdgeDistance(x, z));
-            if (crkW <= 1e-4) return h;
-            oxW = Oxbows.coastalFade(x, z);
-            if (oxW <= 1e-4) return h;
-            oxW *= SaltPlayas.sagProtectFade(x, z) * PiedmontSprings.sagProtectFade(x, z);
-            if (oxW <= 1e-4) return h;
-        } else {
-            oxW = SaltPlayas.sagProtectFadeCoarse(x, z);
-            if (oxW <= 1e-4) return h;
-        }
-        double rivW = sstep(2.0, 18.0, MacroHydro.riverEdgeDistance(x, z));
-        double deltaProtect = sstep(1.15, 1.35, deltaU(x, z));
-        double marshProtect = GreatMarshes.reliefFade(x, z);
-        double chanW = lakeW * pondW * rivW * crkW * oxW * deltaProtect * marshProtect;
-        if (chanW <= 1e-4) return h;
-
-        double sagLift = 0.0;
-        if (h > 51.0 && h < 64.2 && geoW * landMask > 1e-4) {
-            double depthW = sstep(51.0, 57.5, h);
-            double basinLiftMask = MacroHydro.inlandBasinProtectFade(x, z);
-            double sagW = geoW * landMask * chanW * depthW * basinLiftMask;
-            if (sagW > 1e-4) {
-                double sagTarget = smoothFloor(h, 63.35, 0.85);
-                sagLift = (sagTarget - h) * sagW;
-            }
-        }
-        double pitLift = 0.0;
-        if (pitFade > 1e-4 && pitGeoW > 1e-4) {
-            double pitDepthW = sstep(36.0, 46.0, h);
-            double pitW = pitGeoW * pitFade * chanW * pitDepthW * MacroHydro.inlandBasinProtectFade(x, z);
-            if (pitW > 1e-4) {
-                double pitTarget = smoothFloor(h, 63.55, 0.95);
-                pitLift = (pitTarget - h) * pitW;
-            }
-        }
-        double lift = Math.max(sagLift, pitLift);
-        return lift > 0.0 ? h + lift : h;
-    }
-
-    private static double smoothFloor(double h, double floor, double delta) {
-        if (h >= floor + delta) return h;
-        if (h <= floor - delta) return floor;
-        double t = h - (floor - delta);
-        return floor + (t * t) / (4.0 * delta);
     }
 
     /** 最终地形高程（不写入共享区块缓存）：供 DH 精细 LOD 复用 live 缓存且不污染/挤出服务器活区块。 */
@@ -449,6 +367,7 @@ public final class MacroErosion {
         double pondW = coarse ? 1.0 : Ponds.reliefFactor(x, z, h, true);
         double mask = env * riverFade * crkW * pondW
             * GreatMarshes.reliefFade(x, z)
+            * AlluvialDeposit.lakeDeltaReliefFade(x, z)
             * WaterMask.calderaFloor(x, z, 0.3) * WaterMask.youngVolcanoConeFade(x, z);
         if (mask <= 1e-4) return 0.0;
 
@@ -526,7 +445,6 @@ public final class MacroErosion {
     private static double coarseLodHeightInternal(State st, double x, double z, boolean stage1) {
         double result = coarsePreCrater(st, x, z, stage1);
         result = VolcanicCraterLakes.withCraterCoarse(x, z, result, stage1);
-        result = liftShallowInlandSagCoarse(x, z, result);
         result = CoralAtolls.apply(x, z, result);
         result = CoastalDynamics.applyCoarse(x, z, result);
         result = OceanLandforms.applyCoarse(x, z, result);

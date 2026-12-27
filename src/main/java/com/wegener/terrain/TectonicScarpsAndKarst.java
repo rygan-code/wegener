@@ -301,7 +301,9 @@ final class TectonicScarpsAndKarst {
         if (isInlandNoCoastalKarst(rm, x, z)) return 0.0;
         double coastW = coastalKarstSeaProx(x, z) * (1.0 - sstep(84.0, 98.0, h1));
         if (coastW <= 1e-4) return 0.0;
-        double targetFloor = 69.5 - 13.0 * coastW;
+        // 仅在紧邻开阔海岸带（coastW > 0.58）允许下溶至海面以下形成下龙湾海湾，内陆灰岩岭后保持底板 > 63 杜绝孤立封闭海洋岩坑
+        double subSeaProx = sstep(0.58, 0.88, coastW);
+        double targetFloor = 69.5 - 5.8 * coastW - 7.4 * subSeaProx;
         double maxDissolve = Math.max(0.0, h1 - targetFloor);
         if (maxDissolve <= 1e-4) return 0.0;
         long s = MacroClimate.seed();
