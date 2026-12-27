@@ -497,8 +497,8 @@ public final class MacroClimate {
         double subAmp = Math.max(0.22, Math.min(1.55, 1.0 + 0.52 * subAsymEff - 0.35 * monsoonConv));
         double subDry = Math.exp(-Math.pow((g - gSub) / 0.095, 2)) * subAmp;
         double stormAscent = Math.exp(-Math.pow((gStormEff - gStorm) / 0.21, 2));
-        double polarDry = smooth01((gBaro - 0.81) / 0.22);
-        double eddyConvBoost = 1.0 + 0.85 * smooth01((gStormEff - 0.33) / 0.22) * (1.0 - 0.45 * polarDry);
+        double polarDry = smooth01((gBaro - 0.68) / 0.24);
+        double eddyConvBoost = 1.0 + 0.52 * smooth01((gStormEff - 0.33) / 0.22) * (1.0 - 0.65 * polarDry);
         double rate = (0.022 + 0.044 * itczAscent + 0.045 * stormAscent - 0.017 * subDry) * eddyConvBoost
             * (1.0 - 0.36 * polarDry);
         if (season > 0) {
@@ -751,10 +751,10 @@ public final class MacroClimate {
         return Math.max(40.0, 1.05 * (0.55 * fThaw * radTerm + 0.45 * pddTerm));
     }
 
-    /** 流域地貌/热力 Fu 参数 ω ∈ [1.65, 2.60]（温润深土低地 2.60，寒冷/山地薄土陡坡 1.65，严格保持 Q/P ∈ [0, 1]）。 */
+    /** 流域地貌/热力 Fu 参数 ω ∈ [1.65, 2.60]（温润深土低地 2.60，平地泰加林 ~2.20，陡峻高山薄土 ~1.86，严格保持 Q/P ∈ [0, 1]）。 */
     public static double fuBudykoOmega(double tMean, double h) {
-        double coldW = smooth01((8.0 - tMean) / 12.0);
-        double mtnW = smooth01((h - 95.0) / 60.0);
+        double coldW = 0.42 * smooth01((4.0 - tMean) / 14.0);
+        double mtnW = 0.78 * smooth01((h - 105.0) / 65.0);
         return FU_OMEGA - 0.95 * Math.max(coldW, mtnW);
     }
 
@@ -1557,12 +1557,6 @@ public final class MacroClimate {
                     vz = ClimateZone.ACTIVE_VOLCANO;
                     bestRank = 4;
                     activeVentQ = Math.min(activeVentQ, q);
-                } else if (!active && qvIsl < (arc ? 0.18 : 0.15) && bestRank < 3) {
-                    vz = ClimateZone.EXTINCT_VOLCANO;
-                    bestRank = 3;
-                } else if (active && qvIsl < (arc ? 0.44 : 0.36) && bestRank == 0) {
-                    vz = ClimateZone.VOLCANIC_ISLAND;
-                    bestRank = 1;
                 }
             } else {
                 double qv = q / ext;
@@ -1570,9 +1564,6 @@ public final class MacroClimate {
                     vz = ClimateZone.ACTIVE_VOLCANO;
                     bestRank = 4;
                     activeVentQ = Math.min(activeVentQ, q);
-                } else if (!active && qv < (arc ? 0.25 : 0.32) && bestRank < 3) {
-                    vz = ClimateZone.EXTINCT_VOLCANO;
-                    bestRank = 3;
                 }
             }
         }
@@ -1594,7 +1585,6 @@ public final class MacroClimate {
         ClimateZone vz = volcanoZoneOnly(x, z, h, ventQOut);
         if (vz != null) {
             if (h > 62.0) {
-                if (vz == ClimateZone.VOLCANIC_ISLAND && h < SHORE_TOP) return climateZoneMacroFast(x, z, h);
                 return volcanoSnow(vz, climateZoneMacroFast(x, z, h), x, z, h, ventQOut[0]);
             }
             return climateZoneMacroFast(x, z, h);
@@ -1958,9 +1948,7 @@ public final class MacroClimate {
             double hOx = Double.isNaN(hKnown) ? com.wegener.erosion.MacroErosion.finalHeight(x, z) : hKnown;
             return riverTemperatureAtHeight(x, z, hOx) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
         }
-        // 0082 火山：陆上锥仍用宽覆盖；大洋火山岛仅在中心火山锥上坡及火口铺活/死火山岩，
-        // 中坡火山灰过渡带给 volcanic_island（避开海滨岸带），外围广阔低地交回 climateZone 按纬度生成丛林/森林/草原与沙滩。
-        // 0084：逐座看候选火山（任一活火山锥覆盖 → 活火山岩，否则死火山顶 → 死火山，否则中坡过渡 → 火山岛）。
+        // 0082 / 0.9.1 火山：仅活火山焦土核心与黄石型地热破火山口覆写群系；死火山与大洋火山岛中低坡交还气候，由 Geology.VOLC 体现火山岩壁与黑沙滩。
         double[] ventQArr = new double[1];   // 0124 所在活火山的归一距离（不含熔岩流舌伸展）——火山口地热区判定
         ClimateZone vz = findVolcanoZone(x, z, Double.NaN, true, ventQArr);
         double ventQ = ventQArr[0];
@@ -1969,7 +1957,6 @@ public final class MacroClimate {
                 ? (coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z) : com.wegener.erosion.MacroErosion.finalHeight(x, z))
                 : hKnown;
             if (hF >= 63) {
-                if (vz == ClimateZone.VOLCANIC_ISLAND && hF < SHORE_TOP) return climateZoneInternal(x, z, oxHint, hF, coarse, mh);
                 return volcanoSnow(vz, climateZoneInternal(x, z, oxHint, hF, coarse, mh), x, z, hF, ventQ);
             }
             return climateZoneInternal(x, z, oxHint, hF, coarse, mh);
@@ -2258,8 +2245,10 @@ public final class MacroClimate {
                 double fsInc = hasFs ? Math.max(0.0, -fs4[0]) : 0.0;
                 double fsSlC = hasFs ? fs4[1] : 0.0;
                 double fsLocalRelief = hasFs ? fs4[3] : 0.0;
-                if (p >= 0.16 && hL >= 88.0 && slopeL < 0.24 && fsSlC < 0.17 && fsInc < 24.0
-                        && valueNoise(s ^ 0xBAD2L, x, z, 300) > 0.45) {
+                boolean outerWoodedRim = bw < 0.68 && p >= 0.165 && hL >= 84.0 && slopeL < 0.26 && fsSlC < 0.17;
+                boolean highMesaMoisture = (p >= 0.140 && hL >= 84.0) || (p >= 0.095 && hL >= 98.0);
+                if (outerWoodedRim || (highMesaMoisture && slopeL < 0.28 && fsSlC < 0.18 && fsInc < 24.0
+                        && valueNoise(s ^ 0xBAD2L, x, z, 300) > -0.20)) {
                     return ClimateZone.WOODED_BADLANDS;
                 }
                 double incDepth = com.wegener.terrain.Relief.dissectionIndex(x, z);
@@ -2271,6 +2260,17 @@ public final class MacroClimate {
                     return ClimateZone.ERODED_BADLANDS;
                 }
                 return ClimateZone.BADLANDS;
+            }
+            if (bw > 0.20 && p < 0.30 && t >= 11.5) {
+                ClimateZone baseZ = classifyFullAt(t, p, sm0, Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL, amp, gLat, pSumMm, pWinMm);
+                if (baseZ == ClimateZone.BIRCH_FOREST || baseZ == ClimateZone.OLD_GROWTH_BIRCH_FOREST
+                        || baseZ == ClimateZone.FOREST || baseZ == ClimateZone.FLOWER_FOREST || baseZ == ClimateZone.DARK_FOREST) {
+                    if (bw > 0.36 && hL >= 86.0 && slopeL < 0.25 && p >= 0.17) {
+                        return ClimateZone.WOODED_BADLANDS;
+                    }
+                    return t >= 14.5 ? ClimateZone.SAVANNA : ClimateZone.TEMPERATE_STEPPE;
+                }
+                return baseZ;
             }
         }
         return classifyFullAt(t, p, sm0, Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL, amp, gLat, pSumMm, pWinMm);
@@ -3461,7 +3461,7 @@ public final class MacroClimate {
                     double ampCloud = amp * (1.0 - 0.42 * cCo[i] * smooth01((gs - 0.44) / 0.16)
                         * (1.0 - 0.65 * Math.min(1.0, subDry)));
                     double tCondSurf = seaLevelBaseTemp(gs, cDt[i], cRossby[i]) + ampCloud;
-                    tCondBase = tCondSurf + 9.2 * stormBelt * smooth01((13.5 - tCondSurf) / 18.5);
+                    tCondBase = tCondSurf + 4.5 * stormBelt * smooth01((10.5 - tCondSurf) / 16.5);
                 }
                 double tParcel = tCondBase - lapse * Math.max(0.0, sh - 63.0) + foehn;
                 double qSat = satSpecificHumidity(tParcel, sh);

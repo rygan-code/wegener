@@ -273,9 +273,9 @@ final class MicroReliefAndDunes {
         double[] g = rawMemo().gStaticParts;
         geoInto(x, z, g);
         double sub = Math.max(g[IDX_SED], 0.8 * g[IDX_CRAT]);
-        if (sub <= 0.15 || g[IDX_ARID] <= 0.50 || g[IDX_TEMP] <= 4.0 || g[IDX_MTN] >= 80.0) return false;
+        if (sub <= 0.15 || g[IDX_ARID] <= 0.56 || g[IDX_PRECIP] >= 0.27 || g[IDX_TEMP] <= 4.0 || g[IDX_MTN] >= 80.0) return false;
         double m = Math.min(sstep(0.15, 0.55, sub),
-            Math.min(Math.min(sstep(0.50, 0.82, g[IDX_ARID]), sstep(4.0, 10.0, g[IDX_TEMP])),
+            Math.min(Math.min(sstep(0.56, 0.84, g[IDX_ARID]) * (1.0 - sstep(0.20, 0.27, g[IDX_PRECIP])), sstep(4.0, 10.0, g[IDX_TEMP])),
                      Math.min(1.0 - sstep(35.0, 80.0, g[IDX_MTN]), sstep(72.0, 92.0, h1))));
         return m > 0.50;
     }
@@ -286,13 +286,21 @@ final class MicroReliefAndDunes {
 
     static double badlandsW(long s, double x, double z, double[] g) {
         double sub = Math.max(g[IDX_SED], 0.8 * g[IDX_CRAT]);
-        if (sub <= 0.15 || g[IDX_ARID] <= 0.50 || g[IDX_TEMP] <= 4.0 || g[IDX_MTN] >= 80.0) return 0.0;
+        if (sub <= 0.15 || g[IDX_ARID] <= 0.56 || g[IDX_PRECIP] >= 0.27 || g[IDX_TEMP] <= 4.0 || g[IDX_MTN] >= 80.0) return 0.0;
         double h0 = MacroTerrain.height(x, z);
         if (h0 <= 72.0) return 0.0;
+        double aridDryW = sstep(0.56, 0.84, g[IDX_ARID]) * (1.0 - sstep(0.20, 0.27, g[IDX_PRECIP]));
         double provW = Math.min(sstep(0.15, 0.55, sub),
-            Math.min(Math.min(sstep(0.50, 0.82, g[IDX_ARID]), sstep(4.0, 10.0, g[IDX_TEMP])),
+            Math.min(Math.min(aridDryW, sstep(4.0, 10.0, g[IDX_TEMP])),
                      Math.min(1.0 - sstep(35.0, 80.0, g[IDX_MTN]), sstep(72.0, 92.0, h0))));
         if (provW <= 0.0) return 0.0;
+        double fsReg = com.wegener.erosion.MountainFastScape.macroBadlandsRegimeAt(x, z);
+        boolean hasFsReg = !Double.isNaN(fsReg);
+        if (hasFsReg) {
+            double regGate = sstep(0.20, 0.48, fsReg);
+            if (regGate <= 0.0) return 0.0;
+            provW *= regGate;
+        }
         double ergKeep = 1.0;
         if (g[IDX_TEMP] > 8.0 && g[IDX_PRECIP] < 0.24 && g[IDX_MTN] < 32.0) {
             double ergMask = sstep(8.0, 12.0, g[IDX_TEMP])
@@ -305,7 +313,8 @@ final class MicroReliefAndDunes {
         double fsSignal = 0.0;
         double sl128 = 0.0;
         double[] fs4 = memo(state()).fs4;
-        if (com.wegener.erosion.MountainFastScape.sampleMacroDissectionInto(x, z, fs4)) {
+        boolean hasFs = com.wegener.erosion.MountainFastScape.sampleMacroDissectionInto(x, z, fs4);
+        if (hasFs) {
             double incHere = Math.max(0.0, -fs4[0]);
             sl128 = fs4[1];
             double localReliefC = fs4[3];
@@ -314,9 +323,8 @@ final class MicroReliefAndDunes {
             fsSignal = Math.max(Math.max(trueInc, 0.90 * localReliefC) * slopeGate,
                 62.0 * sl128 * sstep(0.055, 0.175, sl128));
         }
-        double di = dissectionIndex(x, z);
-        double diEff = sl128 > 0.0 ? di * (0.50 + 0.50 * sstep(0.045, 0.110, sl128)) : di;
-        double incW = sstep(BAD_INC_LO, BAD_INC_HI, Math.max(fsSignal, diEff));
+        double dissectDrive = hasFs ? fsSignal : dissectionIndex(x, z);
+        double incW = sstep(BAD_INC_LO, BAD_INC_HI, dissectDrive);
         if (incW <= 0.0) return 0.0;
         double tableYield = 1.0 - 0.68 * sstep(0.30, 0.65, g[GEO17_TABLE_PRE_W]) * (1.0 - sstep(0.14, 0.28, sl128));
         return provW * incW * ergKeep * tableYield;

@@ -128,7 +128,7 @@ public final class WegenerBiomeSource extends BiomeSource {
             case BOREAL_BOG -> new ClimateZone[]{ClimateZone.TAIGA, ClimateZone.SWAMP};
             case GREAT_MARSH -> new ClimateZone[]{ClimateZone.SWAMP, ClimateZone.PLAINS};
             case REDWOOD_FOREST -> new ClimateZone[]{ClimateZone.OLD_GROWTH_SPRUCE_TAIGA, ClimateZone.TAIGA};
-            case ACTIVE_VOLCANO, EXTINCT_VOLCANO, GEOTHERMAL_CALDERA, VOLCANIC_ISLAND -> new ClimateZone[]{ClimateZone.STONY_PEAKS};
+            case ACTIVE_VOLCANO, GEOTHERMAL_CALDERA -> new ClimateZone[]{ClimateZone.STONY_PEAKS};
             default -> zone.isOcean() ? new ClimateZone[]{ClimateZone.OCEAN} : new ClimateZone[0];
         };
         for (ClimateZone alt : alts) {

@@ -161,21 +161,22 @@ final class RiverCarver {
                             }
                         }
                         double refBase = bankRef + (hHi - bankRef) * (1.0 - HydroState.sstep01((hi.dist - hiW) / 6.0));
-                        // Wave 4F (Branch 2): 临谷悬空水缘去凸唇（贴齐水位 hi.level + 0.55，河槽内 hHi <= lv 自动不受影响）
+                        // Wave 4F (Branch 2): 临谷悬空水缘去凸唇（贴齐水位 hi.level + 0.55，河槽内 hHi <= lv 自动不受影响；对下游起点后方倒灌段 o.behindWeight 退让以护住瀑布嵌崖山壁）
                         if (!oDry && drop > 1.5 && o.dist > ow + 1.0 && farCliffW < 0.999) {
-                            double hangW = (1.0 - farCliffW) * HydroState.sstep01((drop - 1.5) / 3.5)
+                            double hangW = (1.0 - farCliffW) * (1.0 - o.behindWeight) * HydroState.sstep01((drop - 1.5) / 3.5)
                                 * HydroState.sstep01((Math.max(0.0, hHi - ho0) - 2.5) / 4.0);
                             double flatRef = Math.min(hHi, hi.level + 0.55);
                             if (flatRef < refBase) {
                                 refBase = refBase + (flatRef - refBase) * hangW;
                             }
                         }
-                        double ref = refBase + (hHi - refBase) * farCliffW;
+                        double behindHoldW = o.behindWeight * HydroState.sstep01((o.dist - ow - 4.0) / 12.0);
+                        double ref = refBase + (hHi - refBase) * Math.max(farCliffW, behindHoldW);
                         if (ref > ho0) {
                             double hDiff = ref - ho0;
                             double release = 1.0 - HydroState.rampC1((hDiff - 1.5) / 9.5);
                             double bpRel = o.behindWeight * HydroState.rampC1((o.dist - ow - 1.0) / 8.0)
-                                * (1.0 - HydroState.sstep01((hDiff - 18.0) / 18.0));
+                                * (1.0 - HydroState.sstep01((hDiff - 75.0) / 55.0));
                             double slackRimHold = slackRimLift
                                 ? (1.0 - HydroState.sstep01((h1 - ho0) / 0.5))
                                 : 0.0;
@@ -197,7 +198,7 @@ final class RiverCarver {
                             double wEff = Math.max(Math.max(Math.max(Math.max(release + (1.0 - release) * bpRel, slackRimHold), bedHold), spurW), farCliffW);
                             if (wEff > 1e-4) {
                                 double rampNorm = Math.min(24.0, Math.max(8.0, 4.0 + effDropUse * 1.8));
-                                double rampBp = Math.min(120.0, Math.max(8.0, 4.0 + Math.max(effDropUse, hDiff) * 1.65));
+                                double rampBp = Math.min(180.0, Math.max(8.0, 4.0 + Math.max(effDropUse, hDiff) * 1.65));
                                 double ramp = rampNorm + (rampBp - rampNorm) * HydroState.sstep01(bpRel / 0.05);
                                 double hiRemain = Math.max(0.0, hi.valleyW * (1.0 - hi.norm));
                                 double normFade = HydroState.rampC1(hiRemain / Math.max(12.0, hDiff * wEff * 1.65));
@@ -1352,7 +1353,8 @@ final class RiverCarver {
                     double ax = xs[i], az = zs[i];
                     double ex = xs[i + 1] - ax, ez = zs[i + 1] - az;
                     double l2 = ex * ex + ez * ez;
-                    double bu = l2 > 1e-12 ? Math.max(0.0, Math.min(1.0, ((wx - ax) * ex + (wz - az) * ez) / l2)) : 0.0;
+                    double uRaw = l2 > 1e-12 ? ((wx - ax) * ex + (wz - az) * ez) / l2 : 0.0;
+                    double bu = Math.max(0.0, Math.min(1.0, uRaw));
                     double dx = wx - (ax + bu * ex), dz = wz - (az + bu * ez);
                     double d2 = dx * dx + dz * dz;
                     if (d2 >= rBound2) continue;
@@ -1367,7 +1369,7 @@ final class RiverCarver {
                     }
                     double t = ts[i] + (ts[i + 1] - ts[i]) * bu;
                     double lvNonFall = hasL ? pc.nonFallLevelAt(t) : fallbackL;
-                    double lvFall = (hasL && pc.fallDrop > 0.0) ? pc.levelAt(t) : lvNonFall;
+                    double lvFall = (hasL && pc.fallDrop > 0.0) ? Math.max(pc.levelAt(t), pc.valleyLevelAt(t)) : lvNonFall;
                     double lvPre = Math.max(lvNonFall, lvFall);
                     double rwl = ElevationCap.softTopCap(lvPre);
                     double floor = Math.min(preBaseH, rwl + 2.5);
@@ -1407,8 +1409,11 @@ final class RiverCarver {
                     if (wH <= 1e-6) continue;
                     double targetEff = target;
                     if (lvFall > lvNonFall + 1e-4) {
-                        // 瀑布上游阶梯水位超额托底仅作用于紧岸 ed ∈ [8, 32] 走廊，防止 184m 广域逐段 max 将上游台地向下游山坡投射
-                        double wfBankW = 1.0 - HydroState.sstep01((ed - 8.0) / 24.0);
+                        // 瀑布上游阶梯水面与溯源退缩峡谷壁托底：侧向紧岸 ed ∈ [0, 22] 完整保岸，[22, 56] C¹ 渐出；
+                        // 若采样点位于段末下游前方（uRaw > 1），按前方投影距 fwd 加速衰减，杜绝上游台地向下游山坡投射
+                        double fwd = (uRaw > 1.0 && l2 > 1e-12) ? (uRaw - 1.0) * Math.sqrt(l2) : 0.0;
+                        double edWf = Math.hypot(ed, 1.5 * fwd);
+                        double wfBankW = 1.0 - HydroState.sstep01((edWf - 22.0) / 34.0);
                         double lvEff = lvNonFall + (lvFall - lvNonFall) * wfBankW;
                         double rwlEff = ElevationCap.softTopCap(lvEff);
                         double floorEff = Math.min(preBaseH, rwlEff + 2.5);
@@ -1897,7 +1902,7 @@ final class RiverCarver {
         int cx = HydroState.cellX(x), cz = HydroState.cellZ(z);
         HCell c = HydroSolver.cell(st, cx, cz);
         // 0069 B′：湖面一律取**纯函数** fillLevel（存储值只是兜底）——避免"先入库的旧水位"残留
-        double lvl = c.level;
+        double lvl = (c.river && !c.wash) ? HydroSolver.cellLevelPass2(st, cx, cz) : c.level;
         if (c.lake) {
             lvl = c.dryLake ? HydroSolver.fillLevel(st, cx, cz) : MacroLakes.lakeLevelOf(st, cx, cz);
         }
@@ -1911,7 +1916,7 @@ final class RiverCarver {
         HCell cached = st.cells.get(HydroState.key(cx, cz));
         if (cached != null) {
             if (cached.dir == -1) return SEA;
-            return (cached.river && cached.q >= minQ) ? cached.level : Double.NaN;
+            return (cached.river && cached.q >= minQ) ? HydroSolver.cellLevelPass2(st, cx, cz) : Double.NaN;
         }
         double h = InlandBasins.height(st, cx, cz);
         if (h < SEA) return SEA;
@@ -1919,7 +1924,7 @@ final class RiverCarver {
         if (HydroSolver.flow(st, cx, cz) < minQ) return Double.NaN;
         HCell c = HydroSolver.cell(st, cx, cz);
         if (c.dir == -1) return SEA;
-        return (c.river && c.q >= minQ) ? c.level : Double.NaN;
+        return (c.river && c.q >= minQ) ? HydroSolver.cellLevelPass2(st, cx, cz) : Double.NaN;
     }
 
     /** 0132 是否海格或湖格（不触发下游河链与流量求解；Creeks 建格/干沟预筛用）。 */
@@ -2249,7 +2254,8 @@ final class RiverCarver {
             if (c.wash) {
                 double fadeSpan = Math.max(24.0, 5.0 * rimOuter);
                 double availSpan = Math.max(0.0, c.valleyW - rimOuter);
-                double suppressW = Math.min(1.0, availSpan / fadeSpan);
+                // 跳过 PLAIN_RUN(36m) 浅切 1.5 格阶跃区，避免干河床刚切入山坡 0..1.5 格时 riverReliefFade 骤降劈出假崖
+                double suppressW = HydroState.sstep01((availSpan - 28.0) / 64.0);
                 double rimNorm = c.valleyW > 1e-6 ? Math.min(0.85, rimOuter / c.valleyW) : 0.25;
                 double vnStart = Math.max(rimNorm, 0.25) * (1.0 - c.behindWeight);
                 double vn = HydroState.rampC1((c.norm - vnStart) / Math.max(1e-6, 1.0 - vnStart));
@@ -2632,7 +2638,7 @@ final class RiverCarver {
         double l0 = pc.l0, l1 = pc.l1, l2 = pc.l2;
         double vlvFj = (Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2))
             ? (!Double.isNaN(l1) ? l1 : InlandBasins.height(st, HydroState.cellX(p1x), HydroState.cellZ(p1z)))
-            : (1 - tv) * (1 - tv) * l0 + 2 * tv * (1 - tv) * l1 + tv * tv * l2;
+            : pc.valleyLevelAt(tv);
         double reliefV = 1.0 - ((1.0 - tv) * (1.0 - tv) * pl.lw0 + 2.0 * tv * (1.0 - tv) * pl.lw1 + tv * tv * pl.lw2);
         double[] hydV = new double[3];
         ChannelNetwork.evalPieceHydraulics(pc, tv, qV, 0.0, vlvFj, reliefV, 0.0, 0.0, fwV, 0.0, false, hydV);
@@ -2791,7 +2797,7 @@ final class RiverCarver {
             double b = Math.min(backPlane, Math.min(d, vdRaw));
             if (b > 0.0) {
                 double bRamp = HydroState.sstep01((b - 20.0) / 28.0);
-                double steepW = (pc.taper == 1 || pc.taper == 2) ? 1.0
+                double steepW = (pc.taper == 1 || pc.taper == 2 || pc.upHasWaterfall) ? 1.0
                     : Math.max(bRamp, Math.max(HydroState.sstep01((pc.fallDrop - 2.0) / 8.0), HydroState.sstep01((pc.segSlope - 0.025) / 0.065)));
                 double sBack = pc.karstResurg ? 0.38
                     : ((0.16 + 0.10 * pc.arid) + ((0.92 + 0.43 * pc.arid) - (0.16 + 0.10 * pc.arid)) * steepW);

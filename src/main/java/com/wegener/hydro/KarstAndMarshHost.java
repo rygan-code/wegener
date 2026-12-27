@@ -63,7 +63,8 @@ final class KarstAndMarshHost {
         if (c.river && !c.wash && Double.isFinite(c.level)) {
             double dx = x - HydroState.cellCenter(cx), dz = z - HydroState.cellCenter(cz);
             if (dx * dx + dz * dz <= 165.0 * 165.0) {
-                return Math.max(SEA + 0.5, ElevationCap.softTopCap(c.level));
+                double lv2 = HydroSolver.cellLevelPass2(st, cx, cz);
+                return Math.max(SEA + 0.5, ElevationCap.softTopCap(Double.isFinite(lv2) ? lv2 : c.level));
             }
         }
         return Double.NaN;
@@ -78,13 +79,15 @@ final class KarstAndMarshHost {
             return 1;
         }
         if (c.river && !c.wash && Double.isFinite(c.level)) {
-            double lv0 = Math.max(SEA + 0.5, ElevationCap.softTopCap(c.level));
+            double cLv2 = HydroSolver.cellLevelPass2(st, cx, cz);
+            double lv0 = Math.max(SEA + 0.5, ElevationCap.softTopCap(Double.isFinite(cLv2) ? cLv2 : c.level));
             outLv[0] = lv0;
             if (outLv.length >= 4) {
                 if (c.dir >= 0 && c.dir < 8) {
                     int nx = cx + NEIGHBORS[c.dir][0], nz = cz + NEIGHBORS[c.dir][1];
                     HCell dn = HydroSolver.cell(st, nx, nz);
-                    double dnLv = Double.isFinite(dn.level) ? Math.max(SEA + 0.5, ElevationCap.softTopCap(dn.level)) : lv0;
+                    double dnRaw = (dn.river && !dn.wash) ? HydroSolver.cellLevelPass2(st, nx, nz) : dn.level;
+                    double dnLv = Double.isFinite(dnRaw) ? Math.max(SEA + 0.5, ElevationCap.softTopCap(dnRaw)) : lv0;
                     outLv[1] = NEIGHBORS[c.dir][0] * 256.0;
                     outLv[2] = NEIGHBORS[c.dir][1] * 256.0;
                     outLv[3] = Math.min(lv0, 0.5 * (lv0 + dnLv));

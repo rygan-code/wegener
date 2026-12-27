@@ -1137,8 +1137,9 @@ final class Creeks {
                 double underCut = (ch[2] + 1.0) - carved;
                 if (underCut > 0.0) {
                     double crEdge = d - w;
+                    double foreignSpan = Math.max(8.0, Math.min(48.0, underCut * 1.45));
                     double foreignLowCrk = sstep01(((ch[2] - 0.50) - lv) / 1.20)
-                        * (1.0 - sstep01((mhEdge - 1.5) / 6.0));
+                        * (1.0 - sstep01((mhEdge - 1.5) / foreignSpan));
                     double wCr = Math.max(sstep01(crEdge / 4.0), foreignLowCrk);
                     if (wCr > 0.0) {
                         double carveDepth = out - carved;
@@ -2212,7 +2213,8 @@ final class Creeks {
     private static Creek[] build(State state, int cx, int cz) {
         double ccx = cx * CELL + CELL / 2.0, ccz = cz * CELL + CELL / 2.0;
         if (MacroHydro.isSeaOrLakeCell(ccx, ccz)) return NONE;   // 海 / 湖格
-        double p = MacroHydro.cellRunoffP(cx, cz);   // 0086 山地产流（高山是河源）
+        double p = MacroHydro.cellRunoffP(cx, cz);   // 0086 山地产流（[0,1] 撒点密度）
+        double effP = Math.max(0.08, MacroHydro.cellRunoffRaw(cx, cz));   // 0.9.1 无截断 Fu–Budyko 径流比（保留雨林~3.0至旱地~0.10的真实溪宽分化）
         double[] hw = MacroHydro.headwaterInCell(cx, cz);
         // 0088 山区溪源加密 ×(1 + 1.5·山地度)：用户"山脉的河流、小溪还是太少了"——山地坡陡产流快，一级小溪密度明显高于平原
         double mtnF = Math.max(0, Math.min(1, (com.wegener.terrain.macro.MacroTerrain.heightMacro(ccx, ccz) - 140) / 100));
@@ -2329,13 +2331,27 @@ final class Creeks {
                     }
                 }
                 double wSum = 0.0;
+                double[] lenW = new double[hwFeeders.size()];
                 for (int fi = 0; fi < hwFeeders.size(); fi++) {
-                    if (nDeliv == 0 || delivers[fi]) wSum += hwWeights[fi];
+                    if (nDeliv == 0 || delivers[fi]) {
+                        Creek fc = hwFeeders.get(fi);
+                        double fcLen = Math.max(24.0, fc.cum[fc.cum.length - 1]);
+                        lenW[fi] = hwWeights[fi] * Math.sqrt(fcLen / 120.0);
+                        wSum += lenW[fi];
+                    }
                 }
                 if (wSum > 1e-9) {
                     for (int fi = 0; fi < hwFeeders.size(); fi++) {
                         if (nDeliv == 0 || delivers[fi]) {
-                            hwFeeders.get(fi).headShareQ = qHeadTot * (hwWeights[fi] / wSum);
+                            Creek fc = hwFeeders.get(fi);
+                            double fcLen = fc.cum[fc.cum.length - 1];
+                            double rawShare = qHeadTot * (lenW[fi] / wSum);
+                            // 短汇源溪受实际汇水长度与 Hack 定律物理流量上限约束，杜绝 35m 极短溪强行膨胀十余倍；余量由河源地下水泉眼补齐
+                            double qNat = com.wegener.hydro.Discharge.fromLength(fcLen, effP);
+                            double maxShare = Math.max(0.45, qNat * 1.65 + 0.30 * Math.sqrt(Math.max(0.0, qNat)));
+                            double lenGate = sstep01((fcLen - 20.0) / 140.0);
+                            double shareCap = qNat + (maxShare - qNat) * (0.25 + 0.75 * lenGate);
+                            fc.headShareQ = Math.min(rawShare, shareCap);
                         }
                     }
                 }
@@ -2412,8 +2428,7 @@ final class Creeks {
         }
         // 0107 支流上游长度（下游溪在汇口以下按"本溪 + 全部上游支流"的总长加宽）：0126 起不在建格时回填，改由 Creek.tribCum 首次查宽时按键收集
         //（跨格支流并入的是邻格已缓存的终稿溪，不能改它）
-        double effP = Math.max(p, P_MIN);
-        for (Creek c : out) c.p = effP;   // 0123 流量换算用
+        for (Creek c : out) c.p = effP;   // 0123 / 0.9.1 无截断 Fu–Budyko 径流换算用
         return out.toArray(NONE);
     }
 
@@ -2567,6 +2582,9 @@ final class Creeks {
                 double trueFloor = Math.min(lvMin, yazooMinBase - INSET);
                 double riseTol = aimTarget != null ? 1.5 : 0.75;
                 if (!flatBody && jlActual > trueFloor + riseTol) {
+                    if (jlActual > trueFloor + 10.0) {
+                        return null;
+                    }
                     // Yazoo 顺谷延迟汇入：当前河面高于本溪实际可达水位，拒绝强行抬升，改沿干流下游切向平行走一段寻找低位汇口
                     double[] fdY = MacroHydro.channelFlowDir(x, z);
                     if (fdY != null && yazooSteps < YAZOO_MAX_STEPS && step < stepCap) {
@@ -2973,12 +2991,37 @@ final class Creeks {
         if (join > lvMin + (aimTarget != null ? 2.5 : JOIN_RISE)) return null;
         if (join > SEA + 0.5 && n >= 3) {
             int iA = Math.max(1, n / 2), iB = Math.max(1, n - 2);
-            double bfHead = Math.min(MacroHydro.finalHeight(xs[0], zs[0]), MacroErosion.macroBaseForPondScreen(xs[0], zs[0]));
-            double bfA = Math.min(MacroHydro.finalHeight(xs[iA], zs[iA]), MacroErosion.macroBaseForPondScreen(xs[iA], zs[iA]));
-            double bfB = Math.min(MacroHydro.finalHeight(xs[iB], zs[iB]), MacroErosion.macroBaseForPondScreen(xs[iB], zs[iB]));
+            double hHyd0 = MacroHydro.finalHeight(xs[0], zs[0]);
+            double hHydA = MacroHydro.finalHeight(xs[iA], zs[iA]);
+            double hHydB = MacroHydro.finalHeight(xs[iB], zs[iB]);
+            double bfHead = Math.min(hHyd0, MacroErosion.macroBaseForPondScreen(xs[0], zs[0]));
+            double bfA = Math.min(hHydA, MacroErosion.macroBaseForPondScreen(xs[iA], zs[iA]));
+            double bfB = Math.min(hHydB, MacroErosion.macroBaseForPondScreen(xs[iB], zs[iB]));
             double bfMinTail = Math.min(bfHead, Math.min(bfA, bfB));
             double bfTol = aimTarget != null ? 3.0 : 2.2;
             if (bfMinTail < join - bfTol) return null;
+            // 0.9.1 穿过深谷后又爬上高脊将迫使 effSlow 深切穿山 → 丢弃（仅复核水文深谷高程，零额外 Stage-1 FastScape 求解）
+            double runMin = hHyd0;
+            if (n >= 5) {
+                int iQ1 = n / 4;
+                if (iQ1 > 0 && iQ1 < iA) {
+                    double hQ1 = MacroHydro.finalHeightProbe(xs[iQ1], zs[iQ1]);
+                    if (hQ1 < runMin) runMin = hQ1;
+                    else if (hQ1 - runMin > cutMax + 4.0) return null;
+                }
+            }
+            if (hHydA < runMin) runMin = hHydA;
+            else if (hHydA - runMin > cutMax + 4.0) return null;
+            if (n >= 5) {
+                int iQ3 = (3 * n) / 4;
+                if (iQ3 > iA && iQ3 < iB) {
+                    double hQ3 = MacroHydro.finalHeightProbe(xs[iQ3], zs[iQ3]);
+                    if (hQ3 < runMin) runMin = hQ3;
+                    else if (hQ3 - runMin > cutMax + 4.0) return null;
+                }
+            }
+            if (hHydB < runMin) runMin = hHydB;
+            else if (hHydB - runMin > cutMax + 4.0) return null;
         }
         if (Double.isFinite(headCapLv)) {
             double endLv = into != null ? into.rawLevelAt(intoSeg, intoT) : join;

@@ -4,7 +4,6 @@
     "wegener:tundra",
     "wegener:periglacial_barrens",
     "wegener:temperate_steppe",
-    "wegener:active_volcano",
-    "wegener:extinct_volcano"
+    "wegener:active_volcano"
   ]
 }

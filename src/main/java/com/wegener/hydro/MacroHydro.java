@@ -377,7 +377,8 @@ public final class MacroHydro {
         final double wMax, dMax, vwMax, fpWMax, minEndLv, vMaxBound, wetReach0, arid, bMinX, bMaxX, bMinZ, bMaxZ;
         final double qMinX, qMaxX, qMinZ, qMaxZ;
         final double seaSnapFloor;
-        final double fallDrop, fallT, fallHw, fallHwV, fallPoolT, poolDepthMax, poolWidthMax, segSlope, backwaterT;
+        final double fallDrop, fallT, fallHw, fallHwV, fallPoolT, poolDepthMax, poolWidthMax, segSlope, backwaterT, fallCliffT;
+        final boolean upHasWaterfall;
         final double rockHard, sedFlux, qIce, mouthEstScale, seaCliffW;
         final double s0, s1, s2, rh0, rh1, rh2, sf0, sf1, sf2, veg0, veg1, veg2, wet0, wet1, wet2;
         final boolean canFjord;
@@ -698,11 +699,16 @@ public final class MacroHydro {
                 double maxFT = this.lakeEntryT - wf[2] - 0.05;
                 if (maxFT <= Math.max(0.10, this.lakeExitT + wf[2])) {
                     wf = null;
-                } else if (wf[1] > maxFT) {
-                    wf[1] = maxFT;
-                    wf[4] = Math.min(this.lakeEntryT - 0.02, wf[1] + Math.max(0.05, wf[2] + 0.02));
-                } else if (wf[4] > this.lakeEntryT - 0.02) {
-                    wf[4] = Math.max(wf[1] + 0.02, this.lakeEntryT - 0.02);
+                } else {
+                    if (wf[1] > maxFT) {
+                        wf[1] = maxFT;
+                        wf[4] = Math.min(this.lakeEntryT - 0.02, wf[1] + Math.max(0.05, wf[2] + 0.02));
+                    } else if (wf[4] > this.lakeEntryT - 0.02) {
+                        wf[4] = Math.max(wf[1] + 0.02, this.lakeEntryT - 0.02);
+                    }
+                    if (wf.length > 7 && wf[7] > this.lakeEntryT - 0.02) {
+                        wf[7] = Math.max(wf[1], this.lakeEntryT - 0.02);
+                    }
                 }
             }
             this.fallDrop = wf != null ? wf[0] : 0.0;
@@ -712,6 +718,19 @@ public final class MacroHydro {
             this.fallPoolT = wf != null ? wf[4] : 0.56;
             this.poolDepthMax = wf != null ? wf[5] : 0.0;
             this.poolWidthMax = wf != null ? wf[6] : 0.0;
+            this.fallCliffT = wf != null ? (wf.length > 7 ? wf[7] : wf[1]) : 0.5;
+            boolean upWf = false;
+            if (!wash && !off && hasInCell && !inIsSpillLake && Double.isFinite(l0)) {
+                HCell upC = HydroSolver.cell(st, inCx, inCz);
+                if (upC.river && !upC.wash && Double.isFinite(upC.level)) {
+                    double upLv = HydroSolver.cellLevelPass2(st, inCx, inCz);
+                    double ownLv = HydroSolver.cellLevelPass2(st, ownerCx, ownerCz);
+                    if (Double.isFinite(upLv) && Double.isFinite(ownLv) && upLv - ownLv >= 8.5) {
+                        upWf = true;
+                    }
+                }
+            }
+            this.upHasWaterfall = upWf;
             double bwT = 1.0;
             if (isConfluenceTrib && !wash && this.fallDrop <= 0.0 && this.pl != null && this.pl.arcLen > 1.0
                     && Double.isFinite(l0) && Double.isFinite(l2) && l0 > l2 + 0.08) {
@@ -900,6 +919,35 @@ public final class MacroHydro {
                 f = Math.min(f, Math.max(lakeExitT + fallHw, lakeEntryT - fallHw - 0.05));
             }
             return f;
+        }
+
+        double effFallCliffT() {
+            double tf = effFallT();
+            double fc = Math.max(tf, fallCliffT);
+            if (lakeEntryT < 0.999) {
+                fc = Math.min(fc, Math.max(tf, lakeEntryT - 0.02));
+            }
+            return Math.min(0.96, fc);
+        }
+
+        /** 河谷横断面基准水位：普通段为平滑二次贝塞尔；瀑布段同步阶梯陡落并按溯源退缩跌坎 fallCliffT 保持两侧崖顶高位，根除瀑布前凸悬空。 */
+        double valleyLevelAt(double tv) {
+            if (Double.isNaN(l0) || Double.isNaN(l1) || Double.isNaN(l2)) {
+                return !Double.isNaN(l1) ? l1 : l2;
+            }
+            if (lakeEntryT < 0.999 && tv >= lakeEntryT) return l2;
+            double tvEff = outletEffT(tv);
+            if (fallDrop > 0.0) {
+                double tfCliff = effFallCliffT();
+                double hwV = fallHwV;
+                double uFallV = (tv - (tfCliff - hwV)) / (2.0 * hwV);
+                double twV = 0.25 * tvEff + 0.75 * HydroState.sstep01(uFallV);
+                double a0v = (1.0 - twV) * (1.0 - twV), a1v = 2.0 * twV * (1.0 - twV), a2v = twV * twV;
+                double vCliff = a0v * l0 + a1v * l1 + a2v * l2;
+                return Math.max(vCliff, levelAt(tv));
+            }
+            double b0 = (1.0 - tvEff) * (1.0 - tvEff), b1 = 2.0 * tvEff * (1.0 - tvEff), b2 = tvEff * tvEff;
+            return b0 * l0 + b1 * l1 + b2 * l2;
         }
 
         double nonFallLevelAt(double t) {
@@ -1610,6 +1658,8 @@ public final class MacroHydro {
     static double cellTemp(State st, int cx, int cz) { return HydroSolver.cellTemp(st, cx, cz); }
 
     public static double cellRunoffP(int cx, int cz) { return HydroSolver.cellRunoffP(cx, cz); }
+
+    public static double cellRunoffRaw(int cx, int cz) { return HydroSolver.cellRunoffRaw(cx, cz); }
 
     public static double cellClimP(int cx, int cz) { return HydroSolver.cellClimP(cx, cz); }
 

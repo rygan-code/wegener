@@ -1,7 +1,6 @@
 {
   "replace": false,
   "values": [
-    "wegener:extinct_volcano",
     "wegener:geothermal_caldera"
   ]
 }

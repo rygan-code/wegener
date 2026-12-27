@@ -840,32 +840,6 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
             double rn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xA0C1L, x, z, 18.0, 2, 0.5);
             return (rn > 0.72 ? Blocks.MAGMA_BLOCK : (rn > 0.32 ? Blocks.BASALT : Blocks.BLACKSTONE)).defaultBlockState();
         }
-        if (zone == ClimateZone.EXTINCT_VOLCANO) {
-            double vn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xE17C1L, x, z, 20.0, 2, 0.5);
-            if (slope >= 0.72) {
-                BlockState rock = (vn > 0.58 ? Blocks.TUFF : Blocks.ANDESITE).defaultBlockState();
-                sideRockOut[0] = rock;
-                topThickOut[0] = Math.max(1, Math.min(exposedDrop + 1, 24));
-                return rock;
-            }
-            if (MacroClimate.isAboveSnowLine(x, z, y0)) {
-                return Blocks.SNOW_BLOCK.defaultBlockState();
-            }
-            return (vn > 0.72 ? Blocks.PODZOL : (vn < 0.22 ? Blocks.COARSE_DIRT : Blocks.GRASS_BLOCK)).defaultBlockState();
-        }
-        if (zone == ClimateZone.VOLCANIC_ISLAND) {
-            double vn = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xA151L, x, z, 18.0, 2, 0.5);
-            if (y0 <= 66) {
-                return (vn >= 0.5 ? Blocks.BASALT : Blocks.GRAVEL).defaultBlockState();
-            }
-            if (slope >= 0.72) {
-                BlockState rock = (vn > 0.52 ? Blocks.BASALT : Blocks.ANDESITE).defaultBlockState();
-                sideRockOut[0] = rock;
-                topThickOut[0] = Math.max(1, Math.min(exposedDrop + 1, 24));
-                return rock;
-            }
-            return (vn > 0.68 ? Blocks.MOSS_BLOCK : (vn < 0.20 ? Blocks.COARSE_DIRT : Blocks.GRASS_BLOCK)).defaultBlockState();
-        }
         if (zone == ClimateZone.GEOTHERMAL_CALDERA) {
             if (slope >= 0.65) {
                 BlockState rock = SurfaceMaterialResolver.resolveBadlandsTerracottaBand(x, y0, z);
@@ -1146,7 +1120,6 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
         }
         return st.is(Blocks.SNOW_BLOCK) && (zone == ClimateZone.SNOWY_TAIGA
             || zone == ClimateZone.GROVE
-            || zone == ClimateZone.EXTINCT_VOLCANO
             || zone == ClimateZone.GEOTHERMAL_CALDERA);
     }
 
@@ -1169,7 +1142,6 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
             case BOREAL_BOG -> { p = 0.14; minH = 3; spanH = 3; leafKind = 1; }
             case SAVANNA, SAVANNA_PLATEAU, WINDSWEPT_SAVANNA -> { p = 0.10; minH = 4; spanH = 3; leafKind = 7; }
             case WOODED_BADLANDS, WINDSWEPT_FOREST, FOREST_TUNDRA -> { p = 0.18; minH = 3; spanH = 3; leafKind = zone == ClimateZone.FOREST_TUNDRA ? 1 : 0; }
-            case EXTINCT_VOLCANO -> { p = 0.24; minH = 4; spanH = 4; leafKind = 1; }
             case GEOTHERMAL_CALDERA -> { p = 0.30; minH = 4; spanH = 5; leafKind = 1; }
             default -> { return false; }
         }

@@ -2,7 +2,6 @@
   "replace": false,
   "values": [
     "wegener:active_volcano",
-    "wegener:extinct_volcano",
     "wegener:geothermal_caldera"
   ]
 }

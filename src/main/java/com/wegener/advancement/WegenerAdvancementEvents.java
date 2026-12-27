@@ -59,6 +59,8 @@ public final class WegenerAdvancementEvents {
                     trig.trigger(sp, "active_volcano");
                     triggeredActiveVolcano = true;
                 }
+                case "extinct_volcano" -> trig.trigger(sp, "extinct_volcano");
+                case "volcanic_island" -> trig.trigger(sp, "volcanic_island");
                 case "caldera" -> trig.trigger(sp, "geothermal_caldera");
                 case "salt_playa" -> trig.trigger(sp, "salt_playa");
                 case "karst_tarn" -> trig.trigger(sp, "karst_tarn");
@@ -101,8 +103,6 @@ public final class WegenerAdvancementEvents {
             }
             case GREAT_MARSH -> trig.trigger(sp, "great_marsh");
             case BOREAL_BOG -> trig.trigger(sp, "boreal_bog");
-            case EXTINCT_VOLCANO -> trig.trigger(sp, "extinct_volcano");
-            case VOLCANIC_ISLAND -> trig.trigger(sp, "volcanic_island");
             case FOREST_TUNDRA -> trig.trigger(sp, "forest_tundra");
             case TUNDRA -> trig.trigger(sp, "tundra");
             case PERIGLACIAL_BARRENS -> trig.trigger(sp, "periglacial_barrens");

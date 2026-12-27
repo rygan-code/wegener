@@ -194,7 +194,8 @@ final class HydroSolver {
                 if (wTot > 1e-9 && qHead > 0.0) {
                     for (int k = 0; k < nOut; k++) qShares[k] = qHead * (branchW[k] / wTot);
                 }
-                res = new double[]{rw[0], rw[1], nOut, angs[0], angs[1], angs[2], c.level, dnAng, qHead, qShares[0], qShares[1], qShares[2]};
+                double lvHead = cellLevelPass2(st, cx, cz);
+                res = new double[]{rw[0], rw[1], nOut, angs[0], angs[1], angs[2], Double.isFinite(lvHead) ? lvHead : c.level, dnAng, qHead, qShares[0], qShares[1], qShares[2]};
             }
         }
         if (st.headwaters.size() > CACHE_MAX) st.headwaters.clear();
@@ -616,12 +617,14 @@ final class HydroSolver {
         return res;
     }
 
-    /** 沿程非线性失水（P3/D6）：干旱区岩性相关比例渗漏 + 极旱冲积渗水 + 常流河开阔水面蒸发扣减（统一 E_open = PAN_EVAP_K * PET）。 */
-    static double cellChannelLoss(State st, int cx, int cz, double qIn, double pClim, double petMm, double temp, boolean hasOpenWater) {
+    /** 沿程非线性失水（P3/D6）：以物理 Fu–Budyko 干燥度 Φ = PET/P（UNEP 半干旱/干旱/极端干旱分级）与开阔水面净蒸发亏缺 max(0, PAN_EVAP_K·PET − P) 驱动渗漏与蒸发，兼顾岩性渗透率与喀斯特渗失。 */
+    static double cellChannelLoss(State st, int cx, int cz, double qIn, double pClim, double pMm, double petMm, double temp, boolean hasOpenWater) {
         if (qIn <= 1e-9) return 0.0;
-        double aridW = HydroState.sstep01((0.28 - pClim) / 0.22);
-        if (aridW <= 1e-4 && pClim >= 0.35) return 0.0;
-        double eOpenQ = (MacroClimate.PAN_EVAP_K * petMm) / MacroClimate.HYDRO_MM_UNIT;
+        double phi = petMm / Math.max(15.0, pMm);
+        double defW = HydroState.sstep01((phi - 1.10) / 1.90);
+        double aridW = Math.max(HydroState.sstep01((0.28 - pClim) / 0.22), 0.72 * defW);
+        if (defW <= 1e-4 && aridW <= 1e-4 && pClim >= 0.35) return 0.0;
+        double eNetQ = Math.max(0.0, MacroClimate.PAN_EVAP_K * petMm - pMm) / MacroClimate.HYDRO_MM_UNIT;
         double perm = 0.5;
         double karstLeak = 0.0;
         if (qIn > 0.25) {
@@ -634,15 +637,16 @@ final class HydroSolver {
                 + 0.45 * gCarb + 0.15 * (1.0 - gq[com.wegener.terrain.Geology.BASEMENT])));
             karstLeak = 0.015 * Math.max(0.0, gCarb) * (1.0 - HydroState.sstep01((pClim - 0.25) / 0.30));
         }
-        double hyperArid = HydroState.sstep01((0.14 - pClim) / 0.10);
+        double hyperArid = Math.max(HydroState.sstep01((0.14 - pClim) / 0.10), HydroState.sstep01((phi - 8.0) / 12.0));
         double unfrozenW = HydroState.sstep01((temp - 4.0) / 6.0);
+        double warmW = HydroState.sstep01((temp - 10.0) / 10.0);
         double hotDesertW = HydroState.sstep01((temp - 15.0) / 4.0);
         double openWater = hasOpenWater ? 1.0 : HydroState.sstep01((qIn - 2.8) / 3.2);
         // 物理蒸发/渗漏有效湿周按水文基准标定尺度 (1.2 + 2.95·q^0.48) 计算，与方块视觉河宽展宽解耦以守恒宏观流域水量平衡
         double wetPerim = 2.0 * planformHalfWidth(qIn);
-        double seep = qIn * (0.030 * aridW * (0.35 + 0.65 * perm) + karstLeak)
+        double seep = qIn * (0.036 * defW * (0.35 + 0.65 * perm) + karstLeak)
                     + 0.13 * hyperArid * unfrozenW * (perm * perm) * openWater * wetPerim;
-        double evap = eOpenQ * (0.015 * aridW + 0.080 * hyperArid * hotDesertW) * openWater * wetPerim;
+        double evap = eNetQ * (0.024 * defW * (0.45 + 0.55 * warmW) + 0.072 * hyperArid * hotDesertW) * openWater * wetPerim;
         return Math.min(qIn, seep + evap);
     }
 
@@ -1236,6 +1240,189 @@ final class HydroSolver {
         return c.level;
     }
 
+    /**
+     * 0.9.1 单向确定性 Pass 2 粗格水位重锚（严格只读冻结的 Pass 1 邻域深谷 + 沿无环 D8 单调递推，100% P6 序无关）：
+     * 解决山区河源/山脊河因 Pass 1 仅见原始微地形、落入更低大河谷坡内部而被高抬成“孤峰/悬壁”的结构性病灶；
+     * 严禁改写 Pass 1 {@code HCell.level}，且只向下重锚至 {@code [downL2, L1]}，绝不削弱中游干流自身瀑布。
+     */
+    static double cellLevelPass2(State st, int cx, int cz) {
+        HCell c = cell(st, cx, cz);
+        if (!c.river || c.wash || !Double.isFinite(c.level)) return c.level;
+        long k = HydroState.key(cx, cz);
+        Double cached = st.levelPass2.get(k);
+        if (cached != null) return cached;
+        java.util.HashSet<Long> active = HydroState.ACTIVE_PASS2.get();
+        if (!active.add(k)) return c.level;
+        try {
+            double l1 = c.level;
+            int dnx = Integer.MIN_VALUE, dnz = Integer.MIN_VALUE;
+            if (c.dir >= 0 && c.dir <= 7) {
+                dnx = cx + NEIGHBORS[c.dir][0];
+                dnz = cz + NEIGHBORS[c.dir][1];
+            }
+            double[] pSnap = ChannelNetwork.snappedCenter(st, cx, cz);
+            double px = pSnap[0], pz = pSnap[1];
+            double bH = bankHeight(cx, cz, c.q);
+            double target = l1;
+            double hSnap = HydroState.preHydroHeight(px, pz);
+            if (hSnap - bH < target) {
+                target = hSnap - bH;
+            }
+            if (l1 > SEA + 15.0 || InlandBasins.hasEnclosedBasinNear(st, cx, cz)) {
+                int headState = -1; // -1=未求, 0=非源头, 1=源头（懒求值避免无邻谷低河时触发 d8InMask 与上游 cell）
+                int dn2x = Integer.MIN_VALUE, dn2z = Integer.MIN_VALUE;
+                boolean dn2Init = false;
+                for (int oz = -1; oz <= 1; oz++) {
+                    for (int ox = -1; ox <= 1; ox++) {
+                        if (ox == 0 && oz == 0) continue;
+                        int nx = cx + ox, nz = cz + oz;
+                        boolean isDn1 = (nx == dnx && nz == dnz);
+                        // 仅检查 4 正交邻格（距 512m）及对角直连下游 (dnx,dnz)：非直连对角格距 724m，其朝向本格的半边已由共享正交邻格覆盖
+                        if (ox != 0 && oz != 0 && !isDn1) continue;
+                        double hNb = InlandBasins.height(st, nx, nz);
+                        if (hNb < SEA) continue;
+                        boolean isDn2 = false;
+                        if (!isDn1 && dnx != Integer.MIN_VALUE) {
+                            if (!dn2Init) {
+                                dn2Init = true;
+                                HCell dn = cell(st, dnx, dnz);
+                                if (dn.river && !dn.wash && Double.isFinite(dn.level) && dn.dir >= 0 && dn.dir <= 7) {
+                                    dn2x = dnx + NEIGHBORS[dn.dir][0];
+                                    dn2z = dnz + NEIGHBORS[dn.dir][1];
+                                }
+                            }
+                            isDn2 = (nx == dn2x && nz == dn2z);
+                        }
+                        if (isDn1 || isDn2) {
+                            if (headState < 0) {
+                                boolean hc = true;
+                                int inMask = ChannelNetwork.d8InMask(st, cx, cz);
+                                for (int u = 0; u < 8; u++) {
+                                    if ((inMask & (1 << u)) == 0) continue;
+                                    int ux = cx - NEIGHBORS[u][0], uz = cz - NEIGHBORS[u][1];
+                                    HCell up = cell(st, ux, uz);
+                                    if (up.lake) {
+                                        if (!up.dryLake && MacroLakes.isExorheicWetLakeCell(st, ux, uz) && flow(st, ux, uz) >= SUSTAIN_Q) {
+                                            hc = false;
+                                            break;
+                                        }
+                                    } else if (((up.river && !up.wash) || up.karst) && up.dir == u) {
+                                        hc = false;
+                                        break;
+                                    }
+                                }
+                                headState = hc ? 1 : 0;
+                            }
+                            if (headState == 0) continue;
+                        }
+                        HCell nb = st.cells.get(HydroState.key(nx, nz));
+                        if (nb == null) {
+                            if (!drainsRaw(st, nx, nz) && MacroLakes.isLakeCell(st, nx, nz, hNb, fillLevel(st, nx, nz))) {
+                                continue;
+                            }
+                            int nd = d8(st, nx, nz, hNb);
+                            if (nd < 0) continue;
+                            if (nx + NEIGHBORS[nd][0] == cx && nz + NEIGHBORS[nd][1] == cz) continue;
+                            double[] nqs = flowPair(st, nx, nz);
+                            if (nqs.length <= 2 || nqs[2] <= 0.5) continue;
+                            nb = cell(st, nx, nz);
+                        }
+                        if (!nb.river || nb.wash || !Double.isFinite(nb.level)) continue;
+                        if (nb.level >= l1 - 15.0) continue;
+                        if (nb.dir >= 0 && nb.dir <= 7 && nx + NEIGHBORS[nb.dir][0] == cx && nz + NEIGHBORS[nb.dir][1] == cz) {
+                            continue;
+                        }
+                        double wNb = Discharge.halfWidth(nb.q);
+                        double fpEdge = 1.15 * wNb + 4.0 + FP_W * 1.15 * wNb;
+                        double hMaxUse = Math.min(l1 - 2.0, target + bH);
+                        if (hMaxUse <= nb.level + 1.5) continue;
+                        double dNeed = fpEdge + (hMaxUse - (nb.level + 1.5)) / (V_SLOPE + 0.06);
+                        double nbCx = HydroState.cellCenter(nx), nbCz = HydroState.cellCenter(nz);
+                        // 精确几何剪枝：snappedCenter 偏置 ≤200m、半边 ≤256√2m，故邻格任一河段点距 (nbCx,nbCz) ≤562.1m
+                        if (HydroState.hypotFast(px - nbCx, pz - nbCz) - 562.2 >= dNeed) continue;
+                        double[] nbS = ChannelNetwork.snappedCenter(st, nx, nz);
+                        double vx = nbS[0] - px, vz = nbS[1] - pz;
+                        double dNb0 = HydroState.hypotFast(vx, vz);
+                        double dNb = dNb0;
+                        if (nb.dir >= 0 && nb.dir <= 7) {
+                            int nOutX = nx + NEIGHBORS[nb.dir][0], nOutZ = nz + NEIGHBORS[nb.dir][1];
+                            double m0x = 0.5 * (nbS[0] + HydroState.cellCenter(nOutX));
+                            double m0z = 0.5 * (nbS[1] + HydroState.cellCenter(nOutZ));
+                            double lim = Math.min(dNb, dNeed);
+                            if (vx * (m0x - nbS[0]) + vz * (m0z - nbS[1]) < 100.001 * dNb0
+                                    && MeanderEngine.distPointToSeg(px, pz, nbS[0], nbS[1], m0x, m0z) - 100.001 < lim) {
+                                double[] nOutS = ChannelNetwork.snappedCenter(st, nOutX, nOutZ);
+                                double mx = 0.5 * (nbS[0] + nOutS[0]), mz = 0.5 * (nbS[1] + nOutS[1]);
+                                dNb = Math.min(dNb, MeanderEngine.distPointToSeg(px, pz, nbS[0], nbS[1], mx, mz));
+                            }
+                        }
+                        double limIn = Math.min(dNb, dNeed);
+                        int candInMask = 0;
+                        for (int u = 0; u < 8; u++) {
+                            int ux = nx - NEIGHBORS[u][0], uz = nz - NEIGHBORS[u][1];
+                            if (ux == cx && uz == cz) continue;
+                            double m0x = 0.5 * (nbS[0] + HydroState.cellCenter(ux));
+                            double m0z = 0.5 * (nbS[1] + HydroState.cellCenter(uz));
+                            if (vx * (m0x - nbS[0]) + vz * (m0z - nbS[1]) < 100.001 * dNb0
+                                    && MeanderEngine.distPointToSeg(px, pz, nbS[0], nbS[1], m0x, m0z) - 100.001 < limIn) {
+                                candInMask |= (1 << u);
+                            }
+                        }
+                        if (candInMask != 0) {
+                            int nbInMask = ChannelNetwork.d8InMask(st, nx, nz) & candInMask;
+                            for (int u = 0; u < 8; u++) {
+                                if ((nbInMask & (1 << u)) == 0) continue;
+                                int ux = nx - NEIGHBORS[u][0], uz = nz - NEIGHBORS[u][1];
+                                double m0x = 0.5 * (nbS[0] + HydroState.cellCenter(ux));
+                                double m0z = 0.5 * (nbS[1] + HydroState.cellCenter(uz));
+                                if (MeanderEngine.distPointToSeg(px, pz, nbS[0], nbS[1], m0x, m0z) - 100.001 >= Math.min(dNb, dNeed)) {
+                                    continue;
+                                }
+                                HCell uCell = cell(st, ux, uz);
+                                if (!uCell.river || uCell.wash || uCell.dir != u) continue;
+                                double[] uS = ChannelNetwork.snappedCenter(st, ux, uz);
+                                double mx = 0.5 * (nbS[0] + uS[0]), mz = 0.5 * (nbS[1] + uS[1]);
+                                dNb = Math.min(dNb, MeanderEngine.distPointToSeg(px, pz, mx, mz, nbS[0], nbS[1]));
+                            }
+                        }
+                        double hValNb = nb.level + 1.5 + Math.max(0.0, dNb - fpEdge) * (V_SLOPE + 0.06);
+                        if (hValNb < l1 - 2.0) {
+                            double nbCap = hValNb - bH;
+                            if (nbCap < target) target = nbCap;
+                        }
+                    }
+                }
+            }
+            double l2;
+            if (target >= l1 - 1e-9) {
+                // target >= l1 时由 Pass 1 单调性（downL2 <= dn.level <= l1）恒有 l2 == l1，无需递归整条下游河链
+                l2 = l1;
+            } else {
+                double downL2 = Double.NaN;
+                if (dnx != Integer.MIN_VALUE) {
+                    HCell dn = cell(st, dnx, dnz);
+                    if (dn.river && !dn.wash && Double.isFinite(dn.level)) {
+                        downL2 = cellLevelPass2(st, dnx, dnz);
+                    } else if (dn.lake) {
+                        double ll = dn.dryLake ? fillLevel(st, dnx, dnz) : MacroLakes.lakeLevelOf(st, dnx, dnz);
+                        downL2 = Double.isFinite(ll) ? ll : dn.level;
+                    } else if (Double.isFinite(dn.level)) {
+                        downL2 = dn.level;
+                    }
+                }
+                double baseFloor = Double.isFinite(downL2) ? Math.min(SEA, downL2) : SEA;
+                l2 = Math.max(baseFloor, target);
+                if (Double.isFinite(downL2)) l2 = Math.max(l2, downL2);
+                l2 = Math.min(l1, l2);
+            }
+            if (st.levelPass2.size() > CACHE_MAX) st.levelPass2.clear();
+            Double prev = st.levelPass2.putIfAbsent(k, l2);
+            return prev != null ? prev : l2;
+        } finally {
+            active.remove(k);
+        }
+    }
+
     /** 纯地形 Barnes D8 路由（不依赖湖泊水平衡，供 resolveFineLakeBasin 统计外源入流，零循环依赖）。 */
     static int d8Topo(State st, int cx, int cz, double h) {
         long k = HydroState.key(cx, cz);
@@ -1523,15 +1710,15 @@ final class HydroSolver {
                     sed *= 0.35;
                     pair = new double[]{q, sed, 1.0, maxUpKarstLen + 1.0, 0.0, qIce};
                 } else {
-                    double loss = cellChannelLoss(st, x, z, qIn, pClim, petMm, tCell, hasUpPerennial || qIn >= 2.8);
+                    double loss = cellChannelLoss(st, x, z, qIn, pClim, pMm, petMm, tCell, hasUpPerennial || qIn >= 2.8);
                     // Wave 4E (Branch 10 护栏): 收缩内流湖暴露盐滩坡面上的常流入湖主河减弱蒸渗耗损，杜绝河道在盐滩上断头未入湖
                     if (hasUpPerennial && qIn >= SUSTAIN_Q && isEndoBasinSlopeCell(st, x, z)) {
                         loss *= 0.25;
                     }
-                    double qAvail = Math.max(0.0, qIn - loss);
-                    double q = qAvail;
+                    double q = Math.max(0.0, qIn - loss);
                     if (KarstAndMarshHost.isMarshNmsPeak(st, x, z)) {
-                        MarshCell mc = KarstAndMarshHost.settleMarshWaterBalance(st, x, z, qAvail, pClim, pMm, petMm, tCell, hasUpPerennial);
+                        // 大泽自身水均衡已核算全格开阔水面蒸散 eMarsh，直接以入格来水 qIn 核算避免与河槽蒸渗双重扣减
+                        MarshCell mc = KarstAndMarshHost.settleMarshWaterBalance(st, x, z, qIn, pClim, pMm, petMm, tCell, hasUpPerennial);
                         st.marshCells.put(k, mc);
                         if (mc != KarstAndMarshHost.NO_MARSH_CELL) {
                             q = mc.qOut();
@@ -1676,9 +1863,14 @@ final class HydroSolver {
         return cellClimate(st, cx, cz)[2];
     }
 
-    /** 供小溪/干沟按粗格复用已缓存的物理 Fu–Budyko 归一径流（R_mm / HYDRO_MM_UNIT ∈ [0, 1]）。 */
+    /** 供小溪/干沟按粗格复用已缓存的物理 Fu–Budyko 归一径流（R_mm / HYDRO_MM_UNIT ∈ [0, 1]，用于撒点密度）。 */
     public static double cellRunoffP(int cx, int cz) {
         return runoffP(HydroState.state(), cx, cz);
+    }
+
+    /** 供小溪物理流量计算用的无截断 Fu–Budyko 径流比（R_mm / HYDRO_MM_UNIT，保留热带雨林 ~3.0 至旱地 ~0.10 的真实分化）。 */
+    public static double cellRunoffRaw(int cx, int cz) {
+        return cellClimate(HydroState.state(), cx, cz)[6] / MacroClimate.HYDRO_MM_UNIT;
     }
 
     /** 供小溪按粗格复用已缓存的气候降水（不含山地产流）。 */

@@ -28,6 +28,8 @@ class HydroState {
 
     static final ThreadLocal<int[]> HYDRO_L2_DEPTH = ThreadLocal.withInitial(() -> new int[1]);
 
+    static final ThreadLocal<java.util.HashSet<Long>> ACTIVE_PASS2 = ThreadLocal.withInitial(java.util.HashSet::new);
+
     record BasinInfo(double depth, int size, long low) {}
 
     record BasinBalance(double eqLevel, double fillLevel, boolean dry, double qOut, double sedOut,
@@ -98,6 +100,7 @@ class HydroState {
     final ConcurrentHashMap<Long, Boolean> karstStatic = new ConcurrentHashMap<>(2048);
     final ConcurrentHashMap<Long, Double> cellBaseLvl = new ConcurrentHashMap<>(2048);
     final ConcurrentHashMap<Long, Double> breachedFloor = new ConcurrentHashMap<>(2048);
+    final ConcurrentHashMap<Long, Double> levelPass2 = new ConcurrentHashMap<>(2048);
     final ConcurrentHashMap<Long, MeanderEngine.SuperReachSlice[]> superReaches = new ConcurrentHashMap<>(1024);
 
     HydroState(long seed, long epoch) {
@@ -214,7 +217,8 @@ class HydroState {
         }
         if (c != null) {
             if (c.river && !c.wash && c.q >= STREAM_Q && Double.isFinite(c.level) && c.level > SEA) {
-                lvl = Math.max(lvl, c.level + 0.5);
+                double p2Lv = HydroSolver.cellLevelPass2(st, cx, cz);
+                if (Double.isFinite(p2Lv) && p2Lv > SEA) lvl = Math.max(lvl, p2Lv + 0.5);
             } else if (c.lake && !c.dryLake) {
                 double ll = MacroLakes.lakeLevelOf(st, cx, cz);
                 if (Double.isFinite(ll) && ll > SEA) lvl = Math.max(lvl, ll + 0.5);

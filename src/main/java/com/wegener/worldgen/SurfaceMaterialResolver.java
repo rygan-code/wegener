@@ -1227,18 +1227,6 @@ public final class SurfaceMaterialResolver {
                 if (nS > -0.30) return States.BASALT;
                 return States.BLACKSTONE;
             }
-            case EXTINCT_VOLCANO -> {
-                if (steep) {
-                    BlockState r = nS > 0.15 ? States.TUFF : States.ANDESITE;
-                    outSub1[0] = r;
-                    return r;
-                }
-                outSub1[0] = States.DIRT;
-                if (!dryOrShallow1) return States.DIRT;
-                if (nS > 0.45) return States.PODZOL;
-                if (nS < -0.55) return States.COARSE_DIRT;
-                return States.GRASS_BLOCK;
-            }
             case GEOTHERMAL_CALDERA -> {
                 if (steep) {
                     BlockState b = resolveBadlandsTerracottaBand(x, y0, z);
@@ -1246,16 +1234,6 @@ public final class SurfaceMaterialResolver {
                     return b;
                 }
                 // 缓坡交由通用草/土逻辑
-            }
-            case VOLCANIC_ISLAND -> {
-                outSub1[0] = nS > 0.20 ? States.BASALT : States.DIRT;
-                if (y0 <= 66) {
-                    if (nS > 0.0) return States.BASALT;
-                    double nG = Relief.fbmPublic(seed ^ 0x50F02L, x, z, 18.0, 2, 0.5);
-                    return nG > 0.0 ? States.GRAVEL : States.BLACKSTONE;
-                }
-                if (nS > 0.45) return States.BASALT;
-                return dryOrShallow1 ? States.GRASS_BLOCK : States.DIRT;
             }
             case FOREST_TUNDRA -> {
                 outSub1[0] = States.COARSE_DIRT;

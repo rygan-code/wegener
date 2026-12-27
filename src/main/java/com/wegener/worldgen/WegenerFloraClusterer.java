@@ -539,8 +539,7 @@ public final class WegenerFloraClusterer {
         if (bh.is(Biomes.ERODED_BADLANDS)) return Profile.ERODED_BADLANDS_ARID;
         if (bh.is(Biomes.BADLANDS)) return Profile.BADLANDS_ARID;
         if (bh.is(Biomes.WOODED_BADLANDS)) return Profile.WOODED_BADLANDS;
-        if (bh.is(WegenerBiomes.EXTINCT_VOLCANO) || bh.is(WegenerBiomes.VOLCANIC_ISLAND)
-                || bh.is(Biomes.WINDSWEPT_HILLS) || bh.is(Biomes.WINDSWEPT_GRAVELLY_HILLS)
+        if (bh.is(Biomes.WINDSWEPT_HILLS) || bh.is(Biomes.WINDSWEPT_GRAVELLY_HILLS)
                 || bh.is(Biomes.WINDSWEPT_FOREST)) {
             return Profile.SPARSE_HILLS;
         }

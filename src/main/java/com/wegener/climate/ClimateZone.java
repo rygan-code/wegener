@@ -71,11 +71,9 @@ public enum ClimateZone {
     JAGGED_PEAKS("minecraft:jagged_peaks", Cat.ALPINE | Cat.COLD_SNOW | Cat.COLD_SLOPE_SNOW | Cat.ALPINE_TREELESS_SNOW | Cat.VOLCANO_TREELESS_SNOW, Cat.NEG_INF, -5.0, 120.0, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
     FROZEN_PEAKS("minecraft:frozen_peaks", Cat.ALPINE | Cat.COLD_SNOW | Cat.COLD_SLOPE_SNOW | Cat.ALPINE_TREELESS_SNOW | Cat.VOLCANO_TREELESS_SNOW, Cat.NEG_INF, -10.0, 120.0, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF, Cat.NEG_INF, Cat.POS_INF),
     MUSHROOM_FIELDS("minecraft:mushroom_fields", 0),
-    // 0082 火山（模组自定义群系，data/wegener/worldgen/biome）
+    // 0082 火山（模组自定义群系，data/wegener/worldgen/biome；休眠火山与火山海岛交还气候与 Geology.VOLC 岩性）
     ACTIVE_VOLCANO("wegener:active_volcano", Cat.VOLCANO),
-    EXTINCT_VOLCANO("wegener:extinct_volcano", Cat.VOLCANO),
-    GEOTHERMAL_CALDERA("wegener:geothermal_caldera", Cat.VOLCANO),   // 0090 黄石型：破火山口熔岩高原（松林、草甸、热泉；陡壁彩色蚀变岩）
-    VOLCANIC_ISLAND("wegener:volcanic_island", Cat.VOLCANO);
+    GEOTHERMAL_CALDERA("wegener:geothermal_caldera", Cat.VOLCANO);   // 0090 黄石型：破火山口熔岩高原（松林、草甸、热泉；陡壁彩色蚀变岩）
 
     private static final class Cat {
         static final double NEG_INF = Double.NEGATIVE_INFINITY;
@@ -164,7 +162,7 @@ public enum ClimateZone {
     /** 判断给定群系是否属于任意海洋/深海/海底地形分带。 */
     public static boolean isOcean(ClimateZone z) { return z != null && z.isOcean(); }
 
-    /** 判断给定群系是否属于火山家族（活/死火山、地热破火山口、火山海岛）。 */
+    /** 判断给定群系是否属于火山家族（活火山、地热破火山口）。 */
     public static boolean isVolcano(ClimateZone z) { return z != null && z.isVolcano(); }
 
     /** 判断给定群系是否属于海岸带（沙滩/积雪沙滩/石岸）。 */

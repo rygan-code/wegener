@@ -755,7 +755,9 @@ final class MeanderEngine {
         if (dnH < SEA + 1.8 || dnH > 118.0) return false;
         HCell dn = HydroSolver.cell(st, dnx, dnz);
         if (!dn.river || dn.wash || dn.lake || dn.dryLake || dn.karst || dn.dir < 0 || !Double.isFinite(dn.level)) return false;
-        if (c.level - dn.level > 3.2 || KarstAndMarshHost.marshCellAt(st, dnx, dnz) != null || KarstAndMarshHost.isKarstStaticCandidate(st, dnx, dnz)) return false;
+        double lvC2 = HydroSolver.cellLevelPass2(st, cx, cz);
+        double lvDn2 = HydroSolver.cellLevelPass2(st, dnx, dnz);
+        if (lvC2 - lvDn2 > 3.2 || KarstAndMarshHost.marshCellAt(st, dnx, dnz) != null || KarstAndMarshHost.isKarstStaticCandidate(st, dnx, dnz)) return false;
 
         return dominantPlainInflow(st, cx, cz) != null;
     }
@@ -872,11 +874,13 @@ final class MeanderEngine {
             p0xA[m] = 0.5 * (uxS + cenX[m]); p0zA[m] = 0.5 * (uzS + cenZ[m]);
             p1xA[m] = cenX[m]; p1zA[m] = cenZ[m];
             p2xA[m] = 0.5 * (cenX[m] + dxS); p2zA[m] = 0.5 * (cenZ[m] + dzS);
-            l1A[m] = hcA[m].level;
+            double lvM = HydroSolver.cellLevelPass2(st, subX[m], subZ[m]);
+            double lvD = (m == K - 1) ? HydroSolver.cellLevelPass2(st, dnCx, dnCz) : HydroSolver.cellLevelPass2(st, subX[m + 1], subZ[m + 1]);
+            l1A[m] = lvM;
             l0A[m] = (m == 0)
-                ? HydroSolver.midLevel(st, uCell.level, hcA[m].level, inCxA[m], inCzA[m], uCell.dir, 0.5 * (hcA[m].q + uCell.q))
+                ? HydroSolver.midLevel(st, HydroSolver.cellLevelPass2(st, inCxA[m], inCzA[m]), lvM, inCxA[m], inCzA[m], uCell.dir, 0.5 * (hcA[m].q + uCell.q))
                 : l2A[m - 1];
-            l2A[m] = HydroSolver.midLevel(st, hcA[m].level, dCell.level, subX[m], subZ[m], hcA[m].dir, 0.5 * (hcA[m].q + dCell.q));
+            l2A[m] = HydroSolver.midLevel(st, lvM, lvD, subX[m], subZ[m], hcA[m].dir, 0.5 * (hcA[m].q + dCell.q));
             q0A[m] = Math.max(0.0, uCell.q);
             q2A[m] = Math.max(0.0, hcA[m].q);
             q1A[m] = 0.5 * (q0A[m] + q2A[m]);
@@ -1865,6 +1869,73 @@ final class MeanderEngine {
         }
         boolean posDom = maxPos >= maxNeg;
         return new double[]{posDom ? maxPos : maxNeg, posDom ? maxNeg : maxPos, posDom ? kPos : kNeg};
+    }
+
+    /** 若折线上所有分段距 (wx,wz) 均 ≥ √limit2 则提前返回 -1（与 closestOnPoly 100% 位等价）。 */
+    static int closestOnPolyBounded(Poly pl, double wx, double wz, double limit2, double[] out) {
+        double[] xs = pl.xs, zs = pl.zs, invSl2 = pl.invSl2;
+        int nSeg = xs.length - 1, bi = -1;
+        double bd2 = limit2, bu = 0;
+        int chunks = pl.chunks;
+        if (chunks <= 2) {
+            for (int k = 0; k < nSeg; k++) {
+                double ax = xs[k], az = zs[k];
+                double ex = xs[k + 1] - ax, ez = zs[k + 1] - az;
+                double isl2 = invSl2[k];
+                double u = isl2 <= 0.0 ? 0.0 : Math.max(0.0, Math.min(1.0, ((wx - ax) * ex + (wz - az) * ez) * isl2));
+                double px = ax + ex * u - wx, pz = az + ez * u - wz, d2 = px * px + pz * pz;
+                if (d2 < bd2) { bd2 = d2; bi = k; bu = u; }
+            }
+            if (bi < 0) return -1;
+            out[0] = bd2;
+            out[1] = bu;
+            return bi;
+        }
+        double[] cMinX = pl.cMinX, cMaxX = pl.cMaxX, cMinZ = pl.cMinZ, cMaxZ = pl.cMaxZ;
+        int bestG = -1;
+        double bestG2 = limit2;
+        for (int g = 0; g < chunks; g++) {
+            double gx = wx < cMinX[g] ? cMinX[g] - wx : (wx > cMaxX[g] ? wx - cMaxX[g] : 0.0);
+            double gz = wz < cMinZ[g] ? cMinZ[g] - wz : (wz > cMaxZ[g] ? wz - cMaxZ[g] : 0.0);
+            double g2 = gx * gx + gz * gz;
+            if (g2 < bestG2) {
+                bestG2 = g2; bestG = g;
+                if (g2 == 0.0) break;
+            }
+        }
+        if (bestG < 0) return -1;
+        int k0b = bestG * POLY_CHUNK, k1b = Math.min(nSeg, k0b + POLY_CHUNK);
+        for (int k = k0b; k < k1b; k++) {
+            double ax = xs[k], az = zs[k];
+            double ex = xs[k + 1] - ax, ez = zs[k + 1] - az;
+            double isl2 = invSl2[k];
+            double u = isl2 <= 0.0 ? 0.0 : Math.max(0.0, Math.min(1.0, ((wx - ax) * ex + (wz - az) * ez) * isl2));
+            double px = ax + ex * u - wx, pz = az + ez * u - wz, d2 = px * px + pz * pz;
+            if (d2 < bd2) { bd2 = d2; bi = k; bu = u; }
+        }
+        double tol = bi >= 0 ? (bd2 * (1.0 + 1e-12) + 1e-12) : limit2;
+        for (int g = 0; g < chunks; g++) {
+            if (g == bestG) continue;
+            double gx = wx < cMinX[g] ? cMinX[g] - wx : (wx > cMaxX[g] ? wx - cMaxX[g] : 0.0);
+            double gz = wz < cMinZ[g] ? cMinZ[g] - wz : (wz > cMaxZ[g] ? wz - cMaxZ[g] : 0.0);
+            if (gx * gx + gz * gz > tol) continue;
+            int k0 = g * POLY_CHUNK, k1 = Math.min(nSeg, k0 + POLY_CHUNK);
+            for (int k = k0; k < k1; k++) {
+                double ax = xs[k], az = zs[k];
+                double ex = xs[k + 1] - ax, ez = zs[k + 1] - az;
+                double isl2 = invSl2[k];
+                double u = isl2 <= 0.0 ? 0.0 : Math.max(0.0, Math.min(1.0, ((wx - ax) * ex + (wz - az) * ez) * isl2));
+                double px = ax + ex * u - wx, pz = az + ez * u - wz, d2 = px * px + pz * pz;
+                if (d2 < bd2 || (bi >= 0 && d2 == bd2 && k < bi)) {
+                    bd2 = d2; bi = k; bu = u;
+                    tol = bd2 * (1.0 + 1e-12) + 1e-12;
+                }
+            }
+        }
+        if (bi < 0) return -1;
+        out[0] = bd2;
+        out[1] = bu;
+        return bi;
     }
 
     static int closestOnPoly(Poly pl, double wx, double wz, double[] out) {

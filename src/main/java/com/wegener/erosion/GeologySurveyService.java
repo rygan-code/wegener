@@ -49,7 +49,7 @@ public final class GeologySurveyService {
     private static final ThreadLocal<double[]> TERRACE_SCRATCH = ThreadLocal.withInitial(() -> new double[12]);
 
     private static final String[] LANDFORM_LOCATE_CODES = {
-        "active_volcano_core", "caldera", "travertine_terrace", "lava_flow", "cenote",
+        "active_volcano_core", "extinct_volcano", "volcanic_island", "caldera", "travertine_terrace", "lava_flow", "cenote",
         "salt_playa", "coral_atoll", "blue_hole", "seamount_guyot", "cold_seep",
         "glacial_cirque", "glacial_piedmont", "piedmont_spring", "oxbow_lake", "great_marsh",
         "kettle_lake", "roche_moutonnee", "kopje", "drowned_karst", "karst_tower",
@@ -133,6 +133,22 @@ public final class GeologySurveyService {
         if (MacroTerrain.inActiveVolcanoCore(x, z)) list.add("active_volcano_core");
         double[] caldera = MacroTerrain.calderaAt(x, z);
         if (caldera != null) list.add("caldera");
+        if (hFinal >= 63.0) {
+            boolean foundExtinct = false, foundVolcIsl = false;
+            for (double[] vo : MacroTerrain.volcanoCandidates(x, z)) {
+                if (vo.length > 7 && vo[7] == 2) continue;
+                double vdx = x - vo[0], vdz = z - vo[1];
+                double q = Math.hypot(vdx, vdz) / vo[2];
+                if (q >= 1.0) continue;
+                int kind = MacroTerrain.volcanoKind((int) vo[4]);
+                if (vo[5] > 0.5 && q < 0.85) foundVolcIsl = true;
+                if (kind != MacroTerrain.VOLC_ACTIVE && q < (vo[5] > 0.5 ? 0.45 : 0.60) && hFinal >= 68.0) {
+                    foundExtinct = true;
+                }
+            }
+            if (foundExtinct) list.add("extinct_volcano");
+            if (foundVolcIsl) list.add("volcanic_island");
+        }
         if (Geothermal.evalTerraceColumn(seed, x, z, caldera, TERRACE_SCRATCH.get())) list.add("travertine_terrace");
         if (VolcanicLavaFlows.sample(seed, x, z) != null) list.add("lava_flow");
         String micro = BiomeMicroLandforms.detectMicroLandform(seed, x, z);
@@ -232,6 +248,8 @@ public final class GeologySurveyService {
     public static String landformLabelZh(String code) {
         return switch (code) {
             case "active_volcano_core" -> "活火山岩浆通道核心";
+            case "extinct_volcano" -> "死火山锥";
+            case "volcanic_island" -> "大洋火山岛";
             case "caldera" -> "破火山口地热系统";
             case "travertine_terrace" -> "地热钙华阶地";
             case "lava_flow" -> "火山玄武岩熔岩流";
@@ -891,6 +909,7 @@ public final class GeologySurveyService {
                 return confirmVisibleLandform(code, px, pz, startX, startZ);
             });
             case "active_volcano_core" -> locateVolcanoFeature(seed, code, startX, startZ, maxRadius, deadlineNs, abortCheck);
+            case "extinct_volcano", "volcanic_island" -> locateVolcanoFeature(seed, code, startX, startZ, maxRadius, deadlineNs, abortCheck);
             case "caldera" -> locateVolcanoFeature(seed, code, startX, startZ, maxRadius, deadlineNs, abortCheck);
             case "lava_flow" -> locateVolcanoFeature(seed, code, startX, startZ, maxRadius, deadlineNs, abortCheck);
             case "cenote", "kettle_lake", "roche_moutonnee", "kopje" ->
@@ -968,6 +987,18 @@ public final class GeologySurveyService {
                         LocateResult r = confirmVisibleLandform(code, vx, vz, startX, startZ);
                         if (r != null) return r;
                     }
+                } else if ("extinct_volcano".equals(code)) {
+                    if (vo.length > 7 && vo[7] == 2) continue;
+                    if (MacroTerrain.volcanoKind((int) vo[4]) == MacroTerrain.VOLC_ACTIVE) continue;
+                    LocateResult r = confirmVisibleLandform(code, vx, vz, startX, startZ);
+                    if (r != null) return r;
+                } else if ("volcanic_island".equals(code)) {
+                    if ((vo.length > 7 && vo[7] == 2) || vo[5] <= 0.5) continue;
+                    LocateResult r = confirmVisibleLandform(code, vx, vz, startX, startZ);
+                    if (r != null) return r;
+                    int fx = (int) Math.round(vo[0] + vo[2] * 0.25);
+                    LocateResult rf = confirmVisibleLandform(code, fx, vz, startX, startZ);
+                    if (rf != null) return rf;
                 } else {
                     if (vo[4] >= 0.5) continue;
                     double maxR = vo[2] * 0.72;

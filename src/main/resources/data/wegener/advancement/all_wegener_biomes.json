@@ -19,12 +19,6 @@
         "event": "biome_boreal_bog"
       }
     },
-    "biome_extinct_volcano": {
-      "trigger": "wegener:geology_event",
-      "conditions": {
-        "event": "biome_extinct_volcano"
-      }
-    },
     "biome_forest_tundra": {
       "trigger": "wegener:geology_event",
       "conditions": {
@@ -78,12 +72,6 @@
       "conditions": {
         "event": "biome_tundra"
       }
-    },
-    "biome_volcanic_island": {
-      "trigger": "wegener:geology_event",
-      "conditions": {
-        "event": "biome_volcanic_island"
-      }
     }
   },
   "display": {
@@ -108,9 +96,6 @@
     ],
     [
       "biome_boreal_bog"
-    ],
-    [
-      "biome_extinct_volcano"
     ],
     [
       "biome_forest_tundra"
@@ -138,9 +123,6 @@
     ],
     [
       "biome_tundra"
-    ],
-    [
-      "biome_volcanic_island"
     ]
   ],
   "rewards": {

@@ -216,9 +216,7 @@ public final class WegenerBiomeLocator {
             boolean wantSnowyBeach = targetZones.contains(ClimateZone.SNOWY_BEACH);
             boolean wantStonyShore = targetZones.contains(ClimateZone.STONY_SHORE);
             boolean wantCaldera = targetZones.contains(ClimateZone.GEOTHERMAL_CALDERA);
-            boolean wantNonCalderaVolc = targetZones.contains(ClimateZone.ACTIVE_VOLCANO)
-                || targetZones.contains(ClimateZone.EXTINCT_VOLCANO)
-                || targetZones.contains(ClimateZone.VOLCANIC_ISLAND);
+            boolean wantActiveVolc = targetZones.contains(ClimateZone.ACTIVE_VOLCANO);
 
             int[] probeBudget = {2400};
             if (wantGreatMarsh) {
@@ -236,7 +234,7 @@ public final class WegenerBiomeLocator {
             if (hasMushroom) {
                 locateMushroomFields(ox, oy, oz, effRadius, spec, minYBlock, maxYBlock, deadlineNs, probeBudget, best);
             }
-            if (wantNonCalderaVolc) {
+            if (wantActiveVolc) {
                 locateVolcano(ox, oy, oz, effRadius, spec, minYBlock, maxYBlock, deadlineNs, probeBudget, best);
             }
             if (wantCaldera) {
@@ -872,14 +870,12 @@ public final class WegenerBiomeLocator {
         });
     }
 
-    /** 定位器 F：活/休眠火山与火山海岛（按 1000 格登记窗直接索引；以单座火山坐标去重避免同链共享键互相遮蔽）。 */
+    /** 定位器 F：活火山（按 1000 格登记窗直接索引；以单座火山坐标去重避免同链共享键互相遮蔽）。 */
     private static void locateVolcano(int ox, int oy, int oz, int effRadius, SearchSpec spec,
                                       int minYBlock, int maxYBlock, long deadlineNs,
                                       int[] probeBudget, BestHit best) {
         EnumSet<ClimateZone> targetZones = spec.targetZones();
-        boolean wantActive = targetZones.contains(ClimateZone.ACTIVE_VOLCANO);
-        boolean wantExtinct = targetZones.contains(ClimateZone.EXTINCT_VOLCANO);
-        boolean wantIsland = targetZones.contains(ClimateZone.VOLCANIC_ISLAND);
+        if (!targetZones.contains(ClimateZone.ACTIVE_VOLCANO)) return;
         double effRadiusSq = (double) effRadius * effRadius;
         Set<Long> seen = new HashSet<>();
 
@@ -891,16 +887,9 @@ public final class WegenerBiomeLocator {
                 if (!seen.add(siteKey)) continue;
                 boolean isCaldera = vo.length > 7 && vo[7] == 2;
                 if (isCaldera) continue;
-                int kind = MacroTerrain.volcanoKind((int) vo[4]);
-                if (kind == MacroTerrain.VOLC_OLD) continue;
-                boolean active = kind == MacroTerrain.VOLC_ACTIVE;
-                boolean island = vo[5] > 0.5;
-                if (active && !(wantActive || (island && wantIsland))) continue;
-                if (!active && !wantExtinct) continue;
+                if (MacroTerrain.volcanoKind((int) vo[4]) != MacroTerrain.VOLC_ACTIVE) continue;
                 double r = vo[2];
-                double[] fracs = (island && wantIsland && !wantActive)
-                    ? new double[]{0.28, 0.34, 0.40, 0.20}
-                    : (active ? new double[]{0.0, 0.08, 0.20, 0.34} : new double[]{0.0, 0.08, 0.16, 0.24});
+                double[] fracs = new double[]{0.0, 0.08, 0.20, 0.34};
                 for (double frac : fracs) {
                     if (frac == 0.0) {
                         if (tryProbePoint(vo[0], vo[1], ox, oy, oz, effRadiusSq, spec,
