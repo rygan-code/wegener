@@ -3,6 +3,7 @@ package com.wegener.worldgen;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.Drainage;
 import com.wegener.erosion.MacroErosion;
+import com.wegener.hydro.MacroGroundwater;
 import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.Geology;
 import com.wegener.terrain.Relief;
@@ -1376,16 +1377,19 @@ final class CavernFieldPlanner {
             double poro = Math.max(g[Geology.SED], g[Geology.CARBONATE]);
             if (poro >= 0.24 && hash01(seed, ax, ay, az, 0) < AQ_KEEP * (0.45 + 0.90 * poro)) {
                 double p = MacroClimate.precipitation(acx, acz);
-                if (p >= 0.14 || MacroHydro.riverEdgeDistance(acx, acz) <= 140.0) {
+                double wtElev = MacroGroundwater.waterTableElevation(acx, acz, hSurf);
+                // 仅在真实潜水面以下饱水带生成封闭含水层腔体（干旱高地潜水面深埋则自动抑制浅水泡，不提高总密度、不淹普通干洞）
+                if (acy - ry + 2.0 <= wtElev && (p >= 0.14 || MacroHydro.riverEdgeDistance(acx, acz) <= 140.0 || wtElev >= acy)) {
                     double rx = 22.0 + 8.0 * hash01(seed, ax, ay, az, 3);
                     double rz = 22.0 + 8.0 * hash01(seed, ax, ay, az, 5);
                     double minFootprintH = Math.min(hSurf, Math.min(
                         Math.min(MacroTerrain.height(acx + rx, acz), MacroTerrain.height(acx - rx, acz)),
                         Math.min(MacroTerrain.height(acx, acz + rz), MacroTerrain.height(acx, acz - rz)))) - 6.0;
                     if (minFootprintH - 16.0 > acy + ry) {
-                        double maxWaterY = minFootprintH - (16.0 + 48.0 * g[Geology.ARID]);
+                        double maxWaterY = Math.min(wtElev, minFootprintH - 16.0);
                         if (acy - ry + 2.0 <= maxWaterY) {
-                            double waterLv = Math.min(maxWaterY, acy - ry + 2.0 * ry * (0.35 + 0.50 * Math.min(1.0, p / 0.65)));
+                            double fillFrac = 0.35 + 0.50 * Math.min(1.0, p / 0.65);
+                            double waterLv = Math.min(maxWaterY, acy - ry + 2.0 * ry * fillFrac);
                             res = new double[]{acx, acy, acz, rx, ry, rz, waterLv};
                         }
                     }

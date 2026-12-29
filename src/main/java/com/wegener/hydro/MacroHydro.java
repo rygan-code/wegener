@@ -393,6 +393,8 @@ public final class MacroHydro {
         final boolean karstResurg;
         final boolean dnKarst;
         final boolean karstHead;
+        final boolean glacialPortal;
+        final double glacialMeltQ;
         final boolean inIsSpillLake;
         final long ownOutflowLakeAnchor;
         final double lakeExitT;
@@ -463,6 +465,18 @@ public final class MacroHydro {
                       boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib,
                       boolean headTaperWidth, boolean washTermEnd, boolean deltaBranched, Poly reusePl,
                       boolean karstResurg, boolean dnKarst, boolean karstHead) {
+            this(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz, isCubic,
+                p0x, p0z, c1x, c1z, c2x, c2z, p2x, p2z, l0, l1, l2, q0, q1, q2, wash, c, est, taper, jn,
+                straitPiece, isHead, losingEnd, isConfluenceTrib, headTaperWidth, washTermEnd, deltaBranched, reusePl,
+                karstResurg, dnKarst, karstHead, false, 0.0);
+        }
+
+        Piece(State st, int ownerCx, int ownerCz, int inCx, int inCz, int outCx, int outCz, boolean isCubic,
+                      double p0x, double p0z, double c1x, double c1z, double c2x, double c2z, double p2x, double p2z,
+                      double l0, double l1, double l2, double q0, double q1, double q2, boolean wash, HCell c, double est, int taper, double[] jn,
+                      boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib,
+                      boolean headTaperWidth, boolean washTermEnd, boolean deltaBranched, Poly reusePl,
+                      boolean karstResurg, boolean dnKarst, boolean karstHead, boolean glacialPortal, double glacialMeltQ) {
             this.ownerCx = ownerCx; this.ownerCz = ownerCz;
             this.inCx = inCx; this.inCz = inCz; this.outCx = outCx; this.outCz = outCz;
             this.ownerMinX = ownerCx * (double) CELL; this.ownerMaxX = this.ownerMinX + CELL;
@@ -486,6 +500,8 @@ public final class MacroHydro {
             this.karstResurg = karstResurg && !wash;
             this.dnKarst = dnKarst && !wash;
             this.karstHead = karstHead && !wash;
+            this.glacialPortal = glacialPortal && !wash && isHead;
+            this.glacialMeltQ = this.glacialPortal ? Math.max(0.0, glacialMeltQ) : 0.0;
             this.pl = reusePl != null ? reusePl : (isCubic
                 ? MeanderEngine.polyCubic(st, p0x, p0z, c1x, c1z, c2x, c2z, p2x, p2z, q0, q1, q2, est, wash, c.q, taper, jn,
                     ownerCx, ownerCz, inCx, inCz, outCx, outCz)
@@ -664,7 +680,9 @@ public final class MacroHydro {
             this.sf1 = 0.5 * (this.sf0 + this.sf2);
             this.sedFlux = this.sf2;
             double qI2 = !wash ? HydroSolver.cellIceFlux(ownerCx, ownerCz) : 0.0;
-            double qI0 = (!wash && hasInCell) ? HydroSolver.cellIceFlux(inCx, inCz) : qI2;
+            double qI0 = (!wash && hasInCell)
+                ? HydroSolver.cellIceFlux(inCx, inCz)
+                : (!wash ? HydroSolver.maxUpstreamIceFlux(st, ownerCx, ownerCz) : 0.0);
             this.qIce = Math.max(qI0, qI2);
             boolean lowAny = !(l0 >= SEA + 75 && l1 >= SEA + 75 && l2 >= SEA + 75);
             double t0 = 0.0, p0c = 0.0, t1 = 0.0, p1c = 0.0, t2 = 0.0, p2c = 0.0;
@@ -1601,6 +1619,10 @@ public final class MacroHydro {
 
     public static java.util.List<double[]> karstRiverHeadwatersNear(double minX, double minZ, double maxX, double maxZ, double margin) {
         return KarstAndMarshHost.karstRiverHeadwatersNear(minX, minZ, maxX, maxZ, margin);
+    }
+
+    public static java.util.List<double[]> glacialPortalHeadwatersNear(double minX, double minZ, double maxX, double maxZ, double margin) {
+        return KarstAndMarshHost.glacialPortalHeadwatersNear(minX, minZ, maxX, maxZ, margin);
     }
 
     public static MarshCell marshCellAt(int cx, int cz) { return KarstAndMarshHost.marshCellAt(cx, cz); }

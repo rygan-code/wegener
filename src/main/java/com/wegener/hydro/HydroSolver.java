@@ -87,7 +87,9 @@ final class HydroSolver {
         if (cached != null) return cached == ChannelNetwork.NO_HEADWATER ? null : cached;
         HCell c = cell(st, cx, cz);
         double[] res = ChannelNetwork.NO_HEADWATER;
-        if (c.river && !c.wash && c.dir >= 0 && c.dir <= 7 && MacroLakes.findSpillingLakeNeighbor(st, cx, cz) < 0) {
+        if (c.river && !c.wash && c.dir >= 0 && c.dir <= 7
+                && !ChannelNetwork.isSubmergedForeignHead(st, cx, cz)
+                && MacroLakes.findSpillingLakeNeighbor(st, cx, cz) < 0) {
             int mask = ChannelNetwork.d8InMask(st, cx, cz);
             boolean hasUpRiver = false;
             int cnt = 0;
@@ -97,7 +99,12 @@ final class HydroSolver {
                 if ((mask & (1 << u)) == 0) continue;
                 int ux = cx - NEIGHBORS[u][0], uz = cz - NEIGHBORS[u][1];
                 HCell up = cell(st, ux, uz);
-                if (((up.river && !up.wash) || up.karst) && up.dir == u) {
+                if (up.river && !up.wash && up.dir == u) {
+                    if (ChannelNetwork.isSubmergedForeignHead(st, ux, uz)) continue;
+                    hasUpRiver = true;
+                    break;
+                }
+                if ((up.karst || (up.wash && !up.river)) && up.dir == u) {
                     hasUpRiver = true;
                     break;
                 }
@@ -154,9 +161,14 @@ final class HydroSolver {
                 }
                 double[] rw = null;
                 double qHead = Math.max(0.0, c.q);
+                boolean skipHeadFeeders = false;
                 Piece[] pcs = ChannelNetwork.cellPieces(st, cx, cz);
                 for (Piece pc : pcs) {
                     if (pc.isHead && !pc.wash && pc.pl != null && pc.pl.xs.length >= 2) {
+                        if (pc.karstHead || pc.karstResurg || pc.glacialPortal) {
+                            skipHeadFeeders = true;
+                            break;
+                        }
                         rw = ChannelNetwork.unwarp(st, pc.pl.xs[0], pc.pl.zs[0]);
                         double[] rw1 = ChannelNetwork.unwarp(st, pc.pl.xs[1], pc.pl.zs[1]);
                         double ddx = rw1[0] - rw[0], ddz = rw1[1] - rw[1];
@@ -167,35 +179,16 @@ final class HydroSolver {
                         break;
                     }
                 }
-                if (rw == null) {
-                    for (Piece pc : pcs) {
-                        if (!pc.wash && pc.pl != null && pc.pl.xs.length >= 2) {
-                            int mid = pc.pl.xs.length / 2;
-                            rw = ChannelNetwork.unwarp(st, pc.pl.xs[mid], pc.pl.zs[mid]);
-                            int prev = Math.max(0, mid - 1);
-                            int next = Math.min(pc.pl.xs.length - 1, mid + 1);
-                            double[] rA = ChannelNetwork.unwarp(st, pc.pl.xs[prev], pc.pl.zs[prev]);
-                            double[] rB = ChannelNetwork.unwarp(st, pc.pl.xs[next], pc.pl.zs[next]);
-                            double ddx = rB[0] - rA[0], ddz = rB[1] - rA[1];
-                            if (ddx * ddx + ddz * ddz > 1e-6) {
-                                dnAng = Math.atan2(ddz, ddx);
-                            }
-                            if (pc.q0 > 0.0) qHead = pc.q0;
-                            break;
-                        }
+                if (!skipHeadFeeders && rw != null) {
+                    double wTot = 0.0;
+                    for (int k = 0; k < nOut; k++) wTot += branchW[k];
+                    double[] qShares = new double[3];
+                    if (wTot > 1e-9 && qHead > 0.0) {
+                        for (int k = 0; k < nOut; k++) qShares[k] = qHead * (branchW[k] / wTot);
                     }
+                    double lvHead = cellLevelPass2(st, cx, cz);
+                    res = new double[]{rw[0], rw[1], nOut, angs[0], angs[1], angs[2], Double.isFinite(lvHead) ? lvHead : c.level, dnAng, qHead, qShares[0], qShares[1], qShares[2]};
                 }
-                if (rw == null) {
-                    rw = ChannelNetwork.unwarp(st, HydroState.cellCenter(cx), HydroState.cellCenter(cz));
-                }
-                double wTot = 0.0;
-                for (int k = 0; k < nOut; k++) wTot += branchW[k];
-                double[] qShares = new double[3];
-                if (wTot > 1e-9 && qHead > 0.0) {
-                    for (int k = 0; k < nOut; k++) qShares[k] = qHead * (branchW[k] / wTot);
-                }
-                double lvHead = cellLevelPass2(st, cx, cz);
-                res = new double[]{rw[0], rw[1], nOut, angs[0], angs[1], angs[2], Double.isFinite(lvHead) ? lvHead : c.level, dnAng, qHead, qShares[0], qShares[1], qShares[2]};
             }
         }
         if (st.headwaters.size() > CACHE_MAX) st.headwaters.clear();
@@ -1164,6 +1157,10 @@ final class HydroSolver {
             double[] ucc = cellClimate(st, ux, uz);
             if (uqs.length > 2 && uqs[2] > 0.5 && !isSecondaryShortMouthTributary(st, ux, uz, mx, mz)) {
                 rivBranches++;
+            } else if (((uqs.length > 6 && uqs[6] >= 0.35)
+                        || qu >= riverNeed(ux, uz, ucc[0], ucc[4] / Math.max(15.0, ucc[3]), ucc[2]))
+                    && !MacroTerrain.hasActiveVolcanoConeWithinQ(HydroState.cellCenter(ux), HydroState.cellCenter(uz), 0.78)) {
+                washBranches++;
             } else if (!isSuppressPeakOrVolcano(HydroState.cellCenter(ux), HydroState.cellCenter(uz), InlandBasins.height(st, ux, uz))
                     && (ucc[0] < WASH_ARID || (ucc[4] / Math.max(15.0, ucc[3])) >= 1.55)
                     && quWash >= WASH_Q) {
@@ -1568,6 +1565,20 @@ final class HydroSolver {
         return fqs.length > 5 ? fqs[5] : 0.0;
     }
 
+    /** 河源格承接上游纯地形 D8 峰脊/冰盖格的更新世 LGM 冰通量（防止凸峰或现代冰盖阻断明流河源后截断下游峡湾 U 谷冰流继承）。 */
+    static double maxUpstreamIceFlux(State st, int cx, int cz) {
+        double maxIce = 0.0;
+        for (int d = 0; d < 8; d++) {
+            int ux = cx + NEIGHBORS[d][0], uz = cz + NEIGHBORS[d][1];
+            if (!flowsInto(st, ux, uz, cx, cz)) continue;
+            double[] uqs = flowPair(st, ux, uz);
+            if (uqs.length > 5 && uqs[5] > maxIce) {
+                maxIce = uqs[5];
+            }
+        }
+        return maxIce;
+    }
+
     /** 任意世界坐标的双线性连续 512m 守恒冰通量插值。 */
     public static double iceFluxAt(double x, double z) {
         State st = HydroState.state();
@@ -1633,10 +1644,18 @@ final class HydroSolver {
             long[] e = stack.pop();
             int x = (int) e[0], z = (int) e[1];
             long k = HydroState.key(x, z);
-            if (e[2] == 1) {   // 合并：单遍同步累积水量、上游产沙、霍顿超渗洪峰与 LGM 冰通量，再按各自分流规则扣减衰减
+            if (e[2] == 1) {   // 合并：单遍同步累积水量、上游产沙、霍顿超渗洪峰、LGM 冰通量及现代 ELA 冰川液/固相变守恒通量
                 double[] cc = cellClimate(st, x, z);
                 double pClim = cc[0], rNorm = cc[1], tCell = cc[2], pMm = cc[3], petMm = cc[4], amp = cc[5], runoffMm = cc[6];
-                double qIn = (runoffMm / MacroClimate.HYDRO_MM_UNIT) * AREA_UNIT;
+                double qLocalRaw = (runoffMm / MacroClimate.HYDRO_MM_UNIT) * AREA_UNIT;
+                double modBalMm = MacroClimate.glacierMassBalanceMm(tCell, amp, pMm, pMm);
+                double qAccIce = modBalMm > 0.0
+                    ? Math.min(qLocalRaw, (modBalMm / MacroClimate.HYDRO_MM_UNIT) * AREA_UNIT)
+                    : 0.0;
+                // 仅当净积累 >= 200 mm/yr 且至少一半本地产流锁为永久固相冰且无上游液态来水时，地表才被现代冰川实体封盖
+                boolean localGlacierCap = modBalMm >= 200.0 && qLocalRaw > 1e-6 && qAccIce >= 0.50 * qLocalRaw;
+                double qLocalLiq = Math.max(0.0, qLocalRaw - qAccIce);
+                double qIn = qLocalLiq;
                 double h = InlandBasins.height(st, x, z);
                 int dSelf = d8(st, x, z, h);
                 double dnStepDist = (dSelf >= 0 && (dSelf & 1) == 1) ? 1.41421356237 : 1.0;
@@ -1649,6 +1668,7 @@ final class HydroSolver {
                 double fSlope = 0.25 + 0.75 * HydroState.sstep01(dhDown / 6.0);
                 double qFlashIn = 0.52 * fBare * fConv * fSlope * Math.pow(pMm / (pMm + 180.0), 0.45) * AREA_UNIT;
                 double qIceIn = 0.0;
+                double qIceModIn = 0.0;
                 double sed = cellSedProduction(st, x, z, h, rNorm);
                 double sedKeep = cellSedKeep(st, x, z, h);
                 int inMask = (int) e[3];
@@ -1681,6 +1701,7 @@ final class HydroSolver {
                         sed += uqs[1] * sedKeep;
                         if (uqs.length > 4) qFlashIn += uqs[4];
                         if (uqs.length > 5) qIceIn += uqs[5];
+                        if (uqs.length > 6) qIceModIn += uqs[6];
                         if (uqs.length > 2 && uqs[2] > 0.5) {
                             hasUpPerennial = true;
                             perennialInCount++;
@@ -1693,6 +1714,20 @@ final class HydroSolver {
                     }
                 }
                 if (missing) continue;
+                // 现代冰川 ELA 液/固相变守恒：积累区(bal>0)锁入固态冰川 qIceModOut；消融带(bal<=0)按消融潜能融回液态水 qIn
+                double glacierMeltQ = 0.0;
+                double qIceModOut;
+                if (modBalMm > 0.0) {
+                    qIceModOut = qIceModIn + qAccIce;
+                } else if (qIceModIn > 0.0) {
+                    double meltCapQ = Math.max(0.0, (-modBalMm / MacroClimate.HYDRO_MM_UNIT) * AREA_UNIT);
+                    glacierMeltQ = Math.min(qIceModIn, meltCapQ);
+                    qIceModOut = qIceModIn - glacierMeltQ;
+                    qIn += glacierMeltQ;
+                } else {
+                    qIceModOut = 0.0;
+                }
+                boolean glacierBuried = localGlacierCap && qIn <= qLocalLiq + 1e-6;
                 boolean isKarst = false;
                 if (hasUpPerennial && perennialInCount == 1 && maxUpKarstLen < KARST_MAX_CELLS
                         && qIn >= KARST_CONDUIT_MIN_Q && qIn <= KARST_CONDUIT_MAX_Q
@@ -1708,7 +1743,7 @@ final class HydroSolver {
                 if (isKarst) {
                     double q = qIn * 0.98;
                     sed *= 0.35;
-                    pair = new double[]{q, sed, 1.0, maxUpKarstLen + 1.0, 0.0, qIce};
+                    pair = new double[]{q, sed, 1.0, maxUpKarstLen + 1.0, 0.0, qIce, qIceModOut, glacierMeltQ};
                 } else {
                     double loss = cellChannelLoss(st, x, z, qIn, pClim, pMm, petMm, tCell, hasUpPerennial || qIn >= 2.8);
                     // Wave 4E (Branch 10 护栏): 收缩内流湖暴露盐滩坡面上的常流入湖主河减弱蒸渗耗损，杜绝河道在盐滩上断头未入湖
@@ -1728,12 +1763,34 @@ final class HydroSolver {
                     if (q <= 1e-6) sed = 0.0;
                     boolean activeVolc = MacroTerrain.hasActiveVolcanoConeWithinQ(ccx, ccz, 0.78);
                     boolean ridgePeak = MacroTerrain.heightMacro(ccx, ccz) > h + MTN_SUPPRESS;
-                    boolean perennial = !activeVolc
-                        && ((hasUpPerennial && q >= SUSTAIN_Q) || (!ridgePeak && q >= riverNeed(x, z, pClim, phi, tCell)));
+                    // 第一性陆上地形凸度律（Montgomery-Dietrich）+ 现代冰川封盖门控：
+                    // 仅强辐射发散内陆凸峰（inMask == 0 && hDn >= SEA，且周围以陆地为主 landNb >= 5 且陆上邻域均降 >= 26 格，不含海面落差）与实体冰川积累区（glacierBuried）不直接起干流大河，
+                    // 平缓低地、海岸岬角陡岸、缓坡山地鞍部与宽平高原保留 512m 亚格汇流起河能力
+                    boolean perennial = false;
+                    if (!activeVolc) {
+                        if (hasUpPerennial && q >= SUSTAIN_Q) {
+                            perennial = true;
+                        } else if (!ridgePeak && !glacierBuried && q >= riverNeed(x, z, pClim, phi, tCell)) {
+                            boolean divergentSummit = false;
+                            if (inMask == 0 && dSelf >= 0 && dSelf <= 7 && hDn >= SEA) {
+                                double sumNbLand = 0.0;
+                                int landNb = 0;
+                                for (int d = 0; d < 8; d++) {
+                                    double nh = InlandBasins.height(st, x + NEIGHBORS[d][0], z + NEIGHBORS[d][1]);
+                                    if (nh >= SEA) {
+                                        sumNbLand += nh;
+                                        landNb++;
+                                    }
+                                }
+                                divergentSummit = landNb >= 5 && (h - sumNbLand / landNb) >= 26.0;
+                            }
+                            perennial = !divergentSummit;
+                        }
+                    }
                     double flatW = 1.0 - HydroState.sstep01(dhDown / 4.5);
                     double qFlash = Math.max(0.0, qFlashIn * (0.90 - 0.38 * flatW) - 0.35 * flatW * (1.0 - fSlope * 0.5));
                     if (!perennial && hasUpPerennial) qFlash = Math.max(qFlash, q);
-                    pair = new double[]{q, sed, perennial ? 1.0 : 0.0, 0.0, qFlash, qIce};
+                    pair = new double[]{q, sed, perennial ? 1.0 : 0.0, 0.0, qFlash, qIce, qIceModOut, glacierMeltQ};
                 }
                 localQS.put(k, pair);
                 st.qSed.put(k, pair);
@@ -1753,8 +1810,8 @@ final class HydroSolver {
                     HydroState.BasinBalance eb = MacroLakes.lakeBasinBalance(st, x, z, fl);
                     boolean isSpill = !eb.dry() && eb.qOut() > 0.0 && HydroState.rawKey(x, z) == eb.spillKey();
                     double[] pair = isSpill
-                        ? new double[]{eb.qOut(), eb.sedOut(), eb.qOut() >= SUSTAIN_Q ? 1.0 : 0.0, 0.0, 0.0, eb.qIceOut()}
-                        : new double[]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+                        ? new double[]{eb.qOut(), eb.sedOut(), eb.qOut() >= SUSTAIN_Q ? 1.0 : 0.0, 0.0, 0.0, eb.qIceOut(), 0.0, 0.0}
+                        : new double[]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
                     localQS.put(k, pair);
                     st.qSed.put(k, pair);
                     continue;
@@ -1790,7 +1847,7 @@ final class HydroSolver {
         double[] qs = st.qSed.get(root);
         if (qs != null) return qs;
         double[] cc0 = cellClimate(st, cx, cz);
-        return new double[]{(cc0[6] / MacroClimate.HYDRO_MM_UNIT) * AREA_UNIT, 0.0, 0.0, 0.0, 0.0, 0.0};
+        return new double[]{(cc0[6] / MacroClimate.HYDRO_MM_UNIT) * AREA_UNIT, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     }
 
     /** (ux,uz) 是否经 D8 流向 (x,z)（其自身流量未解时才展开——已解格由合并阶段吸收）。 */

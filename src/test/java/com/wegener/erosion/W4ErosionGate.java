@@ -282,7 +282,7 @@ public final class W4ErosionGate {
         // ⑩ 河/溪/湖干岸筑壁分级门禁（精确复刻 WegenerChunkGenerator.applyBankSealing：无限水提升 + 跌水波及 + 干岸 wallHeight = need - from + 1）
         int[] bwStats = scanBankWallsMultiSeed(
             new long[][]{{1000L, 0, 0}, {2115L, -4608, -4608}, {7L, 5120, 5120}, {42L, -3584, -4608}, {-7861301519670440826L, 0, 1536}},
-            45, 35);
+            55, 45);
         int bwEdges = bwStats[0], bwRiv4 = bwStats[1], bwCrk4 = bwStats[2], bwLake4 = bwStats[3], bwAny6 = bwStats[4], bwMaxH = bwStats[5];
         boolean bwOk = bwEdges >= 2500 && bwRiv4 == 0 && bwAny6 == 0 && (bwCrk4 + bwLake4) <= 2;
         System.out.printf("河溪筑壁  湿干岸边=%d 主河≥4=%d 小溪≥4=%d 湖岸≥4=%d 全局≥6=%d 最大壁高=%d %s%n",

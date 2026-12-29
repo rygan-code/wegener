@@ -168,12 +168,17 @@ public final class HydroConservationProbeTest {
                         }
                     }
 
-                    // Glacial / karst headwater: unpinched at t=0
-                    if (pc.isHead && !pc.headTaperWidth) {
+                    // Glacial / karst headwater: short natural portal flare (0.45 glacial / 0.55 karst at t=0, converging to full 1.0 Manning width past 32m)
+                    if (pc.isHead && !pc.headTaperWidth && !pc.karstResurg) {
                         evalEndHydraulics(pc, 0.0, pc.q0, 1.0, true, hydUp);
                         evalEndHydraulics(pc, 0.0, pc.q0, 1.0, false, hydDn);
+                        double minPortalScale = pc.karstHead ? 0.55 : 0.45;
+                        assertTrue(hydUp[0] >= Math.max(Discharge.HW0, hydDn[0] * minPortalScale) - 1e-6,
+                            String.format("Glacial/karst headwater over-pinched at (%d,%d): up=%.4f raw=%.4f", cx, cz, hydUp[0], hydDn[0]));
+                        evalEndHydraulics(pc, 0.30, pc.q0, 1.0, true, hydUp);
+                        evalEndHydraulics(pc, 0.30, pc.q0, 1.0, false, hydDn);
                         assertEquals(hydDn[0], hydUp[0], 1e-9,
-                            String.format("Glacial/karst headwater pinched at (%d,%d)", cx, cz));
+                            String.format("Glacial/karst headwater failed to reach full Manning width past flare at (%d,%d)", cx, cz));
                     }
 
                     // Giant river curvature clamp: |kap| * W < 0.72 in interior [0.18, 0.82]

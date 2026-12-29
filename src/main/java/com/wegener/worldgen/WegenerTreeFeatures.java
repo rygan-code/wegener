@@ -3,6 +3,8 @@ package com.wegener.worldgen;
 import com.mojang.serialization.Codec;
 import com.wegener.block.WegenerBlocks;
 import com.wegener.climate.MacroClimate;
+import com.wegener.erosion.MacroErosion;
+import com.wegener.hydro.MacroHydro;
 import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.util.GeoMath;
 import java.util.ArrayDeque;
@@ -45,33 +47,72 @@ public final class WegenerTreeFeatures {
         return st.is(Blocks.SAND) || st.is(Blocks.RED_SAND) || st.is(Blocks.GRAVEL);
     }
 
-    /** 统计四邻地基 [-1..+1] 落差范围内沙/砾边滩格数，≥2 即判定为河岸沙滩禁树带（供 Mixin 与廊林共用）。 */
+    /** 禁树直接基底：沙滩、砾石滩、岸缘砂岩/圆石、钙华/盐壳与岩浆块。 */
+    public static boolean isIllegalTreeSubstrate(BlockState st) {
+        return st.is(Blocks.SAND) || st.is(Blocks.RED_SAND) || st.is(Blocks.GRAVEL)
+            || st.is(Blocks.SANDSTONE) || st.is(Blocks.RED_SANDSTONE) || st.is(Blocks.COBBLESTONE)
+            || st.is(Blocks.CALCITE) || st.is(Blocks.WHITE_CONCRETE) || st.is(Blocks.MAGMA_BLOCK);
+    }
+
+    private static boolean isShoreRockSubstrate(BlockState st) {
+        return st.is(Blocks.SANDSTONE) || st.is(Blocks.RED_SANDSTONE) || st.is(Blocks.COBBLESTONE);
+    }
+
+    private static final ThreadLocal<double[]> LK_SCRATCH = ThreadLocal.withInitial(() -> new double[3]);
+
+    private static boolean isNearShoreSubstrateContext(int wx, int groundY, int wz) {
+        if (!MacroClimate.isBound() || !MacroHydro.isBound()) return false;
+        if (WegenerTreeEcology.isNearWaterwayBank(wx, wz)) return true;
+        if (MacroHydro.nearestWetLakeInfo(wx, wz, 24.0, LK_SCRATCH.get())) return true;
+        double[] lctx = MacroHydro.lakeShoreContext(wx, wz, groundY);
+        if (lctx != null && lctx.length >= 5 && lctx[4] <= 24.0 && groundY <= lctx[0] + 2.5) {
+            return true;
+        }
+        if (MacroErosion.pondRhoWithin(wx, wz, 1.5) < 1.5) return true;
+        return groundY <= 66 && MacroClimate.isNearCoastFast(wx, wz);
+    }
+
+    /** 统计四邻地基 [-1..+1] 落差范围内沙/砾及临水砂岩/圆石岸滩格数，≥2 即判定为沙滩/岸滩禁树带（供 Mixin 与廊林共用）。 */
     public static boolean hasSandyBankNeighbors(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
                                                 int wx, int groundY, int wz, boolean includeGravel,
                                                 BlockPos.MutableBlockPos bp) {
         int sandyNb = 0;
+        int shoreRockNb = 0;
+        boolean hasWaterNb = false;
         for (int[] d : DIRS4) {
             int nx = wx + d[0], nz = wz + d[1];
             for (int dy = 1; dy >= -1; dy--) {
                 BlockState ns = chunk != null
                     ? ChunkAccessUtil.readState(level, chunk, x0, z0, nx, groundY + dy, nz, bp)
                     : level.getBlockState(bp.set(nx, groundY + dy, nz));
-                if (ns.isAir() || (ns.canBeReplaced() && ns.getFluidState().isEmpty())) continue;
+                if (ns.isAir() || ns.is(Blocks.SNOW) || (ns.canBeReplaced() && ns.getFluidState().isEmpty())) continue;
                 if (ns.is(Blocks.SAND) || ns.is(Blocks.RED_SAND) || (includeGravel && ns.is(Blocks.GRAVEL))) {
                     sandyNb++;
+                } else if (isShoreRockSubstrate(ns)) {
+                    shoreRockNb++;
+                } else if (!ns.getFluidState().isEmpty()) {
+                    hasWaterNb = true;
                 }
                 break;
             }
             if (sandyNb >= 2) return true;
         }
+        if (sandyNb + shoreRockNb >= 2) {
+            if (sandyNb >= 1 || hasWaterNb) return true;
+            return isNearShoreSubstrateContext(wx, groundY, wz);
+        }
         return false;
     }
 
-    /** 统一河岸沙滩禁树判定（供 {@code TreeFeatureMixin} 调用，{@code treeOrigin} 为树苗/树干底格）。 */
+    /** 统一全地表沙砾岸滩与非法基底禁树判定（供 {@code TreeFeatureMixin} 与定制树种调用，{@code treeOrigin} 为树干底格）。 */
     public static boolean isBlockedBySandBeach(WorldGenLevel level, BlockPos treeOrigin, boolean is2x2Footprint) {
         BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
         int ox = treeOrigin.getX(), oy = treeOrigin.getY(), oz = treeOrigin.getZ();
-        if (isSandOrGravel(level.getBlockState(bp.set(ox, oy - 1, oz)))) {
+        BlockState below = level.getBlockState(bp.set(ox, oy - 1, oz));
+        if (below.isAir() || (below.canBeReplaced() && below.getFluidState().isEmpty())) {
+            below = level.getBlockState(bp.set(ox, oy - 2, oz));
+        }
+        if (isIllegalTreeSubstrate(below)) {
             return true;
         }
         if (is2x2Footprint) {
@@ -81,21 +122,24 @@ public final class WegenerTreeFeatures {
                     if (st.isAir() || (st.canBeReplaced() && st.getFluidState().isEmpty())) {
                         st = level.getBlockState(bp.set(ox + dx, oy - 2, oz + dz));
                     }
-                    if (!st.getFluidState().isEmpty() || isSandOrGravel(st)) {
+                    if (!st.getFluidState().isEmpty() || isIllegalTreeSubstrate(st)) {
                         return true;
                     }
                 }
             }
         }
-        if (WegenerTreeEcology.isNearWaterwayBank(ox, oz)) {
-            return hasSandyBankNeighbors(level, null, 0, 0, ox, oy - 1, oz, false, bp);
+        if (hasSandyBankNeighbors(level, null, 0, 0, ox, oy - 1, oz, true, bp)) {
+            return true;
         }
-        return false;
+        return is2x2Footprint && hasSandyBankNeighbors(level, null, 0, 0, ox + 1, oy - 1, oz + 1, true, bp);
     }
 
-    /** 河岸廊林沙滩禁树判定（供 {@code WegenerFloraClusterer} 调用，{@code groundY} 为地表实土顶格）。 */
+    /** 河岸廊林与河心洲沙砾滩禁树判定（供 {@code WegenerFloraClusterer} 调用，{@code groundY} 为地表实土顶格）。 */
     public static boolean isBlockedBySandBeach(WorldGenLevel level, ChunkAccess chunk, int x0, int z0,
                                                int wx, int groundY, int wz, BlockPos.MutableBlockPos bp) {
+        if (isIllegalTreeSubstrate(ChunkAccessUtil.readState(level, chunk, x0, z0, wx, groundY, wz, bp))) {
+            return true;
+        }
         return hasSandyBankNeighbors(level, chunk, x0, z0, wx, groundY, wz, true, bp);
     }
 
@@ -217,7 +261,9 @@ public final class WegenerTreeFeatures {
             BlockState s2Cur = chunk.getBlockState(bp);
             if ((s2Cur.isAir() || (s2Cur.canBeReplaced() && s2Cur.getFluidState().isEmpty()))
                     && under.blocksMotion() && under.getFluidState().isEmpty()
-                    && !under.is(Blocks.SNOW) && !under.is(Blocks.POWDER_SNOW) && !under.is(Blocks.ICE)) {
+                    && !under.is(Blocks.SNOW) && !under.is(Blocks.POWDER_SNOW) && !under.is(Blocks.ICE)
+                    && !under.is(Blocks.PACKED_ICE) && !under.is(Blocks.BLUE_ICE)
+                    && !under.is(Blocks.SNOW_BLOCK) && !under.is(Blocks.MAGMA_BLOCK)) {
                 leafSet.add(bp.immutable());
             }
         }
@@ -295,7 +341,8 @@ public final class WegenerTreeFeatures {
         return canReplaceForWood(st) || st.is(BlockTags.LOGS);
     }
 
-    private static int applyEcologyAndStunt(FeaturePlaceContext<NoneFeatureConfiguration> ctx, int origHeight) {
+    private static int applyEcologyAndStunt(FeaturePlaceContext<NoneFeatureConfiguration> ctx,
+                                            int origHeight, boolean is2x2Footprint) {
         WorldGenLevel level = ctx.level();
         if (!(level instanceof WorldGenRegion)
                 || !(ctx.chunkGenerator() instanceof WegenerChunkGenerator)) {
@@ -306,6 +353,9 @@ public final class WegenerTreeFeatures {
             return origHeight;
         }
         BlockPos pos = ctx.origin();
+        if (isBlockedBySandBeach(level, pos, is2x2Footprint)) {
+            return -1;
+        }
         double keep = WegenerTreeEcology.survivalChance(seed, pos.getX(), pos.getY(), pos.getZ());
         if (keep <= 0.0 || (keep < 1.0 && ctx.random().nextDouble() >= keep)) {
             return -1;
@@ -399,7 +449,7 @@ public final class WegenerTreeFeatures {
             BlockPos origin = ctx.origin();
             RandomSource rng = ctx.random();
             int ox = origin.getX(), oy = origin.getY(), oz = origin.getZ();
-            int height = applyEcologyAndStunt(ctx, 35 + rng.nextInt(14));
+            int height = applyEcologyAndStunt(ctx, 35 + rng.nextInt(14), true);
             if (height < 0 || oy + height + 3 >= level.getMaxBuildHeight()) return false;
 
             BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
@@ -634,7 +684,7 @@ public final class WegenerTreeFeatures {
             BlockPos origin = ctx.origin();
             RandomSource rng = ctx.random();
             int ox = origin.getX(), oy = origin.getY(), oz = origin.getZ();
-            int height = applyEcologyAndStunt(ctx, 14 + rng.nextInt(9));
+            int height = applyEcologyAndStunt(ctx, 14 + rng.nextInt(9), false);
             if (height < 0 || oy + height + 2 >= level.getMaxBuildHeight()) return false;
 
             BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
@@ -706,7 +756,7 @@ public final class WegenerTreeFeatures {
             RandomSource rng = ctx.random();
             int ox = origin.getX(), oy = origin.getY(), oz = origin.getZ();
             boolean snag = rng.nextFloat() < 0.25f;
-            int height = applyEcologyAndStunt(ctx, snag ? (5 + rng.nextInt(5)) : (7 + rng.nextInt(6)));
+            int height = applyEcologyAndStunt(ctx, snag ? (5 + rng.nextInt(5)) : (7 + rng.nextInt(6)), false);
             if (height < 0 || oy + height + 2 >= level.getMaxBuildHeight()) return false;
 
             // 预选弯折偏移并校验完整曲干及膝部连接块净空

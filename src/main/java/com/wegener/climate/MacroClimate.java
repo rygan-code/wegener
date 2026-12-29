@@ -710,6 +710,52 @@ public final class MacroClimate {
         return bal > -220.0;
     }
 
+    /** 是否属于可与寒带积雪林带（{@code SNOWY_TAIGA}）发生 1×1 边界雪缘羽化的针叶林/温凉草地群系。 */
+    public static boolean isBorealSnowDriftCompatible(ClimateZone z) {
+        if (z == null) return false;
+        return switch (z) {
+            case TAIGA, OLD_GROWTH_PINE_TAIGA, OLD_GROWTH_SPRUCE_TAIGA,
+                 PLAINS, FOREST, BIRCH_FOREST, OLD_GROWTH_BIRCH_FOREST,
+                 MEADOW, BOREAL_BOG,
+                 WINDSWEPT_HILLS, WINDSWEPT_FOREST, WINDSWEPT_GRAVELLY_HILLS -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * 雪线以下 1×1 持久地表积雪羽化判据（供 {@code BiomeMixin.shouldSnow} 与 {@code WegenerDhWorldGenerator} 单一真相共享）：
+     * <ul>
+     *   <li>严格区分天空降雪湿球门槛 {@link ClimateZone#snowfallTemp}（+0.5..+2.5 °C）与地表持久积雪线，避免将中温带绿色泰加林/酸沼/桦林误铺为雪原；</li>
+     *   <li>沿 {@code SNOWY_TAIGA ↔ TAIGA}（大陆年均温 {@code -3.90 ± 0.55 °C} / 亚北极最暖月 {@code 10.0 ± 0.55 °C}）与 {@code SNOWY_BEACH ↔ BEACH}（{@code -2.0 ± 0.55 °C}）双向 1×1 羽化。</li>
+     * </ul>
+     */
+    public static boolean hasFeatheredSeasonalGroundSnow(int x, int z, ClimateZone colZone,
+                                                         double tLoc, double pLoc, double ampLoc) {
+        if (colZone == null || colZone.isTundra()) return false;
+        double tWin = tLoc - ampLoc;
+        if (tWin > -4.0 || pLoc < 0.14) return false;
+        double drift = com.wegener.terrain.Relief.fbmPublic(requireState().seed ^ 0x5A0E7L, x, z, 14.0, 2, 0.5);
+        if (colZone == ClimateZone.SNOWY_BEACH || colZone == ClimateZone.BEACH) {
+            return (tLoc + 0.55 * drift) < -2.0;
+        }
+        if (colZone == ClimateZone.SNOWY_TAIGA || isBorealSnowDriftCompatible(colZone)) {
+            double tSum = tLoc + ampLoc;
+            double tOff = 0.55 * drift;
+            double pOff = 0.03 * drift;
+            if ((tLoc + tOff) < -3.90 && tWin <= -17.5 && (pLoc + pOff) >= 0.24) {
+                return true;
+            }
+            return (tSum + tOff) < 10.0 && (pLoc + pOff) >= 0.36 && (tSum >= 7.8 || tWin <= -8.5);
+        }
+        if (colZone.isColdSnowZone()
+                || colZone == ClimateZone.FROZEN_RIVER
+                || colZone == ClimateZone.FROZEN_OCEAN
+                || colZone == ClimateZone.DEEP_FROZEN_OCEAN) {
+            return tLoc <= ClimateZone.snowfallTemp(pLoc) + 0.45 * drift;
+        }
+        return false;
+    }
+
     /** 质量守恒的高山/季节融雪径流加成（0..0.35；严格受限于实际积雪与 PDD 融水总量，极地无融雪区趋零）。 */
     public static double snowmeltRunoffBonus(double x, double z, double h) {
         if (h <= 72.0) return 0.0;
@@ -1811,7 +1857,13 @@ public final class MacroClimate {
         }
         if (looseHit) return 1;
 
-        double[] hs = {hMid, hHigh, 0.5 * (hMid + hHigh), 0.5 * (hLow + hMid), hLow};
+        double[] hs;
+        if (hM > 135.0) {
+            double hDeep = Math.max(63.0, Math.min(hLow, hM - 90.0));
+            hs = new double[]{hMid, hHigh, 0.5 * (hMid + hHigh), 0.5 * (hLow + hMid), hLow, 0.5 * (hLow + hDeep), hDeep};
+        } else {
+            hs = new double[]{hMid, hHigh, 0.5 * (hMid + hHigh), 0.5 * (hLow + hMid), hLow};
+        }
         for (int idx = 0; idx < hs.length; idx++) {
             double hi = hs[idx];
             double ti = tBaseMid - lapseMid * (Math.max(0.0, hi - 63.0) - lMid);
@@ -1837,6 +1889,12 @@ public final class MacroClimate {
 
     private static ClimateZone classifyFullAt(double t, double pNorm, double smH, double steepN, double v, double topo,
                                               double hL, double slopeL, double amp, double gLat, double pSumMm, double pWinMm) {
+        return classifyFullAt(t, pNorm, smH, steepN, v, topo, hL, slopeL, amp, gLat, pSumMm, pWinMm, Double.NaN);
+    }
+
+    private static ClimateZone classifyFullAt(double t, double pNorm, double smH, double steepN, double v, double topo,
+                                              double hL, double slopeL, double amp, double gLat, double pSumMm, double pWinMm,
+                                              double dtw) {
         double pAnnMm = CC_P_HALF_MM * pNorm / Math.max(0.02, 1.0 - pNorm);
         double fSum = pSumMm / Math.max(1.0, pSumMm + pWinMm);
         double ps = 2.0 * pAnnMm * fSum;
@@ -1844,7 +1902,7 @@ public final class MacroClimate {
         double petMm = potentialEvapMm(t, amp, gLat);
         double balMm = glacierMassBalanceMm(t, amp, pSumMm, pWinMm);
         return ClimateZone.classify(t, pNorm, smH, steepN, v, topo, hL, slopeL,
-            t + amp, t - amp, ps, pw, petMm, balMm);
+            t + amp, t - amp, ps, pw, petMm, balMm, dtw);
     }
 
     private static ClimateZone classifyOceanAt(double x, double z, double t, double hEff) {
@@ -1901,15 +1959,29 @@ public final class MacroClimate {
             double tWl = riverTemperatureAtHeight(x, z, voxelWaterCenterY(wl));
             if (tWl < 0) return ClimateZone.FROZEN_RIVER;
             if (tWl >= 3.5 && tWl <= 32.5) {
-                double[] gm = com.wegener.erosion.MacroErosion.greatMarshInfo(x, z);
-                if (gm != null && gm.length >= 6 && gm[5] > 0.5 && gm[0] >= 0.85 && gm[2] <= 0.0) {
-                    return ClimateZone.GREAT_MARSH;
-                }
-                // Wave 4F (Branch 6): 湿润暖温—热带极浅平冲积湖（LAKE_GENESIS_ALLUVIAL）归类为湖泊型大泽（浅岸生苇、湖心留明水）
-                if (tWl >= 4.0 && tWl <= 31.5 && precipitation(x, z) >= 0.40) {
-                    double hAlluv = !Double.isNaN(hKnown) ? hKnown : wl - 1.0;
-                    if (!Double.isNaN(com.wegener.hydro.MacroHydro.alluvialMarshLakeLevel(x, z, hAlluv))) {
+                double tBed = Double.isNaN(hKnown) ? tWl : temperatureAtHeight(x, z, hKnown);
+                if (tBed >= 3.5 && tBed <= 32.5) {
+                    double[] gm = com.wegener.erosion.MacroErosion.greatMarshInfo(x, z);
+                    if (gm != null && ((gm.length >= 6 && gm[5] > 0.5 && gm[0] >= 0.85 && gm[2] <= 0.0)
+                            || (gm[0] >= 0.40 && gm[1] <= 3.0 && com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) >= -3.0))) {
                         return ClimateZone.GREAT_MARSH;
+                    }
+                    double hSub = !Double.isNaN(hKnown) ? hKnown : wl - 1.0;
+                    if (tWl >= 8.0 && tWl <= 28.0 && tBed >= 8.0 && tBed <= 28.0
+                            && hSub >= 60.0 && hSub <= 118.0
+                            && wl - hSub <= 2.6
+                            && precipitation(x, z) >= 0.38
+                            && com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) >= -3.0) {
+                        double[] ldi = com.wegener.erosion.MacroErosion.lacustrineDeltaInfo(x, z);
+                        if (ldi != null && ldi[0] < 1.12 && isDeltaMarshHostLake(x, z, ldi[1])) {
+                            return ClimateZone.GREAT_MARSH;
+                        }
+                    }
+                    // Wave 4F (Branch 6): 湿润暖温—热带极浅平冲积湖（LAKE_GENESIS_ALLUVIAL）归类为湖泊型大泽（浅岸生苇、湖心留明水）
+                    if (tWl >= 4.0 && tWl <= 31.5 && precipitation(x, z) >= 0.40) {
+                        if (!Double.isNaN(com.wegener.hydro.MacroHydro.alluvialMarshLakeLevel(x, z, hSub))) {
+                            return ClimateZone.GREAT_MARSH;
+                        }
                     }
                 }
             }
@@ -1919,9 +1991,11 @@ public final class MacroClimate {
             double[] gm = com.wegener.erosion.MacroErosion.greatMarshInfo(x, z);
             if (gm != null && gm[0] >= 0.25) {
                 double hRef = !Double.isNaN(hKnown) ? hKnown : (!Double.isNaN(gm[4]) ? gm[4] : Math.max(63.0, mh));
-                double gmT = temperatureAtHeight(x, z, hRef);
-                if (gmT >= 3.5 && gmT <= 32.5) {
-                    return ClimateZone.GREAT_MARSH;
+                if (hRef >= 60.0 && hRef <= 118.0) {
+                    double gmT = temperatureAtHeight(x, z, hRef);
+                    if (gmT >= 3.5 && gmT <= 32.5) {
+                        return ClimateZone.GREAT_MARSH;
+                    }
                 }
             }
             if (mh >= 62.0 && mh <= 102.0) {
@@ -1962,6 +2036,15 @@ public final class MacroClimate {
             return climateZoneInternal(x, z, oxHint, hF, coarse, mh);
         }
         return climateZoneInternal(x, z, oxHint, hKnown, coarse, mh);
+    }
+
+    /** 0.10.0 入湖三角洲大泽宿主湖成因门控：仅冲积湖或常规淡水湖的暖湿入湖口升级为 GREAT_MARSH，排除构造裂谷深湖、冰蚀湖与退缩咸水湖。 */
+    private static boolean isDeltaMarshHostLake(double x, double z, double lakeLv) {
+        double[] sc = com.wegener.hydro.MacroHydro.lakeShoreContext(x, z, lakeLv);
+        if (sc == null) return true;
+        int g = (int) Math.round(sc[2]);
+        return g == com.wegener.hydro.MacroHydro.LAKE_GENESIS_ALLUVIAL
+            || g == com.wegener.hydro.MacroHydro.LAKE_GENESIS_STANDARD;
     }
 
     static final double VENT_Q = 0.12;   // 0124 火山口地热区（≈2–3 倍活火山口半径 0.035–0.06）
@@ -2044,7 +2127,7 @@ public final class MacroClimate {
                     return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
                 }
                 if (td >= 3) return ClimateZone.SWAMP;
-            } else {
+            } else if (hL > 62.0 && hL <= 66.5) {
                 if (td >= 20) return ClimateZone.MANGROVE_SWAMP;
                 if (td >= 3) return ClimateZone.SWAMP;
             }
@@ -2072,13 +2155,14 @@ public final class MacroClimate {
                 } else if (!coarse && mh >= 62.6 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) <= 1.5) {
                     return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
                 }
-                // 障壁岛/沙嘴围蔽泻湖生态归类（热带红树林、温带沼泽、寒带河道），杜绝封闭泻湖刷出珊瑚/巨藻开阔海
+                // 障壁岛/沙嘴围蔽泻湖生态归类（热带湿润红树林、温带沼泽、干旱/寒带保持泻湖明水），杜绝封闭泻湖刷出珊瑚/巨藻或干旱沙漠红树
                 double lagW = coarse
                     ? com.wegener.erosion.CoastalDynamics.lagoonWeightCoarse(x, z)
                     : com.wegener.erosion.CoastalDynamics.lagoonWeight(x, z);
                 if (lagW >= 0.35) {
-                    if (td >= 18.0) return ClimateZone.MANGROVE_SWAMP;
-                    if (td >= 3.0) return ClimateZone.SWAMP;
+                    double pLag = precipitation(x, z);
+                    if (td >= 18.0 && pLag >= 0.30) return ClimateZone.MANGROVE_SWAMP;
+                    if (td >= 3.0 && pLag >= 0.22) return ClimateZone.SWAMP;
                     return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
                 }
                 // MacroTerrain 原为陆地（mh > 63）且未连通 32m 开阔海、非海蚀岸波切台的后置低洼口袋，归类为沿岸湿地/淡咸水而非开阔 OCEAN
@@ -2087,8 +2171,9 @@ public final class MacroClimate {
                         ? com.wegener.erosion.CoastalDynamics.infoCoarseInto(x, z, hMemo(requireState().epoch).cd15)
                         : com.wegener.erosion.CoastalDynamics.infoInto(x, z, hMemo(requireState().epoch).cd15);
                     if (cdLag[0] <= 0.35) {
-                        if (td >= 18.0 && cdLag[2] + cdLag[1] + cdLag[4] > 0.15) return ClimateZone.MANGROVE_SWAMP;
-                        if (td >= 3.0 && cdLag[2] + cdLag[1] + cdLag[4] > 0.15) return ClimateZone.SWAMP;
+                        double pLag = precipitation(x, z);
+                        if (td >= 18.0 && pLag >= 0.30 && cdLag[2] + cdLag[1] + cdLag[4] > 0.15) return ClimateZone.MANGROVE_SWAMP;
+                        if (td >= 3.0 && pLag >= 0.22 && cdLag[2] + cdLag[1] + cdLag[4] > 0.15) return ClimateZone.SWAMP;
                         return riverTemperatureAtHeight(x, z, hL) < 0 ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
                     }
                 }
@@ -2134,10 +2219,10 @@ public final class MacroClimate {
             if (cd[0] > 0.35) {
                 shoreTop = Math.max(shoreTop, 210.0);
                 nearMacroSea = true;
-            } else if (Math.max(cd[1], Math.max(cd[2], cd[3])) > 0.25) {
+            } else if (cd[5] <= 38.0 && Math.max(cd[1], Math.max(cd[2], cd[3])) > 0.25) {
                 shoreTop = Math.max(shoreTop, 74.0);
                 nearMacroSea = true;
-            } else if (cd[4] > 0.35) {
+            } else if (cd[5] <= 38.0 && cd[4] > 0.35) {
                 shoreTop = Math.max(shoreTop, 65.5);
                 nearMacroSea = true;
             } else if (cd.length >= 14 && (cd[12] > 0.08 || cd[13] > 0.15)) {
@@ -2207,29 +2292,33 @@ public final class MacroClimate {
         t += mc[0];
         p = Math.max(0.02, Math.min(1.0, p + mc[1]));
         double vMicro = clamp01(regionVariant(x, z) + mc[2]);
-        // 0080y 河漫滩湿地：湿润温暖、低平（256 格内高差 <5）的低地河边（河宽 2 倍以内）判沼泽，按 λ300 噪声成片而非整条河岸。
-        // 原湿地只有"降水 ≥0.8 的低地"一条，沼泽只占陆地 0.39%（地球湿地约 6%）
-        if (prox < 2 && sm0 < 76 && steep < 5 && p >= 0.55 && t >= 6 && t <= 24
-                && valueNoise(s ^ 0xC13F9L, x, z, 300) > 0.0) {
-            return ClimateZone.SWAMP;
-        }
-        // 老年牛轭沼泽半淤浅滩及两端淤塞古河道凹槽：湿润区自然演替为沼泽/湿林
-        if (t >= 4 && p >= 0.36 && oxHint == 2) {
-            return t >= 23 && p >= 0.50 && vMicro > 0.45 ? ClimateZone.MANGROVE_SWAMP : ClimateZone.SWAMP;
-        }
         // 0.5.0 地理成因大泽湿地：仅在水文耦合的 GreatMarshes 盆地（含奥卡万戈/苏德暖干内流绿洲大泽 4–31.5 °C）
-        // 或真实入湖冲积三角洲触发，彻底废除旱地平滑漫滩/普通湖滨的任意噪声大泽。
+        // 或真实入湖冲积三角洲触发，优先于河漫滩沼泽，避免湿润入湖河口三角洲被抢占为 SWAMP。
         double tClim = tp[0];
         double[] gmZone = com.wegener.erosion.MacroErosion.greatMarshInfo(x, z);
         if (gmZone != null && gmZone[0] >= 0.25 && tClim >= 3.5 && tClim <= 32.5 && t >= 4.0 && t <= 31.5 && hL >= 60.0 && hL <= 118.0) {
             return ClimateZone.GREAT_MARSH;
         }
-        if (tClim >= 4.0 && tClim <= 28.0 && t >= 4.0 && t <= 28.0 && p >= 0.36
+        if (tClim >= 8.0 && tClim <= 28.0 && t >= 8.0 && t <= 28.0 && p >= 0.38
                 && hL >= 62.2 && hL <= 98.0 && sm0 < 98.0 && slopeL < 0.16 && steep < 7.5) {
             double[] ldi = com.wegener.erosion.MacroErosion.lacustrineDeltaInfo(x, z);
-            if (ldi != null && ldi[0] < 1.15 && hL >= ldi[1] - 0.8 && hL <= ldi[1] + 3.0) {
+            if (ldi != null && ldi[0] < 1.15 && hL >= ldi[1] - 0.8 && hL <= ldi[1] + 3.0
+                    && isDeltaMarshHostLake(x, z, ldi[1])) {
                 return ClimateZone.GREAT_MARSH;
             }
+        }
+        // 0080y 河漫滩湿地：湿润温暖、低平（本地高程 <=76 且坡度 <0.14）的低地河边（河宽 2 倍以内）判沼泽，按 λ300 噪声成片
+        if (prox < 2 && sm0 < 76 && hL <= 76.0 && steep < 5 && slopeL < 0.14 && p >= 0.55 && t >= 6 && t <= 24
+                && valueNoise(s ^ 0xC13F9L, x, z, 300) > 0.0) {
+            return ClimateZone.SWAMP;
+        }
+        // 老年牛轭沼泽半淤浅滩及两端淤塞古河道凹槽：内陆淡水牛轭统一归 SWAMP，仅热带潮间海岸带才归红树林
+        if (t >= 4 && p >= 0.36 && oxHint == 2) {
+            if (t >= 23 && p >= 0.50 && vMicro > 0.45 && hL <= 66.0
+                    && !com.wegener.hydro.MacroHydro.inlandSea(x, z) && isNearCoastFast(x, z)) {
+                return ClimateZone.MANGROVE_SWAMP;
+            }
+            return ClimateZone.SWAMP;
         }
         // 0085 / 阶段 2 竹林斑块：向东岸季风湿热低山（coastMon>0.12）或对应区系（vMicro>0.58）收敛；局部斑块仍记②
         if (t >= 16 && t <= 28 && p >= 0.64 && hL >= 68 && hL < 165
@@ -2273,7 +2362,13 @@ public final class MacroClimate {
                 return baseZ;
             }
         }
-        return classifyFullAt(t, p, sm0, Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL, amp, gLat, pSumMm, pWinMm);
+        double dtw = Double.NaN;
+        if (hL <= 104.0 && slopeL < 0.18 && p >= 0.44
+                && ((hL <= 76.0 && p >= 0.56 && slopeL < 0.14 && steep < 7.5 && t >= 7.5 && t <= 24.5)
+                    || (t >= -2.5 && t <= 7.5))) {
+            dtw = com.wegener.hydro.MacroGroundwater.depthToWaterTable(x, z, hL);
+        }
+        return classifyFullAt(t, p, sm0, Math.min(1, steep / 120), vMicro, mc[3], hL, slopeL, amp, gLat, pSumMm, pWinMm, dtw);
     }
 
     /**
@@ -2794,11 +2889,12 @@ public final class MacroClimate {
     private static ClimateZone shore(double x, double z, double ha, double mh, double[] cd, double preDSea, boolean coarse) {
         if (com.wegener.hydro.MacroHydro.inlandSea(x, z)) return null;
         double t = temperatureAtHeight(x, z, ha);
+        boolean polarCold = t < -5.0 || isAboveSnowLine(x, z, ha);
         if (ha >= 62.0 && ha <= 69.0 && com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x, z) > 0.22) {
             return t < -2.0 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
         }
         if (cd != null && (cd[0] > 0.35 || cd[1] > 0.25 || cd[2] > 0.25 || cd[3] > 0.25 || cd[4] > 0.35)) {
-            if (cd[0] > 0.35 && ha <= 210.0) {
+            if (!polarCold && cd[0] > 0.35 && ha <= 210.0) {
                 double dEff = cd[5] - cd[10];
                 double cliffReach = Math.min(48.0, 12.0 + 0.42 * Math.max(0.0, ha - 63.0));
                 double rimJit = 2.5 * valueNoise(seed() ^ 0x570AE1L, x, z, 28.0);
@@ -2818,8 +2914,8 @@ public final class MacroClimate {
                 }
             }
             double p = precipitation(x, z);
-            if (cd[4] > 0.35 && ha >= 62.2 && ha <= 65.5 && t >= 1.0) {
-                if (t >= 22.0 && p >= 0.26) {
+            if (cd[4] > 0.35 && cd[5] <= 38.0 && ha >= 62.2 && ha <= 65.5 && t >= 1.0) {
+                if (t >= 22.0 && p >= 0.30) {
                     if (inMangroveClearChannel(x, z, 4.0, coarse)
                             || com.wegener.erosion.CoastalDynamics.tidalCreekMask(x, z, 4.0) > 0.35) {
                         int wf = coarse
@@ -2834,8 +2930,16 @@ public final class MacroClimate {
                     return ClimateZone.SWAMP;
                 }
             }
-            if ((cd[1] > 0.25 || cd[2] > 0.25 || (cd[3] > 0.25 && cd[5] <= 38.0)) && ha < 74.0) {
-                return t < -2.0 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
+            if ((cd[1] > 0.25 || cd[2] > 0.25 || cd[3] > 0.25) && cd[5] <= 38.0 && ha < 74.0) {
+                double hXp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x + 2.0, z) : com.wegener.erosion.MacroErosion.finalHeight(x + 2.0, z);
+                double hXm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x - 2.0, z) : com.wegener.erosion.MacroErosion.finalHeight(x - 2.0, z);
+                double hZp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z + 2.0) : com.wegener.erosion.MacroErosion.finalHeight(x, z + 2.0);
+                double hZm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z - 2.0) : com.wegener.erosion.MacroErosion.finalHeight(x, z - 2.0);
+                double dxB = hXp - hXm, dzB = hZp - hZm;
+                double beachSlope = 0.25 * Math.sqrt(dxB * dxB + dzB * dzB);
+                if (beachSlope < 0.45) {
+                    return t < -2.0 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
+                }
             }
         }
         double dSea = Double.isNaN(preDSea) ? approxSeaDistance(x, z, mh) : preDSea;
@@ -2849,13 +2953,13 @@ public final class MacroClimate {
             slope = Math.max(slope, Math.abs(nh - ha));
         }
         long s = seed();
-        if (slope > 2.0) return ClimateZone.STONY_SHORE;
+        if (slope > 2.0) return polarCold ? null : ClimateZone.STONY_SHORE;
         // Wave 4E (Branch 11): 全面由 CoastalDynamics 物理场（波能/供沙/岩性/凹凸度/海冰阻尼）主导岸线分类，彻底废除旧随机 coastalShoreIndex
         double beachSuit = (cd != null && cd.length >= 14) ? cd[12] : 0.0;
         double stonySuit = (cd != null && cd.length >= 14) ? cd[13] : 0.0;
         double waveE = (cd != null && cd.length >= 9) ? cd[8] : 0.0;
         double stonyInt = sstep(0.22, 0.65, stonySuit);
-        if (stonyInt > 0.02 && dSea <= 4.0 + 18.0 * stonyInt && ha < 63.0 + 5.2 * stonyInt) {
+        if (!polarCold && stonyInt > 0.02 && dSea <= 4.0 + 18.0 * stonyInt && ha < 63.0 + 5.2 * stonyInt) {
             return ClimateZone.STONY_SHORE;
         }
         double p = precipitation(x, z);
@@ -2873,9 +2977,9 @@ public final class MacroClimate {
                 return ClimateZone.MANGROVE_SWAMP;
             }
         }
-        // 动力学渐变沙滩：宽度与上爬高程按波浪分选 + 沿岸供沙强度连续收尖归零（含极地海冰自然门控 SNOWY_BEACH）
+        // 动力学渐变沙滩：宽度与上爬高程按波浪分选 + 沿岸供沙强度连续收尖归零（含极地海冰自然门控 SNOWY_BEACH 与局部坡度 <0.45 门控）
         double bInt = sstep(0.08, 0.58, beachSuit) * (1.0 - 0.50 * sstep(0.9, 2.0, slope));
-        if (bInt > 0.02 && dSea <= SHORE_REACH * (0.20 + 0.80 * bInt) && ha < 62.5 + 5.8 * bInt) {
+        if (slope < 1.35 && bInt > 0.02 && dSea <= SHORE_REACH * (0.20 + 0.80 * bInt) && ha < 62.5 + 5.8 * bInt) {
             return t < -2.0 ? ClimateZone.SNOWY_BEACH : ClimateZone.BEACH;
         }
         return null;

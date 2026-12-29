@@ -416,6 +416,8 @@ public final class WegenerStructureRules {
     public static final class SiteRules {
         private SiteRules() {}
 
+        private static final ThreadLocal<double[]> LK_SCRATCH = ThreadLocal.withInitial(() -> new double[3]);
+
         public static boolean isSubmergedWater(int px, int pz, double h) {
             return h < 62.05 && WaterFill.columnSeaOrInlandTop(px, pz, h, 63) != WaterFill.NONE;
         }
@@ -425,7 +427,23 @@ public final class WegenerStructureRules {
             if (!Double.isNaN(Drainage.surfaceWaterForBed(px, pz, h))) return false;
             if (MacroHydro.isRiverWetColumn(px, pz)) return false;
             if (Drainage.creekSignedEdgeDistance(px, pz) <= waterClearance) return false;
-            return MacroHydro.riverEdgeDistance(px, pz) > waterClearance;
+            if (MacroHydro.riverEdgeDistance(px, pz) <= waterClearance) return false;
+            if (waterClearance > 0.0 && MacroHydro.nearestWetLakeInfo(px, pz, waterClearance, LK_SCRATCH.get())) {
+                return false;
+            }
+            double[] lctx = MacroHydro.lakeShoreContext(px, pz, h);
+            if (lctx != null && lctx.length >= 5 && lctx[4] < waterClearance && h <= lctx[0] + 1.5) {
+                return false;
+            }
+            double pondMaxRho = 1.0 + Math.max(0.0, waterClearance) / 24.0;
+            if (MacroErosion.pondRhoWithin(px, pz, pondMaxRho) < pondMaxRho) {
+                return false;
+            }
+            double[] sp = MacroErosion.saltPlayaInfoForBed(px, pz, h, false);
+            if (sp != null && sp[0] > 0.20) {
+                return false;
+            }
+            return !(MacroClimate.isBound() && VolcanicLavaFlows.sample(MacroClimate.seed(), px, pz) != null);
         }
 
         public static double localHeightSpan(int x, int z, int r) {
@@ -725,7 +743,13 @@ public final class WegenerStructureRules {
     }
 
     private static boolean isFreshWatersideOrCoast(int wx, int wz) {
-        if (MacroHydro.riverEdgeDistance(wx, wz) <= 96.0) return true;
+        double[] spSelf = MacroErosion.saltPlayaInfo(wx, wz);
+        if (spSelf != null && spSelf[0] > 0.20) return false;
+        double[] pr = MacroHydro.channelProfile(wx, wz);
+        if (pr != null) {
+            if (pr[4] < 0.5 && Math.max(0.0, pr[0] - Math.max(1.0, pr[1])) <= 96.0) return true;
+            if (pr[4] >= 0.5 && MacroHydro.nearestRiverEdgeWithin(wx, wz, 96.0, true) <= 96.0) return true;
+        }
         if (Drainage.creekEdgeDistance(wx, wz) <= 72.0) return true;
         boolean checkCoast = MacroClimate.precipitation(wx, wz) >= 0.30 && MacroClimate.temperature(wx, wz) >= 0.0;
         int[] radii = {28, 56, 88};
@@ -736,6 +760,10 @@ public final class WegenerStructureRules {
                 double pz = wz + r * Math.sin(ang);
                 double ph = MacroErosion.finalHeight(px, pz);
                 if (ph > 62.8 && !Double.isNaN(Drainage.surfaceWaterForBed(px, pz, ph))) {
+                    double[] sp = MacroErosion.saltPlayaInfoForBed(px, pz, ph, false);
+                    if (sp != null && sp[0] > 0.20) continue;
+                    double[] lctx = MacroHydro.lakeShoreContext(px, pz, ph);
+                    if (lctx != null && lctx.length >= 4 && lctx[3] > 0.5) continue;
                     return true;
                 }
                 if (checkCoast && ph <= 62.5 && !MacroHydro.inlandSea(px, pz)) {

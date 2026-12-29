@@ -154,11 +154,17 @@ final class InlandBasins {
         private final double eqLevel, bedMin, saddleH, qOut;
         private final long spillKey;
         final int[][] compCells;
+        final int rimSeedIdx;
         private volatile InlandBasinMask mask;
         private final Object maskLock = new Object();
 
         InlandBasinState(int kind, double eqLevel, double bedMin, double saddleH,
                          long spillKey, double qOut, int[][] compCells) {
+            this(kind, eqLevel, bedMin, saddleH, spillKey, qOut, compCells, -1);
+        }
+
+        InlandBasinState(int kind, double eqLevel, double bedMin, double saddleH,
+                         long spillKey, double qOut, int[][] compCells, int rimSeedIdx) {
             this.kind = kind;
             this.eqLevel = eqLevel;
             this.bedMin = bedMin;
@@ -166,6 +172,7 @@ final class InlandBasins {
             this.spillKey = spillKey;
             this.qOut = qOut;
             this.compCells = compCells;
+            this.rimSeedIdx = rimSeedIdx;
         }
 
         int kind() { return kind; }
@@ -551,6 +558,10 @@ final class InlandBasins {
 
     /** 2D Priority-Flood spill sill across preHydroHeight grid matching InlandBasinMask resolution (exact lazy outward minimax Dijkstra capped at capLimit). */
     static double computeBasinRimSill(int[][] cells, double capLimit) {
+        return computeBasinRimSill(cells, capLimit, null);
+    }
+
+    static double computeBasinRimSill(int[][] cells, double capLimit, int[] seedOut) {
         double[] geom = basinGridGeometry(cells);
         double minX = geom[0], minZ = geom[1];
         int step = (int) geom[2], nx = (int) geom[3], nz = (int) geom[4];
@@ -570,11 +581,13 @@ final class InlandBasins {
                 int row = j * nx;
                 for (int i = i0; i <= i1; i++) {
                     int idx = row + i;
+                    double wx = minX + (double) i * step;
                     double hi = h[idx];
                     if (Double.isNaN(hi)) {
-                        hi = HydroState.preHydroHeight(minX + (double) i * step, wz);
+                        hi = HydroState.preHydroHeight(wx, wz);
                         h[idx] = hi;
                     }
+                    if (hi < SEA && isOpenOceanAt(wx, wz)) continue;
                     if (hi < bestAnyH || (hi == bestAnyH && (bestAnyIdx < 0 || idx < bestAnyIdx))) {
                         bestAnyH = hi;
                         bestAnyIdx = idx;
@@ -587,6 +600,7 @@ final class InlandBasins {
             }
         }
         int chosen = bestSubIdx >= 0 ? bestSubIdx : bestAnyIdx;
+        if (seedOut != null) seedOut[0] = chosen;
         if (chosen < 0) return SEA;
 
         boolean[] closed = new boolean[total];
@@ -631,77 +645,95 @@ final class InlandBasins {
         byte[] mark = new byte[total];
         int[] queue = new int[Math.min(total, 1024)];
         int sampled = 0;
-        boolean anyWet = false;
-        int stride = step == 32 ? 2 : 1;
 
-        for (int pass = 0; pass < 2; pass++) {
-            int pStride = (pass == 0) ? stride : 1;
+        int seedIdx = ibs.rimSeedIdx;
+        if (seedIdx >= 0 && seedIdx < total) {
+            int si = seedIdx % nx, sj = seedIdx / nx;
+            double sx = minX + (double) si * step;
+            double sz = minZ + (double) sj * step;
+            sampled++;
+            double sh = HydroState.preHydroHeight(sx, sz);
+            if (sh >= fillThresh || (sh < SEA && isOpenOceanAt(sx, sz))) {
+                seedIdx = -1;
+            }
+        } else {
+            seedIdx = -1;
+        }
+        boolean scanned = false;
+        if (seedIdx < 0) {
+            scanned = true;
+            double bestH = Double.POSITIVE_INFINITY;
             for (int[] c : cells) {
                 int i0 = Math.max(0, (int) Math.ceil((c[0] * (double) CELL - minX) / step));
                 int i1 = Math.min(nx - 1, (int) Math.floor(((c[0] + 1) * (double) CELL - minX) / step));
                 int j0 = Math.max(0, (int) Math.ceil((c[1] * (double) CELL - minZ) / step));
                 int j1 = Math.min(nz - 1, (int) Math.floor(((c[1] + 1) * (double) CELL - minZ) / step));
-                for (int sj = j0; sj <= j1; sj += pStride) {
-                    for (int si = i0; si <= i1; si += pStride) {
-                        int sIdx = sj * nx + si;
+                for (int sj = j0; sj <= j1; sj++) {
+                    double wz = minZ + (double) sj * step;
+                    int row = sj * nx;
+                    for (int si = i0; si <= i1; si++) {
+                        int sIdx = row + si;
                         if (mark[sIdx] != 0) continue;
                         double wx = minX + (double) si * step;
-                        double wz = minZ + (double) sj * step;
                         sampled++;
                         double h = HydroState.preHydroHeight(wx, wz);
-                        if (h >= fillThresh) {
+                        if (h >= fillThresh || (h < SEA && isOpenOceanAt(wx, wz))) {
                             mark[sIdx] = 1;
                             continue;
                         }
-                        if (fillThresh <= SEA && (si == 0 || si == nx - 1 || sj == 0 || sj == nz - 1)
-                                && isOpenOceanAt(wx, wz)) {
-                            mark[sIdx] = 1;
-                            continue;
-                        }
-                        boolean touchedBorder = (si == 0 || si == nx - 1 || sj == 0 || sj == nz - 1);
-                        mark[sIdx] = 2;
-                        int qh = 0, qt = 0;
-                        queue[qt++] = sIdx;
-                        while (qh < qt) {
-                            int u = queue[qh++];
-                            int ui = u % nx, uj = u / nx;
-                            if (ui == 0 || ui == nx - 1 || uj == 0 || uj == nz - 1) touchedBorder = true;
-                            for (int[] d : CARDINAL4) {
-                                int vi = ui + d[0], vj = uj + d[1];
-                                if (vi < 0 || vi >= nx || vj < 0 || vj >= nz) continue;
-                                int v = vj * nx + vi;
-                                if (mark[v] != 0) continue;
-                                double vx = minX + (double) vi * step;
-                                double vz = minZ + (double) vj * step;
-                                sampled++;
-                                double vh = HydroState.preHydroHeight(vx, vz);
-                                if (vh >= fillThresh) {
-                                    mark[v] = 1;
-                                    continue;
-                                }
-                                if (fillThresh <= SEA && (vi == 0 || vi == nx - 1 || vj == 0 || vj == nz - 1)
-                                        && isOpenOceanAt(vx, vz)) {
-                                    mark[v] = 1;
-                                    continue;
-                                }
-                                mark[v] = 2;
-                                if (qt == queue.length) {
-                                    queue = java.util.Arrays.copyOf(queue, Math.min(total, queue.length * 2));
-                                }
-                                queue[qt++] = v;
-                            }
-                        }
-                        if (fillThresh > SEA && touchedBorder) {
-                            for (int qi = 0; qi < qt; qi++) {
-                                mark[queue[qi]] = 1;
-                            }
-                        } else {
-                            anyWet = true;
+                        mark[sIdx] = 3; // 已验非海有效洼地候选（单种子 BFS 命中时免重复采样）
+                        if (h < bestH || (h == bestH && (seedIdx < 0 || sIdx < seedIdx))) {
+                            bestH = h;
+                            seedIdx = sIdx;
                         }
                     }
                 }
             }
-            if (anyWet || pStride == 1) break;
+        }
+
+        if (seedIdx >= 0) {
+            int si = seedIdx % nx, sj = seedIdx / nx;
+            boolean touchedBorder = (si == 0 || si == nx - 1 || sj == 0 || sj == nz - 1);
+            mark[seedIdx] = 2;
+            int qh = 0, qt = 0;
+            queue[qt++] = seedIdx;
+            while (qh < qt) {
+                int u = queue[qh++];
+                int ui = u % nx, uj = u / nx;
+                if (ui == 0 || ui == nx - 1 || uj == 0 || uj == nz - 1) touchedBorder = true;
+                for (int[] d : CARDINAL4) {
+                    int vi = ui + d[0], vj = uj + d[1];
+                    if (vi < 0 || vi >= nx || vj < 0 || vj >= nz) continue;
+                    int v = vj * nx + vi;
+                    byte mv = mark[v];
+                    if (mv == 1 || mv == 2) continue;
+                    if (mv == 0) {
+                        double vx = minX + (double) vi * step;
+                        double vz = minZ + (double) vj * step;
+                        sampled++;
+                        double vh = HydroState.preHydroHeight(vx, vz);
+                        if (vh >= fillThresh || (vh < SEA && isOpenOceanAt(vx, vz))) {
+                            mark[v] = 1;
+                            continue;
+                        }
+                    }
+                    mark[v] = 2;
+                    if (qt == queue.length) {
+                        queue = java.util.Arrays.copyOf(queue, Math.min(total, queue.length * 2));
+                    }
+                    queue[qt++] = v;
+                }
+            }
+            if (fillThresh > SEA && touchedBorder) {
+                for (int qi = 0; qi < qt; qi++) {
+                    mark[queue[qi]] = 1;
+                }
+            }
+        }
+        if (scanned) {
+            for (int i = 0; i < total; i++) {
+                if (mark[i] == 3) mark[i] = 0;
+            }
         }
         long dt = System.nanoTime() - t0;
         INLAND_MASK_BUILDS.incrementAndGet();
@@ -740,13 +772,10 @@ final class InlandBasins {
             int[] p = q.poll();
             if (++popped >= INLAND_MAX) { enclosed = false; break; }
             comp.add(p);
-            for (int[] d : NEIGHBORS) {
+            for (int[] d : CARDINAL4) {
                 int nx = p[0] + d[0], nz = p[1] + d[1];
                 long nrk = HydroState.rawKey(nx, nz);
-                if (isRawAtLeastSea(st, nx, nz)) {
-                    if (landVis.add(nrk)) perimLand.add(new int[]{nx, nz});
-                    continue;
-                }
+                if (isRawAtLeastSea(st, nx, nz)) continue;
                 if (!seaVis.add(nrk)) continue;
                 q.add(new int[]{nx, nz});
             }
@@ -756,6 +785,15 @@ final class InlandBasins {
             for (int[] c : comp) st.inlandBasins.put(HydroState.key(c[0], c[1]), INLAND_NONE_STATE);
             st.inlandBasins.put(k, INLAND_NONE_STATE);
             return INLAND_NONE_STATE;
+        }
+        for (int[] p : comp) {
+            for (int[] d : NEIGHBORS) {
+                int nx = p[0] + d[0], nz = p[1] + d[1];
+                long nrk = HydroState.rawKey(nx, nz);
+                if (isRawAtLeastSea(st, nx, nz) && landVis.add(nrk)) {
+                    perimLand.add(new int[]{nx, nz});
+                }
+            }
         }
         comp.sort((a, b) -> Long.compare(HydroState.rawKey(a[0], a[1]), HydroState.rawKey(b[0], b[1])));
         perimLand.sort((a, b) -> Long.compare(HydroState.rawKey(a[0], a[1]), HydroState.rawKey(b[0], b[1])));
@@ -820,13 +858,14 @@ final class InlandBasins {
         if (qTot >= dETot) {
             if (saddleH > SEA + 0.5) {
                 double highCap = SEA + Math.min(14.0, 2.0 + 4.0 * Math.log1p(Math.max(0.0, ratio - 1.0)));
-                double fineRimSaddle = computeBasinRimSill(compArr, highCap + 0.5);
+                int[] seedOut = new int[]{-1};
+                double fineRimSaddle = computeBasinRimSill(compArr, highCap + 0.5, seedOut);
                 if (fineRimSaddle > SEA + 1.5) {
                     double highTarget = Math.min(fineRimSaddle - 0.5, highCap);
                     double eqHigh = Math.max(SEA + 0.5, highTarget);
-                    res = new InlandBasinState(INLAND_HIGH_OVERFLOW, eqHigh, bedMin, saddleH, spillKey, Math.max(0.0, qTot - dETot), compArr);
+                    res = new InlandBasinState(INLAND_HIGH_OVERFLOW, eqHigh, bedMin, saddleH, spillKey, Math.max(0.0, qTot - dETot), compArr, seedOut[0]);
                 } else {
-                    res = new InlandBasinState(INLAND_SUB_SEA_LAKE, SEA, bedMin, saddleH, Long.MIN_VALUE, 0.0, compArr);
+                    res = new InlandBasinState(INLAND_SUB_SEA_LAKE, SEA, bedMin, saddleH, Long.MIN_VALUE, 0.0, compArr, seedOut[0]);
                 }
             } else {
                 res = new InlandBasinState(INLAND_SUB_SEA_LAKE, SEA, bedMin, saddleH, Long.MIN_VALUE, 0.0, compArr);
@@ -1142,7 +1181,7 @@ final class InlandBasins {
         while (!q.isEmpty()) {
             int[] p = q.poll();
             if (++popped >= INLAND_MAX) { enclosed = false; break; }
-            for (int[] d : NEIGHBORS) {
+            for (int[] d : CARDINAL4) {
                 int nx = p[0] + d[0], nz = p[1] + d[1];
                 long rnk = HydroState.rawKey(nx, nz);
                 if (!vis.add(rnk)) continue;
@@ -1226,7 +1265,7 @@ final class InlandBasins {
         while (!q.isEmpty()) {
             int[] p = q.poll();
             if (++popped >= INLAND_MAX) { enclosed = false; break; }
-            for (int[] d : NEIGHBORS) {
+            for (int[] d : CARDINAL4) {
                 int nx = p[0] + d[0], nz = p[1] + d[1];
                 long rnk = HydroState.rawKey(nx, nz);
                 if (!vis.add(rnk)) continue;
@@ -1275,7 +1314,7 @@ final class InlandBasins {
             comp.add(c);
             long ck = HydroState.rawKey(c[0], c[1]);
             if (ck < anchor) anchor = ck;
-            for (int[] d : NEIGHBORS) {
+            for (int[] d : CARDINAL4) {
                 int nx = c[0] + d[0], nz = c[1] + d[1];
                 if (isRawAtLeastSea(st, nx, nz)) continue;
                 if (compSet.add(HydroState.rawKey(nx, nz))) bfs.add(new int[]{nx, nz});
@@ -1385,7 +1424,7 @@ final class InlandBasins {
         Map<Long, Long> parent = new HashMap<>();
         for (int[] c : comp) {
             long ck = HydroState.rawKey(c[0], c[1]);
-            for (int[] d : NEIGHBORS) {
+            for (int[] d : CARDINAL4) {
                 int nx = c[0] + d[0], nz = c[1] + d[1];
                 long nk = HydroState.rawKey(nx, nz);
                 if (compSet.contains(nk)) continue;
@@ -1420,7 +1459,7 @@ final class InlandBasins {
                 continue;
             }
             if (u.hops >= BREACH_MAX_HOPS) continue;
-            for (int[] d : NEIGHBORS) {
+            for (int[] d : CARDINAL4) {
                 int nx = u.x + d[0], nz = u.z + d[1];
                 long nk = HydroState.rawKey(nx, nz);
                 if (compSet.contains(nk)) continue;

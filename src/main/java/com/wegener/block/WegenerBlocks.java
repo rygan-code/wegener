@@ -224,7 +224,7 @@ public final class WegenerBlocks {
 
     public static final DeferredBlock<CarpetBlock> REINDEER_LICHEN = BLOCKS.register("reindeer_lichen",
         () -> new CarpetBlock(BlockBehaviour.Properties.of()
-            .mapColor(MapColor.QUARTZ)
+            .mapColor(MapColor.TERRACOTTA_LIGHT_GRAY)
             .strength(0.1F)
             .sound(SoundType.MOSS_CARPET)
             .ignitedByLava()
@@ -235,7 +235,7 @@ public final class WegenerBlocks {
 
     public static final DeferredBlock<WegenerPlantBlock> FEATHER_GRASS = BLOCKS.register("feather_grass",
         () -> new WegenerPlantBlock(BlockBehaviour.Properties.of()
-            .mapColor(MapColor.PLANT)
+            .mapColor(MapColor.SAND)
             .replaceable()
             .noCollission()
             .instabreak()
@@ -249,7 +249,7 @@ public final class WegenerBlocks {
 
     public static final DeferredBlock<WegenerPlantBlock> COTTONGRASS = BLOCKS.register("cottongrass",
         () -> new WegenerPlantBlock(BlockBehaviour.Properties.of()
-            .mapColor(MapColor.SNOW)
+            .mapColor(MapColor.PLANT)
             .replaceable()
             .noCollission()
             .instabreak()
@@ -302,7 +302,7 @@ public final class WegenerBlocks {
 
     public static final DeferredBlock<Block> PEAT_BLOCK = BLOCKS.register("peat_block",
         () -> new PeatBlock(BlockBehaviour.Properties.of()
-            .mapColor(MapColor.DIRT)
+            .mapColor(MapColor.COLOR_BROWN)
             .strength(0.6F)
             .sound(SoundType.MUD)
             .randomTicks()));

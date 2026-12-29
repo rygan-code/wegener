@@ -440,6 +440,31 @@ final class KarstAndMarshHost {
         return out;
     }
 
+    /** 现代冰川消融带实景冰舌/冰拱门河源查询：{hx, hz, dnUx, dnUz, lv, portalHalfW, meltQ}。 */
+    public static java.util.List<double[]> glacialPortalHeadwatersNear(double minX, double minZ, double maxX, double maxZ, double margin) {
+        State st = HydroState.state();
+        int cx0 = Math.floorDiv((int) Math.floor(minX - margin - 128.0), CELL);
+        int cx1 = Math.floorDiv((int) Math.floor(maxX + margin + 128.0), CELL);
+        int cz0 = Math.floorDiv((int) Math.floor(minZ - margin - 128.0), CELL);
+        int cz1 = Math.floorDiv((int) Math.floor(maxZ + margin + 128.0), CELL);
+        java.util.List<double[]> out = new java.util.ArrayList<>();
+        for (int cz = cz0; cz <= cz1; cz++) {
+            for (int cx = cx0; cx <= cx1; cx++) {
+                HCell hc = HydroSolver.cell(st, cx, cz);
+                if (hc == null || !hc.river || hc.wash || !Double.isFinite(hc.level) || hc.level < SEA + 12.0) continue;
+                for (Piece pc : ChannelNetwork.cellPieces(st, cx, cz)) {
+                    if (!pc.isHead || !pc.glacialPortal || pc.ownerCx != cx || pc.ownerCz != cz) continue;
+                    double[] hw = pc.headWorld(st);
+                    if (hw[0] < minX - margin || hw[0] > maxX + margin
+                        || hw[1] < minZ - margin || hw[1] > maxZ + margin) continue;
+                    double portalW = Math.max(3.2, Math.min(7.5, com.wegener.hydro.Discharge.halfWidth(pc.q0) * 0.58));
+                    out.add(new double[]{hw[0], hw[1], hw[2], hw[3], pc.l0, portalW, pc.glacialMeltQ});
+                }
+            }
+        }
+        return out;
+    }
+
     static KarstConduit karstConduitForCell(State st, int cx, int cz) {
         long k = HydroState.key(cx, cz);
         KarstConduit cached = st.karstConduits.get(k);

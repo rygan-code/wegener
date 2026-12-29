@@ -240,7 +240,7 @@ public enum ClimateZone {
         double estG = Math.max(0.08, Math.min(0.95, 0.56 - t / 66.0));
         double petMm = MacroClimate.potentialEvapMm(t, amp, estG);
         double balMm = MacroClimate.glacierMassBalanceMm(t, amp, pAnnMm, pAnnMm);
-        return classifyRawFull(t, p, h, steep, v, topo, hL, slope, t + amp, t - amp, pAnnMm, pAnnMm, petMm, balMm);
+        return classifyRawFull(t, p, h, steep, v, topo, hL, slope, t + amp, t - amp, pAnnMm, pAnnMm, petMm, balMm, Double.NaN);
     }
 
     /**
@@ -249,7 +249,17 @@ public enum ClimateZone {
     public static ClimateZone classify(
             double t, double p, double h, double steep, double v, double topo, double hL, double slope,
             double tSummer, double tWinter, double pSumMm, double pWinMm, double petMm, double glacierBalMm) {
-        return classifyRawFull(t, p, h, steep, v, topo, hL, slope, tSummer, tWinter, pSumMm, pWinMm, petMm, glacierBalMm);
+        return classifyRawFull(t, p, h, steep, v, topo, hL, slope, tSummer, tWinter, pSumMm, pWinMm, petMm, glacierBalMm, Double.NaN);
+    }
+
+    /**
+     * 含解析潜水面埋深 {@code dtw}（格；{@code NaN} 表示离线无水文预筛回退地形洼地判据）的完整生态分类入口。
+     */
+    public static ClimateZone classify(
+            double t, double p, double h, double steep, double v, double topo, double hL, double slope,
+            double tSummer, double tWinter, double pSumMm, double pWinMm, double petMm, double glacierBalMm,
+            double dtw) {
+        return classifyRawFull(t, p, h, steep, v, topo, hL, slope, tSummer, tWinter, pSumMm, pWinMm, petMm, glacierBalMm, dtw);
     }
 
     /** 永久积雪带基准年均温门槛（湿区 -8.5 °C，干区降至 -13.5 °C），供纯数值诊断对照。 */
@@ -285,7 +295,8 @@ public enum ClimateZone {
 
     private static ClimateZone classifyRawFull(
             double t, double p, double h, double steep, double v, double topo, double hL, double slope,
-            double tSummer, double tWinter, double pSumMm, double pWinMm, double petMm, double glacierBalMm) {
+            double tSummer, double tWinter, double pSumMm, double pWinMm, double petMm, double glacierBalMm,
+            double dtw) {
         if (h <= 62.0) {
             return ocean(t, h);
         }
@@ -310,7 +321,7 @@ public enum ClimateZone {
         if (alpine) {
             double up = Math.max(0, topo), dn = Math.max(0, -topo);
             double balTopo = glacierBalMm - 220.0 * up + 260.0 * dn;
-            double tsEff = tSummer + 1.4 * up - 1.8 * dn;      // 山脊风大偏冷、谷底静风略暖
+            double tsEff = tSummer - 1.4 * up + 1.8 * dn;      // 山脊风大偏冷、谷底静风略暖
             boolean rock = slope > 0.9;
             if (balTopo > 0.0) {                               // PDD 永久冰川与万年积雪带（B > 0）
                 if (rock || up > 0.45) return balTopo > 450.0 ? FROZEN_PEAKS : JAGGED_PEAKS;
@@ -349,7 +360,7 @@ public enum ClimateZone {
             if (t >= 5 && t < 15 && p >= 0.40 && p < 0.78 && v > (monsoon ? 0.68 : 0.76) && topo > -0.08 && topo < 0.32) {
                 return CHERRY_GROVE;
             }
-            if (t >= 3 && p >= 0.40 && (v > 0.56 || phi > 1.25)) return MEADOW;
+            if (t >= 3 && t < 17.5 && p >= 0.40 && (v > 0.56 || phi > 1.25)) return MEADOW;
             if (t >= 18) return p >= 0.55 ? JUNGLE : p >= 0.28 ? SPARSE_JUNGLE : WINDSWEPT_SAVANNA;
             if (t >= 8) {
                 if (t < 15 && p >= 0.60 && (v > 0.40 || maritimeCool) && hL < 165) return REDWOOD_FOREST;
@@ -382,19 +393,23 @@ public enum ClimateZone {
                 && topo > -0.08 && topo < 0.32 && (topo > -0.05 || slope > 0.10)) {
             return CHERRY_GROVE;
         }
-        if (hL >= 100 && t >= 3 && p >= 0.40 && v > 0.56 && v <= 0.76) {
+        if (hL >= 100 && t >= 3 && t < 17.5 && p >= 0.40 && slope < 0.65 && v > 0.56 && v <= 0.76) {
             return MEADOW;
         }
         if (hL >= 120.0 && t >= -12.5 && t <= -2.5 && tSummer >= 6.0 && tSummer < 10.6
                 && tWinter <= -9.5 && p >= 0.42 && topo < 0.35 && slope < 0.60) {
             return GROVE;
         }
-        // 低地湿地特判（暖湿红树/沼泽 + 寒温带 Fu 湿润泥炭酸沼）
-        if (p >= 0.76 && h < 82 && t >= 10 && t <= 24) {
-            return t >= 21 && v > 0.55 ? MANGROVE_SWAMP : SWAMP;
+        // 低地湿地特判（严格受本地低高程、低坡度与浅潜水面/洼地饱和门控；红树林仅限热带潮间海岸/三角洲/泻湖，绝不在内陆气候带产出）
+        if (h < 82.0 && hL <= 76.0 && steep < (7.5 / 120.0) && slope < 0.14 && t >= 7.5 && t <= 24.5
+                && ((p >= 0.70 && (Double.isNaN(dtw) ? (topo <= -0.05) : (dtw <= 1.8 || (topo <= -0.05 && dtw <= 2.8))))
+                    || (p >= 0.56 && !Double.isNaN(dtw) && dtw <= 1.4 && topo <= 0.04))) {
+            return SWAMP;
         }
-        if (glacierBalMm <= 0.0 && t >= -2.5 && t <= 7.5 && (p >= 0.54 || runoffFrac >= 0.58) && p >= 0.44
-                && h < 98.0 && steep < 0.16 && slope < 0.15) {
+        if (glacierBalMm <= 0.0 && t >= -2.5 && t <= 7.5 && tSummer >= 6.5
+                && (p >= 0.54 || runoffFrac >= 0.58) && p >= 0.44
+                && h < 98.0 && hL <= 104.0 && steep < 0.16 && slope < 0.18 && topo <= 0.08
+                && (Double.isNaN(dtw) || dtw <= 2.4)) {
             return BOREAL_BOG;
         }
 
@@ -444,10 +459,11 @@ public enum ClimateZone {
 
         // 永久冰盖域（严格以 PDD 年净物质平衡 glacierBalMm > 0 为界）
         if (glacierBalMm > 0.0) {
-            if (h >= 120.0 || steep >= 0.32 || slope >= 0.38) return SNOWY_SLOPES;
+            if (steep >= 0.32 || slope >= 0.38) return SNOWY_SLOPES;
             // Wave 4F (Branch 4): 极寒下降风蓝冰内陆核与剪切吹蚀带（南极蓝冰区 BIA 物理判据，占比收束至极地冰盖 ~6%–8%）
             if (t < -19.2 && glacierBalMm <= 20.0) return ICE_SPIKES;
             if (t < -17.2 && glacierBalMm <= 26.0 && (slope >= 0.075 || steep >= 0.16)) return ICE_SPIKES;
+            if (hL >= 120.0 && (steep >= 0.18 || slope >= 0.22)) return SNOWY_SLOPES;
             return SNOWY_PLAINS;
         }
 

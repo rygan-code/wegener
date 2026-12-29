@@ -324,6 +324,22 @@ final class ChannelNetwork {
         out2[1] = HydroState.sstep01((p - 0.38) / 0.32) * lw * HydroState.sstep01((t + 1.0) / 8.0) * (1.0 - HydroState.sstep01((hRef - SEA - 18.0) / 24.0));
     }
 
+    /** 河源端向后距罚权重：普通河源柔顺收尖、喀斯特/冰川河源中度护头、非河源/喀斯特复出维持常规截断。 */
+    static double headBackFactor(Piece pc) {
+        if (!pc.isHead || pc.karstResurg) return 0.85;
+        if (pc.headTaperWidth) return 0.25;
+        return pc.karstHead ? 0.45 : 0.40;
+    }
+
+    /** 河源端半圆帽前向裕量：保护普通/冰川/喀斯特源头湿水面不被 backPlane 切平导致坡积与起伏侵入。 */
+    static double headTipPad(Piece pc, double dRaw) {
+        if (!pc.isHead || pc.karstResurg) return 0.0;
+        double tipScale = pc.headTaperWidth ? 0.85 : (pc.karstHead ? 0.55 : (pc.glacialPortal ? 0.50 : 0.85));
+        double hwHeadTip = Math.max(Discharge.HW0, Discharge.halfWidth(pc.q0) * tipScale);
+        double maxPad = pc.headTaperWidth ? 4.5 : (pc.karstHead ? 3.0 : 3.5);
+        return Math.min(maxPad, 0.85 * hwHeadTip) * (1.0 - HydroState.sstep01(Math.max(0.0, dRaw - hwHeadTip) / 6.0));
+    }
+
     /** 唯一共享的完整 Manning 明渠连续性求值器：{halfWidth, thalwegDepth, meanDepth}。 */
     static void evalPieceHydraulics(Piece pc, double t, double q, double fj, double lv, double relief,
                                             double fallSteep, double locFallSlope, double fw, double poolWid,
@@ -357,9 +373,25 @@ final class ChannelNetwork {
             * (1.0 - HydroState.sstep01((relief - 0.75) / 0.10)) * HydroState.sstep01((wAlluv - 5.5) / 2.5)
             * HydroState.sstep01((hLvl - SEA - 8.0) / 8.0) * (1.0 - fallSteep) * (1.0 - HydroState.sstep01((s - 0.012) / 0.018));
         double wBraid = wAlluv * (1.0 + 0.22 * brEnv);
-        double headScale = (applyHeadTaper && pc.headTaperWidth) ? (0.85 + 0.15 * HydroState.sstep01(t / 0.16)) : 1.0;
-        if (applyHeadTaper && pc.headTaperWidth && t < 0.14) {
-            dMean *= 0.92 + 0.08 * HydroState.sstep01(t / 0.14);
+        double headScale = 1.0;
+        if (applyHeadTaper && pc.isHead && !pc.karstResurg) {
+            if (pc.headTaperWidth) {
+                headScale = 0.85 + 0.15 * HydroState.sstep01(t / 0.16);
+                if (t < 0.14) {
+                    dMean *= 0.92 + 0.08 * HydroState.sstep01(t / 0.14);
+                }
+            } else {
+                double arcLen = (pc.pl != null && pc.pl.arcLen > 1.0) ? pc.pl.arcLen : 260.0;
+                double flareDist = pc.karstHead ? 28.0 : 38.0;
+                double dtFlare = Math.min(pc.karstHead ? 0.24 : 0.30, flareDist / arcLen);
+                double uFlare = HydroState.sstep01(t / Math.max(1e-4, dtFlare));
+                double minScale = pc.karstHead ? 0.55 : (pc.glacialPortal ? 0.50 : 0.85);
+                headScale = minScale + (1.0 - minScale) * uFlare;
+                if (t < dtFlare && minScale < 0.999) {
+                    double minDepth = pc.karstHead ? 0.88 : 0.85;
+                    dMean *= minDepth + (1.0 - minDepth) * uFlare;
+                }
+            }
         }
         outWD[0] = Math.max(Discharge.HW0, wBraid * fw * headScale) + poolWid;
         outWD[1] = Discharge.thalwegDepth(dMean);
@@ -780,9 +812,22 @@ final class ChannelNetwork {
                                       double l0, double l1, double l2, double q0, double q1, double q2,
                                       boolean wash, HCell c, double est, int taper, double[] jn,
                                       boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib) {
-        Piece pc = new Piece(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz,
+        addCubicPiece(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz, list,
             p0x, p0z, c1x, c1z, c2x, c2z, p2x, p2z, l0, l1, l2, q0, q1, q2,
-            wash, c, est, taper, jn, straitPiece, isHead, losingEnd, isConfluenceTrib);
+            wash, c, est, taper, jn, straitPiece, isHead, losingEnd, isConfluenceTrib, false);
+    }
+
+    static void addCubicPiece(State st, int ownerCx, int ownerCz, int inCx, int inCz, int outCx, int outCz,
+                                      java.util.List<Piece> list,
+                                      double p0x, double p0z, double c1x, double c1z, double c2x, double c2z, double p2x, double p2z,
+                                      double l0, double l1, double l2, double q0, double q1, double q2,
+                                      boolean wash, HCell c, double est, int taper, double[] jn,
+                                      boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib,
+                                      boolean karstResurg) {
+        Piece pc = new Piece(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz, true,
+            p0x, p0z, c1x, c1z, c2x, c2z, p2x, p2z, l0, l1, l2, q0, q1, q2,
+            wash, c, est, taper, jn, straitPiece, isHead, losingEnd, isConfluenceTrib,
+            isHead && !wash && !karstResurg, false, false, null, karstResurg, false, false);
         if (!pc.offshore) list.add(pc);
     }
 
@@ -858,10 +903,25 @@ final class ChannelNetwork {
                                      boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib,
                                      boolean headTaperWidth, boolean washTermEnd, boolean deltaBranched, Poly reusePl,
                                      boolean karstResurg, boolean dnKarst, boolean karstHead) {
+        return createPiece(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz, isCubic,
+            p0x, p0z, c1x, c1z, c2x, c2z, p2x, p2z, l0, l1, l2, q0, q1, q2,
+            wash, c, est, taper, jn, straitPiece, isHead, losingEnd, isConfluenceTrib,
+            headTaperWidth, washTermEnd, deltaBranched, reusePl, karstResurg, dnKarst, karstHead, false, 0.0);
+    }
+
+    static Piece createPiece(State st, int ownerCx, int ownerCz, int inCx, int inCz, int outCx, int outCz, boolean isCubic,
+                                     double p0x, double p0z, double c1x, double c1z, double c2x, double c2z, double p2x, double p2z,
+                                     double l0, double l1, double l2, double q0, double q1, double q2,
+                                     boolean wash, HCell c, double est, int taper, double[] jn,
+                                     boolean straitPiece, boolean isHead, boolean losingEnd, boolean isConfluenceTrib,
+                                     boolean headTaperWidth, boolean washTermEnd, boolean deltaBranched, Poly reusePl,
+                                     boolean karstResurg, boolean dnKarst, boolean karstHead,
+                                     boolean glacialPortal, double glacialMeltQ) {
         return new Piece(st, ownerCx, ownerCz, inCx, inCz, outCx, outCz, isCubic,
             p0x, p0z, c1x, c1z, c2x, c2z, p2x, p2z, l0, l1, l2, q0, q1, q2,
             wash, c, est, taper, jn, straitPiece, isHead, losingEnd, isConfluenceTrib,
-            headTaperWidth, washTermEnd, deltaBranched, reusePl, karstResurg, dnKarst, karstHead);
+            headTaperWidth, washTermEnd, deltaBranched, reusePl, karstResurg, dnKarst, karstHead,
+            glacialPortal, glacialMeltQ);
     }
 
     static double[][] warpPathCopy(State st, double[][] realPts) {
@@ -979,6 +1039,9 @@ final class ChannelNetwork {
         }
         double[][] segs = new double[16][4];
         boolean[] segSharedLakeEnd = new boolean[16];
+        boolean outIsLake = outCx != Integer.MIN_VALUE && outCz != Integer.MIN_VALUE
+            && HydroSolver.cell(st, outCx, outCz).lake && !HydroSolver.cell(st, outCx, outCz).dryLake;
+        double outLakeLv = outIsLake ? MacroLakes.lakeLevelOf(st, outCx, outCz) : Double.NaN;
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 if (dx == 0 && dz == 0) continue;
@@ -992,7 +1055,10 @@ final class ChannelNetwork {
                     HCell kdn = HydroSolver.cell(st, dnx, dnz);
                     double[] dnS = snappedCenter(st, dnx, dnz);
                     if (kdn.lake && !kdn.dryLake) {
-                        boolean sharedLk = (dnx == outCx && dnz == outCz);
+                        boolean sharedLk = (dnx == outCx && dnz == outCz)
+                            || (outIsLake && Double.isFinite(outLakeLv)
+                                && Math.abs(dnx - outCx) <= 2 && Math.abs(dnz - outCz) <= 2
+                                && Math.abs(MacroLakes.lakeLevelOf(st, dnx, dnz) - outLakeLv) < 0.05);
                         MacroLakes.FineLakeBasin kfb = MacroLakes.resolveFineLakeBasin(st, dnx, dnz, InlandBasins.height(st, dnx, dnz), HydroSolver.fillLevel(st, dnx, dnz));
                         boolean pushedPath = false;
                         if (kfb != MacroLakes.NO_FINE_BASIN) {
@@ -1066,7 +1132,8 @@ final class ChannelNetwork {
                             hz = bz[i] + (bz[i + 1] - bz[i]) * uv[0];
                         } else if (i >= 1 && i <= N - 2) {
                             double mx = 0.5 * (bx[i] + bx[i + 1]), mz = 0.5 * (bz[i] + bz[i + 1]);
-                            if (MeanderEngine.distPointToSeg(mx, mz, ax, az, bx2, bz2) < 28.0) {
+                            if (!(segSharedLakeEnd[s] && HydroState.hypotFast(mx - p2x, mz - p2z) < 96.0)
+                                    && MeanderEngine.distPointToSeg(mx, mz, ax, az, bx2, bz2) < 28.0) {
                                 hit = true;
                                 hx = mx;
                                 hz = mz;
@@ -1113,6 +1180,44 @@ final class ChannelNetwork {
             }
         }
         return null;
+    }
+
+    /**
+     * 当出湖三次样条因邻河相交回退至二次曲线时，将起点锚定在湿湖路径内部或湿岸边缘（绝不跳回湖外格界中点导致 exitT=0 干断层）。
+     */
+    static double[] fallbackLakeExitAnchor(State st, int ccx, int ccz,
+                                           int mInCx, int mInCz, int outCx, int outCz,
+                                           double[][] upLakePath, double ccX, double ccZ,
+                                           double mp2x, double mp2z) {
+        if (upLakePath == null || upLakePath.length == 0) return null;
+        MacroLakes.FineLakeBasin srcBas = null;
+        if (mInCx != Integer.MIN_VALUE && mInCz != Integer.MIN_VALUE) {
+            MacroLakes.FineLakeBasin cand = MacroLakes.fineBasinCachedOrResolve(st, mInCx, mInCz);
+            if (cand != null && cand != MacroLakes.NO_FINE_BASIN && !cand.dry && !cand.drained) {
+                srcBas = cand;
+            }
+        }
+        int lastWet = 0;
+        if (srcBas != null) {
+            for (int k = 1; k < upLakePath.length - 1; k++) {
+                double[] ru = unwarp(st, upLakePath[k][0], upLakePath[k][1]);
+                if (srcBas.sampleWetS(ru[0], ru[1]) >= 0.04 || srcBas.sampleWetDist(ru[0], ru[1]) < 6.0) {
+                    lastWet = k;
+                } else {
+                    break;
+                }
+            }
+        }
+        double q2x = (mp2x + 2.0 * ccX) / 3.0, q2z = (mp2z + 2.0 * ccZ) / 3.0;
+        for (int k = 1; k <= lastWet; k++) {
+            double px = upLakePath[k][0], pz = upLakePath[k][1];
+            double q1x = (px + 2.0 * ccX) / 3.0, q1z = (pz + 2.0 * ccZ) / 3.0;
+            if (!cubicCrossesNeighborRiver(st, ccx, ccz, mInCx, mInCz, outCx, outCz,
+                    px, pz, q1x, q1z, q2x, q2z, mp2x, mp2z)) {
+                return new double[]{px, pz};
+            }
+        }
+        return new double[]{upLakePath[0][0], upLakePath[0][1]};
     }
 
     static double[] sampleArcPoint(double[][] pts, double[] arc, double targetS) {
@@ -1726,8 +1831,12 @@ final class ChannelNetwork {
                         mainUpLakePath == null, ccX, ccZ, dnLakeWarpedPts == null, ccX, ccZ))
                 : null;
             if (mainCubic == null && mainUpLakePath != null && mTrim == null && mStr == null) {
-                mp0x = 0.5 * (ccX + HydroState.cellCenter(mInCx));
-                mp0z = 0.5 * (ccZ + HydroState.cellCenter(mInCz));
+                double[] fbAnchor = fallbackLakeExitAnchor(state, ccx, ccz, mInCx, mInCz, outCx, outCz,
+                    mainUpLakePath, ccX, ccZ, mp2x, mp2z);
+                if (fbAnchor != null) {
+                    mp0x = fbAnchor[0];
+                    mp0z = fbAnchor[1];
+                }
             }
             if (nIn == 1) {
                 nPieces++;
@@ -1922,8 +2031,12 @@ final class ChannelNetwork {
                                         false, ccX, ccZ, false, ccX, ccZ))
                                 : null;
                             if (mainCubic == null && mainUpLakePath != null) {
-                                mp0x = 0.5 * (ccX + HydroState.cellCenter(mInCx));
-                                mp0z = 0.5 * (ccZ + HydroState.cellCenter(mInCz));
+                                double[] fbAnchor = fallbackLakeExitAnchor(state, ccx, ccz, mInCx, mInCz, outCx, outCz,
+                                    mainUpLakePath, ccX, ccZ, mp2x, mp2z);
+                                if (fbAnchor != null) {
+                                    mp0x = fbAnchor[0];
+                                    mp0z = fbAnchor[1];
+                                }
                             }
                             continue;
                         }
@@ -1946,11 +2059,21 @@ final class ChannelNetwork {
         if (nPieces == 0) {   // 源头：从格心到下游中点的匀速线性贝塞尔（区分陆地汇水 vs 冰川/喀斯特涌泉起河，并按含水层基流分额渐进递增至格出口 qOut 守恒）
             double midX = 0.5 * (ccX + outX), midZ = 0.5 * (ccZ + outZ);
             double lvMid = (Double.isNaN(lvC) || Double.isNaN(lvOut)) ? lvC : 0.5 * (lvC + lvOut);
-            boolean glacialHead = !wash && MacroClimate.temperature(ccX, ccZ) < 1.5 && MacroTerrain.heightMacro(ccX, ccZ) >= 155.0;
-            boolean karstHead = false;
             double[] uhHead = unwarp(state, ccX, ccZ);
+            double hMacroHead = MacroTerrain.heightMacro(ccX, ccZ);
+            double meltQHead = 0.0;
+            if (!wash) {
+                double[] fqsHead = HydroSolver.flowPair(state, ccx, ccz);
+                meltQHead = fqsHead.length > 7 ? fqsHead[7] : 0.0;
+            }
+            double hPortalRef = Double.isFinite(lvC) ? Math.max(lvC, hMacroHead) : hMacroHead;
+            // 现代 ELA 冰川消融带出水口（上游真实固态冰川融水在此格注入液态干流，配备实景蓝冰舌/冰拱门）
+            boolean glacialPortal = !wash && meltQHead >= 0.35
+                && Double.isFinite(lvC) && lvC >= SEA + 12.0
+                && MacroClimate.temperatureAtHeight(uhHead[0], uhHead[1], hPortalRef) <= 3.5;
+            boolean karstHead = false;
             double[] gHead = !wash ? com.wegener.terrain.Geology.at(uhHead[0], uhHead[1]) : null;
-            if (!wash && Double.isFinite(lvC) && lvC >= SEA + 4.0) {
+            if (!wash && !glacialPortal && Double.isFinite(lvC) && lvC >= SEA + 4.0) {
                 double[] uo = unwarp(state, outX, outZ);
                 double udx = uhHead[0] - uo[0], udz = uhHead[1] - uo[1];
                 double uLen = HydroState.hypotFast(udx, udz);
@@ -1962,24 +2085,24 @@ final class ChannelNetwork {
                         && HydroState.preHydroHeight(uhHead[0] + 48.0 * ux, uhHead[1] + 48.0 * uz) >= lvC + 10.0;
                 }
             }
-            boolean headTaperWidth = !wash && !glacialHead && !karstHead;
-            // 第一性原理河源地下水基流起流：源头点 t=0 仅承接源端泉眼/汇源支流基流 qHead0，沿 512m 格内由坡面渗流渐增至出口 qOut == c.q（格界流量 100% 守恒）
+            boolean headTaperWidth = !wash && !glacialPortal && !karstHead;
+            // 第一性原理河源起流：普通与非冰洞高山河源统一由宏观地下水基流分额 + 光滑软饱和上限起流；
+            // 真冰川消融带出口（glacialPortal）同步施加软上限，杜绝单源头起手 24 格宽突变，格内渐增至出口 qOut == c.q 守恒
             double qHead0 = qC;
             if (!wash && qC > 0.0) {
-                double fHead;
-                if (glacialHead) {
-                    fHead = 0.62;
+                if (glacialPortal) {
+                    double qGlacBase = qC * 0.36;
+                    double qGlacCap = qGlacBase <= 3.2 ? qGlacBase : (3.2 + 2.8 * (qGlacBase - 3.2) / (2.8 + (qGlacBase - 3.2)));
+                    qHead0 = Math.min(qC, Math.max(Math.min(qC, 0.55), qGlacCap));
                 } else if (karstHead) {
-                    fHead = 0.58;
+                    qHead0 = Math.min(qC, Math.max(Math.min(qC, 0.45), qC * 0.58));
                 } else {
-                    double gwPerm = Math.max(0.0, Math.min(1.0,
-                        0.45 * gHead[com.wegener.terrain.Geology.CARBONATE]
-                        + 0.35 * gHead[com.wegener.terrain.Geology.SOFT]
-                        + 0.30 * gHead[com.wegener.terrain.Geology.SED]
-                        + 0.25 * gHead[com.wegener.terrain.Geology.VOLC]));
-                    fHead = 0.18 + 0.20 * gwPerm;
+                    double hSurfHead = Double.isFinite(lvC) ? lvC : hMacroHead;
+                    double fHead = MacroGroundwater.macroBaseflowFraction(uhHead[0], uhHead[1], hSurfHead);
+                    double qBase = qC * fHead;
+                    double qCapped = qBase <= 2.8 ? qBase : (2.8 + 3.0 * (qBase - 2.8) / (3.0 + (qBase - 2.8)));
+                    qHead0 = Math.min(qC, Math.max(Math.min(qC, 0.45), qCapped));
                 }
-                qHead0 = Math.min(qC, Math.max(Math.min(qC, 0.45), qC * fHead));
             }
             double qMid = 0.5 * (qHead0 + qOut);
             int headTaper = combineTaper(!wash, tapEndTransition);
@@ -2006,12 +2129,14 @@ final class ChannelNetwork {
                 }
                 Piece hp = createPiece(state, ccx, ccz, Integer.MIN_VALUE, Integer.MIN_VALUE, outCx, outCz, true,
                     ccX, ccZ, hc[0], hc[1], hc[2], hc[3], hp2x, hp2z, lvC, hl1, hl2, qHead0, hq1, hq2,
-                    wash, c, headEst, headTaper, null, false, !wash, losingEnd, false, headTaperWidth, washTermEnd, false, null, false, dnKarst, karstHead);
+                    wash, c, headEst, headTaper, null, false, !wash, losingEnd, false, headTaperWidth, washTermEnd, false, null, false, dnKarst, karstHead,
+                    glacialPortal, meltQHead);
                 if (!hp.offshore) list.add(hp);
             } else {
                 Piece hp = createPiece(state, ccx, ccz, Integer.MIN_VALUE, Integer.MIN_VALUE, outCx, outCz, false,
                     ccX, ccZ, hp1x, hp1z, hp1x, hp1z, hp2x, hp2z, lvC, hl1, hl2, qHead0, hq1, hq2,
-                    wash, c, headEst, headTaper, null, false, !wash, losingEnd, false, headTaperWidth, washTermEnd, false, null, false, dnKarst, karstHead);
+                    wash, c, headEst, headTaper, null, false, !wash, losingEnd, false, headTaperWidth, washTermEnd, false, null, false, dnKarst, karstHead,
+                    glacialPortal, meltQHead);
                 if (!hp.offshore && !wash && !Double.isNaN(hp.tMouth) && MeanderEngine.hasDoubleSeaMouth(state, hp.pl)) {
                     double[] postHTrim = MeanderEngine.trimDoubleSeaMouth(state, ccX, ccZ, hp1x, hp1z, hp2x, hp2z,
                         lvC, hl1, hl2, qHead0, hq1, hq2, headEst, wash, c, headTaper,
@@ -2024,7 +2149,8 @@ final class ChannelNetwork {
                         headEst = (est == EST_SEA || est == EST_LAKE) ? est : EST_SEA;
                         hp = createPiece(state, ccx, ccz, Integer.MIN_VALUE, Integer.MIN_VALUE, outCx, outCz, false,
                             ccX, ccZ, hp1x, hp1z, hp1x, hp1z, hp2x, hp2z, lvC, hl1, hl2, qHead0, hq1, hq2,
-                            wash, c, headEst, headTaper, null, false, !wash, losingEnd, false, headTaperWidth, washTermEnd, false, null, false, dnKarst, karstHead);
+                            wash, c, headEst, headTaper, null, false, !wash, losingEnd, false, headTaperWidth, washTermEnd, false, null, false, dnKarst, karstHead,
+                            glacialPortal, meltQHead);
                     }
                 }
                 if (!hp.offshore) list.add(hp);
@@ -2127,7 +2253,7 @@ final class ChannelNetwork {
         double dRaw = d;
         double[] xs = pl.xs, zs = pl.zs;
         int n = xs.length;
-        double kBack = (pc.isHead && pc.headTaperWidth) ? 0.25 : 0.85;
+        double kBack = headBackFactor(pc);
         if (bi == 0 && bu <= 1e-6 && n >= 2) {
             double px0 = xs[1] - xs[0], pz0 = zs[1] - zs[0];
             double pl0 = Math.sqrt(px0 * px0 + pz0 * pz0);
@@ -2184,11 +2310,7 @@ final class ChannelNetwork {
         }
         double[] hwHead = pc.headWorld(st);
         double rawBackPlane = (hwHead[0] - x) * hwHead[2] + (hwHead[1] - z) * hwHead[3];
-        if (pc.isHead && pc.headTaperWidth) {
-            double hwHeadTip = Math.max(Discharge.HW0, Discharge.halfWidth(pc.q0) * 0.85);
-            double headPad = Math.min(4.5, 0.85 * hwHeadTip) * (1.0 - HydroState.sstep01(Math.max(0.0, dRaw - hwHeadTip) / 6.0));
-            rawBackPlane -= headPad;
-        }
+        rawBackPlane -= headTipPad(pc, dRaw);
         double backPlane = 0.0;
         if (rawBackPlane > 0.0) {
             double hx = pl.xs.length > 0 ? pl.xs[0] : p0x;
@@ -2972,7 +3094,10 @@ final class ChannelNetwork {
         }
         double pFj = MacroClimate.precipitation(x, z);
         if (pFj <= 0.14) return 0.0;
-        double lgmBal = MacroClimate.lgmGlacierMassBalance(x, z, smFj);
+        // 更新世入海出口冰川/峡湾冰盖高程反馈（严格对齐 SPEC #7 Ponds +96 格 ≈ 2.11 km 冰盖穹隆反馈，以千米平滑面 smFj 门控，杜绝跨瀑布 vlvRaw 陡变引起 fj 假断层，温带恒为 0）
+        double coastalTroughW = 1.0 - HydroState.sstep01((smFj - 102.0) / 14.0);
+        double iceDomeH = 96.0 * coastalTroughW * HydroState.sstep01((-tFj - 1.5) / 6.0) * HydroState.sstep01((pFj - 0.14) / 0.16);
+        double lgmBal = MacroClimate.lgmGlacierMassBalance(x, z, smFj + iceDomeH);
         double qIceFlow = Math.max(HydroSolver.iceFluxAt(x, z), pc.qIce);
         double coastHGate = HydroState.sstep01((smFj - 66.0) / 14.0);
         double coastalFj = 0.0;
@@ -2982,11 +3107,11 @@ final class ChannelNetwork {
                 double mtn = MacroTerrain.geology(x, z)[0];
                 double mtnGate = HydroState.sstep01((mtn - 20.0) / 24.0);
                 double plateauGate = 0.0;
-                if (mtnGate < 0.999 && smFj > 92.0) {
+                if (mtnGate < 0.999 && smFj > 82.0) {
                     double gx = MacroClimate.smoothedHeight(x + 256.0, z) - MacroClimate.smoothedHeight(x - 256.0, z);
                     double gz = MacroClimate.smoothedHeight(x, z + 256.0) - MacroClimate.smoothedHeight(x, z - 256.0);
                     double smGrad = HydroState.hypotFast(gx, gz) * (1.0 / 512.0);
-                    plateauGate = HydroState.sstep01((smFj - 92.0) / 28.0) * HydroState.sstep01((smGrad - 0.045) / 0.040);
+                    plateauGate = HydroState.sstep01((smFj - 82.0) / 24.0) * HydroState.sstep01((smGrad - 0.035) / 0.038);
                 }
                 double reliefGate = Math.max(mtnGate, plateauGate);
                 if (reliefGate > 1e-5) {
@@ -3022,7 +3147,7 @@ final class ChannelNetwork {
 
     static double[] tribEntryStart(State st, double[] tr, double ux, double uz, double ul, boolean wash,
                                            int selfCx, int selfCz, int inCx, int inCz) {
-        if (tr[5] > 0.5 || (tr.length > 8 && tr[8] > 0.5)) return new double[]{tr[0], tr[1]};
+        if (tr[5] > 0.5 || (tr.length > 8 && tr[8] > 0.5) || (tr.length > 10 && tr[10] > 0.5)) return new double[]{tr[0], tr[1]};
         double w0 = wash ? (WASH_W0 + WASH_WQ * Math.sqrt(Math.max(0.0, tr[4]))) : HydroSolver.planformHalfWidth(Math.max(0.0, tr[4]));
         double nx = -uz / ul, nz = ux / ul;
         double lat0 = MeanderEngine.meanderOffset(st, tr[0], tr[1], w0) * MeanderEngine.lowland(tr[0], tr[1]);
@@ -3092,6 +3217,7 @@ final class ChannelNetwork {
             double[] tr = ins[k];
             int tInCx = (int) tr[6], tInCz = (int) tr[7];
             boolean tribWash = wash || (tr.length > 9 ? tr[9] > 0.5 : (tr[5] > 0.5));
+            boolean tribKarstResurg = !tribWash && tr.length > 10 && tr[10] > 0.5;
             double wTrib = wAll[k] > 0.0 ? wAll[k]
                 : (tribWash ? (WASH_W0 + WASH_WQ * Math.sqrt(Math.max(0.0, tr[4]))) : Discharge.halfWidth(Math.max(0.0, tr[4])));
             if (indepOutlet[k] != null) {
@@ -3121,7 +3247,8 @@ final class ChannelNetwork {
                         addedPieces++;
                         addPiece(state, ccx, ccz, tInCx, tInCz, ioOutCx, ioOutCz, list,
                             io[0], io[1], io[2], io[3], io[4], io[5],
-                            tr[2], ioMidLv, SEA, tr[4], tr[4], tr[4], tribWash, c, EST_SEA, ioTaper, null, false, false, false);
+                            tr[2], ioMidLv, SEA, tr[4], tr[4], tr[4], tribWash, c, EST_SEA, ioTaper, null, false, tribKarstResurg, false, false,
+                            false, false, false, null, tribKarstResurg, false);
                     }
                     acceptedTribs[k] = ioPoly;
                     acceptedTribLv[k] = new double[]{tr[2], ioMidLv, SEA};
@@ -3522,7 +3649,7 @@ final class ChannelNetwork {
                 addedPieces++;
                 addCubicPiece(state, ccx, ccz, tInCx, tInCz, Integer.MIN_VALUE, Integer.MIN_VALUE, list,
                     s0[0], s0[1], chd[0], chd[1], chd[2], chd[3], jp[0], jp[1],
-                    tr[2], lvT, lvEnd, tr[4], tqMid, tqEnd, tribWash, c, 0, tribTaper, null, false, false, false, true);
+                    tr[2], lvT, lvEnd, tr[4], tqMid, tqEnd, tribWash, c, 0, tribTaper, null, false, tribKarstResurg, false, true, tribKarstResurg);
             }
             acceptedTribs[k] = finalTrib;
             acceptedTribLv[k] = new double[]{tr[2], lvT, lvEnd};

@@ -3,16 +3,20 @@ package com.wegener.worldgen;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.Drainage;
 import com.wegener.erosion.MacroErosion;
+import com.wegener.hydro.MacroGroundwater;
 import com.wegener.hydro.MacroHydro;
+import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.util.GeoMath;
 
 /**
  * 纯 Java 树木生态过滤与林线矮化规则（零 {@code net.minecraft.*} 依赖，供运行期 Mixin/树生成器与离线单测共用）。
  *
- * <p>逻辑涵盖陡崖拒刷、高山林缘稀疏与矮化、及干旱区河岸廊林保温保湿存活放行。</p>
+ * <p>逻辑涵盖陡崖与活火山/盐滩拒刷、高山林缘稀疏与矮化、以及干旱区河岸/淡水湖缘/浅潜水面绿洲廊林存活放行。</p>
  */
 public final class WegenerTreeEcology {
     private WegenerTreeEcology() {}
+
+    private static final ThreadLocal<double[]> LK_SCRATCH = ThreadLocal.withInitial(() -> new double[3]);
 
     /** 计算 (x, z) 处终蚀地形局部坡度（格/格）。 */
     public static double localSlope(int x, int z) {
@@ -21,17 +25,37 @@ public final class WegenerTreeEcology {
         return 0.5 * Math.hypot(hx, hz);
     }
 
-    /** 判定点是否落在常流河（≤14 格）、有水小溪（≤10 格）或大泽湿缘（≤14 格）生态廊道内（不含干枯河床）。 */
+    /** 判定点是否落在常流河（≤14 格）、有水小溪（≤10 格）、大泽湿缘（≤14 格）、淡水湖岸（≤24 格）或非盐滩浅潜水面绿洲（DTW ≤ 3.5 格）生态廊道内。 */
     public static boolean isRiparianCorridor(int x, int z) {
         double[] pr = MacroHydro.channelProfile(x, z);
         if (pr != null && pr[4] < 0.5 && pr[0] - pr[1] <= 14.0) return true;
         if (Drainage.creekSignedEdgeDistance(x, z) <= 10.0) return true;
         double[] gm = MacroErosion.greatMarshInfo(x, z);
-        return gm != null && gm[2] > 0.0 && gm[2] <= 14.0;
+        if (gm != null && gm[2] > 0.0 && gm[2] <= 14.0) return true;
+
+        double hSurf = MacroErosion.finalHeight(x, z);
+        if (hSurf < 62.5 && !MacroHydro.inlandSea(x, z)) return false;
+        double[] sp = MacroErosion.saltPlayaInfoForBed(x, z, hSurf, false);
+        if (sp != null && sp[0] > 0.25) return false;
+
+        double[] lctx = MacroHydro.lakeShoreContext(x, z, hSurf);
+        if (lctx != null && lctx.length >= 5) {
+            if (lctx[3] <= 0.5 && lctx[4] <= 24.0 && hSurf <= lctx[0] + 10.0
+                    && MacroHydro.nearestWetLakeInfo(x, z, 24.0, LK_SCRATCH.get())) {
+                return true;
+            }
+            if (lctx[3] > 0.5 && hSurf <= lctx[1] + 2.0) {
+                return false;
+            }
+        }
+        return MacroGroundwater.depthToWaterTable(x, z, hSurf) <= 3.5;
     }
 
-    /** 返回河岸/大泽岸缘廊林发育倍率：常流河/湿小溪返回 1.0，大泽湿缘至 0.85，季节性干枯河床（≤12 格）降至 0.15，廊道外返回 0.0。 */
+    /** 返回河岸/湖缘/大泽/浅潜水面绿洲廊林发育倍率 ∈ [0, 1]，盐滩与廊道外返回 0.0。 */
     public static double riparianTreeFactor(int x, int z) {
+        double[] sp = MacroErosion.saltPlayaInfo(x, z);
+        if (sp != null && sp[0] > 0.25) return 0.0;
+
         double[] pr = MacroHydro.channelProfile(x, z);
         double base = 0.0;
         if (pr != null && pr[4] < 0.5 && pr[0] - pr[1] <= 14.0) base = 1.0;
@@ -40,6 +64,32 @@ public final class WegenerTreeEcology {
         double[] gm = MacroErosion.greatMarshInfo(x, z);
         if (gm != null && gm[2] > 0.0 && gm[2] <= 14.0) {
             base = Math.max(base, 0.85 * Math.min(1.0, gm[0] * 1.4));
+        }
+        if (base < 1.0) {
+            double hSurf = MacroErosion.finalHeight(x, z);
+            if (hSurf >= 62.5 || MacroHydro.inlandSea(x, z)) {
+                double[] lctx = MacroHydro.lakeShoreContext(x, z, hSurf);
+                boolean salineShore = false;
+                if (lctx != null && lctx.length >= 5) {
+                    if (lctx[3] <= 0.5 && lctx[4] <= 24.0 && hSurf <= lctx[0] + 10.0) {
+                        double[] lk = LK_SCRATCH.get();
+                        if (MacroHydro.nearestWetLakeInfo(x, z, 24.0, lk)) {
+                            double dist = Math.max(lctx[4], lk[0]);
+                            double lakeF = 0.85 * (1.0 - GeoMath.sstep01((dist - 4.0) / 20.0));
+                            base = Math.max(base, lakeF);
+                        }
+                    } else if (lctx[3] > 0.5 && hSurf <= lctx[1] + 2.0) {
+                        salineShore = true;
+                    }
+                }
+                if (!salineShore && base < 0.72) {
+                    double dtw = MacroGroundwater.depthToWaterTable(x, z, hSurf);
+                    if (dtw <= 3.5) {
+                        double oasisF = 0.72 * (1.0 - GeoMath.sstep01((dtw - 0.5) / 3.0));
+                        base = Math.max(base, oasisF);
+                    }
+                }
+            }
         }
         return base;
     }
@@ -51,10 +101,12 @@ public final class WegenerTreeEcology {
 
     /**
      * 计算树木在 (x, y, z) 自然群系装饰阶段的成活保留概率 ∈ [0, 1]：
-     * 避开熔岩流与 slope ≥ 1.15 陡崖，并在接近高山林线（margin < 3.5 °C）时连续稀疏化。
+     * 避开活火山核部、熔岩流、干盐滩与 slope ≥ 1.15 陡崖，并在接近高山林线（margin < 3.5 °C）时连续稀疏化。
      */
     public static double survivalChance(long seed, int x, int y, int z) {
-        if (VolcanicLavaFlows.sample(seed, x, z) != null) return 0.0;
+        if (MacroTerrain.inActiveVolcanoCore(x, z) || VolcanicLavaFlows.sample(seed, x, z) != null) return 0.0;
+        double[] sp = MacroErosion.saltPlayaInfo(x, z);
+        if (sp != null && sp[0] > 0.25) return 0.0;
         double slope = localSlope(x, z);
         if (slope >= 1.15) return 0.0;
         double[] lc = new double[5];

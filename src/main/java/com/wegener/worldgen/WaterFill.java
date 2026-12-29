@@ -42,8 +42,20 @@ public final class WaterFill {
         return finishWaterTop(x, z, wl, hBed);
     }
 
-    /** 粗尺度 LOD 专用水顶 y（含，检火山口湖、主干河/大湖与宏观干盐湖，跳过小溪/小湖/牛轭湖/溶潭/冰斗微缓存）。 */
+    /** 粗尺度 LOD 专用水顶 y（含，默认 {@code effDetail = 3}，兼顾主干河/大湖/冰川山麓湖与向后兼容调用方）。 */
     public static int topCoarseForBed(int x, int z, double hBed, boolean checkCrater) {
+        return topCoarseForBed(x, z, hBed, checkCrater, 3);
+    }
+
+    /**
+     * 分阶粗尺度 LOD 水顶 y（含，无水 {@link #NONE}）：
+     * <ul>
+     *   <li>{@code effDetail <= 2}（4m 步距）：额外纳入宽常流溪流槽（{@code halfWidth >= 3.0}），消除宽支流在近景 LOD 截断；</li>
+     *   <li>{@code effDetail <= 4}（<=16m 步距）：纳入冰川山麓指状湖水面；</li>
+     *   <li>{@code effDetail >= 5}：仅保留主干河/大湖/大泽/宏观干盐湖纯 Stage-1 快路径。</li>
+     * </ul>
+     */
+    public static int topCoarseForBed(int x, int z, double hBed, boolean checkCrater, int effDetail) {
         if (checkCrater) {
             int[] cf = MacroErosion.craterFluidForBedCoarse(x, z, hBed);
             if (cf != null) return cf[1] == 0 ? cf[0] : NONE;
@@ -57,6 +69,12 @@ public final class WaterFill {
         }
         if (Double.isNaN(wl)) {
             wl = MacroErosion.saltPlayaWaterCoarse(x, z, hBed);
+        }
+        if (Double.isNaN(wl) && effDetail <= 2) {
+            wl = MacroErosion.wideCreekWaterCoarseForBed(x, z, 3.0, hBed);
+        }
+        if (Double.isNaN(wl) && effDetail <= 4) {
+            wl = MacroErosion.glacialPiedmontWater(x, z, hBed);
         }
         return finishWaterTop(x, z, wl, hBed);
     }

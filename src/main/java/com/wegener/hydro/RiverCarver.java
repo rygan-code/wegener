@@ -1252,7 +1252,7 @@ final class RiverCarver {
                 if (pl0 > 1e-6) {
                     double backD = ((xs[0] - wx) * px0 + (zs[0] - wz) * pz0) / pl0;
                     if (backD > 0.0) {
-                        double bd = ((pc.isHead && pc.headTaperWidth) ? 0.25 : 0.85) * backD;
+                        double bd = ChannelNetwork.headBackFactor(pc) * backD;
                         d = Math.sqrt(d * d + bd * bd);
                     }
                 }
@@ -1362,7 +1362,7 @@ final class RiverCarver {
                     if (i == 0 && bu <= 1e-6 && l2 > 1e-12) {
                         double backD = ((ax - wx) * ex + (az - wz) * ez) / Math.sqrt(l2);
                         if (backD > 0.0) {
-                            double bd = ((pc.isHead && pc.headTaperWidth) ? 0.25 : 0.85) * backD;
+                            double bd = ChannelNetwork.headBackFactor(pc) * backD;
                             d = Math.sqrt(d2 + bd * bd);
                             if (d >= rBound) continue;
                         }
@@ -1967,9 +1967,15 @@ final class RiverCarver {
         for (Channel c = ch; c != null; c = c.second) {
             if (c.norm >= 1.0) continue;
             double vnW = 1.0 - HydroState.rampC1((c.norm - 0.30) / 0.70);
-            double red = Math.max(0.0, c.dist - Math.max(1.0, c.width));
+            double wCh = Math.max(1.0, c.width);
+            double red = Math.max(0.0, c.dist - wCh);
             double distW = 1.0 - HydroState.rampC1((red - 16.0) / 88.0);
             double wc = Math.min(vnW, distW);
+            if (!c.wash && c.dist < wCh + 2.0) {
+                double capProt = (1.0 - HydroState.sstep01((c.dist - wCh) / 2.0))
+                    * (1.0 - HydroState.sstep01((c.norm - 0.85) / 0.15));
+                if (capProt > wc) wc = capProt;
+            }
             if (wc > maxW) maxW = wc;
         }
         return maxW;
@@ -2092,19 +2098,39 @@ final class RiverCarver {
                 if (cached instanceof HydroState.NullMark) return Double.NaN;
                 ch = (Channel) cached;
             } else {
-                ch = channelAtIfWetHit(st, x, z, extraReach);
+                if (extraReach <= 16.0) {
+                    ch = channelAtIfWetHitOrTrench(st, x, z);
+                } else {
+                    ch = channelAtIfWetHit(st, x, z, extraReach);
+                    if (ch == null) ch = channelAtIfWetHitOrTrench(st, x, z);
+                }
             }
         }
         double bestInW = Double.POSITIVE_INFINITY;
         double bestNear = Double.POSITIVE_INFINITY;
+        double bed = Double.NaN;
         for (Channel c = ch; c != null; c = c.second) {
-            if (c.wash) continue;
+            if (c.wash || c.endFade <= 0.05) continue;
             double ww = effWetWidth(c);
-            if (ww <= 0.0 || c.dist > ww + extraReach) continue;
+            if (ww <= 0.0) continue;
+            boolean inMain = c.dist < ww;
+            boolean inSlack = !inMain && c.slackMaxW > ww && c.dist < c.slackMaxW;
+            double reachBase = (c.enclosedTrench && c.slackMaxW > ww) ? c.slackMaxW : ww;
+            boolean inNear = !inMain && !inSlack && extraReach > 0.0 && c.dist <= reachBase + extraReach;
+            if (!inMain && !inSlack && !inNear) continue;
             double surf = effWaterSurf(c);
             if (!Double.isFinite(surf)) continue;
-            if (c.dist <= ww) {
-                if (surf < bestInW) bestInW = surf;
+            if (inMain || inSlack) {
+                if (Double.isNaN(bed)) bed = finalHeight(st, x, z);
+                if (inMain && c.islandCore > 0.0 && bed >= surf) continue;
+                double maxDepthTol = c.enclosedTrench ? (c.depth + 13.0) : Math.max(c.depth + 3.0, 14.5);
+                if (surf - bed > maxDepthTol) continue;
+                boolean wetHit = inMain ? (bed < surf) : (bed < surf - (c.enclosedTrench ? 0.0 : 0.15));
+                if (wetHit) {
+                    if (surf < bestInW) bestInW = surf;
+                } else if (extraReach > 0.0 && c.dist <= reachBase + extraReach) {
+                    if (surf < bestNear) bestNear = surf;
+                }
             } else if (surf < bestNear) {
                 bestNear = surf;
             }
@@ -2262,10 +2288,10 @@ final class RiverCarver {
                 double baseFc = Math.max(vn, HydroState.sstep01((c.dist - rimOuter) / fadeSpan));
                 fc = 1.0 - suppressW * (1.0 - baseFc);
             } else {
-                double vnStart = 0.25 * (1.0 - c.behindWeight);
+                double vnStart = (0.25 + 0.22 * c.fj) * (1.0 - c.behindWeight);
                 double vn = HydroState.rampC1((c.norm - vnStart) / (1.0 - vnStart));
                 double red = Math.max(0.0, c.dist - rimOuter);
-                double fjordRelief = c.fj * 0.78 * HydroState.sstep01((c.norm - 0.28) / 0.38) * HydroState.sstep01((red - 10.0) / 32.0);
+                double fjordRelief = c.fj * 0.78 * HydroState.sstep01((c.norm - 0.45) / 0.35) * HydroState.sstep01((red - 14.0) / 32.0);
                 double re = Math.max(HydroState.rampC1((red - 12.0) / 96.0) * (1.0 - c.fj), fjordRelief);
                 fc = Math.max(vn, re) * HydroState.sstep01((c.dist - rimOuter) / 8.0);
             }
@@ -2273,8 +2299,9 @@ final class RiverCarver {
                 double slackFade = HydroState.sstep01((c.dist - c.slackMaxW) / 4.0);
                 fc = Math.min(fc, slackFade);
             }
-            if (c.norm > 0.60) {
-                double edgeOut = HydroState.sstep01((c.norm - 0.60) / 0.40);
+            double edgeStart = c.wash ? 0.60 : (0.82 - 0.22 * HydroState.sstep01((c.dist - rimOuter) / 2.5));
+            if (c.norm > edgeStart) {
+                double edgeOut = HydroState.sstep01((c.norm - edgeStart) / Math.max(1e-6, 1.0 - edgeStart));
                 fc = fc + (1.0 - fc) * edgeOut;
             }
             if (fc < minF) minF = fc;
@@ -2603,7 +2630,7 @@ final class RiverCarver {
             if (pl0 > 1e-6) {
                 double backD = ((xs[0] - wx) * px0 + (zs[0] - wz) * pz0) / pl0;
                 if (backD > 0) {
-                    double bd = ((pc.isHead && pc.headTaperWidth) ? 0.25 : 0.85) * backD;
+                    double bd = ChannelNetwork.headBackFactor(pc) * backD;
                     d = Math.sqrt(d * d + bd * bd);
                 }
             }
@@ -2617,11 +2644,7 @@ final class RiverCarver {
         double tv = MeanderEngine.smoothQuadParam(wx, wz, pc, vd, tvHard);
         double[] hwHead = pc.headWorld(st);
         double rawBackPlane = (hwHead[0] - x) * hwHead[2] + (hwHead[1] - z) * hwHead[3];
-        if (pc.isHead && pc.headTaperWidth) {
-            double hwHeadTip = Math.max(Discharge.HW0, Discharge.halfWidth(pc.q0) * 0.85);
-            double headPad = Math.min(4.5, 0.85 * hwHeadTip) * (1.0 - HydroState.sstep01(Math.max(0.0, dRaw - hwHeadTip) / 6.0));
-            rawBackPlane -= headPad;
-        }
+        rawBackPlane -= ChannelNetwork.headTipPad(pc, dRaw);
         double backPlane = 0.0;
         if (rawBackPlane > 0.0) {
             double hx = pl.xs.length > 0 ? pl.xs[0] : p0x;

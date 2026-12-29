@@ -108,7 +108,7 @@ public final class FrozenOceanPlanner {
     /** 判别极地海冰裂隙水道与开阔水面，防止 {@code freeze_top_layer} 末端重新将其冰封成零碎薄冰。 */
     public static boolean isOpenLeadWater(int wx, int wz) {
         if (!MacroClimate.isBound()) return false;
-        double temp = MacroClimate.temperature(wx, wz);
+        double temp = MacroClimate.temperatureAtHeight(wx, wz, 63.0);
         if (temp > -0.8) return false;
         double mh = MacroTerrain.height(wx, wz);
         if (mh >= 62.5) return false;
@@ -136,7 +136,7 @@ public final class FrozenOceanPlanner {
      */
     public static int[] sampleColumnIceLayersForLod(long seed, int wx, int wz, int sTop) {
         if (sTop >= 62) return null;
-        double tLoc = MacroClimate.temperature(wx, wz);
+        double tLoc = MacroClimate.temperatureAtHeight(wx, wz, 63.0);
         if (tLoc > -1.2) return null;
         if (MacroHydro.inlandSea(wx, wz) || MacroHydro.isRiverWetColumn(wx, wz)
                 || com.wegener.erosion.Drainage.creekSignedEdgeDistance(wx, wz) <= 1.0) return null;
@@ -176,9 +176,9 @@ public final class FrozenOceanPlanner {
         }
         if (minSurf >= 62) return null;
 
-        double tMin = Math.min(MacroClimate.temperature(x0 + 8.0, z0 + 8.0),
-            Math.min(Math.min(MacroClimate.temperature(x0, z0), MacroClimate.temperature(x0 + 15.0, z0)),
-                     Math.min(MacroClimate.temperature(x0, z0 + 15.0), MacroClimate.temperature(x0 + 15.0, z0 + 15.0))));
+        double tMin = Math.min(MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, 63.0),
+            Math.min(Math.min(MacroClimate.temperatureAtHeight(x0, z0, 63.0), MacroClimate.temperatureAtHeight(x0 + 15.0, z0, 63.0)),
+                     Math.min(MacroClimate.temperatureAtHeight(x0, z0 + 15.0, 63.0), MacroClimate.temperatureAtHeight(x0 + 15.0, z0 + 15.0, 63.0))));
         if (tMin > -1.0) return null;
 
         State st = stateFor(seed);
@@ -207,7 +207,7 @@ public final class FrozenOceanPlanner {
                 int sTop = surfFloor[colIdx];
                 if (sTop >= 62) continue;
 
-                double tLoc = MacroClimate.temperature(wx, wz);
+                double tLoc = MacroClimate.temperatureAtHeight(wx, wz, 63.0);
                 if (tLoc > -1.2) continue;
                 if (MacroHydro.inlandSea(wx, wz) || MacroHydro.isRiverWetColumn(wx, wz)
                         || com.wegener.erosion.Drainage.creekSignedEdgeDistance(wx, wz) <= 1.0) continue;
@@ -504,7 +504,7 @@ public final class FrozenOceanPlanner {
         double bz = (gz + 0.22 + 0.56 * hash01(seed, gx, gz, 2)) * SITE_GRID;
         double mh = MacroTerrain.height(bx, bz);
         if (mh > 44.0) return NO_BERG;
-        double temp = MacroClimate.temperature(bx, bz);
+        double temp = MacroClimate.temperatureAtHeight(bx, bz, 63.0);
         if (temp > -3.5) return NO_BERG;
         if (MacroHydro.inlandSea(bx, bz) || MacroHydro.riverEdgeDistance(bx, bz) <= 120.0) return NO_BERG;
         if (MacroTerrain.height(bx + 32.0, bz) > 52.0 || MacroTerrain.height(bx - 32.0, bz) > 52.0

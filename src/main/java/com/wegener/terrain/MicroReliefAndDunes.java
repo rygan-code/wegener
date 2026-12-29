@@ -409,9 +409,14 @@ final class MicroReliefAndDunes {
 
     static double aridErgFactor(double x, double z) {
         double[] g = geo(x, z);
-        if (g[IDX_TEMP] < 8.0 || g[IDX_PRECIP] >= 0.24 || g[IDX_MTN] >= 32.0) return -1.0;
-        double v = aridErgFactorWithGeo(MacroClimate.seed(), x, z, g);
-        return Math.max(0.0, Math.min(1.0, v));
+        double t = g[IDX_TEMP], p = g[IDX_PRECIP], mtn = g[IDX_MTN];
+        if (t < 6.5 || p >= 0.26 || mtn >= 34.0) return -1.0;
+        double climW = sstep(6.5, 9.5, t)
+            * sstep(0.26, 0.21, p)
+            * (1.0 - sstep(26.0, 34.0, mtn));
+        if (climW <= 0.0) return -1.0;
+        double v = Math.max(0.0, Math.min(1.0, aridErgFactorWithGeo(MacroClimate.seed(), x, z, g)));
+        return v * climW;
     }
 
     private static double aridErgFactorWithGeo(long s, double x, double z, double[] g) {

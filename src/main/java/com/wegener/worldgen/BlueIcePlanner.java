@@ -191,9 +191,6 @@ public final class BlueIcePlanner {
      */
     public static ChunkPlan evaluateChunk(long seed, int x0, int z0, int[][] floorH,
                                           int[][] waterTop, boolean[][] lava, boolean[][] isIceSpikesCol) {
-        double tMid = MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, 72.0);
-        if (tMid > -11.0) return null;
-
         boolean anyIceCol = false;
         int minF = Integer.MAX_VALUE, maxF = Integer.MIN_VALUE;
         for (int lz = 0; lz < 16; lz++) {
@@ -208,11 +205,21 @@ public final class BlueIcePlanner {
         }
         if (maxF < 65 || minF > 275) return null;
 
+        if (!anyIceCol) {
+            double hCheck = Math.max(72.0, maxF);
+            double tMin = Math.min(MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, hCheck),
+                Math.min(Math.min(MacroClimate.temperatureAtHeight(x0, z0, hCheck),
+                                  MacroClimate.temperatureAtHeight(x0 + 15.0, z0, hCheck)),
+                         Math.min(MacroClimate.temperatureAtHeight(x0, z0 + 15.0, hCheck),
+                                  MacroClimate.temperatureAtHeight(x0 + 15.0, z0 + 15.0, hCheck))));
+            if (tMin > -9.5) return null;
+        }
+
         State st = stateFor(seed);
-        int gx0 = Math.floorDiv(x0 - 24, SITE_GRID);
-        int gx1 = Math.floorDiv(x0 + 39, SITE_GRID);
-        int gz0 = Math.floorDiv(z0 - 24, SITE_GRID);
-        int gz1 = Math.floorDiv(z0 + 39, SITE_GRID);
+        int gx0 = Math.floorDiv(x0 - 32, SITE_GRID);
+        int gx1 = Math.floorDiv(x0 + 47, SITE_GRID);
+        int gz0 = Math.floorDiv(z0 - 32, SITE_GRID);
+        int gz1 = Math.floorDiv(z0 + 47, SITE_GRID);
         List<SeracBlade> blades = null;
         for (int gz = gz0; gz <= gz1; gz++) {
             for (int gx = gx0; gx <= gx1; gx++) {

@@ -41,6 +41,7 @@ public final class GreatMarshes {
     private static final int CACHE_MAX = 16_384;
     private static final Object NO_BASIN = new Object();
 
+    private static final int[][] CARDINAL4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     private static final int[] NB8_DX = {1, -1, 0, 0, 1, 1, -1, -1};
     private static final int[] NB8_DZ = {0, 0, 1, -1, 1, -1, 1, -1};
     private static final double[] NB8_DIST = {14.0, 14.0, 14.0, 14.0, 19.79898987322333, 19.79898987322333, 19.79898987322333, 19.79898987322333};
@@ -320,15 +321,27 @@ public final class GreatMarshes {
         return finalBed < aligned - 1e-6 ? aligned : riverWL;
     }
 
-    /** 预判是否位于大泽湿区核心（供 Ponds/Creeks/Oxbows 接入与避让；不含旱岛）。 */
+    /** 预判是否位于大泽湿区核心（供 Ponds/Creeks/Oxbows 接入与避让；不含旱岛与外缘干堤）。 */
     static double rawWaterLevel(double x, double z) {
         if (MacroTerrain.height(x, z) > 150.0) return Double.NaN;
         Basin b = at(x, z);
         if (b == null) return Double.NaN;
         double[] smp = SAMPLE_OUT.get();
         sampleBasin(b, x, z, smp);
-        if (smp[3] <= 1.5 && Double.isFinite(smp[5])) return smp[5];
-        if (smp[2] <= 2.0) return smp[7];
+        double domVal = smp[1];
+        double distGrid = smp[2];
+        double dChan = smp[3];
+        double chanLv = smp[5];
+        double hDepGrid = smp[6];
+        double localWL = smp[7];
+        if (dChan <= 0.5 && Double.isFinite(chanLv)) {
+            if (dChan < 0.0 || (domVal > 0.05 && hDepGrid < voxelWaterTop(chanLv))) {
+                return chanLv;
+            }
+        }
+        if (domVal > 0.05 && distGrid <= 0.5 && hDepGrid < voxelWaterTop(localWL)) {
+            return localWL;
+        }
         return Double.NaN;
     }
 
@@ -1041,8 +1054,8 @@ public final class GreatMarshes {
                 double wx = originX + ui * STEP, wz = originZ + uj * STEP;
                 double d2 = (wx - centerGx) * (wx - centerGx) + (wz - centerGz) * (wz - centerGz);
                 if (d2 < bestD2) bestD2 = d2;
-                for (int k = 0; k < 8; k++) {
-                    int vi = ui + NB8_DX[k], vj = uj + NB8_DZ[k];
+                for (int[] d : CARDINAL4) {
+                    int vi = ui + d[0], vj = uj + d[1];
                     if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
                     int v = vj * GN + vi;
                     if (floodMask[v] && compId[v] < 0) {
@@ -1138,6 +1151,7 @@ public final class GreatMarshes {
         // 单调阶梯闭合修正：仅对阶梯潜水面执行，确保任意 K 级湿格 8 邻域不存在低于 K 的干格或 >1 格跃迁
         if (stepped) {
             double floorWL = Math.max(SEA + 0.55, host.outLevel());
+            boolean anyDropped = false;
             for (int pass = 0; pass < 8; pass++) {
                 boolean changed = false;
                 for (int j = 0; j < GN; j++) {
@@ -1172,12 +1186,134 @@ public final class GreatMarshes {
                                 hWtArr[u] = wU - 1.0;
                             } else {
                                 accepted[u] = false;
+                                anyDropped = true;
                             }
                             changed = true;
                         }
                     }
                 }
                 if (!changed) break;
+            }
+            // 阶梯裁剪后二次 4 邻域连通复筛：仅保留宿主/主锚定湿核及其仍由有效鞍道相连的 4 连通子片，清除被截断孤立残片
+            if (anyDropped) {
+                boolean[] kept = new boolean[GNN];
+                int qHead = 0, qTail = 0;
+                if (straddle) {
+                    for (int idx = 0; idx < GNN; idx++) {
+                        if (accepted[idx] && onRiver[idx] && onHostRiver[idx]) {
+                            kept[idx] = true;
+                            queue[qTail++] = idx;
+                        }
+                    }
+                } else {
+                    boolean[] seenPost = new boolean[GNN];
+                    int bestSeed = -1;
+                    double bestPostScore = Double.NEGATIVE_INFINITY;
+                    for (int passSeed = 0; passSeed < 2 && bestSeed < 0; passSeed++) {
+                        for (int idx = 0; idx < GNN; idx++) {
+                            if (!accepted[idx] || seenPost[idx]) continue;
+                            if (passSeed == 0 && compId[idx] != primaryComp) continue;
+                            int sh = 0, stQ = 0;
+                            queue[stQ++] = idx;
+                            seenPost[idx] = true;
+                            int sz = 0;
+                            double bestD2 = Double.POSITIVE_INFINITY;
+                            while (sh < stQ) {
+                                int u = queue[sh++];
+                                sz++;
+                                int ui = u % GN, uj = u / GN;
+                                double wx = originX + ui * STEP, wz = originZ + uj * STEP;
+                                double d2 = (wx - centerGx) * (wx - centerGx) + (wz - centerGz) * (wz - centerGz);
+                                if (d2 < bestD2) bestD2 = d2;
+                                for (int[] d : CARDINAL4) {
+                                    int vi = ui + d[0], vj = uj + d[1];
+                                    if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
+                                    int v = vj * GN + vi;
+                                    if (accepted[v] && !seenPost[v]) {
+                                        seenPost[v] = true;
+                                        queue[stQ++] = v;
+                                    }
+                                }
+                            }
+                            double sc = sz - 0.002 * bestD2;
+                            if (sc > bestPostScore) {
+                                bestPostScore = sc;
+                                bestSeed = idx;
+                            }
+                        }
+                    }
+                    if (bestSeed >= 0) {
+                        kept[bestSeed] = true;
+                        queue[qTail++] = bestSeed;
+                    }
+                }
+                while (qHead < qTail) {
+                    int u = queue[qHead++];
+                    int ui = u % GN, uj = u / GN;
+                    for (int[] d : CARDINAL4) {
+                        int vi = ui + d[0], vj = uj + d[1];
+                        if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
+                        int v = vj * GN + vi;
+                        if (accepted[v] && !kept[v]) {
+                            kept[v] = true;
+                            queue[qTail++] = v;
+                        }
+                    }
+                }
+                if (!chanList.isEmpty()) {
+                    for (int bridgePass = 0; bridgePass < chanList.size(); bridgePass++) {
+                        boolean bridged = false;
+                        for (ChannelArc sc : chanList) {
+                            int fn = sc.xs.length;
+                            int aI = Math.max(0, Math.min(GN - 1, (int) Math.round((sc.xs[0] - originX) / STEP)));
+                            int aJ = Math.max(0, Math.min(GN - 1, (int) Math.round((sc.zs[0] - originZ) / STEP)));
+                            int bI = Math.max(0, Math.min(GN - 1, (int) Math.round((sc.xs[fn - 1] - originX) / STEP)));
+                            int bJ = Math.max(0, Math.min(GN - 1, (int) Math.round((sc.zs[fn - 1] - originZ) / STEP)));
+                            int endA = aJ * GN + aI, endB = bJ * GN + bI;
+                            int startSat = -1;
+                            if (kept[endA] && accepted[endB] && !kept[endB]) startSat = endB;
+                            else if (kept[endB] && accepted[endA] && !kept[endA]) startSat = endA;
+                            if (startSat >= 0) {
+                                bridged = true;
+                                qHead = 0;
+                                qTail = 0;
+                                kept[startSat] = true;
+                                queue[qTail++] = startSat;
+                                while (qHead < qTail) {
+                                    int u = queue[qHead++];
+                                    int ui = u % GN, uj = u / GN;
+                                    for (int[] d : CARDINAL4) {
+                                        int vi = ui + d[0], vj = uj + d[1];
+                                        if (vi < 0 || vi >= GN || vj < 0 || vj >= GN) continue;
+                                        int v = vj * GN + vi;
+                                        if (accepted[v] && !kept[v]) {
+                                            kept[v] = true;
+                                            queue[qTail++] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (!bridged) break;
+                    }
+                    chanList.removeIf(sc -> {
+                        int fn = sc.xs.length;
+                        int aI = Math.max(0, Math.min(GN - 1, (int) Math.round((sc.xs[0] - originX) / STEP)));
+                        int aJ = Math.max(0, Math.min(GN - 1, (int) Math.round((sc.zs[0] - originZ) / STEP)));
+                        int bI = Math.max(0, Math.min(GN - 1, (int) Math.round((sc.xs[fn - 1] - originX) / STEP)));
+                        int bJ = Math.max(0, Math.min(GN - 1, (int) Math.round((sc.zs[fn - 1] - originZ) / STEP)));
+                        return !kept[aJ * GN + aI] || !kept[bJ * GN + bI];
+                    });
+                }
+                int keptCnt = 0;
+                for (int idx = 0; idx < GNN; idx++) {
+                    if (kept[idx]) {
+                        keptCnt++;
+                    } else {
+                        accepted[idx] = false;
+                    }
+                }
+                if (keptCnt < minAcc) return null;
             }
         }
 

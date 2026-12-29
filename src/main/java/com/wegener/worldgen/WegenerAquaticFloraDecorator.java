@@ -1,6 +1,7 @@
 package com.wegener.worldgen;
 
 import com.wegener.block.WegenerBlocks;
+import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.CoastalDynamics;
 import com.wegener.erosion.MacroErosion;
@@ -67,29 +68,41 @@ public final class WegenerAquaticFloraDecorator {
         }
         if (!anyWet) return;
 
-        // 复用 ChunkDecorationContext 共享 4×4 群系网格
-        Holder<Biome>[][] biomes = ctx.biomes4x4();
-        byte[][] qKind = new byte[4][4]; // 0=other, 1=great_marsh, 2=swamp, 3=boreal_bog, 4=kelp_ocean, 5=frozen_ocean, 6=cold_temp_ocean
-        for (int qz = 0; qz < 4; qz++) {
-            for (int qx = 0; qx < 4; qx++) {
-                Holder<Biome> bh = biomes[qz][qx];
-                byte k = 0;
-                if (bh.is(WegenerBiomes.GREAT_MARSH)) k = 1;
-                else if (bh.is(Biomes.SWAMP) || bh.is(Biomes.MANGROVE_SWAMP)) k = 2;
-                else if (bh.is(WegenerBiomes.BOREAL_BOG)) k = 3;
-                else if (bh.is(WegenerBiomes.KELP_FOREST_OCEAN)) k = 4;
-                else if (bh.is(Biomes.FROZEN_OCEAN) || bh.is(Biomes.DEEP_FROZEN_OCEAN)) k = 5;
-                else if (bh.is(Biomes.COLD_OCEAN) || bh.is(Biomes.DEEP_COLD_OCEAN)
-                        || bh.is(Biomes.OCEAN) || bh.is(Biomes.DEEP_OCEAN)
-                        || bh.is(Biomes.LUKEWARM_OCEAN) || bh.is(Biomes.DEEP_LUKEWARM_OCEAN)) k = 6;
-                qKind[qz][qx] = k;
+        // 复用 ChunkDecorationContext 共享 1×1 SurfaceZoneMap（未知模种群系退回 4×4 群系网格）
+        WegenerChunkGenerator.SurfaceZoneMap zoneMap = ctx.surfaceZoneMap();
+        boolean useZoneMap = zoneMap != null && zoneMap.allKnownBiomes;
+        byte singleKind = (useZoneMap && zoneMap.singleZone != null) ? kindOf(zoneMap.singleZone) : -1;
+        byte[][] qKind = null; // 0=other, 1=great_marsh, 2=swamp, 3=boreal_bog, 4=kelp_ocean, 5=frozen_ocean, 6=cold_temp_ocean
+        if (!useZoneMap) {
+            Holder<Biome>[][] biomes = ctx.biomes4x4();
+            qKind = new byte[4][4];
+            for (int qz = 0; qz < 4; qz++) {
+                for (int qx = 0; qx < 4; qx++) {
+                    Holder<Biome> bh = biomes[qz][qx];
+                    byte k = 0;
+                    if (bh.is(WegenerBiomes.GREAT_MARSH)) k = 1;
+                    else if (bh.is(Biomes.SWAMP) || bh.is(Biomes.MANGROVE_SWAMP)) k = 2;
+                    else if (bh.is(WegenerBiomes.BOREAL_BOG)) k = 3;
+                    else if (bh.is(WegenerBiomes.KELP_FOREST_OCEAN)) k = 4;
+                    else if (bh.is(Biomes.FROZEN_OCEAN) || bh.is(Biomes.DEEP_FROZEN_OCEAN)) k = 5;
+                    else if (bh.is(Biomes.COLD_OCEAN) || bh.is(Biomes.DEEP_COLD_OCEAN)
+                            || bh.is(Biomes.OCEAN) || bh.is(Biomes.DEEP_OCEAN)
+                            || bh.is(Biomes.LUKEWARM_OCEAN) || bh.is(Biomes.DEEP_LUKEWARM_OCEAN)) k = 6;
+                    qKind[qz][qx] = k;
+                }
             }
         }
 
-        double tSeaMid = MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, 63.0);
-        boolean mayHaveAtoll = tSeaMid >= 18.0;
+        double maxSeaT = Math.max(MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, 63.0),
+            Math.max(Math.max(MacroClimate.temperatureAtHeight(x0, z0, 63.0),
+                              MacroClimate.temperatureAtHeight(x0 + 15.0, z0, 63.0)),
+                     Math.max(MacroClimate.temperatureAtHeight(x0, z0 + 15.0, 63.0),
+                              MacroClimate.temperatureAtHeight(x0 + 15.0, z0 + 15.0, 63.0))));
+        boolean mayHaveAtoll = maxSeaT >= 17.0;
         boolean mayHaveLagoon = CoastalDynamics.lagoonWeight(x0 + 8.0, z0 + 8.0) >= 0.15
             || CoastalDynamics.lagoonWeight(x0, z0) >= 0.15
+            || CoastalDynamics.lagoonWeight(x0 + 15.0, z0) >= 0.15
+            || CoastalDynamics.lagoonWeight(x0, z0 + 15.0) >= 0.15
             || CoastalDynamics.lagoonWeight(x0 + 15.0, z0 + 15.0) >= 0.15;
         boolean mayHaveActiveVolcano = ctx.nearActiveVolcano();
 
@@ -129,12 +142,14 @@ public final class WegenerAquaticFloraDecorator {
                 BlockState aboveWater = chunk.getBlockState(bp.set(wx, yTopWater + 1, wz));
                 boolean openAirTop = aboveWater.isAir();
 
-                byte bKind = qKind[lz >> 2][lx >> 2];
+                byte bKind = useZoneMap
+                    ? (singleKind >= 0 ? singleKind : kindOf(zoneMap.at(lx, lz)))
+                    : qKind[lz >> 2][lx >> 2];
                 boolean marine = WegenerAquaticMobEvents.Rules.isMarineWater(wx, y0 + 1, wz);
 
                 if (marine) {
                     decorateMarineColumn(seed, chunk, bp, wx, y0, wz, depth, yTopWater, bKind, bedB,
-                        tSeaMid, mayHaveAtoll, mayHaveLagoon);
+                        mayHaveAtoll, mayHaveLagoon);
                 } else {
                     decorateFreshwaterColumn(seed, chunk, bp, floorY, lx, lz, wx, y0, wz, depth, yTopWater,
                         openAirTop, bKind, bedB, maxBuildY, marshReed, cattail, peatBlock);
@@ -143,11 +158,25 @@ public final class WegenerAquaticFloraDecorator {
         }
     }
 
+    private static byte kindOf(ClimateZone z) {
+        if (z == null) return 0;
+        return switch (z) {
+            case GREAT_MARSH -> 1;
+            case SWAMP, MANGROVE_SWAMP -> 2;
+            case BOREAL_BOG -> 3;
+            case KELP_FOREST_OCEAN -> 4;
+            case FROZEN_OCEAN, DEEP_FROZEN_OCEAN -> 5;
+            case COLD_OCEAN, DEEP_COLD_OCEAN, OCEAN, DEEP_OCEAN, LUKEWARM_OCEAN, DEEP_LUKEWARM_OCEAN -> 6;
+            default -> 0;
+        };
+    }
+
     private static void decorateMarineColumn(long seed, ChunkAccess chunk, BlockPos.MutableBlockPos bp,
                                              int wx, int y0, int wz, int depth, int yTopWater, byte bKind,
-                                             Block bedB, double tSeaMid,
-                                             boolean mayHaveAtoll, boolean mayHaveLagoon) {
-        if (bKind == 5 || tSeaMid < -1.5) return; // 冰洋无海草海带
+                                             Block bedB, boolean mayHaveAtoll, boolean mayHaveLagoon) {
+        if (bKind == 5) return; // 冰洋无海草海带
+        double tSea = MacroClimate.temperatureAtHeight(wx, wz, 63.0);
+        if (tSea < -1.5) return;
         if (bedB == Blocks.DEAD_BRAIN_CORAL_BLOCK || bedB == Blocks.DEAD_BUBBLE_CORAL_BLOCK
                 || bedB == Blocks.DEAD_FIRE_CORAL_BLOCK || bedB == Blocks.DEAD_HORN_CORAL_BLOCK
                 || bedB == Blocks.DEAD_TUBE_CORAL_BLOCK) {
@@ -165,7 +194,7 @@ public final class WegenerAquaticFloraDecorator {
         }
 
         // 1) 团簇海带林（海带林海 + 温凉大陆架；保留清晰游道）
-        if ((bKind == 4 || bKind == 6) && y0 >= 24 && y0 <= 56 && depth >= 4 && tSeaMid >= 0.0 && tSeaMid <= 19.5) {
+        if ((bKind == 4 || bKind == 6) && y0 >= 24 && y0 <= 56 && depth >= 4 && tSea >= 0.0 && tSea <= 19.5) {
             boolean isKelpBiome = (bKind == 4);
             double reefBonus = (isKelpBiome && OceanLandforms.isKelpReefPatch(seed, wx, wz)) ? 0.85 : 0.0;
             double kelpThr = isKelpBiome ? 0.56 : 0.74;

@@ -80,26 +80,57 @@ public final class WegenerFloraClusterer {
         int minBuildY = ctx.minBuildY(), maxBuildY = ctx.maxBuildY();
         BlockPos.MutableBlockPos bp = ctx.bp();
 
-        // 复用共享 4×4 群系与 16×16 OCEAN_FLOOR_WG，海洋/冰洋等无草群系零跨区块读取直接早退
-        Holder<Biome>[][] biomes = ctx.biomes4x4();
+        // 复用共享 1×1 SurfaceZoneMap 与 16×16 OCEAN_FLOOR_WG（未知第三方模种群系退回 4×4 群系网格），无草群系零跨区块读取直接早退
+        WegenerChunkGenerator.SurfaceZoneMap zoneMap = ctx.surfaceZoneMap();
+        boolean useZoneMap = zoneMap != null && zoneMap.allKnownBiomes;
         int[][] floorY = ctx.oceanFloorGrid();
-        Profile[][] qProf = new Profile[4][4];
-        boolean anyActive = false;
-        boolean hasTundra = false;
-        int maxQ = minBuildY;
-        for (int qz = 0; qz < 4; qz++) {
-            for (int qx = 0; qx < 4; qx++) {
-                int qy = floorY[qz << 2][qx << 2];
-                if (qy > maxQ) maxQ = qy;
-                Profile p = profileOf(biomes[qz][qx]);
-                qProf[qz][qx] = p;
-                if (p != Profile.NONE) anyActive = true;
-                if (p == Profile.FOREST_TUNDRA || p == Profile.TUNDRA) hasTundra = true;
+        int minFloor = maxBuildY;
+        int maxFloor = minBuildY;
+        for (int lz = 0; lz < 16; lz++) {
+            int[] row = floorY[lz];
+            for (int lx = 0; lx < 16; lx++) {
+                int y = row[lx];
+                if (y < minFloor) minFloor = y;
+                if (y > maxFloor) maxFloor = y;
             }
         }
-        boolean mayHaveRiparian = MacroClimate.precipitation(x0 + 8.0, z0 + 8.0) < 0.40 && maxQ >= 62;
-        boolean mayHaveRiverIsland = maxQ >= 63 && chunkMayHaveRiverIsland(x0, z0);
-        boolean mayHaveHamada = !hasTundra && maxQ >= 66 && chunkMayHaveHamada(x0, z0);
+        Profile singleProf = null;
+        Profile[][] qProf = null;
+        boolean anyActive = false;
+        boolean hasTundra = false;
+        if (useZoneMap) {
+            if (zoneMap.singleZone != null) {
+                singleProf = profileOf(zoneMap.singleZone);
+                anyActive = singleProf != Profile.NONE;
+                hasTundra = singleProf == Profile.FOREST_TUNDRA || singleProf == Profile.TUNDRA;
+            } else {
+                for (int i = 0; i < 256; i++) {
+                    Profile p = profileOf(zoneMap.fine[i]);
+                    if (p != Profile.NONE) anyActive = true;
+                    if (p == Profile.FOREST_TUNDRA || p == Profile.TUNDRA) hasTundra = true;
+                    if (anyActive && hasTundra) break;
+                }
+            }
+        } else {
+            Holder<Biome>[][] biomes = ctx.biomes4x4();
+            qProf = new Profile[4][4];
+            for (int qz = 0; qz < 4; qz++) {
+                for (int qx = 0; qx < 4; qx++) {
+                    Profile p = profileOf(biomes[qz][qx]);
+                    qProf[qz][qx] = p;
+                    if (p != Profile.NONE) anyActive = true;
+                    if (p == Profile.FOREST_TUNDRA || p == Profile.TUNDRA) hasTundra = true;
+                }
+            }
+        }
+        boolean mayHaveRiparian = maxFloor >= 62
+            && (MacroClimate.precipitation(x0 + 8.0, z0 + 8.0) < 0.42
+                || MacroClimate.precipitation(x0, z0) < 0.42
+                || MacroClimate.precipitation(x0 + 15.0, z0) < 0.42
+                || MacroClimate.precipitation(x0, z0 + 15.0) < 0.42
+                || MacroClimate.precipitation(x0 + 15.0, z0 + 15.0) < 0.42);
+        boolean mayHaveRiverIsland = maxFloor >= 63 && chunkMayHaveRiverIsland(x0, z0);
+        boolean mayHaveHamada = !hasTundra && maxFloor >= 66 && chunkMayHaveHamada(x0, z0, minFloor);
         if (!anyActive && !mayHaveRiparian && !mayHaveRiverIsland && !mayHaveHamada) return;
 
         if (!anyActive && !mayHaveRiverIsland && !mayHaveHamada) {
@@ -131,7 +162,9 @@ public final class WegenerFloraClusterer {
         for (int lz = 0; lz < 16; lz++) {
             int wz = z0 + lz;
             for (int lx = 0; lx < 16; lx++) {
-                Profile prof = qProf[lz >> 2][lx >> 2];
+                Profile prof = useZoneMap
+                    ? (singleProf != null ? singleProf : profileOf(zoneMap.at(lx, lz)))
+                    : qProf[lz >> 2][lx >> 2];
                 int y0 = surfH[lz + 1][lx + 1];
                 if (y0 <= minBuildY + 1 || y0 >= maxBuildY - 3 || hasWater[lz + 2][lx + 2]) continue;
                 int wx = x0 + lx;
@@ -148,11 +181,14 @@ public final class WegenerFloraClusterer {
                 BlockState ground = chunk.getBlockState(bp.set(wx, y0, wz));
                 if (!chunk.getBlockState(bp.set(wx, y0 + 1, wz)).isAir()) continue;
 
-                // 1) 温暖岸缘团簇甘蔗（复用 ChunkDecorationContext 共享水邻域与甘蔗放置器）
-                if (isSugarCaneSoil(ground) && y0 >= 62 && y0 + 3 < maxBuildY
-                        && ctx.hasSameLevelWaterNeighbor(wx, y0, wz)) {
+                // 1) 温暖淡水岸缘团簇甘蔗（排除海水、退缩咸湖、盐滩与地热温泉水，且严格校验原版合法土基）
+                if (isSugarCaneSoil(ground) && y0 + 3 < maxBuildY
+                        && (y0 > 62 || MacroHydro.inlandSea(wx, wz))
+                        && hasPlainWaterNeighbor(ctx, wx, y0, wz)) {
                     MacroClimate.localClimateAt(wx, wz, y0, lc);
-                    if (lc[0] >= 14.0 && MacroErosion.saltPlayaInfo(wx, wz) == null) {
+                    double[] lctx = lc[0] >= 14.0 ? MacroHydro.lakeShoreContext(wx, wz, y0) : null;
+                    boolean salineLake = lctx != null && lctx.length >= 4 && lctx[3] > 0.5;
+                    if (lc[0] >= 14.0 && !salineLake && MacroErosion.saltPlayaInfo(wx, wz) == null) {
                         double caneMacro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xCA4E01L, wx, wz, 22.0, 2, 0.5);
                         double caneMicro = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xCA4E02L, wx, wz, 7.5, 2, 0.5);
                         double caneScore = 0.55 * caneMacro + 0.45 * caneMicro;
@@ -284,8 +320,10 @@ public final class WegenerFloraClusterer {
                     }
                 }
 
-                // 3) 干旱荒漠干沟洼地与戈壁砾漠团簇枯死灌木（合并原 WegenerSurfaceFeatures.decorateHamada，单遍扫描零重复）
+                // 3) 干旱荒漠干沟洼地与戈壁砾漠团簇枯死灌木（合并原 WegenerSurfaceFeatures.decorateHamada，排除干盐滩）
                 if (prof == Profile.DESERT_SCRUB) {
+                    double[] sp = MacroErosion.saltPlayaInfo(wx, wz);
+                    if (sp != null && sp[0] > 0.20) continue;
                     double washBonus = 0.0;
                     double[] chp = MacroHydro.channelProfile(wx, wz);
                     if (chp != null && chp[4] >= 0.5 && chp[0] <= chp[1] + 18.0) {
@@ -411,30 +449,37 @@ public final class WegenerFloraClusterer {
                 double roll = GeoMath.hash01(seed ^ 0xF10A4L, wx, wz);
                 Block plant = pickSpecies(prof, zone, shaded, ground, peatBlock, featherGrass, cottongrass,
                     cattail, marshReed, concavity, moistureBoost, roll);
-                placePlant(chunk, bp, wx, y0, wz, maxBuildY, plant);
+                if (plant != null) {
+                    placePlant(chunk, bp, wx, y0, wz, maxBuildY, plant);
+                }
             }
         }
 
         // 4) 森林冻原风旗矮曲木与苔原垫状矮灌木（原 WegenerChunkGenerator.tundraKrummholz 后半段，委托 WegenerTreeFeatures BFS 叶距 PERSISTENT=false）
         if (hasTundra) {
-            decorateTundraKrummholz(ctx, qProf);
+            decorateTundraKrummholz(ctx, zoneMap, useZoneMap, singleProf, qProf);
         }
     }
 
-    private static boolean chunkMayHaveHamada(int x0, int z0) {
+    private static boolean chunkMayHaveHamada(int x0, int z0, int minFloor) {
         double pMin = Math.min(MacroClimate.precipitation(x0 + 8.0, z0 + 8.0),
             Math.min(Math.min(MacroClimate.precipitation(x0, z0), MacroClimate.precipitation(x0 + 15.0, z0)),
                      Math.min(MacroClimate.precipitation(x0, z0 + 15.0), MacroClimate.precipitation(x0 + 15.0, z0 + 15.0))));
         if (pMin >= 0.24) return false;
-        double tMax = Math.max(MacroClimate.temperature(x0 + 8.0, z0 + 8.0),
-            Math.max(Math.max(MacroClimate.temperature(x0, z0), MacroClimate.temperature(x0 + 15.0, z0)),
-                     Math.max(MacroClimate.temperature(x0, z0 + 15.0), MacroClimate.temperature(x0 + 15.0, z0 + 15.0))));
+        double hCheck = Math.max(66.0, minFloor);
+        double tMax = Math.max(MacroClimate.temperatureAtHeight(x0 + 8.0, z0 + 8.0, hCheck),
+            Math.max(Math.max(MacroClimate.temperatureAtHeight(x0, z0, hCheck),
+                              MacroClimate.temperatureAtHeight(x0 + 15.0, z0, hCheck)),
+                     Math.max(MacroClimate.temperatureAtHeight(x0, z0 + 15.0, hCheck),
+                              MacroClimate.temperatureAtHeight(x0 + 15.0, z0 + 15.0, hCheck))));
         return tMax >= 8.0;
     }
 
     private static void tryPlaceHamadaDeadBush(ChunkDecorationContext ctx, int lx, int lz,
                                                int wx, int y0, int wz, BlockState ground) {
         if (y0 < 66) return;
+        double[] sp = MacroErosion.saltPlayaInfo(wx, wz);
+        if (sp != null && sp[0] > 0.20) return;
         Block base = ground.getBlock();
         if (base != Blocks.SAND && base != Blocks.RED_SAND
                 && base != Blocks.COARSE_DIRT && base != Blocks.TERRACOTTA
@@ -452,7 +497,11 @@ public final class WegenerFloraClusterer {
         }
     }
 
-    private static void decorateTundraKrummholz(ChunkDecorationContext ctx, Profile[][] qProf) {
+    private static void decorateTundraKrummholz(ChunkDecorationContext ctx,
+                                                WegenerChunkGenerator.SurfaceZoneMap zoneMap,
+                                                boolean useZoneMap,
+                                                Profile singleProf,
+                                                Profile[][] qProf) {
         long seed = ctx.seed();
         WorldGenLevel level = ctx.level();
         ChunkAccess chunk = ctx.chunk();
@@ -467,12 +516,16 @@ public final class WegenerFloraClusterer {
                 int lz = 2 + gLz * 6 + (int) (5 * GeoMath.hash01(seed ^ 0x7A22L, cx * 2L + gLx, cz * 2L + gLz));
                 lx = GeoMath.clamp(lx, 2, 13);
                 lz = GeoMath.clamp(lz, 2, 13);
-                Profile p = qProf[lz >> 2][lx >> 2];
+                Profile p = useZoneMap
+                    ? (singleProf != null ? singleProf : profileOf(zoneMap.at(lx, lz)))
+                    : qProf[lz >> 2][lx >> 2];
                 if (p != Profile.FOREST_TUNDRA && p != Profile.TUNDRA) continue;
                 boolean isForestTundra = p == Profile.FOREST_TUNDRA;
 
+                int y = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, lx, lz);
+                if (y < 62 || y > 380) continue;
                 int sx = x0 + lx, sz = z0 + lz;
-                double tLoc = MacroClimate.temperature(sx, sz);
+                double tLoc = MacroClimate.temperatureAtHeight(sx, sz, y);
                 double pSite = isForestTundra ? 0.42 : (tLoc > -9.5 ? 0.18 : 0.04);
                 if (GeoMath.hash01(seed ^ 0x7A23L, sx, sz) >= pSite) continue;
                 if (ctx.waterTop(lx, lz) != WaterFill.NONE
@@ -482,8 +535,6 @@ public final class WegenerFloraClusterer {
                     continue;
                 }
 
-                int y = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, lx, lz);
-                if (y < 62 || y > 380) continue;
                 BlockState gSt = chunk.getBlockState(bp.set(sx, y, sz));
                 if (gSt.is(Blocks.SNOW)) {
                     if (gSt.getValue(SnowLayerBlock.LAYERS) >= 2) continue;
@@ -506,6 +557,31 @@ public final class WegenerFloraClusterer {
     private static boolean isTundraShrubGround(BlockState st) {
         return st.is(Blocks.GRASS_BLOCK) || st.is(Blocks.PODZOL)
             || st.is(Blocks.COARSE_DIRT) || st.is(Blocks.MOSS_BLOCK);
+    }
+
+    private static Profile profileOf(ClimateZone z) {
+        if (z == null) return Profile.NONE;
+        return switch (z) {
+            case BOREAL_BOG -> Profile.BOREAL_BOG;
+            case GREAT_MARSH -> Profile.GREAT_MARSH;
+            case TEMPERATE_STEPPE -> Profile.STEPPE;
+            case FOREST_TUNDRA -> Profile.FOREST_TUNDRA;
+            case TUNDRA -> Profile.TUNDRA;
+            case REDWOOD_FOREST, OLD_GROWTH_PINE_TAIGA, OLD_GROWTH_SPRUCE_TAIGA -> Profile.REDWOOD;
+            case PLAINS, SUNFLOWER_PLAINS -> Profile.PLAINS;
+            case MEADOW, CHERRY_GROVE -> Profile.MEADOW;
+            case SAVANNA, SAVANNA_PLATEAU, WINDSWEPT_SAVANNA -> Profile.SAVANNA;
+            case FOREST, FLOWER_FOREST, BIRCH_FOREST, OLD_GROWTH_BIRCH_FOREST, DARK_FOREST -> Profile.FOREST;
+            case TAIGA, SNOWY_TAIGA, GROVE, GEOTHERMAL_CALDERA -> Profile.TAIGA;
+            case JUNGLE, BAMBOO_JUNGLE, SPARSE_JUNGLE -> Profile.JUNGLE;
+            case SWAMP, MANGROVE_SWAMP -> Profile.SWAMP;
+            case DESERT -> Profile.DESERT_SCRUB;
+            case ERODED_BADLANDS -> Profile.ERODED_BADLANDS_ARID;
+            case BADLANDS -> Profile.BADLANDS_ARID;
+            case WOODED_BADLANDS -> Profile.WOODED_BADLANDS;
+            case WINDSWEPT_HILLS, WINDSWEPT_GRAVELLY_HILLS, WINDSWEPT_FOREST -> Profile.SPARSE_HILLS;
+            default -> Profile.NONE;
+        };
     }
 
     private static Profile profileOf(Holder<Biome> bh) {
@@ -533,7 +609,7 @@ public final class WegenerFloraClusterer {
             return Profile.JUNGLE;
         }
         if (bh.is(Biomes.SWAMP) || bh.is(Biomes.MANGROVE_SWAMP)) return Profile.SWAMP;
-        if (bh.is(Biomes.DESERT) || bh.is(WegenerBiomes.PERIGLACIAL_BARRENS)) {
+        if (bh.is(Biomes.DESERT)) {
             return Profile.DESERT_SCRUB;
         }
         if (bh.is(Biomes.ERODED_BADLANDS)) return Profile.ERODED_BADLANDS_ARID;
@@ -604,10 +680,17 @@ public final class WegenerFloraClusterer {
         if (y0 < 62 || y0 > 135 || y0 + 8 >= maxBuildY || y0 <= minBuildY + 1) return;
         double tempLoc = MacroClimate.localTemperature(wx, wz, y0);
         if (tempLoc < 4.0) return;
-        ClimateZone zone = MacroClimate.classify(wx, wz);
-        if (zone == ClimateZone.BEACH || zone == ClimateZone.SNOWY_BEACH) return;
+        WegenerChunkGenerator.SurfaceZoneMap zm = ctx.surfaceZoneMap();
+        ClimateZone zone = (zm != null && zm.allKnownBiomes)
+            ? zm.at(wx - x0, wz - z0)
+            : MacroClimate.classify(wx, wz, y0);
+        if (zone == ClimateZone.BEACH || zone == ClimateZone.SNOWY_BEACH || zone == ClimateZone.STONY_SHORE) return;
+        double[] sp = MacroErosion.saltPlayaInfo(wx, wz);
+        if (sp != null && sp[0] > 0.20) return;
         if (ctx.nearActiveVolcano() && VolcanicLavaFlows.sample(seed, wx, wz) != null) return;
         if (slope >= 0.72) return;
+        double keep = WegenerTreeEcology.survivalChance(seed, wx, y0 + 1, wz);
+        if (keep <= 0.0 || (keep < 1.0 && GeoMath.hash01(seed ^ 0x5219A3L, wx, wz) >= keep)) return;
 
         BlockState ground = chunk.getBlockState(bp.set(wx, y0, wz));
         if (!ground.getFluidState().isEmpty()) return;
@@ -701,6 +784,7 @@ public final class WegenerFloraClusterer {
 
                 BlockState ground = chunk.getBlockState(bp.set(wx, y0, wz));
                 if (!ground.getFluidState().isEmpty() || !isGrassGround(ground)) continue;
+                if (WegenerTreeFeatures.isBlockedBySandBeach(level, chunk, x0, z0, wx, y0, wz, bp)) continue;
                 if (hasNearbyLog(level, chunk, x0, z0, wx, y0, wz, bp)) continue;
 
                 MacroClimate.localClimateAt(wx, wz, y0, lc);
@@ -836,10 +920,17 @@ public final class WegenerFloraClusterer {
             || st.is(Blocks.PODZOL) || st.is(Blocks.ROOTED_DIRT) || st.is(Blocks.MOSS_BLOCK);
     }
 
+    private static boolean hasPlainWaterNeighbor(ChunkDecorationContext ctx, int wx, int y0, int wz) {
+        return ctx.readState(wx + 1, y0, wz).is(Blocks.WATER)
+            || ctx.readState(wx - 1, y0, wz).is(Blocks.WATER)
+            || ctx.readState(wx, y0, wz + 1).is(Blocks.WATER)
+            || ctx.readState(wx, y0, wz - 1).is(Blocks.WATER);
+    }
+
     private static boolean isSugarCaneSoil(BlockState st) {
         return st.is(Blocks.GRASS_BLOCK) || st.is(Blocks.DIRT) || st.is(Blocks.COARSE_DIRT)
             || st.is(Blocks.SAND) || st.is(Blocks.RED_SAND) || st.is(Blocks.MUD)
-            || st.is(Blocks.CLAY) || st.is(Blocks.PODZOL) || st.is(Blocks.ROOTED_DIRT);
+            || st.is(Blocks.PODZOL) || st.is(Blocks.ROOTED_DIRT);
     }
 
     private static boolean isSupportedSoil(BlockState st, Profile prof, Block peatBlock) {
@@ -902,6 +993,19 @@ public final class WegenerFloraClusterer {
                 }
                 return r < 0.70 ? Blocks.SHORT_GRASS : Blocks.FERN;
             case GREAT_MARSH:
+                if (ground.is(Blocks.SAND) || ground.is(Blocks.CLAY)) {
+                    // 沙/黏土基质不满足原版 BushBlock.mayPlaceOn，仅允许挺水植物香蒲/芦苇（EmergentMarshPlantBlock）
+                    if (moistureBoost > 0.5) {
+                        if (zone == 3) {
+                            if (r < 0.22) return marshReed;
+                            if (r < 0.36) return cattail;
+                        } else if (zone == 2) {
+                            if (r < 0.12) return marshReed;
+                            if (r < 0.20) return cattail;
+                        }
+                    }
+                    return null;
+                }
                 if (moistureBoost > 0.5) {
                     if (zone == 3) {
                         if (r < 0.16) return marshReed;
@@ -966,8 +1070,10 @@ public final class WegenerFloraClusterer {
                 chunk.setBlockState(bp.set(wx, y0 + 2, wz), upper, false);
                 return;
             }
-            Block fallback = plant == Blocks.LARGE_FERN ? Blocks.FERN : Blocks.SHORT_GRASS;
-            chunk.setBlockState(bp.set(wx, y0 + 1, wz), fallback.defaultBlockState(), false);
+            if (plant == Blocks.LARGE_FERN || plant == Blocks.TALL_GRASS) {
+                Block fallback = plant == Blocks.LARGE_FERN ? Blocks.FERN : Blocks.SHORT_GRASS;
+                chunk.setBlockState(bp.set(wx, y0 + 1, wz), fallback.defaultBlockState(), false);
+            }
             return;
         }
         chunk.setBlockState(bp.set(wx, y0 + 1, wz), plant.defaultBlockState(), false);

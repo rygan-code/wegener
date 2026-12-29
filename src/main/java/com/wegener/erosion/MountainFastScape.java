@@ -2274,7 +2274,7 @@ public final class MountainFastScape {
         return zDelta;
     }
 
-    /** 供 Creeks.dirSurf 使用的宏观流域引导面（只读共享 Stage-1 宏瓦片，不触发外围 Stage-2 瓦片风暴）。 */
+    /** 供 Creeks.dirSurf 使用的宏观流域引导面（与 applyBase 同口径执行 hydroCut 去重，只读 Stage-1 宏瓦片且零近河检索/冲积扇查询风暴）。 */
     static double applyMacroBase(double x, double z, double hydroH, double tec) {
         double preBaseH = hydroH + tec;
         if (preBaseH < SEA - 6.0 && hydroH < SEA - 6.0) return preBaseH;
@@ -2282,22 +2282,35 @@ public final class MountainFastScape {
         State st = requireState();
         double zDelta = sampleMacroDelta(st, x, z);
         if (Math.abs(zDelta) <= 1e-6) return preBaseH;
+        return applyDissectionDelta(x, z, hydroH, hydroH, preBaseH, zDelta, 1.0);
+    }
 
-        double seaHi = 14.0 + 14.0 * sstep(-2.0, 2.0, zDelta);
-        double seaFade = sstep(SEA + 1.5, SEA + seaHi, Math.min(hydroH, preBaseH));
-        if (seaFade <= 1e-5) return preBaseH;
-        double prot = seaFade
-                    * WaterMask.calderaFloor(x, z, 0.3)
-                    * WaterMask.youngVolcanoConeFade(x, z);
-        if (zDelta >= 0.0) {
-            double lakeFade = MacroHydro.lakeProtectFade(x, z, preBaseH, 14.0)
-                            * MacroHydro.lakeShoreFade(x, z, preBaseH, 14.0);
-            if (lakeFade <= 1e-5) return preBaseH;
-            prot *= lakeFade * MacroHydro.riverReliefFade(x, z);
+    /** 供 Creeks.dirSurf 使用的高山 Stage-2 耦合引导面：平原低丘（hMacro <= 160）纯 Stage-1 零 Stage-2 开销，
+     *  高山（hMacro >= 190）完整采 Stage-2 16m 谷底，160–190 间 C1 平滑过渡，与 applyBase 同口径执行 hydroCut 去重。 */
+    static double applyCreekGuideBase(double x, double z, double hydroH) {
+        if (hydroH < SEA - 6.0) return hydroH;
+
+        State st = requireState();
+        double hMacro = MacroTerrain.heightMacro(x, z);
+        double zDelta;
+        double fp;
+        if (hMacro <= 160.0) {
+            zDelta = sampleMacroDelta(st, x, z);
+            fp = 1.0;
+        } else if (hMacro >= 190.0) {
+            SampleScratch sc = SAMPLE_SCRATCH.get();
+            zDelta = sampleBlendedDelta(st, x, z, sc, sc.deltaFp);
+            fp = sc.deltaFp[0];
+        } else {
+            double w2 = sstep(160.0, 190.0, hMacro);
+            double zDelta1 = sampleMacroDelta(st, x, z);
+            SampleScratch sc = SAMPLE_SCRATCH.get();
+            double zDelta2 = sampleBlendedDelta(st, x, z, sc, sc.deltaFp);
+            zDelta = (1.0 - w2) * zDelta1 + w2 * zDelta2;
+            fp = (1.0 - w2) + w2 * sc.deltaFp[0];
         }
-        if (prot <= 1e-5) return preBaseH;
-
-        return guardedDissectedHeight(x, z, preBaseH, zDelta, prot);
+        if (Math.abs(zDelta) <= 1e-6) return hydroH;
+        return applyDissectionDelta(x, z, hydroH, hydroH, hydroH, zDelta, fp);
     }
 
     private static double sampleMacroFloatField(State st, double wx, double wz, boolean ice) {

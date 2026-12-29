@@ -792,6 +792,11 @@ final class Ponds {
         return rawRho(q, x, z) < 0.94;
     }
 
+    static boolean inPondInterior(double[] q, double x, double z, double pondLv) {
+        double rho = rawRho(q, x, z);
+        return rho < 0.94 && (rho < 0.78 || (Double.isFinite(pondLv) && siteSurf(x, z) < pondLv));
+    }
+
     static double pondJoin(State st, double x, double z, double[] src) {
         int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
         for (int dz = -2; dz <= 2; dz++) {
@@ -816,8 +821,9 @@ final class Ponds {
                     if (outer && reach <= CELL) continue;
                     if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
                     if (src != null && Math.abs(q[I_X] - src[0]) < 1 && Math.abs(q[I_Z] - src[1]) < 1) continue;
-                    // 先判几何（廉价），真进了湖再做地形陆海检验与成湖判定
-                    if (rawRho(q, x, z) >= 0.94) continue;
+                    // 先判几何（廉价），真进了湖再做地形陆海检验与成湖判定，且要求触及真实水面或深入盆心（rho < 0.78）防干岸早停
+                    double rho = rawRho(q, x, z);
+                    if (rho >= 0.94) continue;
                     byte lo = brc.landOk[i];
                     if (lo == 0) {
                         lo = MacroTerrain.height(q[I_X], q[I_Z]) >= SEA + 2 ? (byte) 1 : (byte) -1;
@@ -829,7 +835,7 @@ final class Ponds {
                     for (int j = 0; j < full.length; j++) {
                         if (full[j][I_X] == q[I_X] && full[j][I_Z] == q[I_Z] && full[j][I_R] == q[I_R]) {
                             double lv = accepted(st, rc, ox, oz, j);
-                            if (!Double.isNaN(lv)) return lv;
+                            if (!Double.isNaN(lv) && (rho < 0.78 || siteSurf(x, z) < lv)) return lv;
                             break;
                         }
                     }
@@ -837,6 +843,70 @@ final class Ponds {
             }
         }
         return Double.NaN;
+    }
+
+    /** 无环湖岸堤晕查询（仅用 accepted，绝不触发 eval/Creeks）：若 (x,z) 位于可汇入大池湖岸外 0..16m 内，写入 {rimDist, pondLv} 并返回 true。 */
+    static boolean acceptedRimContext(State st, double x, double z, double[] out2) {
+        final double rimPad = 16.0;
+        int gx = Math.floorDiv((int) Math.floor(x), CELL), gz = Math.floorDiv((int) Math.floor(z), CELL);
+        double bestDist = Double.POSITIVE_INFINITY, bestLv = Double.NaN;
+        for (int dz = -2; dz <= 2; dz++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                boolean outer = Math.abs(dx) == 2 || Math.abs(dz) == 2;
+                int ox = gx + dx, oz = gz + dz;
+                double cdx = 0.0, cdz = 0.0;
+                if (outer) {
+                    cdx = cellAxisDist(x, ox);
+                    cdz = cellAxisDist(z, oz);
+                    if (cdx >= REACH_MAX + rimPad || cdz >= REACH_MAX + rimPad) continue;
+                }
+                BigRawCell brc = bigRawCell(st, ox, oz);
+                double[][] raw = brc.q;
+                if (raw.length == 0
+                        || x < brc.minBaseX - rimPad || x > brc.maxBaseX + rimPad
+                        || z < brc.minBaseZ - rimPad || z > brc.maxBaseZ + rimPad) continue;
+                if (outer && (brc.maxBaseReach + rimPad <= CELL
+                        || cdx > brc.maxBaseReach + rimPad || cdz > brc.maxBaseReach + rimPad)) continue;
+                double[] baseR = brc.baseReach;
+                for (int i = 0; i < raw.length; i++) {
+                    double[] q = raw[i];
+                    if (!canJoinPond(q)) continue;
+                    double reach = baseR[i] + rimPad;
+                    if (outer && reach <= CELL) continue;
+                    if (Math.abs(x - q[I_X]) > reach || Math.abs(z - q[I_Z]) > reach) continue;
+                    double rho = rawRho(q, x, z);
+                    if (rho < 0.94) continue;
+                    double rimDist = (rho - 1.0) * q[I_R];
+                    if (rimDist > rimPad) continue;
+                    double effDist = Math.max(0.0, rimDist);
+                    if (effDist >= bestDist) continue;
+                    byte lo = brc.landOk[i];
+                    if (lo == 0) {
+                        lo = MacroTerrain.height(q[I_X], q[I_Z]) >= SEA + 2 ? (byte) 1 : (byte) -1;
+                        brc.landOk[i] = lo;
+                    }
+                    if (lo < 0) continue;
+                    RawCell rc = rawCell(st, ox, oz);
+                    double[][] full = rc.q;
+                    for (int j = 0; j < full.length; j++) {
+                        if (full[j][I_X] == q[I_X] && full[j][I_Z] == q[I_Z] && full[j][I_R] == q[I_R]) {
+                            double lv = accepted(st, rc, ox, oz, j);
+                            if (!Double.isNaN(lv)) {
+                                bestDist = effDist;
+                                bestLv = lv;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (bestDist <= rimPad && Double.isFinite(bestLv)) {
+            out2[0] = bestDist;
+            out2[1] = bestLv;
+            return true;
+        }
+        return false;
     }
 
     static double reach(double[] q) {
@@ -989,7 +1059,9 @@ final class Ponds {
                     if (!c.fromLake) continue;          // 只看湖出流/湖串溪
                     int n = c.xs.length - 1;
                     if (rawRho(q, c.xs[n], c.zs[n]) >= 0.95) continue;
-                    double e = c.eff()[n];
+                    double[] ce = c.eff();
+                    if (ce.length <= n) continue;
+                    double e = ce[n];
                     lv = Double.isNaN(lv) ? e : Math.min(lv, e);
                 }
             }
@@ -1289,8 +1361,12 @@ final class Ponds {
         return true;
     }
 
-    /** 出口：宏观面上湖岸（ρ=1.15，8 粗测 + 2 邻角精修至 15°）最低的方向，{湖内 ρ=0.9 点, 湖岸外 ρ=1.15 溢出点}。只用原始候选（Creeks 撒溪源用，不能依赖选址）。 */
+    /** 出口：Stage-2 基准面上湖岸（ρ=1.15，8 粗测 + 2 邻角精修至 15°）最低的方向，{湖内 ρ=0.9 点[, pondLevel], 湖岸外 ρ=1.15 溢出点}。 */
     static double[][] outletStart(double[] q) {
+        return outletStart(q, Double.NaN);
+    }
+
+    static double[][] outletStart(double[] q, double pondLevel) {
         double[] p = PT2_SCRATCH.get();
         double best = Double.MAX_VALUE, bt0 = 0;
         for (int k = 0; k < 8; k++) {
@@ -1306,9 +1382,12 @@ final class Ponds {
             double h = siteSurf(p[0], p[1]);
             if (h < best) { best = h; bt = th; }
         }
-        double[] pIn = new double[2], pOut = new double[2];
-        rawPoint(q, 0.9, bt, pIn);
+        double[] pInTmp = new double[2], pOut = new double[2];
+        rawPoint(q, 0.9, bt, pInTmp);
         rawPoint(q, 1.15, bt, pOut);
+        double[] pIn = Double.isFinite(pondLevel)
+            ? new double[]{pInTmp[0], pInTmp[1], pondLevel}
+            : pInTmp;
         return new double[][]{pIn, pOut};
     }
 
@@ -1708,7 +1787,7 @@ final class Ponds {
     }
 
     /**
-     * 接出流并依预设地质成因省赋予物理湖盆深度参数。
+     * 接出流并依预设地质成因省赋予物理湖盆深度参数（Stage-2 实岸校验，防山地悬空盆并保持 accepted/outletStart 零外围瓦片风暴）。
      */
     private static Pond buildPond(State st, RawCell rc, int gx, int gz, int idx, double[] q, double level) {
         double[] rp = PT2_SCRATCH.get();
@@ -1720,9 +1799,7 @@ final class Ponds {
         level = Math.min(level, surfLo - 0.5);
         if (level < SEA + 2) return null;
         double cx = q[I_X], cz = q[I_Z];
-        if (!canJoinPond(q)) {
-            if (Creeks.hasNonJoiningCreekCrossing(q, reach(q), level)) return null;
-        }
+        if (Creeks.hasNonJoiningCreekCrossing(q, reach(q), level)) return null;
         double drainU = Relief.staticDrain(cx, cz, level);
         double mtnDamp = sstep((drainU - 8.0) / 14.0);
         byte genesis = (byte) Math.round(q[I_GEN]);
@@ -1762,7 +1839,7 @@ final class Ponds {
         double[] st = outletStart(q)[0];
         for (Creeks.Creek c : Creeks.creeksOf(Math.floorDiv((int) Math.floor(cx), Creeks.CELL), Math.floorDiv((int) Math.floor(cz), Creeks.CELL))) {
             if (Math.abs(c.xs[0] - st[0]) > 1e-6 || Math.abs(c.zs[0] - st[1]) > 1e-6) continue;
-            c.eff();
+            if (c.eff().length == 0) break;
             for (int j = 0; j < c.xs.length; j++) {
                 if (rawRho(q, c.xs[j], c.zs[j]) >= 1) return true;
             }
@@ -1786,7 +1863,7 @@ final class Ponds {
         return Math.min(1.50, 0.40 + 0.025 * r);
     }
 
-    /** 选址预筛面：Stage-1 MacroFastScape + 沉积 + Stage-2 剥蚀（零 Stage-2 外围瓦片求解）。 */
+    /** 选址预筛面：Stage-1 MacroFastScape + 沉积 + Stage-2 剥蚀（零 Stage-2 外围瓦片求解，防 Creeks.build 跨 25 邻格 solveTile 风暴）。 */
     private static double siteSurf(double x, double z) {
         return MacroErosion.macroBaseForPondScreen(x, z);
     }

@@ -63,10 +63,12 @@ public final class SurfaceMaterialResolver {
         static final BlockState GRASS_BLOCK = Blocks.GRASS_BLOCK.defaultBlockState();
         static final BlockState DIRT = Blocks.DIRT.defaultBlockState();
         static final BlockState COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState();
+        static final BlockState ROOTED_DIRT = Blocks.ROOTED_DIRT.defaultBlockState();
         static final BlockState PODZOL = Blocks.PODZOL.defaultBlockState();
         static final BlockState MYCELIUM = Blocks.MYCELIUM.defaultBlockState();
         static final BlockState MOSS_BLOCK = Blocks.MOSS_BLOCK.defaultBlockState();
         static final BlockState MUD = Blocks.MUD.defaultBlockState();
+        static final BlockState MUDDY_MANGROVE_ROOTS = Blocks.MUDDY_MANGROVE_ROOTS.defaultBlockState();
         static final BlockState PACKED_MUD = Blocks.PACKED_MUD.defaultBlockState();
         static final BlockState CLAY = Blocks.CLAY.defaultBlockState();
         static final BlockState SAND = Blocks.SAND.defaultBlockState();
@@ -221,7 +223,7 @@ public final class SurfaceMaterialResolver {
         boolean warmHumidCarb = g[Geology.VOLC] < 0.35
             && g[Geology.CARBONATE] >= 0.35
             && slope < 2.2
-            && MacroClimate.temperature(x, z) >= 6.0
+            && MacroClimate.temperatureAtHeight(x, z, y0) >= 6.0
             && MacroClimate.precipitation(x, z) >= 0.34;
         if (!warmHumidCarb && slope < 1.15) return null;
         if (!warmHumidCarb && slope < 2.2 && isSurfaceAridSand
@@ -355,8 +357,9 @@ public final class SurfaceMaterialResolver {
             double sunward = dz * (-poleSignZ);
             aspect = 0.18 * windward + 0.10 * sunward;
         }
-        double altW = -0.10 * (1.0 - GeoMath.sstep01((y0 - 145.0) / 55.0))
-            + 0.27 * GeoMath.sstep01((y0 - 220.0) / 65.0);
+        double altW = -0.10 * (1.0 - GeoMath.sstep01((y0 - 135.0) / 10.0))
+            + 0.08 * GeoMath.sstep01((y0 - 150.0) / 45.0)
+            + 0.19 * GeoMath.sstep01((y0 - 220.0) / 65.0);
         double structN = 0.28 * Relief.fbmPublic(
             MacroClimate.seed() ^ 0xA19F1L,
             x + 0.30 * y0, z - 0.30 * y0, 56.0, 2, 0.5);
@@ -462,9 +465,11 @@ public final class SurfaceMaterialResolver {
         if (submerged) return 0;
 
         ClimateZone cz = MacroClimate.classify(x, z, h0);
-        if (cz.isVolcano() || cz == ClimateZone.RIVER || cz == ClimateZone.FROZEN_RIVER
-                || cz == ClimateZone.STONY_SHORE || cz.isOcean()) {
+        if (cz.isVolcano() || cz == ClimateZone.RIVER || cz == ClimateZone.FROZEN_RIVER || cz.isOcean()) {
             return 0;
+        }
+        if (cz == ClimateZone.STONY_SHORE) {
+            return (y0 >= 115 || MacroClimate.temperatureAtHeight(x, z, y0) < -1.5) ? (byte) 5 : (byte) 0;
         }
         if (Relief.badlands(x, z) > 0.35 || cz.isBadlands()) {
             return 3;
@@ -488,8 +493,39 @@ public final class SurfaceMaterialResolver {
         if (cz == ClimateZone.SNOWY_SLOPES || cz == ClimateZone.JAGGED_PEAKS || cz == ClimateZone.FROZEN_PEAKS) {
             return alpineRockSnowPolicy(x, z, y0) == 0 ? (byte) 5 : (byte) 4;
         }
-        if (cz == ClimateZone.GROVE || cz == ClimateZone.ICE_SPIKES) {
+        if (cz == ClimateZone.GROVE) {
             return 4;
+        }
+        if (cz == ClimateZone.ICE_SPIKES) {
+            int[] bi = BlueIcePlanner.sampleColumnForLod(MacroClimate.seed(), x, z, y0, 0.05);
+            if (bi != null && (bi[1] == BlueIcePlanner.ACT_BLUE_ICE
+                    || bi[1] == BlueIcePlanner.ACT_PACKED_ICE
+                    || bi[1] == BlueIcePlanner.ACT_ICE)) {
+                return 6;
+            }
+            return 4;
+        }
+        if (cz == ClimateZone.TEMPERATE_STEPPE && y0 <= 220) {
+            double elevFade = 1.0 - GeoMath.sstep01((y0 - 200.0) / 20.0);
+            double n = (0.5 + 0.5 * Relief.fbmPublic(MacroClimate.seed() ^ 0x57E901L, x, z, 24.0, 2, 0.5)) * elevFade;
+            if (n > 0.72) {
+                return (y0 >= 115 || MacroClimate.temperatureAtHeight(x, z, y0) < -1.5) ? (byte) 5 : (byte) 0;
+            }
+            return 1;
+        }
+        if (cz == ClimateZone.WINDSWEPT_HILLS || cz == ClimateZone.WINDSWEPT_GRAVELLY_HILLS
+                || cz == ClimateZone.WINDSWEPT_SAVANNA) {
+            double nS = Relief.fbmPublic(MacroClimate.seed() ^ 0x50F01L, x, z, 28.0, 2, 0.5);
+            boolean rockyPatch = switch (cz) {
+                case WINDSWEPT_HILLS -> nS >= 0.1212;
+                case WINDSWEPT_GRAVELLY_HILLS -> nS >= 0.26 || nS < -0.26;
+                case WINDSWEPT_SAVANNA -> nS >= 0.06;
+                default -> false;
+            };
+            if (rockyPatch) {
+                return (y0 >= 115 || MacroClimate.temperatureAtHeight(x, z, y0) < -1.5) ? (byte) 5 : (byte) 0;
+            }
+            return 1;
         }
         return 1;
     }
@@ -1407,7 +1443,80 @@ public final class SurfaceMaterialResolver {
         return bn < 0.44 ? States.SAND : (bn < 0.86 ? States.GRAVEL : States.CLAY);
     }
 
-    /** DH LOD 兜底群系默认表层（与真区块 {@link #resolveBiomeBaseColumn} 斑块规则保持逐格一致）。 */
+    /**
+     * DH 中近景 LOD（{@code effDetail <= 4}）淡水湖岸表层材质解析（与 {@code WegenerSurfaceFeatures.lakeShoreSurface} 同源）：
+     * <ul>
+     *   <li>复用 {@code 0x5A09E1L / 0x5A09E2L} 岸线双频噪声；</li>
+     *   <li>{@code slope >= 3.0}（或裂谷湖 {@code slope >= 2.0}）前置暴露基岩峭岸；</li>
+     *   <li>冷区砾石滩（{@code temp < 7.5}）与湿润泥沼苇岸（{@code precip >= 0.42}）按噪声羽化过渡；</li>
+     *   <li>紧贴水缘湿润带（{@code above <= 1.2}）保持连续湿砾/湿泥/湿沙，不留孤立草块/粗泥土杂点。</li>
+     * </ul>
+     * 不触发湖岸覆盖返回 {@code null}。
+     */
+    public static BlockState resolveDhFreshwaterLakeShore(long seed, int x, int y0, int z,
+                                                          double eqLv, int genesis,
+                                                          double slope, double tempLoc, double precipLoc) {
+        double above = y0 - eqLv;
+        if (above < -1.2 || above > 3.0) return null;
+
+        double n1 = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A09E1L, x, z, 15.0, 2, 0.5);
+        double n2 = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x5A09E2L, x, z, 7.0, 2, 0.5);
+        double noise = 0.68 * n1 + 0.32 * n2;
+
+        boolean isGlacial = genesis == MacroHydro.LAKE_GENESIS_GLACIAL;
+        boolean isRift = genesis == MacroHydro.LAKE_GENESIS_TECTONIC_RIFT;
+        boolean isAlluvialOrStd = genesis == MacroHydro.LAKE_GENESIS_ALLUVIAL
+            || genesis == MacroHydro.LAKE_GENESIS_STANDARD;
+
+        if (slope >= 3.0 || (isRift && slope >= 2.0)) {
+            if (isRift && (slope >= 4.0 || noise < 0.42)) {
+                return noise < 0.35 ? States.BASALT
+                    : noise < 0.65 ? States.SMOOTH_BASALT
+                    : noise < 0.85 ? States.TUFF
+                    : States.ANDESITE;
+            }
+            return noise < 0.42 ? States.STONE : (noise < 0.74 ? States.ANDESITE : States.TUFF);
+        }
+
+        boolean wetBand = above <= 1.2;
+        double aboveJit = 0.6 * (n2 - 0.5);
+        double tempFeather = tempLoc + 1.8 * (n1 - 0.5);
+        double precipFeather = precipLoc + 0.08 * (n1 - 0.5);
+
+        if (slope <= 2.2 && above <= 2.6 + aboveJit && (tempFeather < 7.5 || isGlacial || slope >= 1.5)) {
+            if (wetBand) {
+                return noise < 0.68 ? States.GRAVEL : States.COBBLESTONE;
+            }
+            if (noise < 0.52) return States.GRAVEL;
+            if (noise < 0.76) return States.COBBLESTONE;
+            if (noise < 0.90) return States.COARSE_DIRT;
+            return null;
+        }
+
+        if (slope <= 1.2 && above <= 1.8 + aboveJit && precipFeather >= 0.42 && tempFeather >= 2.0 && isAlluvialOrStd) {
+            if (wetBand) {
+                return noise < 0.48 ? States.MUD : (noise < 0.78 ? States.CLAY : States.MOSS_BLOCK);
+            }
+            if (noise < 0.38) return States.MUD;
+            if (noise < 0.60) return States.CLAY;
+            if (noise < 0.78) return States.MOSS_BLOCK;
+            if (noise < 0.90) return States.GRASS_BLOCK;
+            return null;
+        }
+
+        if (slope <= 1.2 && above <= 2.2 + aboveJit) {
+            if (wetBand) {
+                return noise < 0.78 ? States.SAND : States.SANDSTONE;
+            }
+            if (noise < 0.62) return States.SAND;
+            if (noise < 0.78) return States.SANDSTONE;
+            if (noise < 0.90) return States.COARSE_DIRT;
+            return null;
+        }
+        return null;
+    }
+
+    /** DH LOD 兜底群系默认表层（与真区块 {@link #resolveBiomeBaseColumn} 及 {@code WegenerBiomeLandforms} 斑块规则保持逐格一致）。 */
     public static BlockState resolveDhFallbackBiomeSurface(long seed, ClimateZone zone, int x, int y0, int z,
                                                            double slope, double[] gScratch, double tempLoc,
                                                            boolean forceVolcSpit) {
@@ -1416,6 +1525,24 @@ public final class SurfaceMaterialResolver {
             case BEACH -> resolveCoastalSediment(seed, x, y0, z, gScratch, tempLoc, false, false, forceVolcSpit);
             case SNOWY_BEACH, SNOWY_PLAINS, SNOWY_TAIGA, SNOWY_SLOPES, GROVE, FROZEN_PEAKS, ICE_SPIKES -> States.SNOW_BLOCK;
             case BADLANDS, WOODED_BADLANDS, ERODED_BADLANDS -> resolveBadlandsSurface(seed, zone, x, y0, z, slope, 3);
+            case STONY_SHORE -> {
+                double nG = Relief.fbmPublic(seed ^ 0x50F02L, x, z, 18.0, 2, 0.5);
+                yield (nG >= -0.05 && nG <= 0.05) ? States.GRAVEL : States.STONE;
+            }
+            case STONY_PEAKS -> {
+                double nC = Relief.fbmPublic(seed ^ 0x50F06L, x, z, 22.0, 2, 0.5);
+                yield (nC >= -0.0125 && nC <= 0.0125) ? States.CALCITE : States.STONE;
+            }
+            case JAGGED_PEAKS -> (y0 >= 145 && tempLoc <= -3.5 && slope < 0.90) ? States.SNOW_BLOCK : States.STONE;
+            case TEMPERATE_STEPPE -> {
+                if (y0 <= 220) {
+                    double elevFade = 1.0 - GeoMath.sstep01((y0 - 200.0) / 20.0);
+                    double n = (0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x57E901L, x, z, 24.0, 2, 0.5)) * elevFade;
+                    if (slope > 0.75 && n > 0.58) yield States.PACKED_MUD;
+                    if (n > 0.72) yield States.COARSE_DIRT;
+                }
+                yield States.GRASS_BLOCK;
+            }
             case PERIGLACIAL_BARRENS -> {
                 double nS = Relief.fbmPublic(seed ^ 0x50F01L, x, z, 28.0, 2, 0.5);
                 yield nS > -0.35 ? States.STONE : States.GRAVEL;
@@ -1445,16 +1572,46 @@ public final class SurfaceMaterialResolver {
                 yield nS > 0.24 ? States.PODZOL : (nS > -0.62 ? States.GRASS_BLOCK : States.COARSE_DIRT);
             }
             case MUSHROOM_FIELDS -> States.MYCELIUM;
-            case REDWOOD_FOREST -> States.PODZOL;
+            case REDWOOD_FOREST -> {
+                if (y0 <= 165 && slope <= 1.15) {
+                    double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x4ED501L, x, z, 17.0, 2, 0.5);
+                    yield n < 0.52 ? States.PODZOL
+                        : (n < 0.72 ? States.MOSS_BLOCK
+                        : (n < 0.86 ? States.ROOTED_DIRT : States.COARSE_DIRT));
+                }
+                yield States.GRASS_BLOCK;
+            }
             case MANGROVE_SWAMP -> States.MUD;
             case BOREAL_BOG -> {
                 double n = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0xB06501L, x, z, 15.0, 2, 0.5);
-                yield n < 0.30 ? States.peatBlock() : (n < 0.56 ? States.MOSS_BLOCK : States.PODZOL);
+                yield n < 0.30 ? States.peatBlock()
+                    : (n < 0.56 ? States.MOSS_BLOCK
+                    : (n < 0.74 ? States.PODZOL
+                    : (n < 0.84 ? States.GRASS_BLOCK
+                    : (n < 0.94 ? States.MUD : States.MUDDY_MANGROVE_ROOTS))));
             }
             case GREAT_MARSH -> {
-                double[] gm = MacroErosion.greatMarshInfo(x, z);
-                if (gm != null && (gm[2] <= 2.5 || gm[1] > 0.0)) {
-                    yield States.MUD;
+                if (y0 <= 118 && slope <= 0.72) {
+                    double[] gm = MacroErosion.greatMarshInfo(x, z);
+                    double dWater = gm != null ? gm[2] : 12.0;
+                    double wetW = gm != null ? gm[0] : 0.6;
+                    double pLoc = MacroClimate.precipitation(x, z);
+                    if (dWater <= 2.5 || (gm != null && gm[1] > 0.0)) {
+                        double nWet = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A751L, x, z, 20.0, 2, 0.5);
+                        yield pLoc < 0.28
+                            ? (nWet < 0.44 ? States.MUD : (nWet < 0.68 ? States.CLAY : States.SAND))
+                            : (nWet < 0.54 ? States.MUD : (nWet < 0.82 ? States.CLAY : States.SAND));
+                    }
+                    double nDry = 0.5 + 0.5 * Relief.fbmPublic(seed ^ 0x94A753L, x, z, 24.0, 2, 0.5);
+                    if (pLoc < 0.28 && wetW < 0.62) {
+                        double aridEdge = GeoMath.sstep01((0.28 - pLoc) / 0.12)
+                            * GeoMath.sstep01((0.62 - wetW) / 0.37);
+                        double mix = nDry + 0.45 * aridEdge;
+                        yield mix < 0.58 ? States.GRASS_BLOCK
+                            : (mix < 0.76 ? States.MUD
+                            : (mix < 0.90 ? States.COARSE_DIRT : States.SAND));
+                    }
+                    yield nDry < 0.74 ? States.GRASS_BLOCK : (nDry < 0.90 ? States.MUD : States.CLAY);
                 }
                 yield States.GRASS_BLOCK;
             }

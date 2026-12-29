@@ -18,9 +18,11 @@ import static com.wegener.hydro.MacroHydro.*;
 final class MacroLakes {
     private MacroLakes() {}
 
+    private static final int[][] CARDINAL4 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
     static final class FineLakeBasin {
         final long anchorKey;
-        final int fx0, fz0, w, gh;
+        final int fx0, fz0, w, gh, minGridIdx;
         final double worldMinX, worldMinZ, worldMaxX, worldMaxZ;
         final double lSill, eqLevel, hMin;
         final boolean dry, drained;
@@ -40,7 +42,7 @@ final class MacroLakes {
         final float[] hGrid;
         final double spillWetX, spillWetZ, sillOutX, sillOutZ;
 
-        FineLakeBasin(long anchorKey, int fx0, int fz0, int w, int gh,
+        FineLakeBasin(long anchorKey, int fx0, int fz0, int w, int gh, int minGridIdx,
                       double lSill, double eqLevel, double hMin, boolean dry, boolean drained,
                       double qOut, double sedOut, double qIceOut, long spillKey, int genesis,
                       double maxDepth, double shoreK, double paleoFill,
@@ -49,6 +51,7 @@ final class MacroLakes {
                       double playaEqLevel, double playaCrustLevel) {
             this.anchorKey = anchorKey;
             this.fx0 = fx0; this.fz0 = fz0; this.w = w; this.gh = gh;
+            this.minGridIdx = minGridIdx;
             this.worldMinX = fx0 * 64.0;
             this.worldMinZ = fz0 * 64.0;
             this.worldMaxX = (fx0 + w) * 64.0;
@@ -82,7 +85,7 @@ final class MacroLakes {
             if (fine16Built) return;
             synchronized (this) {
                 if (fine16Built) return;
-                Fine16MaskBuilt built = buildLazyWetMask16(fx0, fz0, w, gh, wetMask, eqLevel, coveredCoarseKeys);
+                Fine16MaskBuilt built = buildLazyWetMask16(fx0, fz0, w, gh, wetMask, minGridIdx, hGrid, eqLevel, coveredCoarseKeys);
                 if (built != null) {
                     this.sx16 = built.sx16;
                     this.sz16 = built.sz16;
@@ -458,7 +461,7 @@ final class MacroLakes {
     }
 
     static final FineLakeBasin NO_FINE_BASIN = new FineLakeBasin(
-        Long.MIN_VALUE, 0, 0, 0, 0, SEA, SEA, SEA, true, true, 0.0, 0.0, 0.0,
+        Long.MIN_VALUE, 0, 0, 0, 0, -1, SEA, SEA, SEA, true, true, 0.0, 0.0, 0.0,
         Long.MIN_VALUE, LAKE_GENESIS_STANDARD, 0.0, 3.0, SEA, null, new long[0],
         null, Double.NaN, Double.NaN, Double.NaN, Double.NaN, Double.NaN, Double.NaN
     );
@@ -1516,8 +1519,8 @@ final class MacroLakes {
                 int idx = heap.popIndex();
                 int ci = idx % w, cj = idx / w;
                 double lv = fFill[idx];
-                for (int d = 0; d < 8; d++) {
-                    int ni = ci + NEIGHBORS[d][0], nj = cj + NEIGHBORS[d][1];
+                for (int[] d : CARDINAL4) {
+                    int ni = ci + d[0], nj = cj + d[1];
                     if (ni < 0 || ni >= w || nj < 0 || nj >= gh) continue;
                     int nidx = nj * w + ni;
                     if (done[nidx]) continue;
@@ -1550,8 +1553,8 @@ final class MacroLakes {
                         int ci = cidx % w, cj = cidx / w;
                         int bx = Math.floorDiv(fx0 + ci, 8), bz = Math.floorDiv(fz0 + cj, 8);
                         if (sKeySet.contains(HydroState.rawKey(bx, bz))) inTargetCount++;
-                        for (int d = 0; d < 8; d++) {
-                            int ni = ci + NEIGHBORS[d][0], nj = cj + NEIGHBORS[d][1];
+                        for (int[] d : CARDINAL4) {
+                            int ni = ci + d[0], nj = cj + d[1];
                             if (ni < 0 || ni >= w || nj < 0 || nj >= gh) continue;
                             int nidx = nj * w + ni;
                             if (seen[nidx] || fFill[nidx] <= hGrid[nidx] + 1e-4 || Math.abs(fFill[nidx] - f0) > 1e-4) continue;
@@ -1649,7 +1652,7 @@ final class MacroLakes {
                 double qExo = 0.0, sedExo = 0.0, qIceExo = 0.0;
                 for (long urk : extList) {
                     double[] uqs = HydroSolver.flowPair(st, (int) urk, (int) (urk >> 32));
-                    double qCell = uqs[0];
+                    double qCell = uqs[0] + (uqs.length > 6 ? uqs[6] : 0.0);
                     double chTrans = qCell > WASH_Q ? HydroState.sstep01((qCell - WASH_Q) / (RIVER_Q - WASH_Q)) : 0.0;
                     double deliver = 1.0 - basinArid * (1.0 - chTrans);
                     qExo += qCell * deliver;
@@ -1804,8 +1807,8 @@ final class MacroLakes {
                             int ci = idx % w, cj = idx / w;
                             long ck = HydroState.rawKey(Math.floorDiv(fx0 + ci, 8), Math.floorDiv(fz0 + cj, 8));
                             wetCountByCoarse.merge(ck, 1, Integer::sum);
-                            for (int d = 0; d < 8; d++) {
-                                int ni = ci + NEIGHBORS[d][0], nj = cj + NEIGHBORS[d][1];
+                            for (int[] d : CARDINAL4) {
+                                int ni = ci + d[0], nj = cj + d[1];
                                 if (ni < 0 || ni >= w || nj < 0 || nj >= gh) continue;
                                 int nidx = nj * w + ni;
                                 if (wetMask[nidx] != 0 || !inComp[nidx] || hGrid[nidx] >= eqLevel - 1e-4) continue;
@@ -1818,7 +1821,7 @@ final class MacroLakes {
                             break;
                         }
                         // Wave 4G: 16m 岸带惰性单遍 Priority-Flood 校验真外泄隘口（仅按需采外缘低地，河流/三角洲读取 eqLevel 前完成）
-                        double lSill16 = findFine16EscapeSill(fx0, fz0, w, gh, wetMask, eqLevel);
+                        double lSill16 = findFine16EscapeSill(fx0, fz0, w, gh, wetMask, minGridIdx, eqLevel);
                         if (lSill16 >= eqLevel - 1e-4) {
                             break;
                         }
@@ -1920,8 +1923,8 @@ final class MacroLakes {
                         double bestDist2 = Double.POSITIVE_INFINITY;
                         for (int idx : compCells) {
                             int ci = idx % w, cj = idx / w;
-                            for (int d = 0; d < 8; d++) {
-                                int ni = ci + NEIGHBORS[d][0], nj = cj + NEIGHBORS[d][1];
+                            for (int[] d : CARDINAL4) {
+                                int ni = ci + d[0], nj = cj + d[1];
                                 if (ni < 0 || ni >= w || nj < 0 || nj >= gh) continue;
                                 int nidx = nj * w + ni;
                                 if (inComp[nidx] || fFill[nidx] > lSill + 1e-4) continue;
@@ -1978,8 +1981,8 @@ final class MacroLakes {
                                         if (anyHit < 0) anyHit = qIdx;
                                     }
                                     int ci = qIdx % w, cj = qIdx / w;
-                                    for (int d = 0; d < 8; d++) {
-                                        int ni = ci + NEIGHBORS[d][0], nj = cj + NEIGHBORS[d][1];
+                                    for (int[] d : CARDINAL4) {
+                                        int ni = ci + d[0], nj = cj + d[1];
                                         if (ni < 0 || ni >= w || nj < 0 || nj >= gh) continue;
                                         int nidx = nj * w + ni;
                                         if (!inComp[nidx] || bVis[nidx]) continue;
@@ -2012,7 +2015,7 @@ final class MacroLakes {
                 }
 
                 FineLakeBasin fb = new FineLakeBasin(
-                    compAnchor, fx0, fz0, w, gh,
+                    compAnchor, fx0, fz0, w, gh, minGridIdx,
                     lSill, eqLevel, hMin, dry, false,
                     qOut, sedOut, qIceOut, spillKey, genesis,
                     genDepth, shoreK, paleoFill, wetMask, coveredArr,
@@ -2313,17 +2316,57 @@ final class MacroLakes {
         return new Fine16Topo(minBx, minBz, sx16, sz16, w16, h16, band16Cnt, dist64, kind16);
     }
 
+    /** 定位最深 64m 湖核 {@code minGridIdx} 内真正低于水面的 16m 核心子格（优先 4 个中心子格，避免跨脊外缘子格误触发）。 */
+    private static int findCore16Idx(Fine16Topo tp, int w, int minGridIdx, double eqLevel,
+                                     java.util.HashSet<Long> haloCoarse) {
+        if (minGridIdx < 0) return -1;
+        int mci = minGridIdx % w, mcj = minGridIdx / w;
+        int bx16 = (mci - tp.minBx) * 4 + 1;
+        int bz16 = (mcj - tp.minBz) * 4 + 1;
+        int bestIdx = -1;
+        double bestH = Double.POSITIVE_INFINITY;
+        for (int pass = 0; pass < 2 && bestIdx < 0; pass++) {
+            int lo = pass == 0 ? 1 : 0;
+            int hi = pass == 0 ? 2 : 3;
+            for (int sz = lo; sz <= hi; sz++) {
+                int lz = bz16 + sz;
+                if (lz <= 0 || lz >= tp.h16 - 1) continue;
+                int cCz = Math.floorDiv(tp.sz16 + lz, 32);
+                double wz = (tp.sz16 + lz) * 16.0 + 8.0;
+                int rowOff = lz * tp.w16;
+                for (int sx = lo; sx <= hi; sx++) {
+                    if (pass == 1 && sx >= 1 && sx <= 2 && sz >= 1 && sz <= 2) continue;
+                    int lx = bx16 + sx;
+                    if (lx <= 0 || lx >= tp.w16 - 1) continue;
+                    int i16 = rowOff + lx;
+                    if (tp.kind16[i16] == 0) continue;
+                    if (haloCoarse != null) {
+                        int cCx = Math.floorDiv(tp.sx16 + lx, 32);
+                        if (!haloCoarse.contains(HydroState.rawKey(cCx, cCz))) continue;
+                    }
+                    double hv = HydroState.preHydroHeight((tp.sx16 + lx) * 16.0 + 8.0, wz);
+                    if (hv < eqLevel - 1e-4 && hv < bestH) {
+                        bestH = hv;
+                        bestIdx = i16;
+                    }
+                }
+            }
+        }
+        return bestIdx;
+    }
+
     /**
      * Wave 4G: 惰性 16m 岸带单遍 Barnes Priority-Flood：仅在触达外边界低地（h16 < eqLevel）时才向内按需采样
      * {@code preHydroHeight}，一旦堆顶 >= eqLevel 立即早停（91% 封闭湖仅采外圈 ~150 格，耗时 ~1.5 ms）。
      */
-    static double findFine16EscapeSill(int fx0, int fz0, int w, int gh, byte[] wetMask, double eqLevel) {
+    static double findFine16EscapeSill(int fx0, int fz0, int w, int gh, byte[] wetMask, int minGridIdx, double eqLevel) {
         Fine16Topo tp = buildFine16Topo(fx0, fz0, w, gh, wetMask);
         if (tp == null) return Double.POSITIVE_INFINITY;
         int w16 = tp.w16, h16 = tp.h16, n16 = w16 * h16;
         byte[] kind16 = tp.kind16;
         int[] dist64 = tp.dist64;
-        int[] heapIdx = new int[Math.max(16, tp.band16Cnt)];
+        int coreIdx16 = findCore16Idx(tp, w, minGridIdx, eqLevel, null);
+        int[] heapIdx = new int[Math.max(64, Math.min(n16, tp.band16Cnt))];
         double[] heapVal = new double[heapIdx.length];
         int heapSz = 0;
         boolean[] pfVis = new boolean[n16];
@@ -2340,7 +2383,12 @@ final class MacroLakes {
                         || kind16[i16 - w16] == 0 || kind16[i16 + w16] == 0) {
                     pfVis[i16] = true;
                     double hv = HydroState.preHydroHeight((tp.sx16 + lx) * 16.0 + 8.0, wz);
-                    if (hv >= eqLevel) continue; // 剪枝：外缘高地无法经 < eqLevel 路径泄水
+                    if (hv >= eqLevel - 1e-4) continue; // 剪枝：外缘高地无法经 < eqLevel 路径泄水
+                    if (heapSz == heapIdx.length) {
+                        int newCap = Math.min(n16, heapIdx.length * 2);
+                        heapIdx = java.util.Arrays.copyOf(heapIdx, newCap);
+                        heapVal = java.util.Arrays.copyOf(heapVal, newCap);
+                    }
                     int p = heapSz++;
                     while (p > 0) {
                         int par = (p - 1) >>> 1;
@@ -2375,20 +2423,23 @@ final class MacroLakes {
                 heapIdx[p] = lastIdx;
                 heapVal[p] = lastVal;
             }
-            if (sp >= eqLevel) break;
-            int ulx = u % w16, ulz = u / w16;
-            int uci = tp.minBx + ((ulx - 1) >> 2), ucj = tp.minBz + ((ulz - 1) >> 2);
-            if (dist64[ucj * w + uci] == 0) {
-                return sp; // 首个被弹出的 64m 湿核子格即为精确最小 16m 外泄隘口高程
+            if (sp >= eqLevel - 1e-4) break;
+            if (u == coreIdx16 || kind16[u] == 2) {
+                return sp; // 真正穿透 16m 岸带抵达深湿核（kind16==2 或最深核子格）的精确最小 16m 外泄隘口高程
             }
             int[] nbs = {u - 1, u + 1, u - w16, u + w16};
             for (int v : nbs) {
-                if (kind16[v] != 1 || pfVis[v]) continue;
+                if (kind16[v] == 0 || pfVis[v]) continue;
                 pfVis[v] = true;
                 int vlx = v % w16, vlz = v / w16;
                 double hv = HydroState.preHydroHeight((tp.sx16 + vlx) * 16.0 + 8.0, (tp.sz16 + vlz) * 16.0 + 8.0);
                 double nsp = Math.max(sp, hv);
-                if (nsp >= eqLevel) continue;
+                if (nsp >= eqLevel - 1e-4) continue;
+                if (heapSz == heapIdx.length) {
+                    int newCap = Math.min(n16, heapIdx.length * 2);
+                    heapIdx = java.util.Arrays.copyOf(heapIdx, newCap);
+                    heapVal = java.util.Arrays.copyOf(heapVal, newCap);
+                }
                 int p = heapSz++;
                 while (p > 0) {
                     int par = (p - 1) >>> 1;
@@ -2404,9 +2455,10 @@ final class MacroLakes {
         return Double.POSITIVE_INFINITY;
     }
 
-    /** Wave 4G: 惰性 16m 连通湿掩膜 BFS（仅当区块触达该湖时构建一次，P6 完全序无关，只采湿湾与紧邻 1 格岸线）。 */
+    /** Wave 4G: 惰性 16m 单连通湿掩膜 BFS（仅当区块触达该湖时构建一次，P6 完全序无关，只保留含最深核的唯一 4 连通水体）。 */
     static Fine16MaskBuilt buildLazyWetMask16(int fx0, int fz0, int w, int gh,
-                                                      byte[] wetMask, double eqLevel, long[] coveredCoarseKeys) {
+                                              byte[] wetMask, int minGridIdx, float[] hGrid,
+                                              double eqLevel, long[] coveredCoarseKeys) {
         Fine16Topo tp = buildFine16Topo(fx0, fz0, w, gh, wetMask);
         if (tp == null) return null;
         int w16 = tp.w16, h16 = tp.h16, n16 = w16 * h16;
@@ -2420,58 +2472,140 @@ final class MacroLakes {
                 }
             }
         }
+        boolean[] deepInterior64 = null;
+        if (hGrid != null) {
+            deepInterior64 = new boolean[w * gh];
+            double deepThresh = eqLevel - 6.0;
+            for (int cj = Math.max(1, tp.minBz); cj < Math.min(gh - 1, tp.minBz + ((h16 - 2) >> 2)); cj++) {
+                for (int ci = Math.max(1, tp.minBx); ci < Math.min(w - 1, tp.minBx + ((w16 - 2) >> 2)); ci++) {
+                    int idx64 = cj * w + ci;
+                    if (tp.dist64[idx64] != 0) continue;
+                    boolean allDeep = true;
+                    for (int dz = -1; dz <= 1 && allDeep; dz++) {
+                        int rOff = (cj + dz) * w;
+                        for (int dx = -1; dx <= 1; dx++) {
+                            int nIdx = rOff + (ci + dx);
+                            if (wetMask[nIdx] == 0 || hGrid[nIdx] >= deepThresh) {
+                                allDeep = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (allDeep) deepInterior64[idx64] = true;
+                }
+            }
+        }
         byte[] state16 = new byte[n16]; // 0=unvisited, 1=wet, 2=dry
         int[] q = new int[n16];
-        int qh = 0, qt = 0;
-        for (int lz = 1; lz < h16 - 1; lz++) {
-            int cj = tp.minBz + ((lz - 1) >> 2);
-            int cCz = Math.floorDiv(tp.sz16 + lz, 32);
-            double wz = (tp.sz16 + lz) * 16.0 + 8.0;
-            int rowOff = lz * w16;
-            for (int lx = 1; lx < w16 - 1; lx++) {
-                int i16 = rowOff + lx;
-                byte kd = kind16[i16];
-                if (kd == 0) continue;
-                int ci = tp.minBx + ((lx - 1) >> 2);
-                if (wetMask[cj * w + ci] == 0) continue;
-                int cCx = Math.floorDiv(tp.sx16 + lx, 32);
-                if (!haloCoarse.contains(HydroState.rawKey(cCx, cCz))) continue;
-                if (kd == 2) {
-                    state16[i16] = 1;
-                    q[qt++] = i16;
-                } else {
-                    double hv = HydroState.preHydroHeight((tp.sx16 + lx) * 16.0 + 8.0, wz);
-                    if (hv < eqLevel - 1e-4) {
-                        state16[i16] = 1;
-                        q[qt++] = i16;
+        int coreIdx16 = findCore16Idx(tp, w, minGridIdx, eqLevel, haloCoarse);
+        int qt = 0;
+        if (coreIdx16 >= 0) {
+            int qh = 0;
+            state16[coreIdx16] = 1;
+            q[qt++] = coreIdx16;
+            while (qh < qt) {
+                int u = q[qh++];
+                int[] nbs = {u - 1, u + 1, u - w16, u + w16};
+                for (int v : nbs) {
+                    if (state16[v] != 0) continue;
+                    byte kv = kind16[v];
+                    if (kv == 0) continue;
+                    int lx = v % w16, lz = v / w16;
+                    if (lx <= 0 || lx >= w16 - 1 || lz <= 0 || lz >= h16 - 1) continue;
+                    int cCx = Math.floorDiv(tp.sx16 + lx, 32);
+                    int cCz = Math.floorDiv(tp.sz16 + lz, 32);
+                    if (!haloCoarse.contains(HydroState.rawKey(cCx, cCz))) continue;
+                    boolean wet;
+                    if (kv == 2 && deepInterior64 != null) {
+                        int ci = tp.minBx + ((lx - 1) >> 2);
+                        int cj = tp.minBz + ((lz - 1) >> 2);
+                        wet = deepInterior64[cj * w + ci]
+                            || HydroState.preHydroHeight((tp.sx16 + lx) * 16.0 + 8.0, (tp.sz16 + lz) * 16.0 + 8.0) < eqLevel - 1e-4;
                     } else {
-                        state16[i16] = 2;
+                        wet = HydroState.preHydroHeight((tp.sx16 + lx) * 16.0 + 8.0, (tp.sz16 + lz) * 16.0 + 8.0) < eqLevel - 1e-4;
+                    }
+                    if (wet) {
+                        state16[v] = 1;
+                        q[qt++] = v;
+                    } else {
+                        state16[v] = 2;
                     }
                 }
             }
         }
-        while (qh < qt) {
-            int u = q[qh++];
-            int[] nbs = {u - 1, u + 1, u - w16, u + w16};
-            for (int v : nbs) {
-                if (state16[v] != 0 || kind16[v] != 1) continue;
-                int lx = v % w16, lz = v / w16;
-                if (lx <= 0 || lx >= w16 - 1 || lz <= 0 || lz >= h16 - 1) continue;
-                int cCx = Math.floorDiv(tp.sx16 + lx, 32);
+        if (coreIdx16 < 0 || qt < 16) {
+            java.util.Arrays.fill(state16, (byte) 0);
+            qt = 0;
+            int bestStart = 0, bestLen = 0;
+            for (int lz = 1; lz < h16 - 1; lz++) {
+                int cj = tp.minBz + ((lz - 1) >> 2);
                 int cCz = Math.floorDiv(tp.sz16 + lz, 32);
-                if (!haloCoarse.contains(HydroState.rawKey(cCx, cCz))) continue;
-                double hv = HydroState.preHydroHeight((tp.sx16 + lx) * 16.0 + 8.0, (tp.sz16 + lz) * 16.0 + 8.0);
-                if (hv < eqLevel - 1e-4) {
-                    state16[v] = 1;
-                    q[qt++] = v;
-                } else {
-                    state16[v] = 2;
+                double wz = (tp.sz16 + lz) * 16.0 + 8.0;
+                int rowOff = lz * w16;
+                for (int lx = 1; lx < w16 - 1; lx++) {
+                    int i16 = rowOff + lx;
+                    if (state16[i16] != 0) continue;
+                    byte kd = kind16[i16];
+                    if (kd == 0) continue;
+                    int ci = tp.minBx + ((lx - 1) >> 2);
+                    if (wetMask[cj * w + ci] == 0) continue;
+                    int cCx = Math.floorDiv(tp.sx16 + lx, 32);
+                    if (!haloCoarse.contains(HydroState.rawKey(cCx, cCz))) continue;
+                    boolean seedWet = (kd == 2 && deepInterior64 != null && deepInterior64[cj * w + ci])
+                        || HydroState.preHydroHeight((tp.sx16 + lx) * 16.0 + 8.0, wz) < eqLevel - 1e-4;
+                    if (!seedWet) {
+                        state16[i16] = 2;
+                        continue;
+                    }
+                    int compStart = qt;
+                    int qh = qt;
+                    state16[i16] = 1;
+                    q[qt++] = i16;
+                    while (qh < qt) {
+                        int u = q[qh++];
+                        int[] nbs = {u - 1, u + 1, u - w16, u + w16};
+                        for (int v : nbs) {
+                            if (state16[v] != 0) continue;
+                            byte kv = kind16[v];
+                            if (kv == 0) continue;
+                            int vlx = v % w16, vlz = v / w16;
+                            if (vlx <= 0 || vlx >= w16 - 1 || vlz <= 0 || vlz >= h16 - 1) continue;
+                            int vCx = Math.floorDiv(tp.sx16 + vlx, 32);
+                            int vCz = Math.floorDiv(tp.sz16 + vlz, 32);
+                            if (!haloCoarse.contains(HydroState.rawKey(vCx, vCz))) continue;
+                            boolean wet;
+                            if (kv == 2 && deepInterior64 != null) {
+                                int vci = tp.minBx + ((vlx - 1) >> 2);
+                                int vcj = tp.minBz + ((vlz - 1) >> 2);
+                                wet = deepInterior64[vcj * w + vci]
+                                    || HydroState.preHydroHeight((tp.sx16 + vlx) * 16.0 + 8.0, (tp.sz16 + vlz) * 16.0 + 8.0) < eqLevel - 1e-4;
+                            } else {
+                                wet = HydroState.preHydroHeight((tp.sx16 + vlx) * 16.0 + 8.0, (tp.sz16 + vlz) * 16.0 + 8.0) < eqLevel - 1e-4;
+                            }
+                            if (wet) {
+                                state16[v] = 1;
+                                q[qt++] = v;
+                            } else {
+                                state16[v] = 2;
+                            }
+                        }
+                    }
+                    int compLen = qt - compStart;
+                    if (compLen > bestLen) {
+                        bestLen = compLen;
+                        bestStart = compStart;
+                    }
                 }
             }
-        }
-        if (qt == 0) return null;
-        for (int i = 0; i < n16; i++) {
-            if (state16[i] != 1) state16[i] = 0;
+            if (bestLen == 0) return null;
+            java.util.Arrays.fill(state16, (byte) 0);
+            for (int i = bestStart; i < bestStart + bestLen; i++) {
+                state16[q[i]] = 1;
+            }
+        } else {
+            for (int i = 0; i < n16; i++) {
+                if (state16[i] != 1) state16[i] = 0;
+            }
         }
         short[] distOut16 = buildChamferDistOut(state16, w16, h16, 64, 91);
         return new Fine16MaskBuilt(tp.sx16, tp.sz16, w16, h16, state16, distOut16);

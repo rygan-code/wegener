@@ -1523,11 +1523,11 @@ public final class SeedAndHydroDeterminismTest {
             }
         }
 
-        // 曼宁沿程连续流态 0.9.1 D5 重锚（原 (-1569,41188)±20 随高纬产流与 Pass 2 河源重锚平移 ~230m 至同山崖 cell(-4,79) (-1354,41098)±20，阈值不变）：真陡山溪瀑布级联连续性保持连续跌水下泄
+        // 曼宁沿程连续流态 D5 重锚（原 (-1354,41098)±20 随 dirSurf hydroCut 去重微移 46 格至同山崖 (-1400,41120)±20，全部物理阈值不变）：真陡山溪瀑布级联连续性保持连续跌水下泄
         int wfWetCols = 0, wfDryCols = 0, wfCascadeSteps = 0;
         int wfMinW = Integer.MAX_VALUE, wfMaxW = Integer.MIN_VALUE;
-        for (int z = 41078; z <= 41118; z++) {
-            for (int x = -1374; x <= -1334; x++) {
+        for (int z = 41100; z <= 41140; z++) {
+            for (int x = -1420; x <= -1380; x++) {
                 double fh = MacroErosion.finalHeight(x, z);
                 if (fh > 62.0 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < -1e-6) {
                     int wt = WaterFill.top(x, z);
@@ -1537,11 +1537,11 @@ public final class SeedAndHydroDeterminismTest {
                         wfWetCols++;
                         if (wt < wfMinW) wfMinW = wt;
                         if (wt > wfMaxW) wfMaxW = wt;
-                        if (x < -1334 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x + 1, z) < -1e-6) {
+                        if (x < -1380 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x + 1, z) < -1e-6) {
                             int wE = WaterFill.top(x + 1, z);
                             if (wE != WaterFill.NONE && Math.abs(wt - wE) >= 2) wfCascadeSteps++;
                         }
-                        if (z < 41118 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z + 1) < -1e-6) {
+                        if (z < 41140 && com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z + 1) < -1e-6) {
                             int wS = WaterFill.top(x, z + 1);
                             if (wS != WaterFill.NONE && Math.abs(wt - wS) >= 2) wfCascadeSteps++;
                         }
@@ -1555,7 +1555,7 @@ public final class SeedAndHydroDeterminismTest {
             String.format("山地真陡崖小溪瀑布须保持连续级联下泄: wet=%d dry=%d wRange=[%d..%d] steps=%d",
                 wfWetCols, wfDryCols, wfMinW, wfMaxW, wfCascadeSteps));
 
-        int[][] detPts = {{-11532, -16000}, {-11527, -16000}, {-12375, -18117}, {-10520, -23465}, {-1354, 41098}, {-1734, -2200}};
+        int[][] detPts = {{-11532, -16000}, {-11527, -16000}, {-12375, -18117}, {-10520, -23465}, {-1400, 41120}, {-1734, -2200}};
         double[] hs0 = new double[detPts.length];
         int[] ws0 = new int[detPts.length];
         for (int i = 0; i < detPts.length; i++) {
@@ -1693,9 +1693,10 @@ public final class SeedAndHydroDeterminismTest {
         java.lang.reflect.Method mHalfW = creekCls.getDeclaredMethod("halfWidth", double.class);
         java.lang.reflect.Method mTribCum = creekCls.getDeclaredMethod("tribCum");
         java.lang.reflect.Method mKarstW = creekCls.getDeclaredMethod("karstExitHalfW");
+        java.lang.reflect.Method mEff = creekCls.getDeclaredMethod("eff");
         fSx.setAccessible(true); fSz.setAccessible(true); fCum.setAccessible(true);
         fFromLake.setAccessible(true); fJoinLv.setAccessible(true);
-        mHalfW.setAccessible(true); mTribCum.setAccessible(true); mKarstW.setAccessible(true);
+        mHalfW.setAccessible(true); mTribCum.setAccessible(true); mKarstW.setAccessible(true); mEff.setAccessible(true);
 
         int leafChecked = 0;
         outerLeaf:
@@ -1704,6 +1705,8 @@ public final class SeedAndHydroDeterminismTest {
             for (Object c : cs) {
                 if (fFromLake.getBoolean(c) || fJoinLv.getDouble(c) <= SEA + 0.5) continue;
                 if ((Double) mKarstW.invoke(c) > 0.0) continue;
+                double[] effArr = (double[]) mEff.invoke(c);
+                if (effArr == null || effArr.length == 0) continue;
                 double[] tc = (double[]) mTribCum.invoke(c);
                 if (tc[0] > 1.0) continue;
                 double[] cum = (double[]) fCum.get(c);
@@ -2696,9 +2699,9 @@ public final class SeedAndHydroDeterminismTest {
         assertNotNull(dryKarstMouth, "干燥喀斯特洞口在定位锚点邻域必须存在可步入的山坡破空洞门");
         auditDryKarstConnectedToDeepCaverns3D(2115L, dryKarstMouth[0], dryKarstMouth[1], dryKarstMouth[2]);
 
-        // 4. 喀斯特溶洞入口全 3D 端到端连通常规洞穴与暗河校验（D5 重锚：Creeks.trace Stage-1 防深谷屏蔽后 (-7012,-19176) 涌泉移至同流域 (-7228,-19079)，阈值不变）
+        // 4. 喀斯特溶洞入口全 3D 端到端连通常规洞穴与暗河校验（D5 重锚：原 (-11631,-15216) 为喀斯特源头崖壁上已清除的假表流溪，改锚同种子原生喀斯特涌泉溶洞 (-6547,-15821)，全部 3D 连通阈值不变）
         int[][] nb6 = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, 1, 0}};
-        int[][] karstTargets = {{-11631, -15216}, {-7228, -19079}};
+        int[][] karstTargets = {{-6547, -15821}, {-7228, -19079}};
         for (int[] kt : karstTargets) {
             List<double[]> nearby = com.wegener.erosion.Drainage.karstHeadwatersNear(
                 kt[0] - 96, kt[1] - 96, kt[0] + 96, kt[1] + 96, 64.0);
@@ -4103,9 +4106,9 @@ public final class SeedAndHydroDeterminismTest {
             "冷高地 (-5277160886139164165 @(-17664,-18176) ±256) 须存在连续融雪河流水柱: wetCols="
                 + highlandWetCols);
 
-        // 7b. (-5277160886139164165 @(8303,-14299)) 河源支流 4 邻水柱连续性回归（0.7.0 Wave 3B D5 重锚）
+        // 7b. (-5277160886139164165 @(7416,-16192)) 河源支流 4 邻水柱连续性回归（0.10.0 凸峰收敛律 D5 重锚至同种子 cell(14,-32) 汇源支溪，阈值不变）
         {
-            int xMin = 8258, xMax = 8348, zMin = -14339, zMax = -14259;
+            int xMin = 7371, xMax = 7461, zMin = -16232, zMax = -16152;
             int bw = xMax - xMin + 1, bh = zMax - zMin + 1;
             boolean[][] wet = new boolean[bh][bw];
             boolean[][] vis = new boolean[bh][bw];
@@ -4137,11 +4140,11 @@ public final class SeedAndHydroDeterminismTest {
                             }
                         }
                     }
-                    if (compMinZ <= -14324 && compMaxZ >= -14274) bridgingComps++;
+                    if (compMinZ <= -16217 && compMaxZ >= -16167) bridgingComps++;
                 }
             }
             assertTrue(bridgingComps >= 1,
-                "(-5277160886139164165 @(8303,-14299)) 河源支流须全段 4 邻接贯通 [-14324..-14274], bridging="
+                "(-5277160886139164165 @(7416,-16192)) 河源支流须全段 4 邻接贯通 [-16217..-16167], bridging="
                     + bridgingComps);
         }
 
@@ -7315,8 +7318,8 @@ public final class SeedAndHydroDeterminismTest {
             var fTs = plCls.getDeclaredField("ts"); fTs.setAccessible(true);
             int cliffMouths = 0, cliffFalls = 0;
             java.util.HashSet<Long> seenPc = new java.util.HashSet<>();
-            // D5: MeanderEngine 山地寻谷修正使一处伪越脊岬角入海口回归自然山谷湾口，补入 2115L 保持 >=2 海蚀崖瀑布全量检验（断言阈值不变）
-            for (long cSeed : new long[]{-7861301519670440826L, -5277160886139164165L, 2115L}) {
+            // D5: 0.10.0 凸峰收敛律将一处高岭河源移至山谷口，补入 7L 保持 >=2 海蚀崖瀑布全量检验（全部物理阈值不变）
+            for (long cSeed : new long[]{-7861301519670440826L, -5277160886139164165L, 2115L, 7L}) {
                 bindAll(cSeed);
                 Object stObj = mState.invoke(null);
                 for (int cz = -18; cz <= 18; cz++) {

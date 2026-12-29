@@ -139,7 +139,10 @@ final class MeanderEngine {
                 double seaDamp = 1.0 - 0.42 * plainSeaW;
                 double tStart = 0.45 + 0.10 * plainSeaW;
                 tf *= 1.0 - seaDamp * HydroState.sstep01((t - tStart) / (1.0 - tStart));
-            } else if (est == EST_LAKE && (taper == 0 || taper == 3)) {
+            } else if ((est == EST_LAKE
+                    || (outCx != Integer.MIN_VALUE && outCz != Integer.MIN_VALUE
+                        && HydroSolver.cell(st, outCx, outCz).lake && !HydroSolver.cell(st, outCx, outCz).dryLake))
+                    && (taper == 0 || taper == 3)) {
                 tf *= 1.0 - HydroState.sstep01((t - 0.55) / 0.45);
             }
             if (taper == 0 && inCx != Integer.MIN_VALUE && inCz != Integer.MIN_VALUE && MacroLakes.isExorheicWetLakeCell(st, inCx, inCz)) {

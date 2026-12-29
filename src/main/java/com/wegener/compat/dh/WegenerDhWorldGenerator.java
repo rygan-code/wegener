@@ -26,6 +26,7 @@ import com.wegener.terrain.Geology;
 import com.wegener.terrain.Geothermal;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
+import com.wegener.util.GeoMath;
 import com.wegener.worldgen.BlueIcePlanner;
 import com.wegener.worldgen.FrozenOceanPlanner;
 import com.wegener.worldgen.SurfaceMaterialResolver;
@@ -322,6 +323,10 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
         // 裂谷钙华阶地仅在精细 LOD 渲染且先按瓦片 AABB 预剔除（远景跳过 Stage-2 阶地查询）
         boolean tileHasRiftTerrace = !coarseLod && tileHasLand
             && !Geothermal.riftTerracesNear(seed, minBlockX - 4.0, minBlockZ - 4.0, maxBlockX + 4.0, maxBlockZ + 4.0).isEmpty();
+        List<double[]> tileGlacialPortals = (!coarseLod && tileHasLand && tileMaxSolid >= 70)
+            ? MacroHydro.glacialPortalHeadwatersNear(minBlockX, minBlockZ, maxBlockX, maxBlockZ, 42.0)
+            : null;
+        boolean hasTileGlacialPortals = tileGlacialPortals != null && !tileGlacialPortals.isEmpty();
         boolean tileCanHaveLavaFlow = !perColVolcanoCheck && tileHasActiveVolcano && step < 16;
 
         // 精细近景 LOD（!coarseLod, d0-d1, step <= 2）：预查瓦片重叠的纯 Java 微地貌站点（零 ChunkAnalyticsCache / colsInt 写入）
@@ -411,6 +416,8 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
         BlockState lavaSt = Blocks.LAVA.defaultBlockState();
         BlockState stoneSt = Blocks.STONE.defaultBlockState();
         BlockState iceCapSt = Blocks.ICE.defaultBlockState();
+        BlockState packedIceSt = Blocks.PACKED_ICE.defaultBlockState();
+        BlockState blueIceSt = Blocks.BLUE_ICE.defaultBlockState();
         List<DhApiTerrainDataPoint> pts = new ArrayList<>(8);
 
         // 循环外提升全部列级复用缓冲区，消除 4096 列堆分配
@@ -426,6 +433,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
         double[] wbScratch = new double[6];
         double[] fs4Scratch = new double[4];
         double[] cdScratch = new double[15];
+        double[] lk3Scratch = new double[3];
 
         for (int rz = 0; rz < width; rz++) {
             if (closed) return false;
@@ -507,7 +515,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                     }
 
                     int wTop = coarseLod
-                        ? WaterFill.topCoarseForBed(wx, wz, fh, colHasVolcano)
+                        ? WaterFill.topCoarseForBed(wx, wz, fh, colHasVolcano, effDetail)
                         : WaterFill.topForBed(wx, wz, fh, colHasVolcano);
                     if (colHasVolcano && wTop == WaterFill.NONE) {
                         int lt = coarseLod
@@ -517,6 +525,14 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                             wTop = lt;
                             isLavaFluid = true;
                         }
+                    }
+                    if (coarseLod && effDetail <= 2 && wTop != WaterFill.NONE && !isLavaFluid
+                            && !zone.isOcean() && !zone.isVolcano()
+                            && zone != ClimateZone.GREAT_MARSH
+                            && zone != ClimateZone.RIVER && zone != ClimateZone.FROZEN_RIVER
+                            && !Double.isNaN(MacroErosion.wideCreekWaterCoarseForBed(wx, wz, 3.0, fh))) {
+                        zone = MacroClimate.riverTemperatureAtHeight(wx, wz, wTop + 0.5) <= 0.0
+                            ? ClimateZone.FROZEN_RIVER : ClimateZone.RIVER;
                     }
                     int baseWaterTop = (wTop == WaterFill.NONE && solidTop < 62)
                         ? WaterFill.columnSeaOrInlandTop(wx, wz, fh, 63)
@@ -578,12 +594,12 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                     }
 
                     topBlock = pickSurfaceBlock(
-                        zone, wx, wz, fh, solidTop, gx, gz, slope, ridge4, concaveCol, minNbSolid, exposedDrop, step,
+                        zone, wx, wz, fh, solidTop, gx, gz, slope, ridge4, concaveCol, minNbSolid, exposedDrop, step, effDetail,
                         fluidTop != Integer.MIN_VALUE, coarseLod, stage1Lod, ultraFarLod, colHasVolcano,
                         tileHasHighland, tileHasGlacierElev, tileHasSubmerged, tileHasDeepOcean, tileHasCoastBand, tileHasAtoll, tileHasRiftTerrace,
                         rowWind[0], rowWind[1], rowPole,
                         pLoc, lavaFlow, playa, sideRockOut, topThickOut, detScratch,
-                        gScratch, rgScratch, terraceScratch, wbScratch, fs4Scratch, cdScratch);
+                        gScratch, rgScratch, terraceScratch, wbScratch, fs4Scratch, cdScratch, lk3Scratch);
                 }
                 BlockState sideRockBlock = sideRockOut[0];
                 int topThickness = topThickOut[0];
@@ -603,6 +619,66 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                             default -> Blocks.SNOW_BLOCK.defaultBlockState();
                         };
                         sideRockBlock = null;
+                    }
+                }
+                // 0.10.0 冰川消融带冰舌拱门近景 LOD 同源采样（与 WegenerSurfaceFeatures.glacialPortalSurface 共享几何与冰/终碛材质）
+                if (hasTileGlacialPortals && !isLavaFluid && lavaFlow == null && solidTop >= 70) {
+                    double[] bestGp = null;
+                    double bestGpD2 = 42.0 * 42.0;
+                    for (int gpi = 0; gpi < tileGlacialPortals.size(); gpi++) {
+                        double[] gp = tileGlacialPortals.get(gpi);
+                        double gdx = wx - gp[0], gdz = wz - gp[1];
+                        double gd2 = gdx * gdx + gdz * gdz;
+                        if (gd2 < bestGpD2) {
+                            bestGpD2 = gd2;
+                            bestGp = gp;
+                        }
+                    }
+                    if (bestGp != null) {
+                        double ux = -bestGp[2], uz = -bestGp[3];
+                        double sx = -bestGp[3], sz = bestGp[2];
+                        double rxGp = wx - bestGp[0], rzGp = wz - bestGp[1];
+                        double uBack = rxGp * ux + rzGp * uz;
+                        double vSide = Math.abs(rxGp * sx + rzGp * sz);
+                        double pw = bestGp[5];
+                        double snoutLen = Math.min(34.0, 20.0 + pw * 2.0);
+                        if (uBack >= -11.0 && uBack <= snoutLen + 4.0) {
+                            double nEdge = Relief.fbmPublic(seed ^ 0x61AC01L, wx, wz, 14.0, 2, 0.5);
+                            double nDetail = Relief.fbmPublic(seed ^ 0x61AC02L, wx, wz, 6.0, 2, 0.5);
+                            double uEff = uBack + 1.8 * nEdge;
+                            double tongueW = pw * (1.45 + 0.55 * GeoMath.sstep01(Math.max(0.0, uBack) / snoutLen)) + 2.2 * nEdge;
+                            double lvGp = bestGp[4];
+                            int yWaterCeilGp = (int) Math.ceil(lvGp);
+                            if (uEff >= -0.5 && uEff <= snoutLen && vSide <= tongueW) {
+                                double uFront = GeoMath.sstep01((uEff + 0.5) / 5.0);
+                                double uBackFade = 1.0 - GeoMath.sstep01((uEff - snoutLen * 0.55) / (snoutLen * 0.45));
+                                double vRatio = vSide / Math.max(2.5, tongueW);
+                                double vFade = 1.0 - GeoMath.sstep01((vRatio - 0.55) / 0.45);
+                                if (uFront * uBackFade * vFade > 0.02) {
+                                    double crownH = 4.5 + Math.min(3.5, pw * 0.45);
+                                    double slopeRise = 0.28 * Math.max(0.0, uEff) * uBackFade;
+                                    double iceDatumTop = lvGp + (crownH + 3.2 + slopeRise + 1.1 * nEdge + 0.65 * nDetail) * uFront * uBackFade * vFade;
+                                    double mantleThick = (3.5 + 2.5 * GeoMath.sstep01(uEff / 10.0) + 0.8 * nDetail) * uFront * uBackFade * vFade;
+                                    int newTop = Math.min(maxY - 2, (int) Math.round(Math.max(iceDatumTop, solidTop + mantleThick)));
+                                    if (newTop > solidTop) {
+                                        topThickness = Math.min(24, newTop - solidTop + 2);
+                                        solidTop = newTop;
+                                        fluidTop = Integer.MIN_VALUE;
+                                        boolean bareIceTop = uEff < 4.2 || nDetail > 0.22 || (vRatio > 0.82 && nEdge > 0.0);
+                                        topBlock = bareIceTop ? (nDetail > 0.26 || uEff < 2.2 ? blueIceSt : packedIceSt) : Blocks.SNOW_BLOCK.defaultBlockState();
+                                        sideRockBlock = packedIceSt;
+                                    }
+                                }
+                            } else if (fluidTop == Integer.MIN_VALUE && uBack <= snoutLen * 0.88 && vSide <= tongueW + 5.5
+                                    && solidTop <= yWaterCeilGp + 12) {
+                                double morW = 1.0 - GeoMath.sstep01((vSide - tongueW) / 5.5);
+                                if (0.5 + 0.5 * nDetail < 0.35 + 0.55 * morW) {
+                                    topBlock = nEdge > 0.26 ? Blocks.ANDESITE.defaultBlockState()
+                                        : (nDetail > 0.12 ? Blocks.COBBLESTONE.defaultBlockState() : Blocks.GRAVEL.defaultBlockState());
+                                    sideRockBlock = null;
+                                }
+                            }
+                        }
                     }
                 }
                 int topBlockLight = topBlock.is(Blocks.LAVA) ? 15 : (topBlock.is(Blocks.MAGMA_BLOCK) ? 8 : 0);
@@ -676,19 +752,60 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
 
                     if (fluidTop > solidTop) {
                         // 与 BiomeMixin 逐群系结冰逻辑同源：河湖复用 riverTemperatureAtHeight（含大湖热惯性/咸水冰点下降/碎冰缘）
-                        boolean freezeSurface = !isLavaFluid
-                            && zone != ClimateZone.GEOTHERMAL_CALDERA
-                            && (playa == null || playa[1] <= 0.5)
-                            && (ultraFarLod
-                                ? (isSea
+                        double tRiv = Double.NaN;
+                        boolean freezeSurface = false;
+                        if (!isLavaFluid && zone != ClimateZone.GEOTHERMAL_CALDERA
+                                && (playa == null || playa[1] <= 0.5)) {
+                            if (ultraFarLod) {
+                                freezeSurface = isSea
                                     ? MacroClimate.temperatureAtHeight(wx, wz, 63.0) < -3.0
-                                    : MacroClimate.temperatureAtHeight(wx, wz, fluidTop + 0.5) <= 0.0)
-                                : (!isSea && (zone == ClimateZone.FROZEN_RIVER || zone.isColdSnowZone()
-                                    ? MacroClimate.riverTemperatureAtHeight(wx, wz, fluidTop + 0.5) <= 0.0
-                                    : (zone.isTundra()
-                                        ? MacroClimate.temperatureAtHeight(wx, wz, fluidTop) < -4.5
-                                        : MacroClimate.riverTemperatureAtHeight(wx, wz, fluidTop + 0.5) <= -2.0))));
-                        if (freezeSurface) {
+                                    : MacroClimate.temperatureAtHeight(wx, wz, fluidTop + 0.5) <= 0.0;
+                            } else if (!isSea) {
+                                if (zone.isTundra()) {
+                                    freezeSurface = MacroClimate.temperatureAtHeight(wx, wz, fluidTop) < -4.5;
+                                } else {
+                                    tRiv = MacroClimate.riverTemperatureAtHeight(wx, wz, fluidTop + 0.5);
+                                    freezeSurface = (zone == ClimateZone.FROZEN_RIVER || zone.isColdSnowZone())
+                                        ? (tRiv <= 0.0)
+                                        : (tRiv <= -2.0);
+                                }
+                            }
+                        }
+                        // 近景 LOD（!coarseLod）严寒（<=-5°C）竖向肋条冰瀑帘 & -5..0°C 瀑布急流保液态（与真区块 sculptSevereIcefallColumn / BiomeMixin 同源）
+                        boolean severeIcefall = false;
+                        if (!coarseLod && !isLavaFluid && !isSea && freezeSurface) {
+                            boolean isWaterfallDrop = exposedDrop >= 2
+                                || MacroHydro.isWaterfallChuteColumn(wx, wz)
+                                || MacroHydro.isFallLipColumn(wx, wz, fh);
+                            if (isWaterfallDrop) {
+                                double tr = Double.isNaN(tRiv)
+                                    ? MacroClimate.riverTemperatureAtHeight(wx, wz, fluidTop + 0.5)
+                                    : tRiv;
+                                if (tr <= -5.0) {
+                                    severeIcefall = true;
+                                } else {
+                                    freezeSurface = false;
+                                }
+                            }
+                        }
+                        if (severeIcefall) {
+                            double ribN = Relief.fbmPublic(seed ^ 0x1CEFA11L, wx, wz, 6.0, 2, 0.5);
+                            int yBot = solidTop + 1;
+                            int span = fluidTop - yBot;
+                            int midY = yBot + (span >> 1);
+                            BlockState capSt = ribN < 0.08 ? packedIceSt : iceCapSt;
+                            push(pts, curTop, minY, fluidTop, 0, 15, capSt, bWrap);
+                            if (fluidTop - 1 >= yBot) {
+                                BlockState upperSt = ribN < -0.10 ? blueIceSt : (ribN < 0.36 ? packedIceSt : iceCapSt);
+                                BlockState lowerSt = ribN < 0.14 ? blueIceSt : (ribN < 0.36 ? packedIceSt : iceCapSt);
+                                if (upperSt == lowerSt || midY >= fluidTop - 1) {
+                                    push(pts, curTop, minY, yBot, 0, 15, lowerSt, bWrap);
+                                } else {
+                                    push(pts, curTop, minY, midY + 1, 0, 15, upperSt, bWrap);
+                                    push(pts, curTop, minY, yBot, 0, 15, lowerSt, bWrap);
+                                }
+                            }
+                        } else if (freezeSurface) {
                             push(pts, curTop, minY, fluidTop, 0, 15, iceCapSt, bWrap);
                             if (fluidTop - 1 > solidTop) {
                                 push(pts, curTop, minY, solidTop + 1, 0, 0, waterSt, bWrap);
@@ -740,13 +857,19 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
     private BlockState pickCliffRockBlock(int x, int y, int z, boolean coreRock, boolean alpineMode,
                                           double scoreOrPatch, boolean colHasVolcano,
                                           double[] gScratch, double[] rgScratch) {
+        return pickCliffRockBlock(x, y, z, true, coreRock, alpineMode, scoreOrPatch, colHasVolcano, gScratch, rgScratch);
+    }
+
+    private BlockState pickCliffRockBlock(int x, int y, int z, boolean steepRock, boolean coreRock, boolean alpineMode,
+                                          double scoreOrPatch, boolean colHasVolcano,
+                                          double[] gScratch, double[] rgScratch) {
         double[] g = Geology.atInto(x, z, gScratch);
         int vStage = (colHasVolcano && g[Geology.VOLC] >= 0.35) ? SurfaceMaterialResolver.volcanoLithologyStage(x, z) : 0;
-        boolean needRg = g[Geology.VOLC] < 0.35 && g[Geology.CARBONATE] < 0.35
+        boolean needRg = steepRock && g[Geology.VOLC] < 0.35 && g[Geology.CARBONATE] < 0.35
             && !(g[Geology.SED] >= 0.45 && (!alpineMode || (g[Geology.FOLDBELT] < 0.30 && g[Geology.SUTURE] < 0.30)));
         double[] rg = needRg ? Relief.geologyInto(x, z, rgScratch) : rgScratch;
         return SurfaceMaterialResolver.resolveCliffRock(
-            seed, x, y, z, g, rg, true, coreRock, alpineMode, scoreOrPatch, vStage);
+            seed, x, y, z, g, rg, steepRock, coreRock, alpineMode, scoreOrPatch, vStage);
     }
 
     private BlockState pickTablelandBlock(int x, int y0, int z, double td, double thw,
@@ -774,7 +897,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
 
     private BlockState pickSurfaceBlock(ClimateZone zone, int x, int z, double fh, int y0,
                                         double gx, double gz, double slope, double ridge4, double concaveCol,
-                                        int minNbSolid, int exposedDrop, int step,
+                                        int minNbSolid, int exposedDrop, int step, int effDetail,
                                         boolean underFluid, boolean coarseLod, boolean stage1Lod, boolean ultraFarLod,
                                         boolean colHasVolcano,
                                         boolean tileHasHighland, boolean tileHasGlacierElev,
@@ -784,7 +907,8 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                                         double cachedPrecip, double[] lavaFlow, double[] playa,
                                         BlockState[] sideRockOut, int[] topThickOut, int[] detScratch,
                                         double[] gScratch, double[] rgScratch, double[] terraceScratch,
-                                        double[] wbScratch, double[] fs4Scratch, double[] cdScratch) {
+                                        double[] wbScratch, double[] fs4Scratch, double[] cdScratch,
+                                        double[] lk3Scratch) {
         if (lavaFlow != null) {
             int kind = (int) lavaFlow[0];
             if (kind == VolcanicLavaFlows.KIND_GLOW_CRUST) return Blocks.MAGMA_BLOCK.defaultBlockState();
@@ -908,13 +1032,16 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
         }
 
         // 退缩咸水湖蒸发岩盐滩（共享 SurfaceMaterialResolver 暖干热力学门控，杜绝极地/草原假白盐环）
+        double[] lctxCached = null;
+        boolean lctxChecked = false;
         if (!ultraFarLod && y0 >= 63 && slope <= 2.0 && tempLoc >= 2.0 && pLoc < 0.45) {
-            double[] lctx = MacroHydro.lakeShoreContext(x, z, y0 + 0.5);
-            if (lctx != null && lctx[3] > 0.5) {
-                double above = y0 - lctx[0];
-                if (above >= -0.5 && above <= Math.min(6.5, Math.max(4.5, lctx[1] - lctx[0]))) {
+            lctxCached = MacroHydro.lakeShoreContext(x, z, y0 + 0.5);
+            lctxChecked = true;
+            if (lctxCached != null && lctxCached[3] > 0.5) {
+                double above = y0 - lctxCached[0];
+                if (above >= -0.5 && above <= Math.min(6.5, Math.max(4.5, lctxCached[1] - lctxCached[0]))) {
                     BlockState evap = SurfaceMaterialResolver.resolveLakeShoreEvaporite(
-                        seed, x, y0, z, lctx[0], lctx[1], slope, tempLoc, wbScratch);
+                        seed, x, y0, z, lctxCached[0], lctxCached[1], slope, tempLoc, wbScratch);
                     if (evap != null) return evap;
                 }
             }
@@ -924,6 +1051,30 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
             if (ldi != null && ldi[0] < 1.05
                     && y0 >= (int) Math.floor(ldi[1]) - 1 && y0 <= (int) Math.ceil(ldi[1]) + 2) {
                 return (ldi[3] < 0.45 ? Blocks.SAND : Blocks.MUD).defaultBlockState();
+            }
+        }
+        // 中近景 LOD（effDetail <= 4）淡水湖岸表层分异（与真区块 lakeShoreSurface 同源，跳过三角洲/盐盘/河道/大泽/泥炭沼/冰雪峰）
+        if (!ultraFarLod && effDetail <= 4 && y0 >= 62 && slope <= 3.0
+                && (playa == null || playa[0] <= 0.35)
+                && zone != ClimateZone.GREAT_MARSH && zone != ClimateZone.BOREAL_BOG
+                && zone != ClimateZone.MANGROVE_SWAMP
+                && zone != ClimateZone.RIVER && zone != ClimateZone.FROZEN_RIVER
+                && zone != ClimateZone.ICE_SPIKES && zone != ClimateZone.FROZEN_PEAKS
+                && zone != ClimateZone.SNOWY_SLOPES && zone != ClimateZone.GROVE
+                && !(zone.isColdSnowZone() && tempLoc <= -5.5 && MacroClimate.isAboveSnowLine(x, z, y0))
+                && MacroHydro.nearestWetLakeInfo(x, z, 28.0, lk3Scratch)
+                && y0 >= lk3Scratch[1] - 1.2 && y0 <= lk3Scratch[1] + 3.0
+                && MacroHydro.riverEdgeDistance(x, z) > 4.0) {
+            double[] lctxFresh = lctxChecked ? lctxCached : MacroHydro.lakeShoreContext(x, z, y0 + 0.5);
+            int lakeGen = lctxFresh != null ? (int) Math.round(lctxFresh[2]) : MacroHydro.LAKE_GENESIS_STANDARD;
+            BlockState lakeShore = SurfaceMaterialResolver.resolveDhFreshwaterLakeShore(
+                seed, x, y0, z, lk3Scratch[1], lakeGen, slope, tempLoc, pLoc);
+            if (lakeShore != null) {
+                if (slope >= 3.0 || (lakeGen == MacroHydro.LAKE_GENESIS_TECTONIC_RIFT && slope >= 2.0)) {
+                    sideRockOut[0] = lakeShore;
+                    topThickOut[0] = Math.max(1, Math.min(exposedDrop + 1, 24));
+                }
+                return lakeShore;
             }
         }
         // 精细近景 LOD 辫状河心滩、河心洲与月牙点坝（与真区块 braidBars 同源）
@@ -936,12 +1087,16 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 if (barSt != null) return barSt;
             }
         }
-        // 细微冰川山麓湖与山前小泉在粗尺度远景 LOD 跳过，避免触发 Stage-2 baseFinal 求解
-        if (!coarseLod) {
-            double[] pi = MacroErosion.glacialPiedmontInfo(x, z);
+        // 冰川山麓湖终碛在 d0..d4 同步涂装（d2..d4 已缓存湖位且走无写入查询），山前小泉仅近景 !coarseLod 渲染
+        if (!ultraFarLod && effDetail <= 4 && y0 >= 64 && y0 <= 165) {
+            double[] pi = coarseLod
+                ? MacroErosion.glacialPiedmontInfoCoarse(x, z)
+                : MacroErosion.glacialPiedmontInfo(x, z);
             if (pi != null && pi[1] > 0.25) {
                 return SurfaceMaterialResolver.resolvePiedmontMoraineBlock(seed, x, z);
             }
+        }
+        if (!coarseLod) {
             double[] psi = MacroErosion.piedmontSpringInfo(x, z);
             if (psi != null && psi[3] > 0.15) {
                 BlockState spSt = SurfaceMaterialResolver.resolvePiedmontSpringBlock(
@@ -997,7 +1152,6 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
             }
 
             boolean isTundra = zone.isTundra();
-            boolean treelessSnowZone = zone.isAlpineTreelessSnow();
 
             // 高山冰川与冰斗（远景跳过 Stage-2 冰斗，保留 Stage-1 槽谷冰川冰面）
             if (!ultraFarLod && tileHasGlacierElev && y0 >= 148 && tempLoc <= -3.5 && !MacroTerrain.inActiveVolcanoCore(x, z, 32.0)) {
@@ -1046,19 +1200,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                     int rockY = Math.max(63, y0 - drape);
                     sideRockOut[0] = pickCliffRockBlock(x, rockY, z, false, true, score, colHasVolcano, gScratch, rgScratch);
                     topThickOut[0] = drape;
-                    if (!treelessSnowZone && slope < 0.72) {
-                        return Blocks.GRASS_BLOCK.defaultBlockState();
-                    }
                     return Blocks.SNOW_BLOCK.defaultBlockState();
-                }
-                if (!treelessSnowZone && slope < 0.72) {
-                    if (exposedDrop >= 2) {
-                        int drape = Math.max(1, Math.min(exposedDrop, Math.max(4, step * 2)));
-                        int rockY = Math.max(63, y0 - drape);
-                        sideRockOut[0] = pickCliffRockBlock(x, rockY, z, false, true, 0.72, colHasVolcano, gScratch, rgScratch);
-                        topThickOut[0] = 1;
-                    }
-                    return Blocks.GRASS_BLOCK.defaultBlockState();
                 }
                 int drape = exposedDrop >= 2
                     ? Math.max(1, Math.min(exposedDrop, Math.max(4, step * 2)))
@@ -1071,13 +1213,51 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 return Blocks.SNOW_BLOCK.defaultBlockState();
             }
 
-            if (slope >= 0.72 || zone == ClimateZone.STONY_SHORE || zone == ClimateZone.STONY_PEAKS
-                    || zone == ClimateZone.JAGGED_PEAKS) {
+            // 陡坡露岩与真区块 SurfaceMaterialResolver.evalSteepExposureDetail 对齐（严禁剥离 0.72..1.15 常规缓坡与湿河/溪岸）
+            if (zone == ClimateZone.STONY_SHORE || zone == ClimateZone.STONY_PEAKS || zone == ClimateZone.JAGGED_PEAKS) {
                 BlockState rock = pickCliffRockBlock(
-                    x, y0, z, slope >= 1.35, y0 >= 145, slope, colHasVolcano, gScratch, rgScratch);
+                    x, y0, z, true, slope >= 1.35, y0 >= 145, slope, colHasVolcano, gScratch, rgScratch);
                 sideRockOut[0] = rock;
                 topThickOut[0] = Math.max(1, Math.min(exposedDrop + 1, 24));
                 return rock;
+            }
+            if (slope >= 0.68) {
+                boolean nearWaterBank = false;
+                if (!ultraFarLod && slope < 1.85) {
+                    if (MacroHydro.riverEdgeDistance(x, z) <= 4.0) {
+                        nearWaterBank = true;
+                    } else if ((!coarseLod || effDetail <= 2) && Drainage.creekSignedEdgeDistance(x, z) <= 4.0) {
+                        nearWaterBank = true;
+                    }
+                }
+                if (!nearWaterBank) {
+                    double[] g = Geology.atInto(x, z, gScratch);
+                    boolean warmHumidCarb = g[Geology.VOLC] < 0.35
+                        && g[Geology.CARBONATE] >= 0.35
+                        && slope < 2.2
+                        && tempLoc >= 6.0
+                        && pLoc >= 0.34;
+                    boolean allowExpose = warmHumidCarb || slope >= 1.15;
+                    if (allowExpose && !warmHumidCarb && slope < 2.2
+                            && zone == ClimateZone.DESERT && Relief.aridErgFactor(x, z) > 0.42) {
+                        allowExpose = false;
+                    }
+                    if (allowExpose) {
+                        double patch = 0.5 + 0.32 * Relief.fbmPublic(seed ^ 0x510EL, x, z, 28.0, 2, 0.5);
+                        if (warmHumidCarb || slope >= 2.2 || slope + 0.65 * patch >= 1.55) {
+                            boolean steepRock = warmHumidCarb
+                                ? (slope >= 1.25 || (slope + 0.55 * patch >= 1.42))
+                                : (slope >= 1.85 || (slope + 0.55 * patch >= 2.05));
+                            BlockState rock = pickCliffRockBlock(
+                                x, y0, z, steepRock, slope >= 1.35, y0 >= 145, slope, colHasVolcano, gScratch, rgScratch);
+                            sideRockOut[0] = rock;
+                            topThickOut[0] = steepRock
+                                ? Math.max(1, Math.min(exposedDrop + 1, 24))
+                                : Math.max(1, Math.min(exposedDrop + 1, 4));
+                            return rock;
+                        }
+                    }
+                }
             }
             if (isTundra && !ultraFarLod) {
                 return SurfaceMaterialResolver.resolveTundraSurfaceAccent(
@@ -1093,14 +1273,48 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 }
                 return Blocks.SNOW_BLOCK.defaultBlockState();
             }
-            if (zone == ClimateZone.DESERT && (y0 > 65 || y0 < 62)) {
-                double erg = Relief.aridErgFactor(x, z);
-                if (erg >= 0.0 && erg <= 0.45 && Relief.badlands(x, z) <= 0.35) {
-                    double[] g = Geology.atInto(x, z, gScratch);
-                    BlockState ham = SurfaceMaterialResolver.resolveHamadaBlock(seed, x, y0, z, erg, g[Geology.BASEMENT], false);
-                    if (ham != null) return ham;
+            // 干旱戈壁砾漠/岩漠扩展至温带草原/稀树草原/平原暖干区（与真区块 aridHamadaSurface 同源，修复 TEMPERATE_STEPPE 远景显绿）
+            if ((y0 > 65 || y0 < 62)
+                    && (zone == ClimateZone.DESERT || zone == ClimateZone.TEMPERATE_STEPPE
+                        || zone == ClimateZone.SAVANNA || zone == ClimateZone.SAVANNA_PLATEAU
+                        || zone == ClimateZone.PLAINS)) {
+                if (pLoc < 0.24 && tempLoc >= 8.0) {
+                    double erg = Relief.aridErgFactor(x, z);
+                    if (erg >= 0.0 && erg <= 0.45
+                            && (ultraFarLod || (MacroHydro.valleyNorm(x, z) >= 1.25 && Relief.badlands(x, z) <= 0.35))) {
+                        double[] g = Geology.atInto(x, z, gScratch);
+                        BlockState ham = SurfaceMaterialResolver.resolveHamadaBlock(
+                            seed, x, y0, z, erg, g[Geology.BASEMENT], false);
+                        if (ham != null) return ham;
+                    }
                 }
-                return Blocks.SAND.defaultBlockState();
+                if (zone == ClimateZone.DESERT) {
+                    return Blocks.SAND.defaultBlockState();
+                }
+            }
+        }
+        // 雪线以下持久地表积雪 1×1 羽化（与 MacroClimate.hasFeatheredSeasonalGroundSnow / BiomeMixin 逐位同源）
+        if (!zone.isTundra() && y0 >= 62) {
+            boolean isSnowyBorderZone = zone == ClimateZone.SNOWY_TAIGA
+                || zone == ClimateZone.SNOWY_PLAINS
+                || zone == ClimateZone.SNOWY_BEACH;
+            if (isSnowyBorderZone) {
+                if (MacroClimate.hasFeatheredSeasonalGroundSnow(
+                        x, z, zone, tempLoc, pLoc, MacroClimate.seasonalAmplitude(x, z))) {
+                    return Blocks.SNOW_BLOCK.defaultBlockState();
+                }
+                if (zone == ClimateZone.SNOWY_BEACH) {
+                    return SurfaceMaterialResolver.resolveCoastalSediment(
+                        seed, x, y0, z, Geology.atInto(x, z, gScratch), tempLoc, false, false, false);
+                }
+                return Blocks.GRASS_BLOCK.defaultBlockState();
+            }
+            if (tempLoc <= 2.5 && pLoc >= 0.14
+                    && (zone == ClimateZone.BEACH || MacroClimate.isBorealSnowDriftCompatible(zone))) {
+                if (MacroClimate.hasFeatheredSeasonalGroundSnow(
+                        x, z, zone, tempLoc, pLoc, MacroClimate.seasonalAmplitude(x, z))) {
+                    return Blocks.SNOW_BLOCK.defaultBlockState();
+                }
             }
         }
         double[] gFallback = zone == ClimateZone.BEACH ? Geology.atInto(x, z, gScratch) : gScratch;
@@ -1112,6 +1326,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
     private static boolean canSupportCanopy(BlockState st, ClimateZone zone) {
         if (st.is(Blocks.GRASS_BLOCK) || st.is(Blocks.PODZOL) || st.is(Blocks.DIRT)
                 || st.is(Blocks.COARSE_DIRT) || st.is(Blocks.MOSS_BLOCK) || st.is(Blocks.MUD)
+                || st.is(Blocks.ROOTED_DIRT) || st.is(Blocks.MUDDY_MANGROVE_ROOTS)
                 || st.is(WegenerBlocks.PEAT_BLOCK.get())) {
             return true;
         }
@@ -1120,7 +1335,8 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
         }
         return st.is(Blocks.SNOW_BLOCK) && (zone == ClimateZone.SNOWY_TAIGA
             || zone == ClimateZone.GROVE
-            || zone == ClimateZone.GEOTHERMAL_CALDERA);
+            || zone == ClimateZone.GEOTHERMAL_CALDERA
+            || MacroClimate.isBorealSnowDriftCompatible(zone));
     }
 
     private boolean pickCanopyInto(ClimateZone zone, int x, int z, int[] out2) {

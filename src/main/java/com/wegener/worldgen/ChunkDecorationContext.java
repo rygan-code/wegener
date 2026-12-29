@@ -46,6 +46,7 @@ public final class ChunkDecorationContext {
 
     private int[][] oceanFloorY;
     private Holder<Biome>[][] biomes4x4;
+    private WegenerChunkGenerator.SurfaceZoneMap surfaceZoneMap;
     private int[][] surfH;
     private boolean[][] hasWater;
     private byte nearActiveVolcanoState = -1; // -1=uncomputed, 0=false, 1=true
@@ -165,6 +166,14 @@ public final class ChunkDecorationContext {
 
     public Holder<Biome> biomeAtLocal(int lx, int lz) {
         return biomes4x4()[lz >> 2][lx >> 2];
+    }
+
+    /** 懒加载 1×1 表层群系映射（同质区块零开销单值快路径；跨边界子格逐列精算消除 4×4 群系锯齿）。 */
+    WegenerChunkGenerator.SurfaceZoneMap surfaceZoneMap() {
+        if (surfaceZoneMap == null) {
+            surfaceZoneMap = WegenerChunkGenerator.resolveForDecoration(chunk, x0, z0, analytics);
+        }
+        return surfaceZoneMap;
     }
 
     /** 惰性 18×18 跨界安全地面高 {@code surfH[lz + 1][lx + 1]}（{@code lx, lz ∈ [-1..16]}，穿透树冠木叶并探测抬岸覆土）。 */

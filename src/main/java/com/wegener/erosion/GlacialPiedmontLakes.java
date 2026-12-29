@@ -173,12 +173,20 @@ public final class GlacialPiedmontLakes {
         return r;
     }
 
-    /** 供 Creeks 追踪判断溪流是否顺坡汇入冰川山麓湖内盆（ρ < 0.90）；src 跳过自身溢出口源湖。 */
+    /** 供 Creeks 追踪判断溪流是否顺坡汇入冰川山麓湖实际湿水盆地（避免在 ρ ∈ [0.72, 0.90] 干岸坡早停）；src 跳过自身溢出口源湖。 */
     static double joinLevel(double x, double z, double[] src) {
         Piedmont c = atBox(x, z, 0.92);
-        if (c == null || c.rho(x, z) >= 0.90) return Double.NaN;
+        if (c == null) return Double.NaN;
+        double rho = c.rho(x, z);
+        if (rho >= 0.90) return Double.NaN;
         if (src != null && Math.abs(c.cx - src[0]) < 1.0 && Math.abs(c.cz - src[1]) < 1.0) return Double.NaN;
-        return c.lakeLevel;
+        double h = MacroErosion.baseFinal(x, z);
+        if (h <= c.lakeLevel + 1.0) return c.lakeLevel;
+        if (rho >= 0.72) return Double.NaN;
+        double wTrough = sstep(1.04, 0.28, rho);
+        double floorTarget = Math.max(h - 24.0, Math.min(h, c.troughFloor));
+        double carvedApprox = h + (floorTarget - h) * wTrough;
+        return (carvedApprox < c.lakeLevel || rho < 0.45) ? c.lakeLevel : Double.NaN;
     }
 
     private static double[] slotParams(long s, int gx, int gz, int slot) {

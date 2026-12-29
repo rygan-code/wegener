@@ -428,28 +428,81 @@ public final class MacroErosion {
 
     public static double coarseLodHeight(double x, double z) {
         State st = STATE;
-        return coarseLodHeightInternal(st, x, z, workMemo(st).stage1LodMode);
+        return coarseLodHeightInternal(st, x, z, workMemo(st).stage1LodMode, 5);
     }
 
     public static double coarseLodHeight(double x, double z, int detailLevel) {
         if (detailLevel >= 7) {
             return softTopCap(MacroTerrain.height(x, z));
         }
-        return coarseLodHeightInternal(STATE, x, z, detailLevel >= 2);
+        return coarseLodHeightInternal(STATE, x, z, detailLevel >= 2, detailLevel);
     }
 
     static double coarseLodHeightForStage(double x, double z, boolean stage1) {
-        return coarseLodHeightInternal(STATE, x, z, stage1);
+        return coarseLodHeightInternal(STATE, x, z, stage1, 5);
     }
 
-    private static double coarseLodHeightInternal(State st, double x, double z, boolean stage1) {
+    private static double coarseLodHeightInternal(State st, double x, double z, boolean stage1, int detailLevel) {
         double result = coarsePreCrater(st, x, z, stage1);
+        if (detailLevel <= 4 && (result >= 62.0 || (detailLevel <= 2 && MacroHydro.inlandSea(x, z)))) {
+            WorkMemo wm = workMemo(st);
+            boolean prevSkip = wm.skipCacheWrite;
+            wm.skipCacheWrite = true;
+            try {
+                if (detailLevel <= 2) {
+                    double[] crk = Creeks.at(x, z);
+                    if (crk[0] != Double.MAX_VALUE && crk[1] >= 2.8) {
+                        double carved = crk[4];
+                        if (crk[0] <= crk[1]) {
+                            double effLv = crk[2];
+                            if (effLv > result - 0.25 && result > 63.5 && (crk[5] > 0.05 || effLv > result + 0.80)) {
+                                effLv = Math.min(effLv, result - 0.25);
+                            }
+                            double minBed = Drainage.carveBed(crk[0], crk[1], effLv, Math.max(0.65, crk[3]));
+                            if (minBed < carved) carved = minBed;
+                        }
+                        if (carved < result) {
+                            result = carved;
+                        } else if (crk[0] <= crk[1] && carved - result <= 4.0
+                                && Double.isNaN(MacroHydro.waterLevelRaw(x, z))) {
+                            result = carved;
+                        }
+                    }
+                    if (result >= 64.0 && result <= 184.0) {
+                        result = GlacialPiedmontLakes.carve(x, z, result);
+                    }
+                } else if (result >= 64.0 && result <= 184.0) {
+                    result = carveGlacialPiedmontCoarse(x, z, result);
+                }
+            } finally {
+                wm.skipCacheWrite = prevSkip;
+            }
+        }
         result = VolcanicCraterLakes.withCraterCoarse(x, z, result, stage1);
         result = CoralAtolls.apply(x, z, result);
         result = CoastalDynamics.applyCoarse(x, z, result);
         result = OceanLandforms.applyCoarse(x, z, result);
         result = SaltPlayas.carveCoarse(x, z, result);
         return softTopCap(result);
+    }
+
+    /** d3..d4 中远景冰川山麓湖刻槽（基于 {@link GlacialPiedmontLakes#infoAt}，严禁触发 {@code Creeks} 查询）。 */
+    private static double carveGlacialPiedmontCoarse(double x, double z, double h) {
+        double[] pi = GlacialPiedmontLakes.infoAt(x, z);
+        if (pi == null) return h;
+        double rho = pi[0];
+        if (rho >= 1.26) return h;
+        double baseFade = sstep(64.0, 72.0, h) * (1.0 - sstep(168.0, 184.0, h))
+            * Drainage.riverAvoidFade(x, z, 2.0, 14.0);
+        if (baseFade <= 0.0) return h;
+        double moraine = pi[1] * pi[5];
+        if (rho >= 1.04) {
+            return h + moraine * baseFade;
+        }
+        double wTrough = pi[2];
+        double troughFloor = Math.max(Ponds.SEA - 18.0, pi[3] - Math.max(5.5, pi[4] - 0.8));
+        double floorTarget = Math.max(h - 24.0, Math.min(h, troughFloor));
+        return h + ((floorTarget - h) * wTrough + moraine * (1.0 - wTrough * 0.5)) * baseFade;
     }
 
     public static double baseFinalHeight(double x, double z) {
@@ -695,6 +748,42 @@ public final class MacroErosion {
 
     public static double piedmontLakeWater(double x, double z, double finalBed) {
         return GlacialPiedmontLakes.water(x, z, finalBed);
+    }
+
+    /** DH 中近景 LOD 专用冰川山麓湖水面查询（不写入 {@code bcolsInt}/{@code colsInt} 活区块缓存）。 */
+    public static double glacialPiedmontWater(double x, double z, double finalBed) {
+        WorkMemo wm = workMemo(STATE);
+        boolean prevSkip = wm.skipCacheWrite;
+        wm.skipCacheWrite = true;
+        try {
+            return GlacialPiedmontLakes.water(x, z, finalBed);
+        } finally {
+            wm.skipCacheWrite = prevSkip;
+        }
+    }
+
+    /** DH {@code d2} 专用宽常流溪流槽水面查询（不写入 {@code bcolsInt}/{@code colsInt} 活区块缓存）。 */
+    public static double wideCreekWaterCoarseForBed(double x, double z, double minHalfWidth, double finalBed) {
+        WorkMemo wm = workMemo(STATE);
+        boolean prevSkip = wm.skipCacheWrite;
+        wm.skipCacheWrite = true;
+        try {
+            return Drainage.wideCreekWaterForBed(x, z, minHalfWidth, finalBed);
+        } finally {
+            wm.skipCacheWrite = prevSkip;
+        }
+    }
+
+    /** DH {@code d2..d4} 专用冰川山麓湖终碛信息查询（不写入 {@code bcolsInt}/{@code colsInt} 活区块缓存）。 */
+    public static double[] glacialPiedmontInfoCoarse(double x, double z) {
+        WorkMemo wm = workMemo(STATE);
+        boolean prevSkip = wm.skipCacheWrite;
+        wm.skipCacheWrite = true;
+        try {
+            return GlacialPiedmontLakes.infoAt(x, z);
+        } finally {
+            wm.skipCacheWrite = prevSkip;
+        }
     }
 
     public static double[] saltPlayaInfo(double x, double z) {
