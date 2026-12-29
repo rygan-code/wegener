@@ -40,6 +40,8 @@ public final class GeologyHandbookScreen {
 
     private static final ResourceLocation ATLAS =
         ResourceLocation.fromNamespaceAndPath("wegener", GeologyHandbookMeta.BOOK_ATLAS_PATH);
+    private static final ResourceLocation COVER_ATLAS =
+        ResourceLocation.fromNamespaceAndPath("wegener", GeologyHandbookMeta.BOOK_COVER_PATH);
 
     private static final Map<Integer, ResourceLocation> PAGE_ILLUSTRATIONS =
         GeologyHandbookMeta.ILLUSTRATION_PATHS.entrySet().stream()
@@ -47,7 +49,7 @@ public final class GeologyHandbookScreen {
                 Map.Entry::getKey,
                 e -> ResourceLocation.fromNamespaceAndPath("wegener", e.getValue())));
 
-    private static int lastSpread = 0;
+    private static int lastSpread = GeologyHandbookMeta.COVER_SPREAD;
 
     private GeologyHandbookScreen() {}
 
@@ -64,11 +66,21 @@ public final class GeologyHandbookScreen {
     }
 
     private static final class FieldGuideScreen extends Screen {
-        // Atlas & geometry constants matching GenBookAtlas (512x256)
+        // Atlas & geometry constants matching GenBookAtlas (512x256) and GenBookCover (256x256)
         private static final int TEX_W = 512;
         private static final int TEX_H = 256;
         private static final int BOOK_W = 368;
         private static final int BOOK_H = 218;
+        private static final int COVER_TEX_W = 256;
+        private static final int COVER_TEX_H = 256;
+        private static final int COVER_W = 188;
+        private static final int COVER_H = 218;
+        private static final int COVER_BOARD_CENTER_X = 101;
+        private static final int CLASP_X = 166;
+        private static final int CLASP_Y = 92;
+        private static final int CLASP_W = 28;
+        private static final int CLASP_H = 26;
+        private static final int COVER_CLOSE_X = 186;
 
         // Inner page columns (144px text width centered inside 150px parchment frames)
         private static final int LEFT_COL_X = 24;
@@ -134,10 +146,17 @@ public final class GeologyHandbookScreen {
         private static final int PLATE_INNER = 0xFFEAD9B3;
         private static final int GOLD_TEXT = 0xFFFCE6A2;
         private static final int GOLD_SHADOW = 0xFF4A1010;
+        private static final int COVER_INK_TITLE = 0xFFFCE8B0;
+        private static final int COVER_INK_SUB = 0xFFDDBB7B;
+        private static final int COVER_INK_MUTED = 0xFFD4AE68;
+        private static final int COVER_INK_HINT = 0xFFCFA55B;
+        private static final int COVER_INK_HINT_HI = 0xFFFFF2AD;
+        private static final int COVER_INK_SHADOW = 0xFF220E06;
 
         private int spread;
         private int bookLeft;
         private int bookTop;
+        private int coverLeft;
 
         // Lazily built item stacks (only constructed on client screen open, after registries are bound)
         private List<ItemStack> tabIcons;
@@ -153,7 +172,8 @@ public final class GeologyHandbookScreen {
 
         private FieldGuideScreen(int initialSpread) {
             super(Component.translatable("item.wegener.geology_handbook"));
-            this.spread = Math.max(0, Math.min(GeologyHandbookMeta.SPREAD_COUNT - 1, initialSpread));
+            this.spread = Math.max(GeologyHandbookMeta.COVER_SPREAD,
+                Math.min(GeologyHandbookMeta.SPREAD_COUNT - 1, initialSpread));
         }
 
         @Override
@@ -161,6 +181,7 @@ public final class GeologyHandbookScreen {
             super.init();
             this.bookLeft = (this.width - (BOOK_W + 14)) / 2;
             this.bookTop = (this.height - BOOK_H) / 2;
+            this.coverLeft = (this.width - (COVER_W + 10)) / 2;
             ensureStacks();
         }
 
@@ -212,38 +233,102 @@ public final class GeologyHandbookScreen {
             super.render(gg, mouseX, mouseY, partialTick);
 
             RenderSystem.enableBlend();
-            // 1. Right-side silk bookmark ribbons tucked slightly under the leather cover edge
-            renderChapterTabRibbons(gg, mouseX, mouseY);
-
-            // 2. Open chestnut-leather double-page parchment book spread
-            gg.blit(ATLAS, bookLeft, bookTop, 0, 0, BOOK_W, BOOK_H, TEX_W, TEX_H);
-
-            // 3. Tab item icons rendered cleanly above ribbons + book edge
-            renderChapterTabIcons(gg, mouseX, mouseY);
-
-            // 4. Spine Home/TOC button (when away from Cover) & Top-right Close button
-            renderCornerButtons(gg, mouseX, mouseY);
-
-            // 4. Left & Right page contents
-            if (spread == 0) {
-                renderCoverFrontispiece(gg, mouseX, mouseY);
-                renderInteractiveToc(gg, mouseX, mouseY);
+            if (spread == GeologyHandbookMeta.COVER_SPREAD) {
+                renderClosedHardcover(gg, mouseX, mouseY);
             } else {
-                int leftPage = spread * 2 + 1;
-                int rightPage = spread * 2 + 2;
-                renderContentPage(gg, leftPage, bookLeft + LEFT_COL_X, mouseX, mouseY);
-                renderContentPage(gg, rightPage, bookLeft + RIGHT_COL_X, mouseX, mouseY);
+                // 1. Right-side silk bookmark ribbons tucked slightly under the leather cover edge
+                renderChapterTabRibbons(gg, mouseX, mouseY);
+
+                // 2. Open chestnut-leather double-page parchment book spread
+                gg.blit(ATLAS, bookLeft, bookTop, 0, 0, BOOK_W, BOOK_H, TEX_W, TEX_H);
+
+                // 3. Tab item icons rendered cleanly above ribbons + book edge
+                renderChapterTabIcons(gg, mouseX, mouseY);
+
+                // 4. Spine Home/Cover button & Top-right Close button
+                renderCornerButtons(gg, mouseX, mouseY);
+
+                // 5. Left & Right page contents
+                if (spread == 0) {
+                    renderCoverFrontispiece(gg, mouseX, mouseY);
+                    renderInteractiveToc(gg, mouseX, mouseY);
+                } else {
+                    int leftPage = spread * 2 + 1;
+                    int rightPage = spread * 2 + 2;
+                    renderContentPage(gg, leftPage, bookLeft + LEFT_COL_X, mouseX, mouseY);
+                    renderContentPage(gg, rightPage, bookLeft + RIGHT_COL_X, mouseX, mouseY);
+                }
+
+                // 6. Bottom page-turn arrows
+                renderPageTurnArrows(gg, mouseX, mouseY);
             }
 
-            // 5. Bottom page-turn arrows
-            renderPageTurnArrows(gg, mouseX, mouseY);
-
-            // 6. Native hover tooltip on top of everything
+            // Native hover tooltip on top of everything
             if (hoveredItem != null && !hoveredItem.isEmpty()) {
                 gg.renderTooltip(this.font, hoveredItem, mouseX, mouseY);
             } else if (hoveredTooltip != null) {
                 gg.renderTooltip(this.font, hoveredTooltip, mouseX, mouseY);
             }
+        }
+
+        private void renderClosedHardcover(GuiGraphics gg, int mouseX, int mouseY) {
+            int cx = coverLeft + COVER_CLOSE_X;
+            int cy = bookTop + CLOSE_Y;
+            boolean closeHover = inRect(mouseX, mouseY, cx, cy, CLOSE_S, CLOSE_S);
+
+            int claspX = coverLeft + CLASP_X;
+            int claspY = bookTop + CLASP_Y;
+            boolean hoverCover = !closeHover && (
+                inRect(mouseX, mouseY, coverLeft + 4, bookTop + 3, 180, 209)
+                || inRect(mouseX, mouseY, claspX, claspY, CLASP_W, CLASP_H)
+            );
+
+            // 1. Closed chestnut-leather hardcover book with raised spine cords, brass corners & inlaid crest
+            gg.blit(COVER_ATLAS, coverLeft, bookTop, 0, 0, COVER_W, COVER_H, COVER_TEX_W, COVER_TEX_H);
+
+            // 2. Interactive hinged brass clasp overlapping right fore-edge
+            gg.blit(COVER_ATLAS, claspX, claspY, 196, hoverCover ? 40 : 8, CLASP_W, CLASP_H, COVER_TEX_W, COVER_TEX_H);
+
+            // 3. Top-right close button clear of all four brass corners
+            gg.blit(ATLAS, cx, cy, closeHover ? 486 : 470, 4, CLOSE_S, CLOSE_S, TEX_W, TEX_H);
+            if (closeHover) {
+                hoveredTooltip = Component.translatable("book.wegener.handbook.close_hint");
+            } else if (hoverCover) {
+                hoveredTooltip = Component.translatable("book.wegener.handbook.cover.open_tooltip");
+            }
+
+            // 4. Gold-stamped edition header above crimson plaque
+            int centerX = coverLeft + COVER_BOARD_CENTER_X;
+            Component edition = Component.translatable("book.wegener.handbook.cover.edition");
+            drawCenteredFitted(gg, edition, centerX, bookTop + 15, 122, COVER_INK_MUTED, COVER_INK_SHADOW);
+
+            // 5. Large friendly golden DON'T PANIC / 不要恐慌 inscribed on embossed crimson-brass plaque (y=26..52)
+            Component panicText = Component.translatable("book.wegener.handbook.cover.dont_panic");
+            int rawW = Math.max(1, this.font.width(panicText));
+            float scale = Math.min(1.55f, 108.0f / rawW);
+            float drawW = rawW * scale;
+            float drawH = 8.0f * scale;
+            float tx = centerX - drawW / 2.0f;
+            float ty = bookTop + 26.0f + (27.0f - drawH) / 2.0f + 0.5f;
+            gg.pose().pushPose();
+            gg.pose().translate(tx, ty, 0.0f);
+            gg.pose().scale(scale, scale, 1.0f);
+            gg.drawString(this.font, panicText, 1, 1, GOLD_SHADOW, false);
+            gg.drawString(this.font, panicText, 0, 0, GOLD_TEXT, false);
+            gg.pose().popPose();
+
+            // 6. Lower walnut cartouche: embossed gold-leaf Title, Subtitle & Mostly Harmless rating
+            Component title = Component.translatable("book.wegener.handbook.cover.title");
+            Component subtitle = Component.translatable("book.wegener.handbook.cover.subtitle");
+            Component rating = Component.translatable("book.wegener.handbook.cover.rating");
+            drawCenteredFitted(gg, title, centerX, bookTop + 147, 120, COVER_INK_TITLE, COVER_INK_SHADOW);
+            drawCenteredFitted(gg, subtitle, centerX, bookTop + 159, 122, COVER_INK_SUB, COVER_INK_SHADOW);
+            drawCenteredFitted(gg, rating, centerX, bookTop + 175, 120, COVER_INK_MUTED, COVER_INK_SHADOW);
+
+            // 7. Bottom interactive open prompt (brightens to luminous gold on hover)
+            Component openHint = Component.translatable("book.wegener.handbook.cover.open_hint");
+            drawCenteredFitted(gg, openHint, centerX, bookTop + 189, 124,
+                hoverCover ? COVER_INK_HINT_HI : COVER_INK_HINT, COVER_INK_SHADOW);
         }
 
         private void renderChapterTabRibbons(GuiGraphics gg, int mouseX, int mouseY) {
@@ -287,13 +372,19 @@ public final class GeologyHandbookScreen {
         }
 
         private void renderCornerButtons(GuiGraphics gg, int mouseX, int mouseY) {
+            int hx = bookLeft + HOME_X;
+            int hy = bookTop + HOME_Y;
+            boolean homeHover = inRect(mouseX, mouseY, hx, hy, HOME_W, HOME_H);
             if (spread > 0) {
-                int hx = bookLeft + HOME_X;
-                int hy = bookTop + HOME_Y;
-                boolean hover = inRect(mouseX, mouseY, hx, hy, HOME_W, HOME_H);
-                gg.blit(ATLAS, hx, hy, hover ? 448 : 428, 4, HOME_W, HOME_H, TEX_W, TEX_H);
-                if (hover) {
+                gg.blit(ATLAS, hx, hy, homeHover ? 448 : 428, 4, HOME_W, HOME_H, TEX_W, TEX_H);
+                if (homeHover) {
                     hoveredTooltip = Component.translatable("book.wegener.handbook.home_hint");
+                }
+            } else {
+                // On Spread 0 (Frontispiece & TOC), spine button flips back to the closed leather cover
+                gg.blit(COVER_ATLAS, hx, hy, homeHover ? 216 : 196, 72, HOME_W, HOME_H, COVER_TEX_W, COVER_TEX_H);
+                if (homeHover) {
+                    hoveredTooltip = Component.translatable("book.wegener.handbook.cover_hint");
                 }
             }
             int cx = bookLeft + CLOSE_X;
@@ -306,11 +397,14 @@ public final class GeologyHandbookScreen {
         }
 
         private void renderPageTurnArrows(GuiGraphics gg, int mouseX, int mouseY) {
-            if (spread > 0) {
+            if (spread >= 0) {
                 int ax = bookLeft + PREV_X;
                 int ay = bookTop + ARROW_Y;
                 boolean hover = inRect(mouseX, mouseY, ax, ay, ARROW_W, ARROW_H);
                 gg.blit(ATLAS, ax, ay, hover ? 402 : 376, 20, ARROW_W, ARROW_H, TEX_W, TEX_H);
+                if (hover && spread == 0) {
+                    hoveredTooltip = Component.translatable("book.wegener.handbook.cover_hint");
+                }
             }
             if (spread + 1 < GeologyHandbookMeta.SPREAD_COUNT) {
                 int ax = bookLeft + NEXT_X;
@@ -590,6 +684,26 @@ public final class GeologyHandbookScreen {
             gg.drawString(this.font, comp, centerX - w / 2, y, color, false);
         }
 
+        private void drawCenteredFitted(GuiGraphics gg, Component comp, int centerX, int y, int maxW,
+                                        int color, int shadowColor) {
+            int rawW = Math.max(1, this.font.width(comp));
+            if (rawW <= maxW) {
+                int x = centerX - rawW / 2;
+                gg.drawString(this.font, comp, x + 1, y + 1, shadowColor, false);
+                gg.drawString(this.font, comp, x, y, color, false);
+            } else {
+                float s = (float) maxW / rawW;
+                float dx = centerX - (rawW * s) / 2.0f;
+                float dy = y + (8.0f * (1.0f - s)) / 2.0f;
+                gg.pose().pushPose();
+                gg.pose().translate(dx, dy, 0.0f);
+                gg.pose().scale(s, s, 1.0f);
+                gg.drawString(this.font, comp, 1, 1, shadowColor, false);
+                gg.drawString(this.font, comp, 0, 0, color, false);
+                gg.pose().popPose();
+            }
+        }
+
         private void renderScaledItem(GuiGraphics gg, ItemStack stack, int x, int y, float scale) {
             gg.pose().pushPose();
             gg.pose().translate(x, y, 0.0f);
@@ -728,7 +842,8 @@ public final class GeologyHandbookScreen {
         }
 
         private void turnToSpread(int target) {
-            int clamped = Math.max(0, Math.min(GeologyHandbookMeta.SPREAD_COUNT - 1, target));
+            int clamped = Math.max(GeologyHandbookMeta.COVER_SPREAD,
+                Math.min(GeologyHandbookMeta.SPREAD_COUNT - 1, target));
             if (clamped != this.spread) {
                 this.spread = clamped;
                 lastSpread = clamped;
@@ -745,18 +860,32 @@ public final class GeologyHandbookScreen {
             int mx = (int) mouseX;
             int my = (int) mouseY;
 
+            // Closed Hardcover Cover interactions
+            if (spread == GeologyHandbookMeta.COVER_SPREAD) {
+                if (inRect(mx, my, coverLeft + COVER_CLOSE_X, bookTop + CLOSE_Y, CLOSE_S, CLOSE_S)) {
+                    this.onClose();
+                    return true;
+                }
+                if (inRect(mx, my, coverLeft + 4, bookTop + 3, 180, 209)
+                        || inRect(mx, my, coverLeft + CLASP_X, bookTop + CLASP_Y, CLASP_W, CLASP_H)) {
+                    turnToSpread(0);
+                    return true;
+                }
+                return super.mouseClicked(mouseX, mouseY, button);
+            }
+
             // Close button
             if (inRect(mx, my, bookLeft + CLOSE_X, bookTop + CLOSE_Y, CLOSE_S, CLOSE_S)) {
                 this.onClose();
                 return true;
             }
-            // Home/TOC button
-            if (spread > 0 && inRect(mx, my, bookLeft + HOME_X, bookTop + HOME_Y, HOME_W, HOME_H)) {
-                turnToSpread(0);
+            // Spine Home/TOC button (on Spread 0, flips back to the closed leather cover)
+            if (inRect(mx, my, bookLeft + HOME_X, bookTop + HOME_Y, HOME_W, HOME_H)) {
+                turnToSpread(spread > 0 ? 0 : GeologyHandbookMeta.COVER_SPREAD);
                 return true;
             }
-            // Previous / Next arrows
-            if (spread > 0 && inRect(mx, my, bookLeft + PREV_X, bookTop + ARROW_Y, ARROW_W, ARROW_H)) {
+            // Previous / Next arrows (Previous on Spread 0 closes back to the Front Cover)
+            if (inRect(mx, my, bookLeft + PREV_X, bookTop + ARROW_Y, ARROW_W, ARROW_H)) {
                 turnToSpread(spread - 1);
                 return true;
             }
@@ -805,7 +934,9 @@ public final class GeologyHandbookScreen {
         @Override
         public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
             if (keyCode == GLFW.GLFW_KEY_RIGHT || keyCode == GLFW.GLFW_KEY_D
-                    || keyCode == GLFW.GLFW_KEY_PAGE_DOWN || keyCode == GLFW.GLFW_KEY_SPACE) {
+                    || keyCode == GLFW.GLFW_KEY_PAGE_DOWN || keyCode == GLFW.GLFW_KEY_SPACE
+                    || (spread == GeologyHandbookMeta.COVER_SPREAD
+                        && (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER))) {
                 turnToSpread(spread + 1);
                 return true;
             }
@@ -815,7 +946,7 @@ public final class GeologyHandbookScreen {
                 return true;
             }
             if (keyCode == GLFW.GLFW_KEY_HOME) {
-                turnToSpread(0);
+                turnToSpread(spread == 0 ? GeologyHandbookMeta.COVER_SPREAD : 0);
                 return true;
             }
             if (keyCode == GLFW.GLFW_KEY_E) {

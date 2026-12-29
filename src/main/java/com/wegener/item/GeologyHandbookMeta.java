@@ -11,9 +11,13 @@ public final class GeologyHandbookMeta {
 
     public static final int PAGE_COUNT = 32;
     public static final int SPREAD_COUNT = PAGE_COUNT / 2;
+    /** 封面跨页索引（位于双页摊开 0..SPREAD_COUNT-1 之前的合上皮质精装封面）。 */
+    public static final int COVER_SPREAD = -1;
 
     /** 双页皮质羊皮纸图鉴主纹理图集（512x256）。 */
     public static final String BOOK_ATLAS_PATH = "textures/gui/handbook/book_spread.png";
+    /** 合上皮质精装封面纹理图集（256x256，含精装封面、黄铜搭扣与回封面图标）。 */
+    public static final String BOOK_COVER_PATH = "textures/gui/handbook/book_cover.png";
 
     /** 单页正文栏有效像素宽度与底注栏像素宽度（对应双页 368x218 摊开画布）。 */
     public static final int PAGE_TEXT_WIDTH_PX = 144;

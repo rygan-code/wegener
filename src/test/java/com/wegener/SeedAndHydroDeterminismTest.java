@@ -5898,10 +5898,12 @@ public final class SeedAndHydroDeterminismTest {
         }
         String[] extraKeys = {"wegener.landform.karst_sinkhole", "wegener.ore.placer_gold",
             "wegener.ore_depth.placer_gold", "wegener.hud.actionbar", "book.wegener.handbook.jump_hint",
-            "book.wegener.handbook.home_hint", "book.wegener.handbook.close_hint", "book.wegener.handbook.tab_tooltip",
+            "book.wegener.handbook.home_hint", "book.wegener.handbook.cover_hint", "book.wegener.handbook.close_hint",
+            "book.wegener.handbook.tab_tooltip",
             "book.wegener.handbook.cover.edition", "book.wegener.handbook.cover.dont_panic",
             "book.wegener.handbook.cover.title", "book.wegener.handbook.cover.subtitle",
-            "book.wegener.handbook.cover.rating", "book.wegener.handbook.toc.title", "book.wegener.handbook.toc.hint",
+            "book.wegener.handbook.cover.rating", "book.wegener.handbook.cover.open_hint",
+            "book.wegener.handbook.cover.open_tooltip", "book.wegener.handbook.toc.title", "book.wegener.handbook.toc.hint",
             "advancements.wegener.geology_handbook.title", "advancements.wegener.geology_handbook.description",
             "advancements.wegener.all_wegener_biomes.title", "advancements.wegener.all_wegener_biomes.description"};
         for (String k : extraKeys) {
@@ -5910,6 +5912,9 @@ public final class SeedAndHydroDeterminismTest {
         assertTrue(java.nio.file.Files.isRegularFile(
             res.resolve("assets/wegener/" + com.wegener.item.GeologyHandbookMeta.BOOK_ATLAS_PATH)),
             "缺失双页图鉴主纹理图集: " + com.wegener.item.GeologyHandbookMeta.BOOK_ATLAS_PATH);
+        assertTrue(java.nio.file.Files.isRegularFile(
+            res.resolve("assets/wegener/" + com.wegener.item.GeologyHandbookMeta.BOOK_COVER_PATH)),
+            "缺失手册精装封面纹理图集: " + com.wegener.item.GeologyHandbookMeta.BOOK_COVER_PATH);
         for (var tab : com.wegener.item.GeologyHandbookMeta.CHAPTER_TABS) {
             assertTrue(en.containsKey(tab.key()) && zh.containsKey(tab.key()), "章节书签双语词条缺失: " + tab.key());
         }
