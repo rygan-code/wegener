@@ -24,6 +24,16 @@ final class MeanderEngine {
      * </ul>
      * 中线点、法向、河宽在相邻段的公共端点处一致（C1 衔接、流量同式插值）→ 偏移连续。
      */
+    /** 干河床（Wadi/Arroyo）暴洪满岸行洪带平面标度半宽（Leopold–Wolman λ ∝ W_bf），与聚流入口/拓扑审计唯一同源。 */
+    static double washPlanformWidth(double q) {
+        return 4.2 + 2.0 * Math.sqrt(Math.max(0.0, q));
+    }
+
+    /** 干河床温和摆动系数（保持宽浅干谷典型低-中蜿蜒度 ~1.12–1.25，不长湿润大河 Ω 弯），与聚流入口/拓扑审计唯一同源。 */
+    static double planformLatScale(boolean wash) {
+        return wash ? 0.72 : 1.0;
+    }
+
     static Poly poly(State st, double p0x, double p0z, double p1x, double p1z, double p2x, double p2z,
                      double q0, double q1, double q2, double est, boolean wash, double cq, int taper, double[] jn) {
         return poly(st, p0x, p0z, p1x, p1z, p2x, p2z, q0, q1, q2, est, wash, cq, taper, jn,
@@ -123,7 +133,8 @@ final class MeanderEngine {
             double tl = btl;
             if (tl < 1e-9) { tgx = p2x - p0x; tgz = p2z - p0z; tl = Math.max(1e-9, Math.sqrt(tgx * tgx + tgz * tgz)); }
             double q = Math.max(0, qAt(t, q0, q1, q2, jn));
-            double w = wash ? WASH_W0 + WASH_WQ * Math.sqrt(q) : HydroSolver.planformHalfWidth(q);
+            // 干河床（Wadi/Arroyo）平面曲流波长按暴洪满岸行洪带宽度（Leopold–Wolman λ ∝ W_bf）标度，避免 2m 细沟尺度钉死在 512m 正交网格弦线上
+            double w = wash ? washPlanformWidth(q) : HydroSolver.planformHalfWidth(q);
             // taper 2（三角洲汊道）0080o 起两端都收；taper 6（有机弯曲分流汉道）起于主干(=0)、中段自由弯曲、末尾收零落入外海
             double tf = taper == 1 ? 1 - HydroState.sstep01((t - 0.6) / 0.4)
                 : taper == 2 ? HydroState.sstep01(t / 0.4) * (1 - HydroState.sstep01((t - 0.6) / 0.4))
@@ -158,7 +169,7 @@ final class MeanderEngine {
             }
             double tx = tgx / tl, tz = tgz / tl;
             double nx = -tz, nz = tx;
-            double lat = meanderOffset(st, bx, bz, w) * lw * tf;
+            double lat = meanderOffset(st, bx, bz, w) * planformLatScale(wash) * lw * tf;
             double absLat = Math.abs(lat);
             double corCap = 220.0;
             if (useCorridor && absLat > 5.6) {
@@ -206,8 +217,9 @@ final class MeanderEngine {
             lwArr[i] = lw; tfArr[i] = tf;
             ts[i] = t;
         }
-        // 0.6.0：Run-15 1D DP（S=16, K=15）沿地形谷底寻优（避让平地/泛滥区/湖/海/河口/窄走廊边界）
-        if (!cubic && taper != 5 && taper != 6 && n >= 8 && Math.min(lw0, Math.min(lw1, lw2)) < 0.90) {
+        // 0.6.0：Run-15 1D DP（S=16, K=15）沿地形谷底寻优（干河床同时对缓坡洪积扇/微地形浅槽开放，消除 512m 网格直尺线）
+        double dpLwCap = wash ? 0.992 : 0.90;
+        if (!cubic && taper != 5 && taper != 6 && n >= 8 && Math.min(lw0, Math.min(lw1, lw2)) < dpLwCap) {
             final int dpS = 16;
             final int dpHalfK = 7;
             final int dpK = 15;
@@ -247,8 +259,9 @@ final class MeanderEngine {
                     }
                 }
                 double hillW = 1.0 - lwArr[idx];
-                hillArr[sk] = hillW;
-                if (hillW <= 0.08 || tfArr[idx] <= 0.05 || corFade <= 1e-3) continue;
+                double effHillW = wash ? Math.max(hillW, 0.55 * HydroState.sstep01((0.992 - lwArr[idx]) / 0.14)) : hillW;
+                hillArr[sk] = effHillW;
+                if (effHillW <= 0.08 || tfArr[idx] <= 0.05 || corFade <= 1e-3) continue;
                 double env = HydroState.sstep01(stT / 0.14) * (1.0 - HydroState.sstep01((stT - 0.86) / 0.14));
                 if (env <= 1e-3) continue;
                 double bxW = bxArr[idx], bzW = bzArr[idx];
@@ -260,8 +273,8 @@ final class MeanderEngine {
                 if (hBase <= SEA + 3.0 || Double.isFinite(MacroLakes.nearWetLakeLevel(st, bxW, bzW))) continue;
                 com.wegener.terrain.Relief.ruggednessInto(bxW, bzW, rug);
                 foldEnvArr[sk] = rug[3];
-                double span = (rug[3] > 6.0 || rug[1] > 6.0) ? (48.0 + 92.0 * hillW) : (38.0 + 78.0 * hillW);
-                double rSk = Math.min(0.45 * stCap[sk], span) * tfArr[idx] * corFade * HydroState.sstep01((hillW - 0.08) / 0.35) * env;
+                double span = (rug[3] > 6.0 || rug[1] > 6.0) ? (48.0 + 92.0 * effHillW) : (38.0 + 78.0 * effHillW);
+                double rSk = Math.min(0.45 * stCap[sk], span) * tfArr[idx] * corFade * HydroState.sstep01((effHillW - 0.08) / 0.35) * env;
                 maxR[sk] = rSk;
                 if (rSk > maxActiveR) maxActiveR = rSk;
             }

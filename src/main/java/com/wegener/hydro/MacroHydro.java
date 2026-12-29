@@ -45,17 +45,13 @@ public final class MacroHydro {
 
     static final double MOUTH_TRIB_MIN_Q = 2.2;  // 入海口粗格内的近岸 1 格亚河短桩支流抑制上限（保留正式河流支流，避免过度截支）
 
-    static final double COMPETE_MOUTH_MAX_Q = 22.0; // 近岸弱小独立河口邻域竞争抑制上限（大河 Q>=22 永不抑制）
-
     static final double MTN_SUPPRESS = 30.0;
 
     static final double INCISE_PER_Q = 0.3;   // 0063f：下切系数（水位随√Q 降低——大河优先切深谷）   // 0063c：原始地形比水网面高出此值=山峰→不成河   // 0061h：干旱格附加门槛（p=0 时需 q≥13——常流河不吃干河床）
 
     static final double DRY_LAKE_P = 0.10;       // 干盐湖阈值（盆地均值降水）
 
-    static final double WASH_Q = 1.2;            // 0064 干河床门槛（q∈[WASH_Q,need) 且干旱）
-
-    static final double WASH_ARID = 0.20;        // 0064 干河床气候门（降水 < 此值才刻——湿区无干床）
+    static final double WASH_Q = 1.2;            // 干河床（Wadi/Arroyo）暴洪/外源失水最小刻槽通量门槛（纯物理判据：!perennial && qFlash >= WASH_Q）
 
     static final double EVAP_MAX = 0.04;         // 干旱格沿程蒸发衰减（乘性）
 

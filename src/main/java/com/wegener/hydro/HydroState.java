@@ -88,7 +88,6 @@ class HydroState {
     final ConcurrentHashMap<Long, Boolean> inland = new ConcurrentHashMap<>();
     final ConcurrentHashMap<Long, Byte> openSea32 = new ConcurrentHashMap<>(8192);
     final ConcurrentHashMap<Long, Boolean> inlandBasinWet = new ConcurrentHashMap<>(512);
-    final ConcurrentHashMap<Long, Boolean> minorMouth = new ConcurrentHashMap<>(2048);
     final ConcurrentHashMap<Long, Boolean> inland64 = new ConcurrentHashMap<>(8192);
     final ConcurrentHashMap<Long, double[]> headwaters = new ConcurrentHashMap<>();
     final ConcurrentHashMap<Long, MarshCell> marshCells = new ConcurrentHashMap<>(512);

@@ -35,14 +35,14 @@ final class Creeks {
     static final double SEA = 63.0;
     static final int CELL = 512;
     static final double STEP = 24;          // 追踪步长（12→24：追踪成本是冷启动大头）
-    static final int MAX_STEPS = 20;        // 最长 480 格（< 1 格 → 查询窗 3×3；0080m 试过 768/5×5：冷启动 +~20 ms/chunk，密度提升主要来自溪流门槛）
+    static final int MAX_STEPS = 36;        // 全域统一 5×5 窗安全追迹步数（36 * 24 = 864 格，显式登记为 SPEC P8 O(1) 局部窗边界）
     static final int MIN_STEPS = 2;         // 最短 48 格
     static final int OUT_STEPS = 42; // 湖出流溪最多步数（42 步 = 1008 格，受 bound5x5 安全内边距 SAFE_5X5_PAD=127 严格限幅于 5×5 窗内，完整跨过结晶盾地 800–1050 格宽分水岭）
     static final double OUT_TRACE_BOUND = 1220.0;
     static final int GP_OUT_STEPS = 15; // 山麓冰川湖终碛溢流溪（15 步 = 360 格）
     static final double GP_OUT_TRACE_BOUND = 460.0;
-    static final int SEA_MIN_STEPS = 14;    // 直接入海的溪最短 336 格，减少沿海梳状平行短溪，促使其优先汇入附近干流
-    static final int ISO_SEA_MIN_STEPS = 8; // 无干流邻域（riverEdgeDistance > 520）半岛/海岛直入海最短 192 格
+    static final int SEA_MIN_STEPS = 14;    // 兼容常量：直接入海参考步长（实际入海门控改由连续 Montgomery–Dietrich 最小集水冲刷长度 L_min(R_eff, slope) 驱动）
+    static final int ISO_SEA_MIN_STEPS = 8; // 兼容常量：无干流半岛参考步长
     static final int STUCK_N = 5;           // 打转判据：最近 5 步
     static final double STUCK_NET = 2.5;    //           净位移 < 2.5 步长
     static final double GRAD = 24;          // 坡度差分半距（6 时溪会困在细地形的噪声小洼里打转；24 跟大一点尺度的坡）
@@ -53,8 +53,8 @@ final class Creeks {
     static final double LOCAL_CUT = 1.5;    // 0080t：3 → 1.5（平原小溪与岸齐平）      // 溪面最多低于（溪节点处的）真实地面这么多（见 Creek.eff）
     static final double FLAT_SLOPE = 0.02;  // 0080m：坡度 ≈ 此值时粗格流向与细坡度各占一半
     static final double MERGE_D = 28;       // 0112 16→28：相邻溪更早并入（同上）；0085 8→16
-    static final double P_MIN = 0.28;       // 降水下限（半干旱/次湿润草原留干流及河源支流，湿润区 P>=0.28 再全面起背景溪）
-    static final double SEEDS_PER_P = 8;    // 每格溪源数 ≈ SEEDS_PER_P · 降水（0.83 km/格下含干流实测湿区 Dd ~0.01 km/km²，对齐地球 Strahler 5–6 级主支流；见 PARAMETERS.md P-9）
+    static final double P_MIN = 0.14;       // 连续 Fu–Budyko 有效径流起溪光滑起点（R_eff <= 0.14 时 C1 归零，取代旧 0.28 硬悬崖）
+    static final double SEEDS_PER_P = 8;    // 每格溪源标度基数（结合连续 Fu–Budyko 径流曲线、坡度与岩性不透水度定起溪密度；见 PARAMETERS.md P-9）
     // 0085：2.0/1.0 → 3.0/1.5（水面 6–9 格宽）——用户"河流/小溪的宽度可以再加宽"
     static final double W0 = 2.25, W1 = 2.25; // 半宽 = W0 + W1·√(上游长/W_LREF)（封顶 1）。0080t 用户"水面得差不多 5 格宽"；0107 原按本溪自身长度的比例渐宽
                                               // （48 格的短溪末端也 9 格宽，像大流量）→ 按离源实际距离 + 已汇入支流总长：短溪 ~4.5 格、长溪/汇流后到 9 格
@@ -66,9 +66,9 @@ final class Creeks {
     static final double D0 = 1.3, D1 = 0.5; // 深：源头 → 汇口（0085：1.0/0.4 → 1.3/0.5，随宽加深）
     static final double WALL = 0.85;         // 岸坡（< 1.0 缓坡防超限）
     static final double MARGIN = 79.0;       // 查询包围盒外扩（79 格：包络 ≥40 格深峡与 W_MAX=12 宽支溪，且严守 5×5 窗界）
-    static final double TRACE_BOUND = 690.0;   // 溪追踪最大可达包络半径（含海岸延伸及 MARGIN 外扩，供 SEEDS 预筛用）
-    static final int MTN_MAX_STEPS = 36;       // 山地溪流最长追迹步数（36 * 24 = 864 格，受 bound5x5 严控在 5×5 查询窗内）
-    static final double MTN_TRACE_BOUND = 996.0; // 山地溪流最大可达包络半径（总追迹+海岸延伸 <= 900 + 79 MARGIN + ~17 蜿蜒 = 996 < 2*CELL = 1024）
+    static final double TRACE_BOUND = 996.0;   // 全域统一 5×5 窗可达包络半径（总追迹+海岸延伸 <= 900 + 79 MARGIN + ~17 蜿蜒 = 996 < 2*CELL = 1024）
+    static final int MTN_MAX_STEPS = MAX_STEPS; // 与 MAX_STEPS 统一（36 * 24 = 864 格，受 bound5x5 严控在 5×5 查询窗内）
+    static final double MTN_TRACE_BOUND = TRACE_BOUND; // 与 TRACE_BOUND 统一
     static final double SAFE_5X5_PAD = MARGIN + 48.0; // 127 格安全内边距（保证 5×5 查询窗内 [cx-2..cx+3] 外扩与摆动绝不越出 ring<=2 窗）
     static final double HW_MAX_REACH = 420.0;  // 干流源头山区支流最大放源半径
     static final double HW_LOW_REACH = 680.0;  // 河源普通支流实际最大包络（164 + 16*STEP + 132）
@@ -193,25 +193,25 @@ final class Creeks {
             double bz0 = minZ + MARGIN - MERGE_D, bz1 = maxZ - MARGIN + MERGE_D;
             int mask = 0;
             int unbuilt = 0;
-            for (int dz = -2; dz <= 2; dz++) {
-                for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
                     if (dx == 0 && dz == 0) continue;
                     int nx = cellX + dx, nz = cellZ + dz;
                     if (rank(state, nx, nz) >= r) continue;
                     if (!canCellReachBox(state, nx, nz, bx0, bx1, bz0, bz1)) continue;
-                    int bit = 1 << ((dz + 2) * 5 + (dx + 2));
+                    int bit = 1 << ((dz + 1) * 3 + (dx + 1));
                     mask |= bit;
                     if (state.cells.get(HashKeys.of(nx, nz)) == null) unbuilt |= bit;
                 }
             }
             if (unbuilt != 0) {
-                int start = (int) ((Thread.currentThread().getId() * 7L) & 0x7FFFFFFFL) % 25;
+                int start = (int) ((Thread.currentThread().getId() * 7L) & 0x7FFFFFFFL) % 9;
                 for (int rr = r - 1; rr >= 0; rr--) {
-                    for (int step = 0; step < 25; step++) {
-                        int idx25 = (start + step) % 25;
-                        int bit = 1 << idx25;
+                    for (int step = 0; step < 9; step++) {
+                        int idx9 = (start + step) % 9;
+                        int bit = 1 << idx9;
                         if ((unbuilt & bit) == 0) continue;
-                        int nx = cellX + (idx25 % 5) - 2, nz = cellZ + (idx25 / 5) - 2;
+                        int nx = cellX + (idx9 % 3) - 1, nz = cellZ + (idx9 / 3) - 1;
                         if (rank(state, nx, nz) != rr) continue;
                         long nk = HashKeys.of(nx, nz);
                         if (state.cells.get(nk) == null && !state.cellInFlight.containsKey(nk)) {
@@ -222,9 +222,9 @@ final class Creeks {
             }
             collectTribs(t, tq, creeksOf(state, cellX, cellZ));
             if (mask != 0) {
-                for (int dz = -2; dz <= 2; dz++) {
-                    for (int dx = -2; dx <= 2; dx++) {
-                        int bit = 1 << ((dz + 2) * 5 + (dx + 2));
+                for (int dz = -1; dz <= 1; dz++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int bit = 1 << ((dz + 1) * 3 + (dx + 1));
                         if ((mask & bit) != 0) {
                             collectTribs(t, tq, creeksOf(state, cellX + dx, cellZ + dz));
                         }
@@ -921,7 +921,6 @@ final class Creeks {
             this.initX = sx; this.initZ = sz; this.initReach = reach;
             this.pondCell = null;
             this.gx = 0; this.gz = 0; this.idx = 0; this.kind = -1;
-            this.verified = new VerifiedSeed(true, sx, sz, reach);
         }
 
         SeedEntry(double initX, double initZ, double initReach, Ponds.RawCell pondCell, int gx, int gz, int idx, int kind) {
@@ -936,7 +935,16 @@ final class Creeks {
             synchronized (this) {
                 v = verified;
                 if (v != null) return v;
-                if (kind == 0) {
+                if (kind < 0) {
+                    // 纯宏观零水文无损预筛（绝不回调 MacroHydro.channelAt 以免在远格误建 7×7 水文窗）：
+                    // 真海域（MacroTerrain.height < SEA - 2）与多孔活火山上部在 trace 入口必拒，直接标无效。
+                    if (com.wegener.terrain.macro.MacroTerrain.height(initX, initZ) < SEA - 2.0
+                            || com.wegener.terrain.macro.MacroTerrain.isPorousActiveVolcanoUpper(initX, initZ)) {
+                        v = VerifiedSeed.INVALID;
+                    } else {
+                        v = new VerifiedSeed(true, initX, initZ, initReach);
+                    }
+                } else if (kind == 0) {
                     double[] q = pondCell.q[idx];
                     if (Double.isNaN(Ponds.accepted(st.ponds, pondCell, gx, gz, idx))) {
                         v = VerifiedSeed.INVALID;
@@ -1485,7 +1493,8 @@ final class Creeks {
                                 }
                             }
                         } else {
-                            double pad = s.initReach - TRACE_BOUND + 12.0;
+                            double pad = s.kind == 3 ? (256.0 + 12.0)
+                                : (s.kind == 0 ? (s.initReach - OUT_TRACE_BOUND + 12.0) : (s.initReach - TRACE_BOUND + 12.0));
                             if (s.initX >= xLo - pad && s.initX <= xHi + pad && s.initZ >= zLo - pad && s.initZ <= zHi + pad) {
                                 VerifiedSeed v = s.verified;
                                 if (v == null) v = s.verify(st);
@@ -1846,19 +1855,20 @@ final class Creeks {
             return prev != null ? prev : NONE_SEEDS;
         }
         double p = MacroHydro.cellRunoffP(cx, cz);
+        double rawR = MacroHydro.cellRunoffRaw(cx, cz);
         double mtnF = Math.max(0, Math.min(1, (com.wegener.terrain.macro.MacroTerrain.heightMacro(ccx, ccz) - 140) / 100));
-        int n = creekSeedCount(st.seed, cx, cz, ccx, ccz, p, mtnF);
+        int n = creekSeedCount(st.seed, cx, cz, ccx, ccz, rawR, mtnF);
         java.util.List<double[]> vSprings = p >= 0.10 ? volcanoBasalSpringsInCell(st, cx, cz, p) : java.util.Collections.emptyList();
         double climP = MacroHydro.cellClimP(cx, cz);
         boolean allowPondOut = pondOutCellAllowed(cx, cz, p, climP);
         boolean hasPiedmontCand = GlacialPiedmontLakes.hasCandidateInCell(cx, cz);
-        if (p < P_MIN && n == 0 && vSprings.isEmpty() && !allowPondOut && !hasPiedmontCand) {
+        if (n == 0 && vSprings.isEmpty() && !allowPondOut && !hasPiedmontCand) {
             SeedEntry[] hwOnly = {new SeedEntry(ccx, ccz, 364.0 + HW_MTN_REACH + MARGIN, null, cx, cz, 0, 2)};
             if (st.seeds.size() > 48_000) st.seeds.clear();
             SeedEntry[] prev = st.seeds.putIfAbsent(k, hwOnly);
             return prev != null ? prev : hwOnly;
         }
-        double normalBound = isMtnFlankCell(ccx, ccz, mtnF) ? MTN_TRACE_BOUND : TRACE_BOUND;
+        double normalBound = TRACE_BOUND;
         List<SeedEntry> list = new ArrayList<>(n + vSprings.size() + 6);
         for (int i = 0; i < n; i++) {
             double sx = cx * CELL + hash01(st.seed, cx, cz, 2 * i + 1) * CELL;
@@ -1945,20 +1955,19 @@ final class Creeks {
             }
             return false;
         }
-        double mx0 = minX - MARGIN, mx1 = maxX + MARGIN;
-        double mz0 = minZ - MARGIN, mz1 = maxZ + MARGIN;
+        // v.reach 已包含 MARGIN（与 canCellReachChunk 一致），此处不再重复外扩 MARGIN，避免双计 79 格触发多余 ring=2 建格
         for (SeedEntry s : cellSeeds(st, cx, cz)) {
             VerifiedSeed v = s.verified;
             if (v == null) {
-                double dx0 = Math.max(0.0, Math.max(mx0 - s.initX, s.initX - mx1));
-                double dz0 = Math.max(0.0, Math.max(mz0 - s.initZ, s.initZ - mz1));
+                double dx0 = Math.max(0.0, Math.max(minX - s.initX, s.initX - maxX));
+                double dz0 = Math.max(0.0, Math.max(minZ - s.initZ, s.initZ - maxZ));
                 if (dx0 * dx0 + dz0 * dz0 > s.initReach * s.initReach) continue;
                 v = s.verify(st);
             }
             if (!v.valid) continue;
             double sr = v.reach;
-            double dx = Math.max(0.0, Math.max(mx0 - v.sx, v.sx - mx1));
-            double dz = Math.max(0.0, Math.max(mz0 - v.sz, v.sz - mz1));
+            double dx = Math.max(0.0, Math.max(minX - v.sx, v.sx - maxX));
+            double dz = Math.max(0.0, Math.max(minZ - v.sz, v.sz - maxZ));
             if (dx * dx + dz * dz <= sr * sr) return true;
         }
         return false;
@@ -2335,23 +2344,16 @@ final class Creeks {
 
     private static final ThreadLocal<double[]> WB_SCRATCH = ThreadLocal.withInitial(() -> new double[5]);
 
-    private static int creekSeedCount(long seed, int cx, int cz, double ccx, double ccz, double p, double mtnF) {
-        if (p < P_MIN) {
-            double climP = MacroClimate.precipitation(ccx, ccz);
-            double[] wb = WB_SCRATCH.get();
-            MacroClimate.waterBalanceMmInto(ccx, ccz, com.wegener.terrain.macro.MacroTerrain.height(ccx, ccz), wb);
-            double moistureRatio = wb[0] / Math.max(60.0, wb[1]);
-            boolean mtnSnow = mtnF >= 0.30 && wb[0] >= 120.0 && (wb[2] / Math.max(1.0, wb[0])) >= 0.30 && wb[3] <= 7.0;
-            boolean borealSurplus = mtnF < 0.15 && climP >= 0.16 && wb[3] <= 6.0 && moistureRatio >= 1.15
-                && com.wegener.terrain.macro.MacroTerrain.geology(ccx, ccz)[0] < 35.0;
-            if (!mtnSnow && !borealSurplus) return 0;
-        }
+    /** 连续 Montgomery–Dietrich 沟头起溪密度：由无截断 Fu–Budyko 有效径流比 rawR C1 光滑驱动 × 坡度 × 岩性不透水度（废除旧 0.28 硬悬崖与 borealSurplus 补丁）。 */
+    private static int creekSeedCount(long seed, int cx, int cz, double ccx, double ccz, double rawR, double mtnF) {
+        double rEx = Math.max(0.0, rawR - P_MIN);
+        if (rEx <= 1e-6) return 0;
+        double rDrive = (rEx * rEx) / (rEx * rEx + 0.36 * rEx + 0.045);
         double carb = com.wegener.terrain.Relief.geology(ccx, ccz)[15];
         double karstSuppress = 1.0 - 0.62 * sstep01((carb - 0.34) / 0.36);
         double activeVolcW = com.wegener.terrain.macro.MacroTerrain.activeVolcanoProxWeight(ccx, ccz);
         double effMtnF = mtnF * (1.0 - 0.85 * activeVolcW);
-        double pEff = p >= P_MIN ? Math.max(0.0, (p - 0.08) / 0.92) : p;
-        return (int) Math.floor(SEEDS_PER_P * pEff * (0.75 + 2.60 * effMtnF) * karstSuppress + hash01(seed, cx, cz, 0));
+        return (int) Math.floor(SEEDS_PER_P * rDrive * (0.95 + 2.25 * effMtnF) * karstSuppress + hash01(seed, cx, cz, 0));
     }
 
     /** 按 Wave 2 Fu–Budyko 水分盈余放行寒温带冰蚀盾地及湿润区湖泊地表出流溪。 */
@@ -2374,17 +2376,18 @@ final class Creeks {
     private static Creek[] build(State state, int cx, int cz) {
         double ccx = cx * CELL + CELL / 2.0, ccz = cz * CELL + CELL / 2.0;
         if (MacroHydro.isSeaOrLakeCell(ccx, ccz)) return NONE;   // 海 / 湖格
-        double p = MacroHydro.cellRunoffP(cx, cz);   // 0086 山地产流（[0,1] 撒点密度）
-        double effP = Math.max(0.08, MacroHydro.cellRunoffRaw(cx, cz));   // 0.9.1 无截断 Fu–Budyko 径流比（保留雨林~3.0至旱地~0.10的真实溪宽分化）
+        double p = MacroHydro.cellRunoffP(cx, cz);
+        double rawR = MacroHydro.cellRunoffRaw(cx, cz);
+        double effP = Math.max(0.08, rawR);   // 0.9.1 无截断 Fu–Budyko 径流比（保留雨林~3.0至旱地~0.10的真实溪宽分化）
         double[] hw = MacroHydro.headwaterInCell(cx, cz);
-        // 0088 山区溪源加密 ×(1 + 1.5·山地度)：用户"山脉的河流、小溪还是太少了"——山地坡陡产流快，一级小溪密度明显高于平原
+        // 0088 山区溪源加密：山地坡陡产流快，一级小溪密度明显高于平原
         double mtnF = Math.max(0, Math.min(1, (com.wegener.terrain.macro.MacroTerrain.heightMacro(ccx, ccz) - 140) / 100));
-        int n = creekSeedCount(state.seed, cx, cz, ccx, ccz, p, mtnF);
+        int n = creekSeedCount(state.seed, cx, cz, ccx, ccz, rawR, mtnF);
         java.util.List<double[]> vSprings = p >= 0.10 ? volcanoBasalSpringsInCell(state, cx, cz, p) : java.util.Collections.emptyList();
         double climP = MacroHydro.cellClimP(cx, cz);
         boolean allowPondOut = pondOutCellAllowed(cx, cz, p, climP);
         boolean hasPiedmontCand = GlacialPiedmontLakes.hasCandidateInCell(cx, cz);
-        if (p < P_MIN && n == 0 && hw == null && vSprings.isEmpty() && !allowPondOut && !hasPiedmontCand) return NONE;
+        if (n == 0 && hw == null && vSprings.isEmpty() && !allowPondOut && !hasPiedmontCand) return NONE;
         List<Creek> out = new ArrayList<>();
         Creek[][] extCells = new Creek[25][];   // 0132 按 5×5 邻格按需惰性取终稿溪 + 可达距离预筛（免触发远处级联建格）
         if (hw != null) {
@@ -2520,16 +2523,16 @@ final class Creeks {
                 }
             }
         }
-        int stepLim = isMtnFlankCell(ccx, ccz, mtnF) ? MTN_MAX_STEPS : MAX_STEPS;
+        boolean mtnFlank = isMtnFlankCell(ccx, ccz, mtnF);
         for (int i = 0; i < n; i++) {
             double sx = cx * CELL + hash01(state.seed, cx, cz, 2 * i + 1) * CELL;
             double sz = cz * CELL + hash01(state.seed, cx, cz, 2 * i + 2) * CELL;
-            Creek cr = trace(state, sx, sz, cx * 1_000_003L + cz * 7919L + i, out, cx, cz, extCells, stepLim, null, null, null);
+            Creek cr = trace(state, sx, sz, cx * 1_000_003L + cz * 7919L + i, out, cx, cz, extCells, MAX_STEPS, null, null, null, null, Double.NaN, mtnFlank, effP);
             add(out, cr, cx, cz);
         }
         for (double[] sp : vSprings) {
             Creek cr = trace(state, sp[0], sp[1], Double.doubleToRawLongBits(sp[2]),
-                out, cx, cz, extCells, stepLim, null, null, null);
+                out, cx, cz, extCells, MAX_STEPS, null, null, null, null, Double.NaN, mtnFlank, effP);
             add(out, cr, cx, cz);
         }
         // 0080q 湖的出流溪：本格内（4 个 256 小湖单元）抽到出流、过了宏观预筛的候选湖，以出口为溪源（按 Budyko 水分盈余放行寒带）。
@@ -2640,11 +2643,16 @@ final class Creeks {
         return trace(state, x, z, tag, earlier, cx, cz, extCells, maxSteps, head, src, aimTarget, null, Double.NaN);
     }
 
+    private static Creek trace(State state, double x, double z, long tag, List<Creek> earlier, int cx, int cz, Creek[][] extCells, int maxSteps, double[] head, double[] src, double[] aimTarget, double[] targetPondQ, double targetPondLv) {
+        return trace(state, x, z, tag, earlier, cx, cz, extCells, maxSteps, head, src, aimTarget, targetPondQ, targetPondLv, false, Math.max(0.08, MacroHydro.cellRunoffRaw(cx, cz)));
+    }
+
     /** maxSteps：最多步数；head：非空时作为溪的第 0 个节点（湖的出流溪从湖内接出，见 build）；
      *  src：出流溪的源湖中心——0080r 湖串：追到别的湖（Ponds.chainLevel）就汇入；
      *  aimTarget：非空时温柔引导干流源头支流朝 {hx, hz} 汇入；
-     *  targetPondQ / targetPondLv：入湖溪允许顺坡流入的目标小湖。 */
-    private static Creek trace(State state, double x, double z, long tag, List<Creek> earlier, int cx, int cz, Creek[][] extCells, int maxSteps, double[] head, double[] src, double[] aimTarget, double[] targetPondQ, double targetPondLv) {
+     *  targetPondQ / targetPondLv：入湖溪允许顺坡流入的目标小湖；
+     *  mtnFlank：真实山地高起伏区标记（与全域统一 5×5 窗步长解耦）。 */
+    private static Creek trace(State state, double x, double z, long tag, List<Creek> earlier, int cx, int cz, Creek[][] extCells, int maxSteps, double[] head, double[] src, double[] aimTarget, double[] targetPondQ, double targetPondLv, boolean mtnFlank, double effP) {
         if (inWater(x, z)) return null;
         if (head == null && aimTarget == null
                 && com.wegener.terrain.macro.MacroTerrain.isPorousActiveVolcanoUpper(x, z)) {
@@ -2652,8 +2660,9 @@ final class Creeks {
         }
         if (MacroHydro.finalHeightProbe(snap(x), snap(z)) < SEA + (aimTarget != null ? 0.4 : 2.0)) return null;   // 海/海边（陆海按河槽面判，见下；吸附格点与 dirSurf 共用缓存）
         double h = dirSurf(state, x, z);
-        boolean mtnTrace = head == null && maxSteps >= MTN_MAX_STEPS;
-        int stepCap = mtnTrace ? maxSteps * 2 : maxSteps;
+        boolean mtnTrace = head == null && mtnFlank;
+        boolean longReach = head == null && maxSteps > 20;
+        int stepCap = (mtnTrace || longReach) ? maxSteps * 2 : maxSteps;
         double[] xs = new double[stepCap + 24], zs = new double[stepCap + 24], hs = new double[stepCap + 24];
         int n = 0;
         double dx = 0, dz = 0, lvMin = h - INSET, join = Double.NaN;
@@ -2668,7 +2677,7 @@ final class Creeks {
         int yazooSteps = 0;
         final int YAZOO_MAX_STEPS = 8;
         double yazooMinBase = Double.POSITIVE_INFINITY;
-        boolean bound5x5 = maxSteps > MAX_STEPS;
+        boolean bound5x5 = maxSteps > 20;
         double minSafeX = (cx - 2) * CELL + SAFE_5X5_PAD, maxSafeX = (cx + 3) * CELL - SAFE_5X5_PAD;
         double minSafeZ = (cz - 2) * CELL + SAFE_5X5_PAD, maxSafeZ = (cz + 3) * CELL - SAFE_5X5_PAD;
         double headCapLv = (head != null && head.length >= 3 && Double.isFinite(head[2])) ? head[2] : Double.NaN;
@@ -2676,7 +2685,7 @@ final class Creeks {
         double distTraveled = 0.0;
         double maxDist = maxSteps * STEP;
         double foldW = 0.0;
-        for (int step = 0; step <= stepCap && (!mtnTrace || distTraveled <= maxDist); step++) {
+        for (int step = 0; step <= stepCap && (!(mtnTrace || longReach) || distTraveled <= maxDist); step++) {
             xs[n] = x; zs[n] = z; hs[n] = h; n++;
             if ((step & 7) == 0) {
                 foldW = Math.min(1.0, Math.max(0.0, com.wegener.terrain.macro.MacroTerrain.geology(x, z)[19] / 68.0));
@@ -2787,7 +2796,7 @@ final class Creeks {
                 }
             }
             // 并入本格先追出的溪（同一条谷里的几条溪不再并排平行走——0080j 水文图实证）。格内追踪顺序固定，结果与求解顺序无关。
-            // 0126 也并入更高优先级邻格的终稿溪（ext）：原只看本格，跨格的溪互相看不见，均匀坡上一排排平行（用户 4974871473676422092 (1649,10961)）
+            // 0126 也并入 8 邻域（3×3，恰与 4-着色 rank 正常着色严格对应）里更高优先级邻格的终稿溪（ext）。
             if (step == 0 && aimTarget == null && head == null && src == null) {
                 if (nearCreek(state, earlier, cx, cz, extCells, x, z, false) != null) return null;
             }
@@ -2980,19 +2989,16 @@ final class Creeks {
             }
             double hn = dirSurf(state, x, z);
             // 入海按河槽面判：A3 从不刻到海平面以下，陆海由它定；廉价面按"全干满刻深"算，内陆近河处会低于海平面，
-            // 首版拿它判海 → 溪在陆地中间"入海"收尾，成一截截孤立短线（0080j 水文图实证）
-            boolean seaLenStrict = mtnTrace ? (distTraveled >= SEA_MIN_STEPS * STEP) : (step >= SEA_MIN_STEPS);
+            // 首版拿它判海 → 溪在陆地中间"入海"收尾，成一截截孤立短线（0080j 水文图实证）。
+            // Montgomery–Dietrich 物理最小集水冲刷长度 L_min(R_eff, slope)：多雨陡岸短谷即可成谷入海，干缓岸需更长集水距离；彻底废除随机掷骰子 keepProb。
+            double coastSlopeBoost = 0.85 + 0.65 * sstep01((hs[0] - SEA - 8.0) / 36.0);
+            double coastRunoffBoost = Math.pow(Math.max(0.15, Math.min(3.0, effP)), 0.35);
+            double seaMinDist = Math.max(168.0, Math.min(432.0, 260.0 / (coastRunoffBoost * coastSlopeBoost)));
+            boolean seaLenOk = distTraveled >= seaMinDist;
             boolean seaLowSurf = dirSurf(state, snap(x), snap(z)) < SEA - 1.0;
             boolean seaLowMacro = !seaLowSurf && hn < SEA + 20.0
                 && com.wegener.terrain.macro.MacroTerrain.height(x, z) < SEA - 1.0;
-            boolean seaHit = seaLowSurf || (seaLowMacro && seaLenStrict);
-            boolean isoCoastCand = false;
-            if (!seaHit && seaLowMacro && !mtnTrace && step >= ISO_SEA_MIN_STEPS
-                    && !com.wegener.hydro.MacroHydro.inlandSea(x, z)
-                    && com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) > 520.0) {
-                seaHit = true;
-                isoCoastCand = true;
-            }
+            boolean seaHit = seaLowSurf || (seaLowMacro && seaLenOk);
             if (seaHit) {   // 入海：够长才留（近岸短溪不要，免得又成梳状）
                 double pxPrev = xs[Math.max(0, n - 1)], pzPrev = zs[Math.max(0, n - 1)];
                 double mpx = 0.5 * (pxPrev + x), mpz = 0.5 * (pzPrev + z);
@@ -3054,11 +3060,8 @@ final class Creeks {
                     }
                     break;
                 }
-                boolean isoCoast = isoCoastCand;
-                if (head == null && !seaLenStrict && !isoCoast) {
-                    if (mtnTrace || step < ISO_SEA_MIN_STEPS || com.wegener.hydro.MacroHydro.inlandSea(x, z)) return null;
-                    if (com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) <= 520.0) return null;
-                    isoCoast = true;
+                if (head == null && !seaLenOk) {
+                    return null;
                 }
                 if (!com.wegener.hydro.MacroHydro.isOpenOceanAt(x, z)) {
                     double[] eqChk = new double[1];
@@ -3066,16 +3069,10 @@ final class Creeks {
                         Math.min(SEA - 0.5, com.wegener.terrain.macro.MacroTerrain.height(x, z)), eqChk);
                     if (bKindPre == com.wegener.hydro.MacroHydro.INLAND_DRY_DEPRESSION) return null;
                 }
-                if (head == null && !mtnTrace && !com.wegener.hydro.MacroHydro.inlandSea(x, z)) {
-                    double rEdge = isoCoast ? Double.POSITIVE_INFINITY : com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z);
-                    if (rEdge <= 260.0) {
-                        return null;
-                    }
-                    double keepProb = (isoCoast || rEdge > 520.0) ? 0.65 : 0.25;
-                    if (hash01(state.seed, (long) Math.floorDiv((int) Math.floor(xs[0]), CELL),
-                            (long) Math.floorDiv((int) Math.floor(zs[0]), CELL), (long) tag * 31L + 77L) >= keepProb) {
-                        return null;
-                    }
+                // 仅在干流河口物理影响带（<= 260m）内禁止平行直排入海（应汇入主河口），其余海岸完全由物理集水冲刷长度 seaMinDist 与地形汇流自然裁决，无随机删溪
+                if (head == null && !mtnTrace && !com.wegener.hydro.MacroHydro.inlandSea(x, z)
+                        && com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) <= 260.0) {
+                    return null;
                 }
                 // 在陡/缓海岸跨步中点加密一个节点，防止 24 格跨步把崖顶高水位直接悬吊拉长到海水上方
                 double px0 = xs[n - 1], pz0 = zs[n - 1];
@@ -3120,7 +3117,8 @@ final class Creeks {
                 double seaMinZ = (cz - 2) * CELL + MARGIN + 18.0, seaMaxZ = (cz + 3) * CELL - MARGIN - 18.0;
                 boolean joinedRiverInMarch = false;
                 boolean hitBound = false;
-                for (int k = 0; k < 24 && (!mtnTrace || distTraveled + (k + 1) * 4.0 <= 900.0) && (com.wegener.terrain.macro.MacroTerrain.height(x, z) >= marchFloor - 2.8 || dirSurf(state, snap(x), snap(z)) >= marchFloor - 1.4); k++) {
+                double seaMarchCap = maxDist + 32.0;
+                for (int k = 0; k < 24 && (!(mtnTrace || longReach) || distTraveled + (k + 1) * 4.0 <= seaMarchCap) && (com.wegener.terrain.macro.MacroTerrain.height(x, z) >= marchFloor - 2.8 || dirSurf(state, snap(x), snap(z)) >= marchFloor - 1.4); k++) {
                     double gxH = com.wegener.terrain.macro.MacroTerrain.height(x + 12, z) - com.wegener.terrain.macro.MacroTerrain.height(x - 12, z);
                     double gzH = com.wegener.terrain.macro.MacroTerrain.height(x, z + 12) - com.wegener.terrain.macro.MacroTerrain.height(x, z - 12);
                     double glH = Math.sqrt(gxH * gxH + gzH * gzH);
@@ -3269,15 +3267,16 @@ final class Creeks {
 
     static double snap(double v) { return Math.floor(v / 8 + 0.5) * 8; }
 
-    /** 离 (x,z) MERGE_D 以内的先前溪线（本格先追出的 + 0126 高优先级邻格的）上的最近点：{那条溪, {x, z, 廉价面水位, 段号, 段内参数}}，没有则 null。 */
+    /** 离 (x,z) MERGE_D 以内的先前溪线（本格先追出的 + 0126 8 邻域高优先级邻格的）上的最近点：{那条溪, {x, z, 廉价面水位, 段号, 段内参数}}，没有则 null。 */
     private static Object[] nearCreek(State st, List<Creek> cs, int cx, int cz, Creek[][] extCells,
                                       double x, double z, boolean sweepDownstream) {
         double[] best = {MERGE_D};
         Object[] r = null;
         for (int i = 0, n = cs.size(); i < n; i++) r = checkCreek(cs.get(i), x, z, best, r);
         int rk = rank(st, cx, cz);
-        for (int dz = -2; dz <= 2; dz++) {
-            for (int dx = -2; dx <= 2; dx++) {
+        // 4-着色 rank 严格为 8 邻域（3×3）正常着色，避免 5×5 跨格马步产生 3 跳 6 格（3 km）级联触发远端 FastScape 宏瓦片
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
                 if ((dx == 0 && dz == 0) || rank(st, cx + dx, cz + dz) <= rk) continue;
                 int nx = cx + dx, nz = cz + dz;
                 if (!canCellReach(st, nx, nz, x, z, MERGE_D - MARGIN)) continue;

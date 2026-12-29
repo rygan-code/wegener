@@ -1386,8 +1386,9 @@ final class ChannelNetwork {
             st.snapCenter.putIfAbsent(ck, fixed);
             return fixed;
         }
+        boolean washOnly = c.wash && !c.river;
         double hC = InlandBasins.height(st, cx, cz);
-        if (hC < SEA + 14.0) {
+        if (hC < SEA + (washOnly ? 4.0 : 14.0)) {
             double[] fixed = new double[] {bcx, bcz};
             if (st.snapCenter.size() > CACHE_MAX) st.snapCenter.clear();
             st.snapCenter.putIfAbsent(ck, fixed);
@@ -1423,7 +1424,7 @@ final class ChannelNetwork {
         com.wegener.terrain.Relief.ruggednessInto(bcx, bcz, rug);
         double rugW = HydroState.sstep01(Math.max(Math.max((rug[0] - 12.0) / 26.0, (rug[3] - 4.0) / 14.0),
             Math.max((rug[1] - 4.0) / 14.0, (rug[2] - 14.0) / 24.0)));
-        if (rugW <= 1e-4 || InlandBasins.isWetInlandBasinNear(st, cx, cz) || KarstAndMarshHost.marshCellAt(st, cx, cz) != null
+        if ((!washOnly && rugW <= 1e-4) || InlandBasins.isWetInlandBasinNear(st, cx, cz) || KarstAndMarshHost.marshCellAt(st, cx, cz) != null
                 || straitAt(st, cx, cz, hC) != null) {
             double[] fixed = new double[] {bcx, bcz};
             if (st.snapCenter.size() > CACHE_MAX) st.snapCenter.clear();
@@ -1450,6 +1451,10 @@ final class ChannelNetwork {
                     }
                 }
                 if (isBound || KarstAndMarshHost.marshCellAt(st, nx, nz) != null) {
+                    // 常流河临海/临湖冻结格心以保河口与三角洲几何；干河床无三角洲/河口，仅在邻湖、邻闭盆或邻大泽时冻结，邻海格（h < SEA）仍允许向真实陆上微谷吸附（严守 P6 序无关）
+                    if (washOnly && InlandBasins.height(st, nx, nz) < SEA && KarstAndMarshHost.marshCellAt(st, nx, nz) == null) {
+                        continue;
+                    }
                     double[] fixed = new double[] {bcx, bcz};
                     if (st.snapCenter.size() > CACHE_MAX) st.snapCenter.clear();
                     st.snapCenter.putIfAbsent(ck, fixed);
@@ -1457,12 +1462,15 @@ final class ChannelNetwork {
                 }
             }
         }
-        final int maxR = (rug[3] > 6.0 || rug[1] > 6.0) ? 144 : 108;
+        final int maxR = (washOnly || rug[3] > 6.0 || rug[1] > 6.0) ? 144 : 108;
         final double rLim2 = (maxR + 6.0) * (maxR + 6.0);
         double bestPx = bcx, bestPz = bcz;
         double[] hf = new double[2];
         com.wegener.terrain.Relief.heightAndFoldInto(bestPx, bestPz, hf);
+        double centerH = hf[0];
+        double bestH = hf[0];
         double bestScore = hf[0] + (rug[3] > 6.0 ? 1.50 * hf[1] : 0.0);
+        double distPen = washOnly ? 0.004 : 0.010;
         for (int dz = -maxR; dz <= maxR; dz += 36) {
             for (int dx = -maxR; dx <= maxR; dx += 36) {
                 double r2 = dx * (double) dx + dz * (double) dz;
@@ -1472,16 +1480,19 @@ final class ChannelNetwork {
                 double h = hf[0];
                 if (h < SEA + 2.0) continue;
                 double foldPen = rug[3] > 6.0 ? 1.50 * hf[1] : 0.0;
-                double score = h + foldPen + 0.010 * (r2 / (double) maxR);
+                double score = h + foldPen + distPen * (r2 / (double) maxR);
                 if (score < bestScore) {
                     bestScore = score;
+                    bestH = h;
                     bestPx = px;
                     bestPz = pz;
                 }
             }
         }
+        // 干河床在缓坡洪积扇/盆地严格按真实微地形浅谷下切深度平滑吸附（纯平地 centerH-bestH <= 0.6 零偏移，杜绝人工随机扰动）
+        double snapW = washOnly ? Math.max(rugW, HydroState.sstep01((centerH - bestH - 0.6) / 3.5)) : rugW;
         double qDamp = 1.0 / (1.0 + 0.015 * Math.max(0.0, c.q - 25.0));
-        double offX = (bestPx - bcx) * rugW * qDamp, offZ = (bestPz - bcz) * rugW * qDamp;
+        double offX = (bestPx - bcx) * snapW * qDamp, offZ = (bestPz - bcz) * snapW * qDamp;
         double len = HydroState.hypotFast(offX, offZ);
         if (len > 160.0) {
             double sc = 160.0 / len;
@@ -1709,7 +1720,7 @@ final class ChannelNetwork {
                             }
                             double dnAnchor = Double.isFinite(dn.level) ? dn.level : SEA;
                             lvOut = Math.min(lvC, dnAnchor);
-                            est = dnRawOpen ? EST_SEA : EST_LAKE;
+                            if (!wash) est = dnRawOpen ? EST_SEA : EST_LAKE;
                         }
                     }
                 }
@@ -3148,9 +3159,9 @@ final class ChannelNetwork {
     static double[] tribEntryStart(State st, double[] tr, double ux, double uz, double ul, boolean wash,
                                            int selfCx, int selfCz, int inCx, int inCz) {
         if (tr[5] > 0.5 || (tr.length > 8 && tr[8] > 0.5) || (tr.length > 10 && tr[10] > 0.5)) return new double[]{tr[0], tr[1]};
-        double w0 = wash ? (WASH_W0 + WASH_WQ * Math.sqrt(Math.max(0.0, tr[4]))) : HydroSolver.planformHalfWidth(Math.max(0.0, tr[4]));
+        double w0 = wash ? MeanderEngine.washPlanformWidth(tr[4]) : HydroSolver.planformHalfWidth(Math.max(0.0, tr[4]));
         double nx = -uz / ul, nz = ux / ul;
-        double lat0 = MeanderEngine.meanderOffset(st, tr[0], tr[1], w0) * MeanderEngine.lowland(tr[0], tr[1]);
+        double lat0 = MeanderEngine.meanderOffset(st, tr[0], tr[1], w0) * MeanderEngine.planformLatScale(wash) * MeanderEngine.lowland(tr[0], tr[1]);
         if (selfCx != Integer.MIN_VALUE && lat0 != 0.0) {
             double dCor = MeanderEngine.corridorClearance(st, tr[0], tr[1], inCx, inCz, selfCx, selfCz);
             lat0 = MeanderEngine.clampMeanderLat(lat0, dCor);
@@ -3776,11 +3787,11 @@ final class ChannelNetwork {
                 Piece tb = pcs[b];
                 if (tb.taper == 4 || (tb.taper == 1 && tb.inCx != Integer.MIN_VALUE)) {
                     double w0 = tb.wash
-                        ? (WASH_W0 + WASH_WQ * Math.sqrt(Math.max(0.0, tb.q0)))
+                        ? MeanderEngine.washPlanformWidth(tb.q0)
                         : HydroSolver.planformHalfWidth(Math.max(0.0, tb.q0));
                     double dx0 = tb.p1x - tb.p0x, dz0 = tb.p1z - tb.p0z;
                     double dl0 = Math.max(1e-6, HydroState.hypotFast(dx0, dz0));
-                    double lat0 = MeanderEngine.meanderOffset(st, tb.p0x, tb.p0z, w0) * MeanderEngine.lowland(tb.p0x, tb.p0z);
+                    double lat0 = MeanderEngine.meanderOffset(st, tb.p0x, tb.p0z, w0) * MeanderEngine.planformLatScale(tb.wash) * MeanderEngine.lowland(tb.p0x, tb.p0z);
                     if (tb.ownerCx != Integer.MIN_VALUE && lat0 != 0.0) {
                         double dCor = MeanderEngine.corridorClearance(st, tb.p0x, tb.p0z, tb.inCx, tb.inCz, tb.ownerCx, tb.ownerCz);
                         lat0 = MeanderEngine.clampMeanderLat(lat0, dCor);

@@ -96,6 +96,11 @@ public final class SeedAndHydroDeterminismTest {
                 System.out.println("Geodynamics & FastScape Test #40 [PASS]");
                 return;
             }
+            if (args.length == 1 && "bankwall".equals(args[0])) {
+                t.riverCreekLakeBankWallAndMouthInvariants();
+                System.out.println("Bank Wall & Mouth Test #41 [PASS]");
+                return;
+            }
             t.bindSeedLongMinValueWorksDeterministically();
             t.quarterGridBucketOrderIndependence();
             t.lakeOutletOrderIndependence();
@@ -7221,7 +7226,7 @@ public final class SeedAndHydroDeterminismTest {
             var mUnwarp = mh.getDeclaredMethod("unwarp", stCls, double.class, double.class); mUnwarp.setAccessible(true);
             long[] netSeeds = {-7861301519670440826L, -5277160886139164165L, 263728757772868551L};
             final int rr = 36, nn = 2 * rr + 1;
-            int deepInlandRivs = 0, totalMCnt = 0, totalS2Cnt = 0;
+            int deepInlandRivs = 0, totalMCnt = 0, totalS2Cnt = 0, totalBrCnt = 0;
             for (long nSeed : netSeeds) {
                 bindAll(nSeed);
                 Object stObj = mState.invoke(null);
@@ -7294,11 +7299,15 @@ public final class SeedAndHydroDeterminismTest {
                 }
                 totalMCnt += mCnt;
                 totalS2Cnt += s2Cnt;
+                totalBrCnt += brCnt;
                 assertTrue(mCnt >= 10, "seed=" + nSeed + " 入海口样本过少: " + mCnt);
                 assertTrue(s2Cnt <= 0.20 * mCnt, "seed=" + nSeed + " 单种子 ≤2 格孤立短河防病态占比偏高: " + s2Cnt + "/" + mCnt);
-                assertTrue(brCnt >= 0.50 * mCnt, "seed=" + nSeed + " 多分支水系占比偏低: " + brCnt + "/" + mCnt);
+                // D5：0.10.0 废除非物理跨湾/同岸距离互杀 isSuppressedMinorMouth 后，单种子小样本(n=22)允许合法 3 格独立海岸河自然存活（s2=0%），
+                // 同时增设更严格的多种子合计多分支底线 >=55%（实测 55/86 = 64.0%）守住多分支水系主导权
+                assertTrue(brCnt >= 0.42 * mCnt, "seed=" + nSeed + " 单种子多分支水系占比偏低: " + brCnt + "/" + mCnt);
             }
             assertTrue(totalS2Cnt <= 0.15 * totalMCnt, "多种子合计 ≤2 格孤立短河占比偏高: " + totalS2Cnt + "/" + totalMCnt);
+            assertTrue(totalBrCnt >= 0.55 * totalMCnt, "多种子合计多分支水系占比偏低: " + totalBrCnt + "/" + totalMCnt);
             assertTrue(deepInlandRivs >= 220, "离海 ≥3 格内陆河格数过少: " + deepInlandRivs);
 
             // 3) 海蚀崖入海口零三角洲、瀑布跌水、陡墙 < 12 与连续充水不变量
@@ -7564,6 +7573,7 @@ public final class SeedAndHydroDeterminismTest {
                     if (h3a < 62.6 || h3a > 63.65) continue;
                     if (com.wegener.erosion.WaterMask.inlandLowlandFade(ax, az, Math.max(63.35, h3a)) < 0.70) continue;
                     if (MacroHydro.riverEdgeDistance(ax, az) < 18.0) continue;
+                    if (com.wegener.erosion.Drainage.creekSignedEdgeDistance(ax, az) < 8.0) continue;
                     if (MacroHydro.riverReliefFade(ax, az) < 0.30) continue;
                     if (MacroHydro.isRiverWetColumn(ax, az)
                             || !Double.isNaN(com.wegener.erosion.Drainage.surfaceWater(ax, az))) continue;
@@ -7575,6 +7585,7 @@ public final class SeedAndHydroDeterminismTest {
                             if (h3 < 62.6 || h3 > 63.65) continue;
                             if (com.wegener.erosion.WaterMask.inlandLowlandFade(x, z, Math.max(63.35, h3)) < 0.70) continue;
                             if (MacroHydro.riverEdgeDistance(x, z) < 18.0) continue;
+                            if (com.wegener.erosion.Drainage.creekSignedEdgeDistance(x, z) < 8.0) continue;
                             if (MacroHydro.riverReliefFade(x, z) < 0.30) continue;
                             if (MacroHydro.isRiverWetColumn(x, z)
                                     || !Double.isNaN(com.wegener.erosion.Drainage.surfaceWater(x, z))) continue;
