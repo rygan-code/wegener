@@ -673,29 +673,8 @@ final class HydroSolver {
         return STREAM_Q + ARID_RIVER_EXTRA * evapKeep * aridDef;
     }
 
-    /**
-     * 局地流域平均单格径流倍率（温带湿润基准 2.2 处为 1.0）：
-     * 采用河口与直接入流格的算术均值（消除单格极端迎风峰对多支流汇聚流域的过压），
-     * 并严格保证 1/2/3 格浅短桩（≤2 支流）在任意超湿雨带下 qEff &lt; 15.9 &lt; SHORT_STUB_Q，
-     * 同时 ≥4 格三支流汇聚入海口自然达到 qEff ≥ MULTI_BRANCH_MOUTH_Q。
-     */
-    static double mouthRunoffScale(State st, int mx, int mz) {
-        double sumLoc = (cellClimate(st, mx, mz)[6] / MacroClimate.HYDRO_MM_UNIT) * AREA_UNIT;
-        int cnt = 1;
-        int mask = ChannelNetwork.d8InMask(st, mx, mz);
-        for (int u = 0; u < 8; u++) {
-            if ((mask & (1 << u)) == 0) continue;
-            int ux = mx - NEIGHBORS[u][0], uz = mz - NEIGHBORS[u][1];
-            if (!flowsInto(st, ux, uz, mx, mz)) continue;
-            sumLoc += (cellClimate(st, ux, uz)[6] / MacroClimate.HYDRO_MM_UNIT) * AREA_UNIT;
-            cnt++;
-        }
-        double meanLoc = sumLoc / cnt;
-        return Math.max(1.0, (meanLoc + 3.1) / 5.3);
-    }
-
-    static boolean isSuppressPeakOrVolcano(double ccx, double ccz, double h) {
-        return MacroTerrain.heightMacro(ccx, ccz) > h + MTN_SUPPRESS
+    static boolean isSuppressPeakOrVolcano(State st, int cx, int cz, double ccx, double ccz, double h) {
+        return (h > SEA + 25.0 && ChannelNetwork.d8InMask(st, cx, cz) == 0 && MacroTerrain.heightMacro(ccx, ccz) > h + MTN_SUPPRESS)
             || MacroTerrain.hasActiveVolcanoConeWithinQ(ccx, ccz, 0.78);
     }
 
@@ -704,6 +683,7 @@ final class HydroSolver {
         double[] fqs = flowPair(st, cx, cz);
         double q = fqs[0];
         double qFlash = fqs.length > 4 ? fqs[4] : 0.0;
+        double aCells = fqs.length > 8 ? fqs[8] : 1.0;
         boolean perennial = fqs.length > 2 && fqs[2] > 0.5;
         boolean karstSub = fqs.length > 3 && fqs[3] > 0.5;
         if (karstSub) {
@@ -716,35 +696,43 @@ final class HydroSolver {
         double ccx = HydroState.cellCenter(cx), ccz = HydroState.cellCenter(cz);
         double rawH = MacroTerrain.heightMacro(ccx, ccz);
         boolean activeVolcCone = MacroTerrain.hasActiveVolcanoConeWithinQ(ccx, ccz, 0.78);
-        boolean ridgePeak = rawH > h + MTN_SUPPRESS;
+        // 仅无上游汇水的真发散山峰格（aCells <= 1.5 且 h > SEA + 25）受山峰抑制，严禁误杀多格汇水低谷/海口
+        boolean ridgePeak = aCells <= 1.5 && h > SEA + 25.0 && rawH > h + MTN_SUPPRESS;
         boolean peak = ridgePeak || activeVolcCone;
         boolean river = perennial;
-        // 512m 粗格分辨率边界（SPEC P8）：仅对未能达到宏观流域尺度（≤2 格短桩、弱 3 格沿海流或口门内次级 1-2 格短支）的沿海格交由 24m 细格小溪承接；
-        // 彻底废除跨湾/同岸欧氏距离互杀（isSuppressedMinorMouth），所有 ≥3 格独立宏观流域按真实 D8 汇水各自入海。
-        if (river && (q < SHORT_STUB_Q || (q / mouthRunoffScale(st, cx, cz)) < SHORT_STUB_Q || maxUpstreamRiverDepth(st, cx, cz, 2) < 2)) {
+        // 物理双尺度分界（512m 宏观河网 ↔ 24m 细格小溪 864m 5×5 窗上限，SPEC P8）：
+        // 废除旧 mouthRunoffScale 归一补丁与原始 Q>=16 湿润海岸短桩豁免，严格按流域几何尺度与山海起伏裁决：
+        // 1) 活跃常流河链 >= 3 格（upD >= 2, >=1.54 km > 864 m 小溪窗）且 Q_mouth >= SHORT_COAST_Q：稳定入海宏观河；
+        // 2) 高起伏山地流域（lenMouth >= 3, aMouth >= 3, relief >= 120 m, Q_mouth >= 5.0）：
+        //    顶格为发散山峰分水岭（Montgomery-Dietrich 峰顶起沟滞后），实属 >=1.5 km 完整山地流域而非近岸短桩，保留入海；
+        // 3) 极陡海崖瀑布（mouthH >= 265 m）直接入海；
+        // 4) 其余 <=2 格近岸流域（<=724 m < 864 m）无论降水量高低一律交由 24m 细格小溪层排海，杜绝多雨海岸涌现短梳齿。
+        if (river && (aCells < 4.5 || q < SHORT_STUB_Q || maxUpstreamRiverDepth(st, cx, cz, 2) < 2)) {
             int x = cx, z = cz, d = dir;
             int entryX = cx, entryZ = cz;
             for (int steps = 0; steps < 5 && d >= 0 && d <= 7; steps++) {
                 int nx = x + NEIGHBORS[d][0], nz = z + NEIGHBORS[d][1];
                 double nh = InlandBasins.height(st, nx, nz);
                 if (nh < SEA) {
-                    double qMouth = (steps == 0) ? q : flow(st, x, z);
-                    double mScale = mouthRunoffScale(st, x, z);
-                    double qEffMouth = qMouth / mScale;
+                    double[] mFqs = (x == cx && z == cz) ? fqs : flowPair(st, x, z);
+                    double qMouth = mFqs[0];
+                    double aMouth = mFqs.length > 8 ? mFqs[8] : 1.0;
+                    double lenMouth = mFqs.length > 9 ? mFqs[9] : 1.0;
+                    double headMaxH = mFqs.length > 10 ? mFqs[10] : InlandBasins.height(st, x, z);
                     double mouthH = (x == cx && z == cz) ? h : InlandBasins.height(st, x, z);
-                    boolean steepHighlandMouth = mouthH >= STEEP_HIGHLAND_MOUTH_H;
-                    boolean steepMountainStream = (steepHighlandMouth && qMouth >= 6.0
-                        && maxUpstreamRiverDepth(st, x, z, 1) >= 1) || mouthH >= 265.0;
-                    if (!steepMountainStream && !isConvergingMultiBranchMouth(st, x, z, qMouth)) {
-                        if (qEffMouth < SHORT_STUB_Q && maxUpstreamRiverDepth(st, x, z, 2) < 2) {
-                            river = false;
-                        } else if (qEffMouth < SHORT_COAST_Q && maxUpstreamRiverDepth(st, x, z, 3) < 3) {
-                            river = false;
-                        }
+                    double relief = Math.max(0.0, headMaxH - SEA);
+                    int upD = maxUpstreamRiverDepth(st, x, z, 2);
+                    boolean keepCoastalMacro = mouthH >= 265.0
+                        || (upD >= 2 && qMouth >= SHORT_COAST_Q)
+                        || (lenMouth >= 2.5 && aMouth >= 2.5
+                            && (relief >= 100.0 || (aMouth >= 3.5 && qMouth >= SHORT_STUB_Q))
+                            && qMouth >= 5.0);
+                    if (!keepCoastalMacro) {
+                        river = false;
                     }
-                    // 抑制入海口粗格 (x, z) 内直接交汇的近岸非主干短支（仅 1..2 粗格且流量 < MOUTH_TRIB_MIN_Q），保持单一干流入海
-                    if (river && !steepMountainStream && (steps == 1 || steps == 2)
-                            && (q / mouthRunoffScale(st, cx, cz)) < MOUTH_TRIB_MIN_Q
+                    // 抑制入海口粗格 (x, z) 内直接交汇的近岸单格非主干弱短支，保持单一干流入海
+                    if (river && mouthH < 265.0 && (steps == 1 || steps == 2)
+                            && aCells < 1.5 && q < MOUTH_TRIB_MIN_Q
                             && isSecondaryShortMouthTributary(st, entryX, entryZ, x, z)) {
                         river = false;
                     }
@@ -752,13 +740,13 @@ final class HydroSolver {
                 }
                 if (!drainsRaw(st, nx, nz) && MacroLakes.isLakeCell(st, nx, nz, nh, fillLevel(st, nx, nz))) break;   // 入湖
                 MarshCell mcDn = KarstAndMarshHost.marshCellAt(nx, nz);
-                if (mcDn != null && mcDn.mode() == MARSH_TERMINAL && maxUpstreamRiverDepth(st, cx, cz, 2) >= 2) {
+                if (mcDn != null && mcDn.mode() == MARSH_TERMINAL && aCells >= 2.5) {
                     break;   // 真正流入终端大泽盆地的外源长河不被误判为近海短桩
                 }
                 double[] nqs = flowPair(st, nx, nz);
                 if ((nqs.length > 3 && nqs[3] > 0.5)
-                        || ((nqs.length <= 2 || nqs[2] <= 0.5) && maxUpstreamRiverDepth(st, cx, cz, 2) >= 2)) {
-                    break;   // 已潜入喀斯特暗河，或外源长河（上游 ≥2 格）在内陆耗干入干河床，不再穿透干床误按近海短桩截杀
+                        || ((nqs.length <= 2 || nqs[2] <= 0.5) && aCells >= 2.5)) {
+                    break;   // 已潜入喀斯特暗河，或外源多格长河在内陆耗干入干河床，不再穿透干床误按近海短桩截杀
                 }
                 if (steps == 1) { entryX = x; entryZ = z; }
                 else if (steps >= 2) { entryX = Integer.MIN_VALUE; entryZ = Integer.MIN_VALUE; }
@@ -1025,46 +1013,16 @@ final class HydroSolver {
             boolean upPerennial = uqs.length > 2 && uqs[2] > 0.5;
             double quFlash = uqs.length > 4 ? uqs[4] : 0.0;
             if (upPerennial || quFlash < WASH_Q) continue;
-            if (!isSuppressPeakOrVolcano(HydroState.cellCenter(ux), HydroState.cellCenter(uz), InlandBasins.height(st, ux, uz))) return true;
+            if (!isSuppressPeakOrVolcano(st, ux, uz, HydroState.cellCenter(ux), HydroState.cellCenter(uz), InlandBasins.height(st, ux, uz))) return true;
         }
         return false;
     }
 
-    /** 汇聚 >=3 条常流河/干河床支流（含 >=1 条常流支流）且 Q >= MULTI_BRANCH_MOUTH_Q 的大流域入海口免按短桩误杀。 */
-    static boolean isConvergingMultiBranchMouth(State st, int mx, int mz, double qMouth) {
-        if ((qMouth / mouthRunoffScale(st, mx, mz)) < MULTI_BRANCH_MOUTH_Q) return false;
-        int rivBranches = 0;
-        int washBranches = 0;
-        int mask = ChannelNetwork.d8InMask(st, mx, mz);
-        for (int u = 0; u < 8; u++) {
-            if ((mask & (1 << u)) == 0) continue;
-            int ux = mx - NEIGHBORS[u][0], uz = mz - NEIGHBORS[u][1];
-            if (!flowsInto(st, ux, uz, mx, mz)) continue;
-            double[] uqs = flowPair(st, ux, uz);
-            double qu = uqs[0];
-            double quFlash = uqs.length > 4 ? uqs[4] : 0.0;
-            boolean upPerennial = uqs.length > 2 && uqs[2] > 0.5;
-            double[] ucc = cellClimate(st, ux, uz);
-            if (upPerennial && !isSecondaryShortMouthTributary(st, ux, uz, mx, mz)) {
-                rivBranches++;
-            } else if (((uqs.length > 6 && uqs[6] >= 0.35)
-                        || qu >= riverNeed(ux, uz, ucc[0], ucc[4] / Math.max(15.0, ucc[3]), ucc[2]))
-                    && !MacroTerrain.hasActiveVolcanoConeWithinQ(HydroState.cellCenter(ux), HydroState.cellCenter(uz), 0.78)) {
-                washBranches++;
-            } else if (!upPerennial
-                    && !isSuppressPeakOrVolcano(HydroState.cellCenter(ux), HydroState.cellCenter(uz), InlandBasins.height(st, ux, uz))
-                    && quFlash >= WASH_Q) {
-                washBranches++;
-            }
-        }
-        return rivBranches >= 1 && (rivBranches + washBranches) >= 3;
-    }
-
-    /** 判别直接汇入海口格 (mx, mz) 的入口支流 (entryX, entryZ) 是否为非主干近岸短支（仅 1..2 粗格且 Q < MOUTH_TRIB_MIN_Q）。 */
+    /** 判别直接汇入海口格 (mx, mz) 的入口支流 (entryX, entryZ) 是否为非主干近岸短支（仅 1 粗格且物理流量 < MOUTH_TRIB_MIN_Q）。 */
     static boolean isSecondaryShortMouthTributary(State st, int entryX, int entryZ, int mx, int mz) {
         if (entryX == Integer.MIN_VALUE || entryZ == Integer.MIN_VALUE) return false;
         double qEntry = flow(st, entryX, entryZ);
-        if ((qEntry / mouthRunoffScale(st, entryX, entryZ)) >= MOUTH_TRIB_MIN_Q || MacroLakes.isExorheicWetLakeCell(st, entryX, entryZ)) return false;
+        if (qEntry >= MOUTH_TRIB_MIN_Q || MacroLakes.isExorheicWetLakeCell(st, entryX, entryZ)) return false;
         // 若该支流上游≥2格（或自身某上游格本身有入流），整体非短支，不抑制（同时杜绝悬空河头）
         if (maxUpstreamRiverDepth(st, entryX, entryZ, 2) >= 2) return false;
         int entryMask = ChannelNetwork.d8InMask(st, entryX, entryZ);
@@ -1559,6 +1517,9 @@ final class HydroSolver {
                 double qFlashIn = 0.52 * fBare * fConv * fSlope * Math.pow(pMm / (pMm + 180.0), 0.45) * AREA_UNIT;
                 double qIceIn = 0.0;
                 double qIceModIn = 0.0;
+                double aCells = 1.0;
+                double maxUpChain = 0.0;
+                double headMaxH = h;
                 double sed = cellSedProduction(st, x, z, h, rNorm);
                 double sedKeep = cellSedKeep(st, x, z, h);
                 int inMask = (int) e[3];
@@ -1592,6 +1553,9 @@ final class HydroSolver {
                         if (uqs.length > 4) qFlashIn += uqs[4];
                         if (uqs.length > 5) qIceIn += uqs[5];
                         if (uqs.length > 6) qIceModIn += uqs[6];
+                        aCells += (uqs.length > 8) ? uqs[8] : 1.0;
+                        if (uqs.length > 9 && uqs[9] > maxUpChain) maxUpChain = uqs[9];
+                        if (uqs.length > 10 && uqs[10] > headMaxH) headMaxH = uqs[10];
                         if (uqs.length > 2 && uqs[2] > 0.5) {
                             hasUpPerennial = true;
                             perennialInCount++;
@@ -1604,6 +1568,7 @@ final class HydroSolver {
                     }
                 }
                 if (missing) continue;
+                double chainLen = 1.0 + maxUpChain;
                 // 现代冰川 ELA 液/固相变守恒：积累区(bal>0)锁入固态冰川 qIceModOut；消融带(bal<=0)按消融潜能融回液态水 qIn
                 double glacierMeltQ = 0.0;
                 double qIceModOut;
@@ -1633,7 +1598,7 @@ final class HydroSolver {
                 if (isKarst) {
                     double q = qIn * 0.98;
                     sed *= 0.35;
-                    pair = new double[]{q, sed, 1.0, maxUpKarstLen + 1.0, 0.0, qIce, qIceModOut, glacierMeltQ};
+                    pair = new double[]{q, sed, 1.0, maxUpKarstLen + 1.0, 0.0, qIce, qIceModOut, glacierMeltQ, aCells, chainLen, headMaxH};
                 } else {
                     double loss = cellChannelLoss(st, x, z, qIn, pClim, pMm, petMm, tCell, hasUpPerennial || qIn >= 2.8);
                     // Wave 4E (Branch 10 护栏): 收缩内流湖暴露盐滩坡面上的常流入湖主河减弱蒸渗耗损，杜绝河道在盐滩上断头未入湖
@@ -1652,7 +1617,8 @@ final class HydroSolver {
                     }
                     if (q <= 1e-6) sed = 0.0;
                     boolean activeVolc = MacroTerrain.hasActiveVolcanoConeWithinQ(ccx, ccz, 0.78);
-                    boolean ridgePeak = MacroTerrain.heightMacro(ccx, ccz) > h + MTN_SUPPRESS;
+                    // 仅无上游汇水的真发散山峰格（inMask == 0 且 h > SEA + 25）受 ridgePeak 抑制，绝不误杀低谷多格汇水河口
+                    boolean ridgePeak = (inMask == 0) && h > SEA + 25.0 && MacroTerrain.heightMacro(ccx, ccz) > h + MTN_SUPPRESS;
                     // 第一性陆上地形凸度律（Montgomery-Dietrich）+ 现代冰川封盖门控：
                     // 仅强辐射发散内陆凸峰（inMask == 0 && hDn >= SEA，且周围以陆地为主 landNb >= 5 且陆上邻域均降 >= 26 格，不含海面落差）与实体冰川积累区（glacierBuried）不直接起干流大河，
                     // 平缓低地、海岸岬角陡岸、缓坡山地鞍部与宽平高原保留 512m 亚格汇流起河能力
@@ -1680,7 +1646,7 @@ final class HydroSolver {
                     double flatW = 1.0 - HydroState.sstep01(dhDown / 4.5);
                     double qFlash = Math.max(0.0, qFlashIn * (0.90 - 0.38 * flatW) - 0.35 * flatW * (1.0 - fSlope * 0.5));
                     if (!perennial && hasUpPerennial) qFlash = Math.max(qFlash, q);
-                    pair = new double[]{q, sed, perennial ? 1.0 : 0.0, 0.0, qFlash, qIce, qIceModOut, glacierMeltQ};
+                    pair = new double[]{q, sed, perennial ? 1.0 : 0.0, 0.0, qFlash, qIce, qIceModOut, glacierMeltQ, aCells, chainLen, headMaxH};
                 }
                 localQS.put(k, pair);
                 st.qSed.put(k, pair);
@@ -1700,8 +1666,8 @@ final class HydroSolver {
                     HydroState.BasinBalance eb = MacroLakes.lakeBasinBalance(st, x, z, fl);
                     boolean isSpill = !eb.dry() && eb.qOut() > 0.0 && HydroState.rawKey(x, z) == eb.spillKey();
                     double[] pair = isSpill
-                        ? new double[]{eb.qOut(), eb.sedOut(), eb.qOut() >= SUSTAIN_Q ? 1.0 : 0.0, 0.0, 0.0, eb.qIceOut(), 0.0, 0.0}
-                        : new double[]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+                        ? new double[]{eb.qOut(), eb.sedOut(), eb.qOut() >= SUSTAIN_Q ? 1.0 : 0.0, 0.0, 0.0, eb.qIceOut(), 0.0, 0.0, 4.0, 3.0, Math.max(fl, hx)}
+                        : new double[]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, hx};
                     localQS.put(k, pair);
                     st.qSed.put(k, pair);
                     continue;
@@ -1737,7 +1703,7 @@ final class HydroSolver {
         double[] qs = st.qSed.get(root);
         if (qs != null) return qs;
         double[] cc0 = cellClimate(st, cx, cz);
-        return new double[]{(cc0[6] / MacroClimate.HYDRO_MM_UNIT) * AREA_UNIT, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        return new double[]{(cc0[6] / MacroClimate.HYDRO_MM_UNIT) * AREA_UNIT, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, InlandBasins.height(st, cx, cz)};
     }
 
     /** (ux,uz) 是否经 D8 流向 (x,z)（其自身流量未解时才展开——已解格由合并阶段吸收）。 */

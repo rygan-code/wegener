@@ -7,10 +7,8 @@ import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.MacroErosion;
 import com.wegener.terrain.macro.MacroTerrain;
 import java.util.function.Consumer;
-import net.minecraft.ChatFormatting;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
@@ -196,10 +194,6 @@ public final class WegenerClimateSync {
         if (!sp.getInventory().add(handbook)) {
             sp.drop(handbook, false);
         }
-        sp.displayClientMessage(
-            Component.translatable("message.wegener.starter_handbook").withStyle(ChatFormatting.GOLD),
-            true
-        );
     }
 
     public static void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {

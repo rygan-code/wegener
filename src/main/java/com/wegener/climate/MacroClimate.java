@@ -48,6 +48,8 @@ public final class MacroClimate {
     private static final int CC_SEA_SAT_STEPS = 5;
     private static final double CC_MM_SCALE = 3500.0;
     private static final double CC_P_HALF_MM = 900.0;
+    /** Smith–Barstad 云水向降水平流沉降率（单步 256 m 特征滞后长度 L_fall ≈ 350 m，单位积分严格守恒、零下风向水分漂移）。 */
+    private static final double CC_CLOUD_FALL_RATE = 0.52;
     private static final double GEOSTROPHIC_GAMMA = 0.28;
     private static final double THERM_P_COEFF = 0.55;
     static final int REALM_CELL = 512;
@@ -3517,6 +3519,7 @@ public final class MacroClimate {
             q = 0.72 * satSpecificHumidity(tStartLand, shBuf[stopAt]);
         }
 
+        double qc = 0.0;
         double latentPool = 0.0;
         double foehn = 0.0;
         double crestH = Math.max(63.0, shBuf[stopAt]);
@@ -3552,11 +3555,13 @@ public final class MacroClimate {
                 double rhParcel = qMid / Math.max(0.05, qSatSea);
                 double rhGateSea = smooth01((rhParcel - (rhCrit - 0.34)) / 0.40);
                 double pSea = synRate * qMid * cPmul[i] * (0.06 + 0.94 * rhGateSea);
+                double pCloudSea = qc * CC_CLOUD_FALL_RATE;
+                qc -= pCloudSea;
                 q = Math.max(0.0, (q + 0.36 * (qEq - q)) - 0.42 * pSea);
                 latentPool *= 0.55;
                 foehn *= 0.55;
                 crestH = 63.0;
-                if (i == 0) pLocalCond = pSea;
+                if (i == 0) pLocalCond = pSea + pCloudSea;
             } else {
                 double lapse = lapseRateForBaseTemp(tSurf);
                 double tAir = tSurf - lapse * Math.max(0.0, sh - 63.0) + foehn;
@@ -3570,22 +3575,30 @@ public final class MacroClimate {
                 double tParcel = tCondBase - lapse * Math.max(0.0, sh - 63.0) + foehn;
                 double qSat = satSpecificHumidity(tParcel, sh);
 
-                // 迎风地形绝热抬升过饱和凝结
+                // Smith–Barstad (2004) 两阶段水汽→云水→降水对流 ODE（单位积分严格质量与潜热守恒，零大陆雨影水分漂移）：
+                // 1) 迎风绝热抬升凝结进云水库 qc（单步 0.72·q 封顶消除 256 m 单格 δ 尖峰，总地形凝结量严格守恒）
                 double dh = Math.max(0.0, sh - Math.max(63.0, prevH));
                 double tLift = tParcel - lapse * Math.min(95.0, 0.75 * dh);
                 double qSatLift = satSpecificHumidity(tLift, sh);
                 double oroLiftW = smooth01((dh - 2.0) / 18.0);
                 double oroExcess = Math.max(0.0, q - (0.90 - 0.20 * oroLiftW) * qSatLift);
                 double oroForced = dh > 2.0 ? q * (1.0 - Math.exp(-(dh - 2.0) / 145.0)) * 0.56 : 0.0;
-                double pOro = Math.min(q * 0.88, 0.78 * oroExcess + oroForced * cPmul[i]);
-                q -= pOro;
-                if (pOro > 0.0) {
-                    latentPool = latentPool * 0.82 + 0.72 * pOro;
+                double cOro = Math.min(q * 0.72, 0.78 * oroExcess + oroForced * cPmul[i]);
+                q -= cOro;
+                qc += cOro;
+                if (cOro > 0.0) {
                     crestH = Math.max(crestH, sh);
                 }
 
-                // 下坡绝热增温焚风释放与下沉抑雨（仅在发生过迎风凝结蓄能之后）
+                // 2) 云水按特征滞后长度 L_fall 平流沉降成雨（指数核平滑翻越山脊形成自然雨幕，不将已凝结云水虚增回下风向水汽）
                 double descSubside = smooth01((prevH - sh) / 22.0);
+                double pCloud = qc * CC_CLOUD_FALL_RATE;
+                qc -= pCloud;
+                if (pCloud > 0.0) {
+                    latentPool = latentPool * 0.82 + 0.72 * pCloud;
+                }
+
+                // 下坡绝热增温焚风释放（严格绑定实际落地降水释放的不可逆潜热 latentPool）
                 if (sh < crestH && latentPool > 1e-4) {
                     double descW = smooth01((crestH - sh) / 65.0);
                     double rel = latentPool * 0.48 * descW;
@@ -3616,7 +3629,7 @@ public final class MacroClimate {
                 q = Math.max(0.0, q - pCool);
 
                 // 陆面实际蒸散发再循环（森林/湿润带回送高，荒漠/极寒/副热带下沉区归零；不毁灭既有平流水汽）
-                double pStep = pOro + pSyn + pCool;
+                double pStep = pCloud + pSyn + pCool;
                 double etRecycle = 0.65 * pStep * smooth01((tAir + 1.5) / 16.0) * smooth01((rh - 0.14) / 0.32)
                     * (1.0 - 0.48 * Math.min(1.35, subDry));
                 q += Math.min(etRecycle, Math.max(0.0, 0.95 * qSat - q));

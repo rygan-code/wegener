@@ -152,7 +152,7 @@ final class MeanderEngine {
                 tf *= 1.0 - seaDamp * HydroState.sstep01((t - tStart) / (1.0 - tStart));
             } else if ((est == EST_LAKE
                     || (outCx != Integer.MIN_VALUE && outCz != Integer.MIN_VALUE
-                        && HydroSolver.cell(st, outCx, outCz).lake && !HydroSolver.cell(st, outCx, outCz).dryLake))
+                        && HydroSolver.cell(st, outCx, outCz).lake))
                     && (taper == 0 || taper == 3)) {
                 tf *= 1.0 - HydroState.sstep01((t - 0.55) / 0.45);
             }
