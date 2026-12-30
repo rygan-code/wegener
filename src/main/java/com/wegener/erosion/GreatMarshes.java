@@ -64,6 +64,22 @@ public final class GreatMarshes {
     private static volatile State STATE = new State(0L, EPOCH.get());
     private static final ThreadLocal<double[]> SAMPLE_OUT = ThreadLocal.withInitial(() -> new double[8]);
     private static final ThreadLocal<double[]> CHAN_SCRATCH = ThreadLocal.withInitial(() -> new double[4]);
+    private static final ThreadLocal<double[]> RIVER_CG_SCRATCH = ThreadLocal.withInitial(() -> new double[5]);
+
+    /**
+     * Dupuit–Forchheimer 临河排泄边界：当大泽边缘紧贴水位更低的常流河道（{@code riverEdge <= 8.0}）时，
+     * 局部潜水面顺水头平滑降落至河面，保证 {@code carve}/{@code water}/{@code rawWaterLevel} 严格同源，
+     * 既不侵蚀天然河堤也不在低河岸边形成悬水漏口。
+     */
+    private static double riverDrawdownWL(double x, double z, double wl, double riverEdge) {
+        if (!Double.isFinite(wl) || riverEdge > 8.0) return wl;
+        double[] cg = RIVER_CG_SCRATCH.get();
+        if (!MacroHydro.channelGeomInto(x, z, cg) || cg[4] >= 0.5 || !Double.isFinite(cg[2])) return wl;
+        double rivLv = cg[2];
+        if (rivLv >= wl - 1e-4) return wl;
+        double wSink = 1.0 - sstep(0.5, 8.0, riverEdge);
+        return wl - (wl - rivLv) * wSink;
+    }
     private static final class LastHit {
         long epoch = -1L;
         Basin basin;
@@ -198,6 +214,24 @@ public final class GreatMarshes {
         double hostBedFade = sstep(-1.5, 4.5, riverEdge);
         double bedFade = b.straddle ? 1.0 : hostBedFade;
         double riverWL = MacroHydro.waterLevelForBed(x, z, h);
+        double effLocalWL = localWL;
+        double effChanLv = chanLv;
+        if (riverEdge <= 8.0 && (Double.isFinite(localWL) || Double.isFinite(chanLv))) {
+            double[] cg = RIVER_CG_SCRATCH.get();
+            if (MacroHydro.channelGeomInto(x, z, cg) && cg[4] < 0.5 && Double.isFinite(cg[2])) {
+                double rivLv = cg[2];
+                double wSink = 1.0 - sstep(0.5, 8.0, riverEdge);
+                if (Double.isFinite(localWL) && rivLv < localWL - 1e-4) {
+                    effLocalWL = localWL - (localWL - rivLv) * wSink;
+                }
+                if (Double.isFinite(chanLv) && rivLv < chanLv - 1e-4) {
+                    effChanLv = chanLv - (chanLv - rivLv) * wSink;
+                }
+            }
+        }
+        // 临更低排泄河道且降水头后潜水面落于天然河堤之下时，湿地地表停止切蚀河堤，保留自然防漏岸脊
+        double drawdownActive = localWL - effLocalWL;
+        double surfWetFade = drawdownActive > 1e-4 ? sstep(-0.05, 0.35, effLocalWL - h) : 1.0;
 
         double riverFade = sstep(0.0, 3.0, riverEdge);
         double out = h;
@@ -213,41 +247,47 @@ public final class GreatMarshes {
                 out = Math.max(SEA - 4.0, out - cut);
             }
         }
-        if (sagVal > 1e-5) {
-            double wetMaskW = sstep(0.055, 0.20, domVal) * (1.0 - sstep(1.5, 3.45, distGrid));
+        if (sagVal > 1e-5 && surfWetFade > 1e-4) {
+            double wetMaskW = sstep(0.055, 0.20, domVal) * (1.0 - sstep(1.5, 3.45, distGrid)) * surfWetFade;
             double clampedSag = Math.min(MAX_SLOUGH_CUT, sagVal * bedFade * wetMaskW);
             if (clampedSag > 1e-6) {
                 double dipped = out - clampedSag;
-                double bedFloor = Math.max(SEA - 2.6, voxelWaterTop(localWL) - MAX_SLOUGH_CUT);
+                double bedFloor = Math.max(SEA - 2.6, voxelWaterTop(effLocalWL) - MAX_SLOUGH_CUT);
                 if (dipped < bedFloor && out > bedFloor) dipped = bedFloor;
                 out = Math.min(out, dipped);
             }
         } else if (sagVal < -1e-5 && riverFade > 1e-4) {
             double chanClear = sstep(0.0, 2.5, dChan);
-            double maxLift = Math.min(MAX_LEVEE_LIFT, Math.max(0.0, (localWL + 1.25) - out));
+            double maxLift = Math.min(MAX_LEVEE_LIFT, Math.max(0.0, (effLocalWL + 1.25) - out));
             double rawLift = Math.min(maxLift, -sagVal * bedFade * chanClear * riverFade);
             if (rawLift > 0.0) out += rawLift;
         }
         if (b.straddle && distGrid < -6.0 && domVal > 0.5
-                && (Double.isNaN(riverWL) || Math.abs(riverWL - localWL) <= 1.2)) {
+                && (Double.isNaN(riverWL) || Math.abs(riverWL - effLocalWL) <= 1.2)) {
             double siltW = sstep(-6.0, -78.0, distGrid) * sstep(0.5, 0.95, domVal);
             double thalwegHint = riverEdge < 0.0 ? 0.55 * sstep(0.0, -6.0, riverEdge) : 0.0;
-            double siltTarget = Math.max(SEA - 3.0, localWL - MAX_SLOUGH_CUT) - thalwegHint;
+            double siltTarget = Math.max(SEA - 3.0, effLocalWL - MAX_SLOUGH_CUT) - thalwegHint;
             if (out < siltTarget) {
                 out = out + Math.min(MAX_LEVEE_LIFT, (siltTarget - out) * siltW);
             }
         }
         if (dChan < 0.0 && Double.isFinite(chanBed) && chanBed < out) {
-            double cBed = Math.max(out - MAX_CHAN_CARVE, chanBed);
-            if (Double.isFinite(riverWL) && Math.abs(chanLv - riverWL) > 1.2) {
+            // 显式分汊水道（dChan < 0）承担河—泽明水连通，须切穿天然河堤并随临河降水头同步下切水道床面以保持连续通航水深
+            double chanTargetBed = chanBed;
+            if (Double.isFinite(effChanLv) && chanLv - effChanLv > 1e-4) {
+                chanTargetBed = Math.min(chanBed, effChanLv - 1.15);
+            }
+            double cBed = Math.max(out - MAX_CHAN_CARVE, chanTargetBed);
+            if (Double.isFinite(riverWL) && Math.abs(effChanLv - riverWL) > 1.2) {
                 out = Math.min(out, out + (cBed - out) * hostBedFade);
             } else {
-                out = cBed;
+                out = Math.min(out, cBed);
             }
-        } else if (dChan >= 0.0 && dChan <= 10.0 && Double.isFinite(chanLv)) {
-            double cutBank = (containFloor(chanLv + 0.06) + 0.15) + dChan * 0.40;
-            if (cutBank < out) {
-                double wCut = (1.0 - sstep(4.0, 10.0, dChan)) * hostBedFade;
+        } else if (dChan >= 0.0 && dChan <= 10.0 && Double.isFinite(effChanLv)) {
+            double chanWetFade = (chanLv - effChanLv > 1e-4) ? sstep(-0.05, 0.35, effChanLv - out) : 1.0;
+            double cutBank = (containFloor(effChanLv + 0.06) + 0.15) + dChan * 0.40;
+            if (cutBank < out && chanWetFade > 1e-4) {
+                double wCut = (1.0 - sstep(4.0, 10.0, dChan)) * hostBedFade * chanWetFade;
                 out = out + (cutBank - out) * wCut;
             }
         }
@@ -255,8 +295,8 @@ public final class GreatMarshes {
         // 无围堰仅紧贴分汊水边/湿边 0..6 格微幅防子格噪点泄漏护槛（严格封顶 <= 1.2 格，且仅当 14m 粗网已闭合时生效）
         double dryHydroW = sstep(0.5, 4.5, riverEdge) * MacroHydro.lakeProtectFade(x, z, out, 2.5);
         if (dryHydroW > 1e-4 && out >= SEA - 4.0) {
-            if (dChan >= 0.0 && dChan <= CHAN_BANK_MARGIN && Double.isFinite(chanLv)) {
-                double refLv = domVal > 0.1 ? Math.max(chanLv, localWL) : chanLv;
+            if (dChan >= 0.0 && dChan <= CHAN_BANK_MARGIN && Double.isFinite(effChanLv)) {
+                double refLv = domVal > 0.1 ? Math.max(effChanLv, effLocalWL) : effChanLv;
                 double minContain = containFloor(refLv) + 0.06;
                 double gap = minContain - out;
                 if (gap > 0.0 && gap <= MAX_LEVEE_LIFT) {
@@ -265,8 +305,8 @@ public final class GreatMarshes {
                     out += gap * wRim;
                 }
             }
-            if (distGrid > -1.0 && distGrid <= 6.0 && dChan >= 0.0 && hDepGrid >= containFloor(localWL) - 0.50) {
-                double minContain = containFloor(localWL) + 0.06;
+            if (distGrid > -1.0 && distGrid <= 6.0 && dChan >= 0.0 && hDepGrid >= containFloor(effLocalWL) - 0.50) {
+                double minContain = containFloor(effLocalWL) + 0.06;
                 double gap = minContain - out;
                 if (gap > 0.0 && gap <= MAX_LEVEE_LIFT) {
                     double wRim = sstep(-1.2, 0.0, distGrid) * (1.0 - sstep(3.8, 6.0, distGrid))
@@ -300,6 +340,11 @@ public final class GreatMarshes {
             wl = localWL;
         }
         if (Double.isNaN(wl) || finalBed >= wl - 1e-6) return Double.NaN;
+        double riverEdge = MacroHydro.riverEdgeDistance(x, z);
+        if (riverEdge <= 8.0) {
+            wl = riverDrawdownWL(x, z, wl, riverEdge);
+            if (finalBed >= wl - 1e-6) return Double.NaN;
+        }
         return wl;
     }
 

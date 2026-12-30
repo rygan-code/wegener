@@ -67,8 +67,8 @@ final class Creeks {
     static final double WALL = 0.85;         // 岸坡（< 1.0 缓坡防超限）
     static final double MARGIN = 79.0;       // 查询包围盒外扩（79 格：包络 ≥40 格深峡与 W_MAX=12 宽支溪，且严守 5×5 窗界）
     static final double TRACE_BOUND = 996.0;   // 全域统一 5×5 窗可达包络半径（总追迹+海岸延伸 <= 900 + 79 MARGIN + ~17 蜿蜒 = 996 < 2*CELL = 1024）
-    static final int MTN_MAX_STEPS = MAX_STEPS; // 与 MAX_STEPS 统一（36 * 24 = 864 格，受 bound5x5 严控在 5×5 查询窗内）
-    static final double MTN_TRACE_BOUND = TRACE_BOUND; // 与 TRACE_BOUND 统一
+    static final int MTN_MAX_STEPS = 42;       // 山地溪安全追迹步数（42 * 24 = 1008 格，与 OUT_STEPS=42 同级并受 bound5x5 + SAFE_5X5_PAD 严控于 5×5 窗内）
+    static final double MTN_TRACE_BOUND = 1120.0; // 山地溪可达包络半径（<= 1008 + 16 海岸余量 + 79 MARGIN + ~17 蜿蜒）
     static final double SAFE_5X5_PAD = MARGIN + 48.0; // 127 格安全内边距（保证 5×5 查询窗内 [cx-2..cx+3] 外扩与摆动绝不越出 ring<=2 窗）
     static final double HW_MAX_REACH = 420.0;  // 干流源头山区支流最大放源半径
     static final double HW_LOW_REACH = 680.0;  // 河源普通支流实际最大包络（164 + 16*STEP + 132）
@@ -424,6 +424,48 @@ final class Creeks {
             return eff().length == 0;
         }
 
+        private boolean passesStage2Geometry(double[] gs, double end) {
+            int n = xs.length;
+            if (n < 2) return true;
+            int iStart = fromLake ? 1 : 0;
+            int iEnd = (into == null && n >= 3) ? n - 2 : n - 1;
+            if (iEnd < iStart) return true;
+            boolean alpineHead = gs[iStart] >= 150.0;
+            double bfTol = alpineHead ? 1.0 : 2.0;
+            double cutLim = 12.0;
+            double bfRunMin = Double.POSITIVE_INFINITY;
+            double bfFirstLand = Double.NaN, bfLastLand = Double.NaN;
+            for (int i = iStart; i <= iEnd; i++) {
+                double bf = gs[i];
+                boolean inMacroWater = !Double.isNaN(MacroHydro.waterLevelRaw(xs[i], zs[i]));
+                if (!inMacroWater) {
+                    if (Double.isNaN(bfFirstLand)) {
+                        bfFirstLand = bf;
+                        if (!fromLake && end > SEA + 0.5 && bf < end + INSET) return false;
+                    }
+                    bfLastLand = bf;
+                    if (end > SEA + 0.5 && bf < end - bfTol) return false;
+                    if (bf < bfRunMin) {
+                        bfRunMin = bf;
+                    } else if (bf - bfRunMin > cutLim) {
+                        return false;
+                    }
+                }
+            }
+            if (Double.isFinite(bfFirstLand) && Double.isFinite(bfLastLand) && bfLastLand > bfFirstLand + 2.0) {
+                return false;
+            }
+            if (!fromLake && gs[1] > gs[0] + 0.5 && estimateKarstBaseQ(gs[0]) <= 0.0) {
+                double hdx = xs[1] - xs[0], hdz = zs[1] - zs[0];
+                double hdl = hypotFast(hdx, hdz);
+                if (hdl > 1e-6) {
+                    double hBack16 = MacroErosion.baseFinal(xs[0] - 16.0 * hdx / hdl, zs[0] - 16.0 * hdz / hdl);
+                    if (hBack16 < gs[0] - 4.0) return false;
+                }
+            }
+            return true;
+        }
+
         double[] eff() {
             double[] e = eff;
             if (e != null) return e;
@@ -490,56 +532,9 @@ final class Creeks {
                 gs[i] = g0;
             }
             // Stage-2 惰性低向高倒汇/穿岭/崖边反爬兜底剔除（高山已直接沿 Stage-2 追踪，此处作重力与背崖安全网，放行已入河/湖深槽的汇口末节点）
-            if (n >= 2) {
-                int iStart = fromLake ? 1 : 0;
-                int iEnd = (into == null && n >= 3) ? n - 2 : n - 1;
-                if (iEnd >= iStart) {
-                    boolean alpineHead = gs[iStart] >= 150.0;
-                    double bfTol = alpineHead ? 1.0 : 2.0;
-                    double cutLim = 12.0;
-                    double bfRunMin = Double.POSITIVE_INFINITY;
-                    double bfFirstLand = Double.NaN, bfLastLand = Double.NaN;
-                    for (int i = iStart; i <= iEnd; i++) {
-                        double bf = gs[i];
-                        boolean inMacroWater = !Double.isNaN(MacroHydro.waterLevelRaw(xs[i], zs[i]));
-                        if (!inMacroWater) {
-                            if (Double.isNaN(bfFirstLand)) {
-                                bfFirstLand = bf;
-                                if (!fromLake && end > SEA + 0.5 && bf < end + INSET) {
-                                    this.eff = INVALID_EFF;
-                                    return INVALID_EFF;
-                                }
-                            }
-                            bfLastLand = bf;
-                            if (end > SEA + 0.5 && bf < end - bfTol) {
-                                this.eff = INVALID_EFF;
-                                return INVALID_EFF;
-                            }
-                            if (bf < bfRunMin) {
-                                bfRunMin = bf;
-                            } else if (bf - bfRunMin > cutLim) {
-                                this.eff = INVALID_EFF;
-                                return INVALID_EFF;
-                            }
-                        }
-                    }
-                    if (Double.isFinite(bfFirstLand) && Double.isFinite(bfLastLand) && bfLastLand > bfFirstLand + 2.0) {
-                        this.eff = INVALID_EFF;
-                        return INVALID_EFF;
-                    }
-                    // 非湖非喀斯特源头背崖反爬护栏：若源头正背侧 16m 陡降成深崖且首段反向上坡，判定为残余跨脊源头予以剔除
-                    if (!fromLake && gs[1] > gs[0] + 0.5 && estimateKarstBaseQ(gs[0]) <= 0.0) {
-                        double hdx = xs[1] - xs[0], hdz = zs[1] - zs[0];
-                        double hdl = hypotFast(hdx, hdz);
-                        if (hdl > 1e-6) {
-                            double hBack16 = MacroErosion.baseFinal(xs[0] - 16.0 * hdx / hdl, zs[0] - 16.0 * hdz / hdl);
-                            if (hBack16 < gs[0] - 4.0) {
-                                this.eff = INVALID_EFF;
-                                return INVALID_EFF;
-                            }
-                        }
-                    }
-                }
+            if (!passesStage2Geometry(gs, end)) {
+                this.eff = INVALID_EFF;
+                return INVALID_EFF;
             }
             double[] rawSlp = new double[n];
             for (int i = 0; i < n; i++) {
@@ -1890,7 +1885,8 @@ final class Creeks {
             SeedEntry[] prev = st.seeds.putIfAbsent(k, hwOnly);
             return prev != null ? prev : hwOnly;
         }
-        double normalBound = TRACE_BOUND;
+        boolean mtnFlank = isMtnFlankCell(ccx, ccz, mtnF);
+        double normalBound = mtnFlank ? MTN_TRACE_BOUND : TRACE_BOUND;
         List<SeedEntry> list = new ArrayList<>(n + vSprings.size() + 6);
         for (int i = 0; i < n; i++) {
             double sx = cx * CELL + hash01(st.seed, cx, cz, 2 * i + 1) * CELL;
@@ -2548,15 +2544,16 @@ final class Creeks {
             }
         }
         boolean mtnFlank = isMtnFlankCell(ccx, ccz, mtnF);
+        int seedSteps = mtnFlank ? MTN_MAX_STEPS : MAX_STEPS;
         for (int i = 0; i < n; i++) {
             double sx = cx * CELL + hash01(state.seed, cx, cz, 2 * i + 1) * CELL;
             double sz = cz * CELL + hash01(state.seed, cx, cz, 2 * i + 2) * CELL;
-            Creek cr = trace(state, sx, sz, cx * 1_000_003L + cz * 7919L + i, out, cx, cz, extCells, MAX_STEPS, null, null, null, null, Double.NaN, mtnFlank, effP);
+            Creek cr = trace(state, sx, sz, cx * 1_000_003L + cz * 7919L + i, out, cx, cz, extCells, seedSteps, null, null, null, null, Double.NaN, mtnFlank, effP);
             add(out, cr, cx, cz);
         }
         for (double[] sp : vSprings) {
             Creek cr = trace(state, sp[0], sp[1], Double.doubleToRawLongBits(sp[2]),
-                out, cx, cz, extCells, MAX_STEPS, null, null, null, null, Double.NaN, mtnFlank, effP);
+                out, cx, cz, extCells, seedSteps, null, null, null, null, Double.NaN, mtnFlank, effP);
             add(out, cr, cx, cz);
         }
         // 0080q 湖的出流溪：本格内（4 个 256 小湖单元）抽到出流、过了宏观预筛的候选湖，以出口为溪源（按 Budyko 水分盈余放行寒带）。
@@ -2697,7 +2694,9 @@ final class Creeks {
         double[] xs = new double[stepCap + 24], zs = new double[stepCap + 24], hs = new double[stepCap + 24];
         int n = 0;
         double dx = 0, dz = 0, lvMin = h - INSET, join = Double.NaN;
-        double cutMax = MAX_CUT + (MAX_CUT_MTN - MAX_CUT) * Math.max(0, Math.min(1, (h - 140) / 100));   // 0086 按溪源高度
+        // 与 Stage-2 终验 cutLim = 12.0 严格同口径（含 INSET=0.25 即沿程爬升 <= 11.75m），
+        // 杜绝追踪期放行 12..15m 穿脊溪沦为僵尸溪并连坐下游正常支流
+        double cutMax = MAX_CUT;
         Creek into = null;
         int intoSeg = 0;
         double intoT = 0;
@@ -2852,12 +2851,13 @@ final class Creeks {
                 if (aimTarget == null && (mtnTrace || h > SEA + 12.0)) {
                     int cdirSpill = MacroHydro.cellDir(x, z);
                     boolean cdirDownOk = false;
+                    double hMidC = Double.POSITIVE_INFINITY;
                     if (cdirSpill >= 0 && cdirSpill <= 7) {
                         int[] nbC = MacroErosion.NB8[cdirSpill];
                         double nblC = Math.sqrt(nbC[0] * nbC[0] + nbC[1] * nbC[1]);
                         double uxC = nbC[0] / nblC, uzC = nbC[1] / nblC;
-                        double hMidC = dirSurf(state, snap(x + uxC * 64.0), snap(z + uzC * 64.0));
-                        if (hMidC <= lvMin + cutMax * 0.80) {
+                        hMidC = dirSurf(state, snap(x + uxC * 64.0), snap(z + uzC * 64.0));
+                        if (hMidC <= lvMin + Math.min(11.5, cutMax * 0.80)) {
                             double hFarC = dirSurf(state, snap(x + uxC * 112.0), snap(z + uzC * 112.0));
                             if (hFarC < h - 1.50) {
                                 cdirDownOk = true;
@@ -2867,8 +2867,10 @@ final class Creeks {
                     if (!cdirDownOk) {
                         double bestScore = Double.POSITIVE_INFINITY;
                         double bestFar = Double.POSITIVE_INFINITY;
+                        double bestRim = Double.POSITIVE_INFINITY;
                         double bestUx = 0.0, bestUz = 0.0;
-                        double cutLimSpill = lvMin + cutMax * 0.80;
+                        // 溢流鞍部探测严格守住 <= 11.5m 不穿山梁红线，且在 48/96/160m 三圈寻最低天然溢流垭口，避免 cdir 强推溪流爬山壁
+                        double rimLimSpill = lvMin + Math.min(11.5, cutMax * 0.80);
                         boolean hasPrevDir = step > 0 && (dx * dx + dz * dz) > 1e-6;
                         for (int pass = 0; pass < 2 && !hasSpillDir; pass++) {
                             for (int k = 0; k < 8; k++) {
@@ -2877,31 +2879,51 @@ final class Creeks {
                                 double ux = nb[0] / nbl, uz = nb[1] / nbl;
                                 boolean backDir = hasPrevDir && (ux * dx + uz * dz) < -0.35;
                                 if ((pass == 0) == backDir) continue;
-                                double hMid = dirSurf(state, snap(x + ux * 64.0), snap(z + uz * 64.0));
-                                if (hMid > cutLimSpill) continue;
-                                double hFar = dirSurf(state, snap(x + ux * 112.0), snap(z + uz * 112.0));
-                                double score = hFar + 0.35 * Math.max(0.0, hMid - h);
+                                double h48 = dirSurf(state, snap(x + ux * 48.0), snap(z + uz * 48.0));
+                                if (h48 > rimLimSpill) continue;
+                                double h96 = dirSurf(state, snap(x + ux * 96.0), snap(z + uz * 96.0));
+                                double rimH = Math.max(h48, h96);
+                                if (rimH > rimLimSpill) continue;
+                                double hFar = dirSurf(state, snap(x + ux * 160.0), snap(z + uz * 160.0));
+                                double score = hFar + 0.50 * Math.max(0.0, rimH - h);
                                 if (score < bestScore) {
                                     bestScore = score;
                                     bestFar = hFar;
+                                    bestRim = rimH;
                                     bestUx = ux;
                                     bestUz = uz;
                                 }
                             }
-                            if (bestFar < h - 0.50) {
+                            if (bestFar < h - 0.50
+                                    || (mtnTrace && bestRim <= rimLimSpill && hMidC > bestRim + 4.0)) {
                                 spillUx = bestUx;
                                 spillUz = bestUz;
                                 hasSpillDir = true;
                             }
                         }
+                        if (mtnTrace && !hasSpillDir && hMidC > lvMin + 12.0) {
+                            stuck = true;
+                            break;
+                        }
                     }
                 }
             }
-            // 方向用廉价面（见 dirSurf），取样点吸附到 8 格格点（相邻溪/相邻步复用）
-            double px = snap(x), pz = snap(z), s0 = dirSurf(state, px, pz);
-            double gx = dirSurf(state, px + GRAD, pz) - s0;
-            double gz = dirSurf(state, px, pz + GRAD) - s0;
+            // 方向用廉价面（见 dirSurf）：平原吸附 8m 格点；山地深切窄 V 谷改用 16m 对齐的 ±16m 对称中心差分，
+            // 直接命中 Stage-2 16m FastScape 格网节点（消除 +24m 单侧差分横弹并使相邻步/相邻溪高效复用缓存）
+            double px = mtnTrace ? snap16(x) : snap(x), pz = mtnTrace ? snap16(z) : snap(z);
+            double gx, gz, gradSpan;
+            if (mtnTrace) {
+                gx = dirSurf(state, px + 16.0, pz) - dirSurf(state, px - 16.0, pz);
+                gz = dirSurf(state, px, pz + 16.0) - dirSurf(state, px, pz - 16.0);
+                gradSpan = 32.0;
+            } else {
+                double s0 = dirSurf(state, px, pz);
+                gx = dirSurf(state, px + GRAD, pz) - s0;
+                gz = dirSurf(state, px, pz + GRAD) - s0;
+                gradSpan = GRAD;
+            }
             double gl = Math.sqrt(gx * gx + gz * gz);
+            double localSlope = gl / gradSpan;
             double nx, nz;
             if (gl < 1e-6) {
                 if (yazooSteer && yazooFd != null) {
@@ -2968,7 +2990,11 @@ final class Creeks {
             if (!spillSteered && cdir >= 0 && cdir <= 7) {
                 int[] dd = MacroErosion.NB8[cdir];
                 double dl = Math.sqrt(dd[0] * dd[0] + dd[1] * dd[1]);
-                double wc = spillFrom >= 0 ? 1.0 : 1.0 / (1.0 + (gl / GRAD) / FLAT_SLOPE);
+                double wc = spillFrom >= 0 ? 1.0 : 1.0 / (1.0 + localSlope / FLAT_SLOPE);
+                if (spillFrom < 0 && mtnTrace && localSlope > 0.04) {
+                    // 深切 V 谷中粗格 D8 方向常斜穿峡谷陡壁，随局地细坡度平滑收弱横向拉扯，贴真实谷底顺坡下行
+                    wc *= 1.0 - 0.85 * sstep01((localSlope - 0.04) / 0.14);
+                }
                 if (spillFrom < 0 && foldW > 0.20) {
                     wc *= 1.0 - 0.65 * sstep01((foldW - 0.20) / 0.45);
                 }
@@ -2985,7 +3011,7 @@ final class Creeks {
                            - com.wegener.terrain.macro.MacroTerrain.height(x, z - 48.0);
                 double mgl = Math.sqrt(mgx * mgx + mgz * mgz);
                 if (mgl > 1e-4) {
-                    double wc = spillFrom >= 0 ? 1.0 : 1.0 / (1.0 + (gl / GRAD) / FLAT_SLOPE);
+                    double wc = spillFrom >= 0 ? 1.0 : 1.0 / (1.0 + localSlope / FLAT_SLOPE);
                     nx = (1 - wc) * nx + wc * (-mgx / mgl);
                     nz = (1 - wc) * nz + wc * (-mgz / mgl);
                     double l = Math.sqrt(nx * nx + nz * nz);
@@ -3078,9 +3104,10 @@ final class Creeks {
                 double yl = Math.sqrt(yx * yx + yz * yz);
                 if (yl > 1e-6) { nx = yx / yl; nz = yz / yl; }
             }
-            if (step > 0) {                                   // 惯性：溪不急转（0080m：0.35→0.5——窄 V 谷里每步在两壁间来回翻，走成锯齿）
-                nx = 0.5 * nx + 0.5 * dx;
-                nz = 0.5 * nz + 0.5 * dz;
+            if (step > 0) {                                   // 惯性：溪不急转；陡峭窄 V 谷弯道略降惯性避免冲上对岸谷壁
+                double inert = (mtnTrace && localSlope > 0.14) ? 0.32 : 0.50;
+                nx = (1.0 - inert) * nx + inert * dx;
+                nz = (1.0 - inert) * nz + inert * dz;
                 double l = Math.sqrt(nx * nx + nz * nz);
                 if (l < 1e-6) return null;
                 nx /= l; nz /= l;
@@ -3090,7 +3117,7 @@ final class Creeks {
             double ca = Math.cos(ang), sa = Math.sin(ang);
             double rx = nx * ca - nz * sa, rz = nx * sa + nz * ca;
             dx = rx; dz = rz;
-            double st = (gl / (2 * GRAD) > 0.15 && !yazooSteer) ? STEP * 0.5 : STEP;   // 陡坡减半步长（不越过窄谷底）
+            double st = (((mtnTrace ? localSlope : (gl / (2 * GRAD))) > 0.15) && !yazooSteer) ? STEP * 0.5 : STEP;   // 陡坡减半步长（不越过窄谷底）
             double nextX = x + rx * st, nextZ = z + rz * st;
             if (bound5x5 && (nextX < minSafeX || nextX > maxSafeX || nextZ < minSafeZ || nextZ > maxSafeZ)) {
                 break;
@@ -3414,6 +3441,10 @@ final class Creeks {
             double endLv = into != null ? into.approxLevelAt(intoSeg, intoT) : join;
             if (endLv > headCapLv - 0.02 || join > headCapLv - 0.02) return null;
         }
+        // 零 baseFinal 开销的追踪期净爬升早筛：防止上坡僵尸溪进入 out 后被后续正常支流并入而连坐失效
+        int iSChk = head != null ? 1 : 0;
+        int iEChk = (into == null && n >= 3) ? n - 2 : n - 1;
+        if (iEChk > iSChk && hs[iEChk] > hs[iSChk] + 2.0) return null;
         double[] lv = new double[n];
         double cur = Double.MAX_VALUE;
         for (int i = 0; i < n; i++) {
@@ -3465,6 +3496,7 @@ final class Creeks {
     }
 
     static double snap(double v) { return Math.floor(v / 8 + 0.5) * 8; }
+    static double snap16(double v) { return Math.floor(v * 0.0625 + 0.5) * 16.0; }
 
     /** 离 (x,z) MERGE_D 以内的先前溪线（本格先追出的 + 0126 8 邻域高优先级邻格的）上的最近点：{那条溪, {x, z, 廉价面水位, 段号, 段内参数}}，没有则 null。 */
     private static Object[] nearCreek(State st, List<Creek> cs, int cx, int cz, Creek[][] extCells,

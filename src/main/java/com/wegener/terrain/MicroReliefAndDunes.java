@@ -458,9 +458,11 @@ final class MicroReliefAndDunes {
     private static double orientedDuneWave(long s, double x, double z, double ux, double uz, double posMode, double fetch) {
         double along = x * ux + z * uz;
         double cross = -x * uz + z * ux;
-        double aWarp = along + 34.0 * fbm(s ^ 0xD04E1L, x, z, 210.0, 2, 0.5)
-                             + 8.0 * fbm(s ^ 0xD04E3L, x, z, 80.0, 2, 0.5);
-        double phase = (aWarp / 126.0) * (2.0 * Math.PI);
+        // 沙丘脊线弯曲以垂直风向（cross）横向蜿蜒为主，顺风向仅留极长尺度缓变，杜绝顺风向波距挤压击穿干沙 32°–34° 安息角；
+        // 主波长 160 格匹配 15–20 格巨型沙丘真实长高比（λ/H ≈ 8–10），在保留沙丘高度的同时令理论滑落面坡度全局有界。
+        double aWarp = along + 26.0 * fbm(s ^ 0xD04E1L, along * 0.18, cross, 220.0, 2, 0.5)
+                             + 6.0 * fbm(s ^ 0xD04E3L, along * 0.18, cross, 96.0, 2, 0.5);
+        double phase = (aWarp / 160.0) * (2.0 * Math.PI);
         double wave = Math.sin(phase) + 0.28 * Math.sin(2.0 * phase) + 0.04 * Math.sin(3.0 * phase);
         double trainEnv = 0.45 + 0.55 * sstep(-0.55, 0.65, fbm(s ^ 0xD04E2L, along * 0.65, cross * 1.15, 220.0, 2, 0.5));
         double symAmp = 4.4 + 3.6 * fetch;

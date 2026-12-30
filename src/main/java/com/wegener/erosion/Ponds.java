@@ -1250,7 +1250,8 @@ final class Ponds {
                 // 融合下坡沉底与谷底尺度（±24m / ±12..16m）陡坡/凸脊预筛（全 4m 格网对齐复用缓存，单次淘汰 >90% 山坡无效候选）
                 double sx0 = Math.rint(cx * 0.25) * 4.0, sz0 = Math.rint(cz * 0.25) * 4.0;
                 double h0 = MacroTerrain.heightMacro(sx0, sz0);
-                if (h0 < SEA + 6.0 || h0 > 240.0) continue;
+                if (h0 < SEA + 6.0 || h0 > 265.0) continue;
+                if (h0 > 235.0 && MacroClimate.lgmGlacierMassBalance(sx0, sz0, h0) >= 0.0) continue;
                 double hE24 = MacroTerrain.heightMacro(sx0 + 24.0, sz0);
                 double hW24 = MacroTerrain.heightMacro(sx0 - 24.0, sz0);
                 double hS24 = MacroTerrain.heightMacro(sx0, sz0 + 24.0);
@@ -1273,7 +1274,8 @@ final class Ponds {
                         moved = true;
                     }
                 }
-                if (h0 < SEA + 6.0 || h0 > 230.0) continue;
+                if (h0 < SEA + 6.0 || h0 > 255.0) continue;
+                if (h0 > 230.0 && MacroClimate.lgmGlacierMassBalance(sx0, sz0, h0) >= 0.0) continue;
                 double dr = Math.max(12.0, Math.rint(1.1 * r * 0.25) * 4.0);
                 double hE, hW, hS, hN;
                 if (!moved && dr >= 20.0) {
@@ -1680,9 +1682,18 @@ final class Ponds {
             * sstep((p - 0.30) / 0.20)
             * 1.20;
 
-        // 7) 丘陵与中山凹谷小水潭（仅限真山地/丘陵 mtn>=10，避免无山高原渗漏；严控冰蚀盾地重叠并避让高山冰斗区）
+        // 7) 丘陵与中山凹谷小水潭（仅限真山地/丘陵 mtn>=10；古冰川高山于 185..230 退让给冰斗湖，暖湿无冰川高山平滑延展至 ~255 且严守凹谷底校验）
         double vpHill = sstep((mtn - 10.0) / 16.0);
-        double vpAlt = 1.0 - sstep((hM - 185.0) / 45.0);
+        double vpAlt;
+        if (hM <= 185.0) {
+            vpAlt = 1.0;
+        } else {
+            double lgmB = MacroClimate.lgmGlacierMassBalance(x, z, hClim);
+            double glacW = sstep((lgmB + 600.0) / 900.0);
+            double glacAlt = 1.0 - sstep((hM - 185.0) / 45.0);
+            double warmAlt = 1.0 - sstep((hM - 220.0) / 35.0);
+            vpAlt = warmAlt + (glacAlt - warmAlt) * glacW;
+        }
         double vpShieldDamp = 1.0 - 0.55 * sstep((out6[GEN_GLACIAL_SHIELD] - 0.30) / 0.60);
         out6[GEN_VALLEY_POOL] = wet * iceFreeSummer * sstep((p - 0.14) / 0.16)
             * vpHill * vpAlt * vpShieldDamp * 0.20;
@@ -1827,7 +1838,8 @@ final class Ponds {
         }
         if (gen == GEN_VALLEY_POOL) {
             double hM = MacroTerrain.heightMacro(cx, cz);
-            return hM >= SEA + 6.0 && hM <= 230.0 && MacroTerrain.geology(cx, cz)[0] >= 10.0;
+            if (hM < SEA + 6.0 || hM > 255.0 || MacroTerrain.geology(cx, cz)[0] < 10.0) return false;
+            return hM <= 230.0 || MacroClimate.lgmGlacierMassBalance(cx, cz, hM) < 0.0;
         }
         return true;
     }
