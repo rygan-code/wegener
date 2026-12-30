@@ -49,6 +49,34 @@ public final class WegenerConfig {
         return specsRegistered ? Specs.cloudHeight() : 344;
     }
 
+    public static boolean enableSeasons() {
+        return specsRegistered ? Specs.enableSeasons() : true;
+    }
+
+    public static int daysPerYear() {
+        return specsRegistered ? Specs.daysPerYear() : 96;
+    }
+
+    public static boolean enableCropSeasons() {
+        return specsRegistered ? Specs.enableCropSeasons() : true;
+    }
+
+    public static boolean autoYieldToSeasonMods() {
+        return specsRegistered ? Specs.autoYieldToSeasonMods() : true;
+    }
+
+    public static boolean seasonalFoliageTint() {
+        return specsRegistered ? Specs.seasonalFoliageTint() : true;
+    }
+
+    public static boolean seasonalWinterFog() {
+        return specsRegistered ? Specs.seasonalWinterFog() : true;
+    }
+
+    public static boolean seasonalLeafParticles() {
+        return specsRegistered ? Specs.seasonalLeafParticles() : true;
+    }
+
     /** 隔离持有 NeoForge {@code ModConfigSpec} 实例，仅在 NeoForge 运行期注册配置时加载。 */
     public static final class Specs {
         private Specs() {}
@@ -59,6 +87,10 @@ public final class WegenerConfig {
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue enableVolcanoBlazeSpawns;
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue enableHighAltitudeWaterSpawns;
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue giveStarterHandbook;
+            public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue enableSeasons;
+            public final net.neoforged.neoforge.common.ModConfigSpec.IntValue daysPerYear;
+            public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue enableCropSeasons;
+            public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue autoYieldToSeasonMods;
 
             Common(net.neoforged.neoforge.common.ModConfigSpec.Builder builder) {
                 builder.push("distant_horizons");
@@ -84,6 +116,21 @@ public final class WegenerConfig {
                     .comment("Give each player a starter Geology Handbook once upon first joining a Wegener world.")
                     .define("giveStarterHandbook", true);
                 builder.pop();
+
+                builder.push("seasons");
+                this.enableSeasons = builder
+                    .comment("Enable Wegener's EBM 24-solar-term Four Seasons runtime (opposite hemispheres, land-sea lag, dynamic snow/ice & wet/dry precipitation).")
+                    .define("enableSeasons", true);
+                this.daysPerYear = builder
+                    .comment("Minecraft days per full astronomical year (default: 96 = 24 days/season, 4 days/solar term; range: 24..384).")
+                    .defineInRange("daysPerYear", 96, 24, 384);
+                this.enableCropSeasons = builder
+                    .comment("Enable mild 3-guild thermal growth rates for outdoor crops and saplings (never kills crops; glass roof + light >= 10 forms a +18C greenhouse; bonemeal always works).")
+                    .define("enableCropSeasons", true);
+                this.autoYieldToSeasonMods = builder
+                    .comment("Automatically yield built-in seasons when third-party season mods (e.g. Serene Seasons) are detected.")
+                    .define("autoYieldToSeasonMods", true);
+                builder.pop();
             }
         }
 
@@ -92,6 +139,9 @@ public final class WegenerConfig {
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue showSurveyHudCard;
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue suppressExperimentalWorldWarning;
             public final net.neoforged.neoforge.common.ModConfigSpec.IntValue cloudHeight;
+            public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue seasonalFoliageTint;
+            public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue seasonalWinterFog;
+            public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue seasonalLeafParticles;
 
             Client(net.neoforged.neoforge.common.ModConfigSpec.Builder builder) {
                 builder.push("ui");
@@ -110,6 +160,15 @@ public final class WegenerConfig {
                 this.cloudHeight = builder
                     .comment("Overworld cloud layer Y level for Wegener tall worlds (default: 344, range: 192..480).")
                     .defineInRange("cloudHeight", 344, 192, 480);
+                this.seasonalFoliageTint = builder
+                    .comment("Enable physics-driven seasonal grass and foliage colors (golden autumn birch, amber/rust oak, dry/wet savanna & evergreen conifers).")
+                    .define("seasonalFoliageTint", true);
+                this.seasonalWinterFog = builder
+                    .comment("Enable restrained winter frost-mist fog in cold snow-covered zones to soften transitions to static Distant Horizons LODs.")
+                    .define("seasonalWinterFog", true);
+                this.seasonalLeafParticles = builder
+                    .comment("Enable subtle client-side autumn drifting leaf particles beneath cooling temperate deciduous canopies.")
+                    .define("seasonalLeafParticles", true);
                 builder.pop();
             }
         }
@@ -169,6 +228,34 @@ public final class WegenerConfig {
 
         static int cloudHeight() {
             return CLIENT_SPEC.isLoaded() ? CLIENT.cloudHeight.get() : 344;
+        }
+
+        static boolean enableSeasons() {
+            return COMMON_SPEC.isLoaded() ? COMMON.enableSeasons.get() : true;
+        }
+
+        static int daysPerYear() {
+            return COMMON_SPEC.isLoaded() ? COMMON.daysPerYear.get() : 96;
+        }
+
+        static boolean enableCropSeasons() {
+            return COMMON_SPEC.isLoaded() ? COMMON.enableCropSeasons.get() : true;
+        }
+
+        static boolean autoYieldToSeasonMods() {
+            return COMMON_SPEC.isLoaded() ? COMMON.autoYieldToSeasonMods.get() : true;
+        }
+
+        static boolean seasonalFoliageTint() {
+            return CLIENT_SPEC.isLoaded() ? CLIENT.seasonalFoliageTint.get() : true;
+        }
+
+        static boolean seasonalWinterFog() {
+            return CLIENT_SPEC.isLoaded() ? CLIENT.seasonalWinterFog.get() : true;
+        }
+
+        static boolean seasonalLeafParticles() {
+            return CLIENT_SPEC.isLoaded() ? CLIENT.seasonalLeafParticles.get() : true;
         }
     }
 }

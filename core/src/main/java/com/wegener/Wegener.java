@@ -2,6 +2,10 @@ package com.wegener;
 
 import com.mojang.logging.LogUtils;
 import com.wegener.debug.WegenerMapCommand;
+import com.wegener.season.WegenerSeasonAttachments;
+import com.wegener.season.WegenerSeasonChunkSync;
+import com.wegener.season.WegenerSeasonCropEvents;
+import com.wegener.season.WegenerSeasonManager;
 import com.wegener.worldgen.WegenerClientEvents;
 import com.wegener.worldgen.WegenerClimateSync;
 import com.wegener.worldgen.WegenerStructureRules;
@@ -41,11 +45,19 @@ public final class Wegener {
         WegenerWorldGen.BIOME_SOURCES.register(modEventBus);
         WegenerWorldGen.PLACEMENT_MODIFIER_TYPES.register(modEventBus);
         WegenerWorldGen.FEATURES.register(modEventBus);
+        WegenerSeasonAttachments.ATTACHMENT_TYPES.register(modEventBus);
         NeoForge.EVENT_BUS.addListener(WegenerMapCommand::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(com.wegener.worldgen.WegenerSpawn::onCreateSpawn);   // 0080t 出生点落在魏格纳陆地上
         NeoForge.EVENT_BUS.addListener(WegenerClimateSync::onPlayerLoggedIn);
         NeoForge.EVENT_BUS.addListener(WegenerClimateSync::onPlayerChangedDimension);
         NeoForge.EVENT_BUS.addListener(WegenerClimateSync::onPlayerRespawn);
+        NeoForge.EVENT_BUS.addListener(WegenerSeasonManager::onLevelTickPost);
+        NeoForge.EVENT_BUS.addListener(WegenerSeasonChunkSync::onChunkLoad);
+        NeoForge.EVENT_BUS.addListener(WegenerSeasonChunkSync::onChunkUnload);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST, WegenerSeasonCropEvents::onBonemealMark);
+        NeoForge.EVENT_BUS.addListener(WegenerSeasonCropEvents::onCropGrowPre);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGH, WegenerSeasonCropEvents::onSaplingGrow);
+        NeoForge.EVENT_BUS.addListener(WegenerSeasonCropEvents::onEntityPlacePlant);
         NeoForge.EVENT_BUS.addListener(WegenerTreeEvents::onBlockGrowFeature);
         NeoForge.EVENT_BUS.addListener(com.wegener.worldgen.WegenerBonemealEvents::onBonemeal);
         NeoForge.EVENT_BUS.addListener(com.wegener.worldgen.WegenerVolcanoMobEvents::onSpawnPlacementCheck);
@@ -58,6 +70,9 @@ public final class Wegener {
             WegenerClientEvents.register(modEventBus, modContainer);
         }
         WegenerWorldLifecycle.setRuntimeCacheHook(() -> {
+            WegenerSeasonManager.clearRuntimeState();
+            WegenerSeasonChunkSync.clearQueue();
+            WegenerSeasonCropEvents.clearRuntimeState();
             WegenerStructureRules.onServerStopped();
             com.wegener.worldgen.WegenerFeatureFilters.clearCache();
             com.wegener.worldgen.WegenerBiomeSource.clearState();

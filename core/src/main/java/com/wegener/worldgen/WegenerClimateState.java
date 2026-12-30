@@ -13,6 +13,26 @@ public final class WegenerClimateState {
     private static volatile boolean syncedByClientPacket = false;
     private static volatile boolean localServerRunning = false;
     private static final ThreadLocal<Integer> NON_WEGENER_DEPTH = new ThreadLocal<>();
+    private static final ThreadLocal<Integer> WORLDGEN_SEASON_GUARD_DEPTH = new ThreadLocal<>();
+
+    public static void enterStaticWorldGenSeasonGuard() {
+        Integer d = WORLDGEN_SEASON_GUARD_DEPTH.get();
+        WORLDGEN_SEASON_GUARD_DEPTH.set(d == null ? 1 : d + 1);
+    }
+
+    public static void exitStaticWorldGenSeasonGuard() {
+        Integer d = WORLDGEN_SEASON_GUARD_DEPTH.get();
+        if (d == null || d <= 1) {
+            WORLDGEN_SEASON_GUARD_DEPTH.remove();
+        } else {
+            WORLDGEN_SEASON_GUARD_DEPTH.set(d - 1);
+        }
+    }
+
+    public static boolean isStaticWorldGenSeasonGuard() {
+        Integer d = WORLDGEN_SEASON_GUARD_DEPTH.get();
+        return d != null && d > 0;
+    }
 
     public static void enterNonWegenerBiomeCall() {
         Integer d = NON_WEGENER_DEPTH.get();

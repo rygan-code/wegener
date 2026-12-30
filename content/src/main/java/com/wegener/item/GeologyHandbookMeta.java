@@ -9,7 +9,7 @@ import java.util.Map;
  */
 public final class GeologyHandbookMeta {
 
-    public static final int PAGE_COUNT = 32;
+    public static final int PAGE_COUNT = 34;
     public static final int SPREAD_COUNT = PAGE_COUNT / 2;
     /** 封面跨页索引（位于双页摊开 0..SPREAD_COUNT-1 之前的合上皮质精装封面）。 */
     public static final int COVER_SPREAD = -1;
@@ -51,7 +51,7 @@ public final class GeologyHandbookMeta {
         new ChapterTab(3, "book.wegener.handbook.tab.warm",      6,  7),
         new ChapterTab(4, "book.wegener.handbook.tab.cold",      8, 11),
         new ChapterTab(5, "book.wegener.handbook.tab.ores",     12, 13),
-        new ChapterTab(6, "book.wegener.handbook.tab.survival", 14, 15)
+        new ChapterTab(6, "book.wegener.handbook.tab.survival", 14, 16)
     );
 
     /** 首页右页交互式视觉目录 11 条快捷跳转项。 */

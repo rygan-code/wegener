@@ -391,6 +391,25 @@ public final class MacroClimate {
         return (u >= 0.0 ? 1.0 : -1.0) * eqFade * polFade;
     }
 
+    /**
+     * 判定坐标 {@code z} 是否位于北半球（Minecraft -Z 朝北，{@code u <= 0} 为北半球，{@code u > 0} 为南半球）。
+     */
+    public static boolean isNorthernHemisphere(double z) {
+        double tz = wrapLat(z + latPhase());
+        return tz <= LAT_PERIOD * 0.5;
+    }
+
+    /**
+     * 季节反相半球连续权重 ∈ [-1, +1]：北半球为 +1、南半球为 -1，在赤道 ±320 格（|u| < 0.04）内 $C^1$ 平滑过零。
+     * 驱动四季温度与双季降水跨赤道自然反转且零断崖。
+     */
+    public static double hemisphereBlend(double z) {
+        double tz = wrapLat(z + latPhase());
+        double u = (tz - LAT_PERIOD * 0.5) / (LAT_PERIOD * 0.5);
+        double eqFade = smooth01(Math.abs(u) / 0.04);
+        return (u <= 0.0 ? 1.0 : -1.0) * eqFade;
+    }
+
     /** 离 z=0 最近的赤道 z（门禁/探针按纬度反推窗口用，D5）。 */
     public static double equatorZ() {
         double z = wrapLat(LAT_PERIOD * 0.5 - latPhase());
@@ -2557,6 +2576,47 @@ public final class MacroClimate {
         double[] out = hMemo(st.epoch).wbOut;
         localClimateAt(x, z, hSurf, out);
         return out[2];
+    }
+
+    /**
+     * 四季瞬时微气候统一接口（只读、零堆分配、不回流任何世界生成阶段）：
+     * 基于 {@link #localClimateAt} 与 {@link WegenerSeasonMath} 计算给定北半球年相位 {@code northYearFrac ∈ [0, 1)} 下的实时状态：
+     * {@code out6 = {tInstant(°C), pInstantNorm(0..1), pInstantMm, tMeanLocal(°C), ampLocal(°C), hemBlend(-1..+1)}}。
+     */
+    public static void instantClimateAt(double x, double z, double hSurf, double northYearFrac, double[] out6) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        double[] lc = m.wbOut;
+        localClimateAt(x, z, hSurf, lc);
+        double tMean = lc[0];
+        double amp = lc[2];
+        double pSumMm = lc[3];
+        double pWinMm = lc[4];
+        double cont = m.co[3];
+        double hem = hemisphereBlend(z);
+        double tInst = WegenerSeasonMath.instantTemperature(tMean, amp, northYearFrac, hem, cont);
+        double pInstMm = WegenerSeasonMath.instantPrecipMm(pSumMm, pWinMm, northYearFrac, hem);
+        double pInstNorm = WegenerSeasonMath.precipMmToNorm(pInstMm);
+        out6[0] = tInst;
+        out6[1] = pInstNorm;
+        out6[2] = pInstMm;
+        out6[3] = tMean;
+        out6[4] = amp;
+        out6[5] = hem;
+    }
+
+    /** 四季瞬时河湖水温（°C；在静态 {@link #riverTemperatureAtHeight} 基础上叠加高热容平滑衰减的实时季节谐波）。 */
+    public static double instantRiverTemperatureAtHeight(double x, double z, double hSurf, double northYearFrac) {
+        double baseRiv = riverTemperatureAtHeight(x, z, hSurf);
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        coastInto(x, z, m.co);
+        double gEff = clamp01(geoLat01(latitude01(z)) - 0.85 * m.co[8]);
+        double amp = seasonalAmplitudeFrom(gEff, m.co[3]);
+        // 河湖水体热容高于陆表土壤：季节变幅柔和 0.82×、热力滞后略增（按偏海相大陆度下移 0.25）
+        double waterCont = Math.max(0.0, m.co[3] - 0.25);
+        double hem = hemisphereBlend(z);
+        return baseRiv + 0.82 * amp * WegenerSeasonMath.thermalWave(northYearFrac, hem, waterCont);
     }
 
     /** 100% 无水文的孤立远洋微岛预筛（供 {@code findClosest} 搜索蘑菇岛使用）。 */

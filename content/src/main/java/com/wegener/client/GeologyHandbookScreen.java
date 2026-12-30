@@ -837,6 +837,19 @@ public final class GeologyHandbookScreen {
                     new ItemStack(Items.COMPASS),
                     new ItemStack(Items.SPYGLASS),
                     new ItemStack(Items.EMERALD)
+                )),
+                Map.entry(33, List.of(
+                    new ItemStack(Items.CLOCK),
+                    new ItemStack(Items.SNOWBALL),
+                    new ItemStack(Items.ICE),
+                    new ItemStack(Items.SUNFLOWER)
+                )),
+                Map.entry(34, List.of(
+                    new ItemStack(Items.GLASS),
+                    new ItemStack(Items.LANTERN),
+                    new ItemStack(Items.WHEAT),
+                    new ItemStack(Items.POTATO),
+                    new ItemStack(Items.BONE_MEAL)
                 ))
             );
         }

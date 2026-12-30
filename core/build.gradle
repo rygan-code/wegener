@@ -105,8 +105,17 @@ tasks.register('coreVanillaCompatCheck', JavaExec) {
     systemProperty 'stdout.encoding', 'UTF-8'
 }
 
+tasks.register('seasonCheck', JavaExec) {
+    description = '四季系统纯 Java 物理、半球反季、海陆滞后、旱雨季、农事温室与季相着色门禁'
+    group = 'verification'
+    mainClass = 'com.wegener.SeasonPhysicsTest'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.runtimeClasspath
+    dependsOn 'compileTestJava'
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
 tasks.named('check') {
-    dependsOn 'coreVanillaCompatCheck', 'featureOrderCheck'
+    dependsOn 'coreVanillaCompatCheck', 'featureOrderCheck', 'seasonCheck'
 }
 
 tasks.register('contourPreview', JavaExec) {

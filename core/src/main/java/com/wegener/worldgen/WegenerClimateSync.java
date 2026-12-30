@@ -4,6 +4,8 @@ import com.wegener.Wegener;
 import com.wegener.api.WegenerContentBridge;
 import com.wegener.climate.MacroClimate;
 import com.wegener.erosion.MacroErosion;
+import com.wegener.season.WegenerSeasonManager;
+import com.wegener.season.WegenerSeasonState;
 import com.wegener.terrain.macro.MacroTerrain;
 import java.util.function.Consumer;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -26,9 +28,14 @@ public final class WegenerClimateSync {
     private WegenerClimateSync() {}
 
     private static volatile Consumer<GeologySurveyPayload> clientSurveyHandler;
+    private static volatile Consumer<Boolean> clientSeasonRefreshHandler;
 
     public static void setClientSurveyHandler(Consumer<GeologySurveyPayload> handler) {
         clientSurveyHandler = handler;
+    }
+
+    public static void setClientSeasonRefreshHandler(Consumer<Boolean> handler) {
+        clientSeasonRefreshHandler = handler;
     }
 
     public record ClimateSeedPayload(boolean active, long seed) implements CustomPacketPayload {
@@ -111,8 +118,38 @@ public final class WegenerClimateSync {
         }
     }
 
+    public record SeasonSyncPayload(
+        boolean active, int daysPerYear, double northYearFrac, long absoluteDay, boolean forceColorRefresh
+    ) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<SeasonSyncPayload> TYPE =
+            new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(Wegener.MODID, "season_sync"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, SeasonSyncPayload> STREAM_CODEC =
+            StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeBoolean(p.active());
+                    buf.writeVarInt(p.daysPerYear());
+                    buf.writeDouble(p.northYearFrac());
+                    buf.writeVarLong(p.absoluteDay());
+                    buf.writeBoolean(p.forceColorRefresh());
+                },
+                buf -> new SeasonSyncPayload(
+                    buf.readBoolean(),
+                    buf.readVarInt(),
+                    buf.readDouble(),
+                    buf.readVarLong(),
+                    buf.readBoolean()
+                )
+            );
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     public static void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("3").optional();
+        var registrar = event.registrar("4").optional();
         registrar.playToClient(
             ClimateSeedPayload.TYPE,
             ClimateSeedPayload.STREAM_CODEC,
@@ -122,6 +159,11 @@ public final class WegenerClimateSync {
             GeologySurveyPayload.TYPE,
             GeologySurveyPayload.STREAM_CODEC,
             WegenerClimateSync::handleSurveyPayload
+        );
+        registrar.playToClient(
+            SeasonSyncPayload.TYPE,
+            SeasonSyncPayload.STREAM_CODEC,
+            WegenerClimateSync::handleSeasonPayload
         );
     }
 
@@ -144,6 +186,32 @@ public final class WegenerClimateSync {
             Consumer<GeologySurveyPayload> h = clientSurveyHandler;
             if (h != null) h.accept(payload);
         });
+    }
+
+    private static void handleSeasonPayload(SeasonSyncPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            WegenerSeasonState.setClientState(
+                payload.active(), payload.daysPerYear(), payload.northYearFrac(), payload.absoluteDay());
+            Consumer<Boolean> h = clientSeasonRefreshHandler;
+            if (h != null) h.accept(payload.forceColorRefresh());
+        });
+    }
+
+    public static void sendSeasonToPlayer(ServerPlayer sp, boolean active, int daysPerYear,
+                                          double northYearFrac, long absoluteDay, boolean forceColorRefresh) {
+        if (!sp.connection.hasChannel(SeasonSyncPayload.TYPE)) return;
+        PacketDistributor.sendToPlayer(sp, new SeasonSyncPayload(
+            active, daysPerYear, northYearFrac, absoluteDay, forceColorRefresh));
+    }
+
+    public static void broadcastSeasonToAll(ServerLevel overworld, boolean active, int daysPerYear,
+                                            double northYearFrac, long absoluteDay, boolean forceColorRefresh) {
+        SeasonSyncPayload pkt = new SeasonSyncPayload(active, daysPerYear, northYearFrac, absoluteDay, forceColorRefresh);
+        for (ServerPlayer sp : overworld.players()) {
+            if (sp.connection.hasChannel(SeasonSyncPayload.TYPE)) {
+                PacketDistributor.sendToPlayer(sp, pkt);
+            }
+        }
     }
 
     public static void sendSurvey(ServerPlayer sp, MacroErosion.GeologySurvey s) {
@@ -196,6 +264,7 @@ public final class WegenerClimateSync {
         } else if (sp.connection.hasChannel(ClimateSeedPayload.TYPE)) {
             PacketDistributor.sendToPlayer(sp, new ClimateSeedPayload(false, 0L));
         }
+        WegenerSeasonManager.syncPlayer(sp);
     }
 
     public static void setLocalServerRunning(boolean running) {
@@ -204,9 +273,13 @@ public final class WegenerClimateSync {
 
     public static void setServerActive(boolean active) {
         WegenerClimateState.setServerActive(active);
+        if (!active) {
+            WegenerSeasonState.clearServer();
+        }
     }
 
     public static void onClientLogout(boolean remoteOnly) {
+        WegenerSeasonState.clearClient();
         WegenerClimateState.onClientLogout(remoteOnly);
     }
 
@@ -216,6 +289,31 @@ public final class WegenerClimateSync {
         boolean isRender = "Render thread".equals(name);
         boolean isServer = "Server thread".equals(name) || name.startsWith("Worker-");
         return WegenerClimateState.isWegenerClimateActiveForBiomeQuery(
+            FMLEnvironment.dist == Dist.CLIENT,
+            isRender,
+            isServer
+        );
+    }
+
+    /** 判别当前查询线程是否应采用四季实时温湿（WorldGen 阶段恒返回 false 以保障 P6 静态确定性）。 */
+    public static boolean isSeasonsActiveForBiomeQuery() {
+        if (WegenerClimateState.isStaticWorldGenSeasonGuard()) return false;
+        String name = Thread.currentThread().getName();
+        boolean isRender = "Render thread".equals(name);
+        boolean isServer = "Server thread".equals(name) || name.startsWith("Worker-");
+        return WegenerSeasonState.isActiveForQuery(
+            FMLEnvironment.dist == Dist.CLIENT,
+            isRender,
+            isServer
+        );
+    }
+
+    /** 返回当前查询线程对应的北半球年相位 ∈ [0, 1)。 */
+    public static double northYearFracForBiomeQuery() {
+        String name = Thread.currentThread().getName();
+        boolean isRender = "Render thread".equals(name);
+        boolean isServer = "Server thread".equals(name) || name.startsWith("Worker-");
+        return WegenerSeasonState.northYearFracForQuery(
             FMLEnvironment.dist == Dist.CLIENT,
             isRender,
             isServer

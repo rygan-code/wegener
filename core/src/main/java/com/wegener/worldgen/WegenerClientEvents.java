@@ -3,7 +3,10 @@ package com.wegener.worldgen;
 import com.wegener.Wegener;
 import com.wegener.WegenerConfig;
 import com.wegener.client.WegenerOverworldEffects;
+import com.wegener.client.WegenerSeasonClient;
 import com.wegener.climate.MacroClimate;
+import com.wegener.climate.WegenerSeasonMath;
+import com.wegener.season.WegenerSeasonState;
 import com.wegener.terrain.GeologyGrid64;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
@@ -43,9 +46,11 @@ public final class WegenerClientEvents {
                 new WegenerOverworldEffects()
             )
         );
-        NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) ->
-            WegenerClimateSync.onClientLogout(Minecraft.getInstance().getSingleplayerServer() == null)
-        );
+        WegenerSeasonClient.register(modEventBus);
+        NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
+            WegenerSeasonClient.resetClientVisuals();
+            WegenerClimateSync.onClientLogout(Minecraft.getInstance().getSingleplayerServer() == null);
+        });
         NeoForge.EVENT_BUS.addListener(WegenerClientEvents::onClientTickPost);
         NeoForge.EVENT_BUS.addListener((CustomizeGuiOverlayEvent.DebugText event) -> {
             if (!WegenerConfig.showF3GeologyOverlay() || !WegenerClimateSync.isClientClimateReady()) return;
@@ -54,16 +59,39 @@ public final class WegenerClientEvents {
             double px = mc.player.getX();
             double py = mc.player.getY();
             double pz = mc.player.getZ();
-            double temp = MacroClimate.localTemperature(px, pz, py);
-            double precip = MacroClimate.localPrecipitation(px, pz, py);
             double[] tg = MacroTerrain.geology(px, pz);
             String tecKey = SurveyTextFormatter.tectonicLangKey((int) Math.round(tg[8]));
-            event.getLeft().add(I18n.get(
-                "wegener.f3.line",
-                SurveyTextFormatter.formatTempC(temp),
-                String.valueOf(SurveyTextFormatter.formatPrecipPercent(precip)),
-                I18n.get(tecKey)
-            ));
+            if (WegenerSeasonState.isClientActive()) {
+                double northFrac = WegenerSeasonState.clientNorthYearFrac();
+                int dpy = WegenerSeasonState.clientDaysPerYear();
+                double[] inst = new double[6];
+                MacroClimate.instantClimateAt(px, pz, py, northFrac, inst);
+                boolean north = MacroClimate.isNorthernHemisphere(pz);
+                double localFrac = WegenerSeasonMath.localYearFrac(northFrac, north);
+                int termIdx = WegenerSeasonMath.solarTermIndex(localFrac);
+                int localDay = (int) Math.floor(localFrac * dpy) + 1;
+                String hemKey = Math.abs(inst[5]) < 0.25 ? "wegener.hemisphere.equator"
+                    : (north ? "wegener.hemisphere.north" : "wegener.hemisphere.south");
+                event.getLeft().add(I18n.get(
+                    "wegener.f3.line.seasonal",
+                    I18n.get(hemKey),
+                    I18n.get("wegener.term." + WegenerSeasonMath.TERM_IDS[termIdx]),
+                    String.valueOf(localDay),
+                    String.valueOf(dpy),
+                    SurveyTextFormatter.formatTempC(inst[0]),
+                    String.valueOf(SurveyTextFormatter.formatPrecipPercent(inst[1])),
+                    I18n.get(tecKey)
+                ));
+            } else {
+                double temp = MacroClimate.localTemperature(px, pz, py);
+                double precip = MacroClimate.localPrecipitation(px, pz, py);
+                event.getLeft().add(I18n.get(
+                    "wegener.f3.line",
+                    SurveyTextFormatter.formatTempC(temp),
+                    String.valueOf(SurveyTextFormatter.formatPrecipPercent(precip)),
+                    I18n.get(tecKey)
+                ));
+            }
         });
     }
 

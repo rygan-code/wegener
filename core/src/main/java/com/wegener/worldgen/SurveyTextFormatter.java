@@ -156,4 +156,27 @@ public final class SurveyTextFormatter {
             ? tr("wegener.none")
             : tr("wegener.cave." + caveCode);
     }
+
+    public static Component formatSeason(int seasonIdx) {
+        int s = Math.max(0, Math.min(3, seasonIdx));
+        return tr("wegener.season." + com.wegener.climate.WegenerSeasonMath.SEASON_IDS[s]);
+    }
+
+    public static Component formatSolarTerm(int termIdx) {
+        int t = Math.floorMod(termIdx, com.wegener.climate.WegenerSeasonMath.SOLAR_TERMS);
+        return tr("wegener.term." + com.wegener.climate.WegenerSeasonMath.TERM_IDS[t]);
+    }
+
+    public static Component formatHemisphere(double hemBlend, boolean north) {
+        if (Math.abs(hemBlend) < 0.25) return tr("wegener.hemisphere.equator");
+        return tr(north ? "wegener.hemisphere.north" : "wegener.hemisphere.south");
+    }
+
+    public static Component formatMoisturePhase(String phaseId) {
+        return tr("wegener.moisture." + phaseId);
+    }
+
+    public static Component formatCropBand(String bandId) {
+        return tr("wegener.crops." + bandId);
+    }
 }

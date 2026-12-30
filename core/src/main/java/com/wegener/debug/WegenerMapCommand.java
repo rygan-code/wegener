@@ -3,7 +3,11 @@ package com.wegener.debug;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.wegener.climate.MacroClimate;
+import com.wegener.climate.WegenerSeasonMath;
 import com.wegener.erosion.GeologySurveyService;
+import com.wegener.season.WegenerSeasonManager;
+import com.wegener.season.WegenerSeasonState;
 import com.wegener.worldgen.SurveyTextFormatter;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
@@ -79,7 +83,23 @@ public final class WegenerMapCommand {
                         SharedSuggestionProvider.suggest(GeologySurveyService.locatableTargets(), builder))
                     .executes(ctx -> executeLocate(
                         ctx.getSource(),
-                        StringArgumentType.getString(ctx, "target"))))));
+                        StringArgumentType.getString(ctx, "target")))))
+            .then(Commands.literal("season")
+                .executes(ctx -> querySeason(ctx.getSource()))
+                .then(Commands.literal("get")
+                    .executes(ctx -> querySeason(ctx.getSource())))
+                .then(Commands.literal("set")
+                    .then(Commands.argument("target", StringArgumentType.word())
+                        .suggests((ctx, builder) -> {
+                            java.util.List<String> opts = new java.util.ArrayList<>(28);
+                            opts.add("spring");
+                            opts.add("summer");
+                            opts.add("autumn");
+                            opts.add("winter");
+                            java.util.Collections.addAll(opts, WegenerSeasonMath.TERM_IDS);
+                            return SharedSuggestionProvider.suggest(opts, builder);
+                        })
+                        .executes(ctx -> setSeason(ctx.getSource(), StringArgumentType.getString(ctx, "target")))))));
     }
 
     private static Component formatLocateTarget(String target) {
@@ -203,6 +223,87 @@ public final class WegenerMapCommand {
             );
             source.sendSuccess(() -> line3, false);
         }
+        if (WegenerSeasonState.isServerActive()) {
+            sendSeasonSummary(source, survey.x(), survey.sampleY(), survey.z());
+        }
+        return com.mojang.brigadier.Command.SINGLE_SUCCESS;
+    }
+
+    private static int querySeason(CommandSourceStack source) {
+        ServerLevel level = source.getServer().overworld();
+        if (level == null || !(level.getChunkSource().getGenerator() instanceof com.wegener.worldgen.WegenerChunkGenerator)) {
+            source.sendFailure(SurveyTextFormatter.tr("command.wegener.not_wegener_world"));
+            return 0;
+        }
+        if (!WegenerSeasonState.isServerActive()) {
+            source.sendFailure(SurveyTextFormatter.tr("command.wegener.season.disabled"));
+            return 0;
+        }
+        com.wegener.worldgen.WegenerChunkGenerator.ensureAllBound(level.getSeed());
+        int x = (int) Math.floor(source.getPosition().x);
+        int y = (int) Math.floor(source.getPosition().y);
+        int z = (int) Math.floor(source.getPosition().z);
+        sendSeasonSummary(source, x, y, z);
+        return com.mojang.brigadier.Command.SINGLE_SUCCESS;
+    }
+
+    private static void sendSeasonSummary(CommandSourceStack source, int x, int y, int z) {
+        double northFrac = WegenerSeasonState.serverNorthYearFrac();
+        int dpy = WegenerSeasonState.serverDaysPerYear();
+        boolean north = MacroClimate.isNorthernHemisphere(z);
+        double localFrac = WegenerSeasonMath.localYearFrac(northFrac, north);
+        int termIdx = WegenerSeasonMath.solarTermIndex(localFrac);
+        int seasonIdx = WegenerSeasonMath.seasonIndex(localFrac);
+        int localDay = (int) Math.floor(localFrac * dpy) + 1;
+        double[] lc = new double[5];
+        double[] inst = new double[6];
+        MacroClimate.localClimateAt(x, z, y + 0.5, lc);
+        MacroClimate.instantClimateAt(x, z, y + 0.5, northFrac, inst);
+        String moistId = WegenerSeasonMath.moisturePhaseId(inst[2], lc[3], lc[4]);
+        String cropId = WegenerSeasonMath.suitableCropBandId(inst[0]);
+        var line = SurveyTextFormatter.tr(
+            "command.wegener.season.status",
+            SurveyTextFormatter.formatHemisphere(inst[5], north),
+            SurveyTextFormatter.formatSeason(seasonIdx),
+            SurveyTextFormatter.formatSolarTerm(termIdx),
+            localDay, dpy,
+            SurveyTextFormatter.formatTempC(inst[0]),
+            SurveyTextFormatter.formatTempC(inst[3]),
+            SurveyTextFormatter.formatMoisturePhase(moistId),
+            SurveyTextFormatter.formatCropBand(cropId)
+        );
+        source.sendSuccess(() -> line, false);
+    }
+
+    private static int setSeason(CommandSourceStack source, String token) {
+        ServerLevel level = source.getServer().overworld();
+        if (level == null || !(level.getChunkSource().getGenerator() instanceof com.wegener.worldgen.WegenerChunkGenerator)) {
+            source.sendFailure(SurveyTextFormatter.tr("command.wegener.not_wegener_world"));
+            return 0;
+        }
+        if (!WegenerSeasonManager.shouldSeasonsBeEnabled()) {
+            source.sendFailure(SurveyTextFormatter.tr("command.wegener.season.disabled"));
+            return 0;
+        }
+        int z = (int) Math.floor(source.getPosition().z);
+        int termIdx = WegenerSeasonMath.parseTermIndex(token);
+        boolean ok;
+        if (termIdx >= 0) {
+            ok = WegenerSeasonManager.setLocalSolarTerm(level, z, termIdx);
+        } else {
+            try {
+                int day = Integer.parseInt(token);
+                ok = WegenerSeasonManager.setLocalDayOfYear(level, z, day);
+            } catch (NumberFormatException e) {
+                source.sendFailure(SurveyTextFormatter.tr("command.wegener.season.invalid", token));
+                return 0;
+            }
+        }
+        if (!ok) {
+            source.sendFailure(SurveyTextFormatter.tr("command.wegener.season.disabled"));
+            return 0;
+        }
+        querySeason(source);
         return com.mojang.brigadier.Command.SINGLE_SUCCESS;
     }
 

@@ -2,12 +2,16 @@ package com.wegener.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.wegener.WegenerConfig;
 import com.wegener.climate.ClimateZone;
 import com.wegener.climate.GreatMarshColors;
 import com.wegener.climate.MacroClimate;
 import com.wegener.climate.TundraColors;
+import com.wegener.climate.WegenerSeasonColors;
+import com.wegener.climate.WegenerSeasonMath;
 import com.wegener.erosion.Drainage;
 import com.wegener.hydro.MacroHydro;
+import com.wegener.season.WegenerSeasonState;
 import com.wegener.terrain.Relief;
 import com.wegener.terrain.macro.MacroTerrain;
 import com.wegener.worldgen.ChunkAnalyticsCache;
@@ -52,6 +56,8 @@ public abstract class BiomeMixin {
 
     @Unique
     private static final ThreadLocal<double[]> WEGENER_LC = ThreadLocal.withInitial(() -> new double[5]);
+    @Unique
+    private static final ThreadLocal<double[]> WEGENER_INST6 = ThreadLocal.withInitial(() -> new double[6]);
 
     @Unique
     private static double wegener$snowEdgeOffset(int px, int pz) {
@@ -133,6 +139,36 @@ public abstract class BiomeMixin {
         return (level instanceof ServerLevel || level instanceof WorldGenRegion) && !isWegenerOverworld(level);
     }
 
+    @Inject(method = "getPrecipitationAt", at = @At("HEAD"), cancellable = true)
+    private void wegener$seasonalPrecipitationAt(BlockPos pos, CallbackInfoReturnable<Biome.Precipitation> cir) {
+        if (!WegenerClimateSync.isWegenerClimateActiveForBiomeQuery()
+                || !WegenerClimateSync.isSeasonsActiveForBiomeQuery()) {
+            return;
+        }
+        Biome self = (Biome) (Object) this;
+        try {
+            int px = pos.getX(), py = pos.getY(), pz = pos.getZ();
+            double[] lc = WEGENER_LC.get();
+            MacroClimate.localClimateAt(px, pz, py + 0.5, lc);
+            double northFrac = WegenerClimateSync.northYearFracForBiomeQuery();
+            double hem = MacroClimate.hemisphereBlend(pz);
+            double pInstMm = WegenerSeasonMath.instantPrecipMm(lc[3], lc[4], northFrac, hem);
+            if (!self.hasPrecipitation()) {
+                // 热带稀树草原等具真实雨季的半干旱群系在雨季恢复阵雨，沙漠与干旱恶地仍保持无雨
+                if (lc[0] >= 14.0 && Math.max(lc[3], lc[4]) >= 480.0
+                        && pInstMm >= WegenerSeasonMath.SAVANNA_WET_RAIN_MM) {
+                    cir.setReturnValue(Biome.Precipitation.RAIN);
+                }
+                return;
+            }
+            if (WegenerSeasonMath.isDrySeason(pInstMm, lc[3], lc[4])) {
+                cir.setReturnValue(Biome.Precipitation.NONE);
+            }
+        } catch (IllegalStateException ignored) {
+            // 回退原版
+        }
+    }
+
     @Inject(method = "warmEnoughToRain", at = @At("HEAD"), cancellable = true)
     private void wegener$warmEnoughToRain(BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
         Biome self = (Biome) (Object) this;
@@ -145,17 +181,30 @@ public abstract class BiomeMixin {
                 cir.setReturnValue(true);
                 return;
             }
-            double[] lc = WEGENER_LC.get();
-            MacroClimate.localClimateAt(px, pz, py + 0.5, lc);
-            double tLoc = lc[0];
-            double pLoc = lc[1];
+            boolean seasonal = WegenerClimateSync.isSeasonsActiveForBiomeQuery();
+            double northFrac = seasonal ? WegenerClimateSync.northYearFracForBiomeQuery() : 0.0;
+            double tLoc;
+            double pLoc;
+            if (seasonal) {
+                double[] inst = WEGENER_INST6.get();
+                MacroClimate.instantClimateAt(px, pz, py + 0.5, northFrac, inst);
+                tLoc = inst[0];
+                pLoc = inst[1];
+            } else {
+                double[] lc = WEGENER_LC.get();
+                MacroClimate.localClimateAt(px, pz, py + 0.5, lc);
+                tLoc = lc[0];
+                pLoc = lc[1];
+            }
             var opt = specialEffects.getGrassColorOverride();
             if (opt.isPresent() && TundraColors.isTundraGrassSentinel(opt.get())) {
                 cir.setReturnValue(tLoc > 0.5);
                 return;
             }
             if (MacroHydro.isBound() && wegener$isInlandSurfaceWater(px, py, pz)) {
-                double tr = MacroClimate.riverTemperatureAtHeight(px, pz, py + 0.5);
+                double tr = seasonal
+                    ? MacroClimate.instantRiverTemperatureAtHeight(px, pz, py + 0.5, northFrac)
+                    : MacroClimate.riverTemperatureAtHeight(px, pz, py + 0.5);
                 if (tr > 0.0 || (tr > -5.0 && wegener$isWaterfallChute(px, py, pz))) {
                     cir.setReturnValue(true);
                     return;
@@ -165,7 +214,9 @@ public abstract class BiomeMixin {
             }
             if (!MacroHydro.isBound() && self.getBaseTemperature() <= 0.0F
                     && WegenerBiomeSource.isFrozenRiverBiome(self)) {
-                double tr = MacroClimate.riverTemperatureAtHeight(px, pz, py + 0.5);
+                double tr = seasonal
+                    ? MacroClimate.instantRiverTemperatureAtHeight(px, pz, py + 0.5, northFrac)
+                    : MacroClimate.riverTemperatureAtHeight(px, pz, py + 0.5);
                 cir.setReturnValue(tr > 0.0);
                 return;
             }
@@ -186,6 +237,53 @@ public abstract class BiomeMixin {
                 WegenerClimateState.exitNonWegenerBiomeCall();
             }
         }
+        // 世界生成（WorldGenRegion）严守 P6 静态永雪基线，绝不引入季节相位
+        if (level instanceof WorldGenRegion) {
+            WegenerClimateState.enterStaticWorldGenSeasonGuard();
+            try {
+                return wegener$staticShouldSnow(level, pos, original);
+            } finally {
+                WegenerClimateState.exitStaticWorldGenSeasonGuard();
+            }
+        }
+        if (level instanceof ServerLevel && MacroClimate.isBound() && isWegenerOverworld(level)
+                && WegenerSeasonState.isServerActive()) {
+            try {
+                int px = pos.getX(), py = pos.getY(), pz = pos.getZ();
+                if (MacroTerrain.isBoundTo(MacroClimate.seed()) && MacroTerrain.inActiveVolcanoCore(px, pz)) {
+                    return false;
+                }
+                boolean aboveSnow = MacroClimate.isAboveSnowLine(px, pz, py);
+                if (!aboveSnow) {
+                    double northFrac = WegenerSeasonState.serverNorthYearFrac();
+                    double[] lc = WEGENER_LC.get();
+                    MacroClimate.localClimateAt(px, pz, py + 0.5, lc);
+                    double[] inst = WEGENER_INST6.get();
+                    MacroClimate.instantClimateAt(px, pz, py + 0.5, northFrac, inst);
+                    double tInst = inst[0];
+                    double pInstNorm = inst[1];
+                    double pInstMm = inst[2];
+                    if (WegenerSeasonMath.isDrySeason(pInstMm, lc[3], lc[4])) {
+                        return false;
+                    }
+                    double thresh = ClimateZone.snowfallTemp(pInstNorm) + wegener$snowEdgeOffset(px, pz);
+                    if (tInst > thresh) {
+                        return false;
+                    }
+                }
+                if (wegener$isBlockedByAlpineRock(level, pos)) {
+                    return false;
+                }
+                return original.call(level, pos);
+            } catch (IllegalStateException ignored) {
+                return original.call(level, pos);
+            }
+        }
+        return wegener$staticShouldSnow(level, pos, original);
+    }
+
+    @Unique
+    private boolean wegener$staticShouldSnow(LevelReader level, BlockPos pos, Operation<Boolean> original) {
         try {
             if (MacroClimate.isBound() && isWegenerOverworld(level)) {
                 int px = pos.getX(), py = pos.getY(), pz = pos.getZ();
@@ -217,26 +315,34 @@ public abstract class BiomeMixin {
                     return false;
                 }
             }
-            if (pos.getY() >= 64 && MacroClimate.isBound() && isWegenerOverworld(level)) {
-                Block below = level.getBlockState(pos.below()).getBlock();
-                if (SurfaceBlockPredicates.isAlpineExposedRock(below)) {
-                    int policy = SurfaceMaterialResolver.alpineRockSnowPolicy(pos.getX(), pos.getZ(), pos.getY() - 1);
-                    if (policy == 0) {
-                        return false;
-                    }
-                    if (policy == 1) {
-                        double n = Relief.fbmPublic(
-                            MacroClimate.seed() ^ 0xA1951L, pos.getX(), pos.getZ(), 14.0, 2, 0.5);
-                        if (n < 0.28) {
-                            return false;
-                        }
-                    }
-                }
+            if (wegener$isBlockedByAlpineRock(level, pos)) {
+                return false;
             }
         } catch (IllegalStateException ignored) {
             return original.call(level, pos);
         }
         return original.call(level, pos);
+    }
+
+    @Unique
+    private static boolean wegener$isBlockedByAlpineRock(LevelReader level, BlockPos pos) {
+        if (pos.getY() >= 64 && MacroClimate.isBound() && isWegenerOverworld(level)) {
+            Block below = level.getBlockState(pos.below()).getBlock();
+            if (SurfaceBlockPredicates.isAlpineExposedRock(below)) {
+                int policy = SurfaceMaterialResolver.alpineRockSnowPolicy(pos.getX(), pos.getZ(), pos.getY() - 1);
+                if (policy == 0) {
+                    return true;
+                }
+                if (policy == 1) {
+                    double n = Relief.fbmPublic(
+                        MacroClimate.seed() ^ 0xA1951L, pos.getX(), pos.getZ(), 14.0, 2, 0.5);
+                    if (n < 0.28) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     @WrapMethod(method = "shouldFreeze(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Z)Z")
@@ -249,6 +355,43 @@ public abstract class BiomeMixin {
                 WegenerClimateState.exitNonWegenerBiomeCall();
             }
         }
+        if (level instanceof WorldGenRegion) {
+            WegenerClimateState.enterStaticWorldGenSeasonGuard();
+            try {
+                return wegener$staticShouldFreeze(level, pos, mustBeAtEdge, original);
+            } finally {
+                WegenerClimateState.exitStaticWorldGenSeasonGuard();
+            }
+        }
+        if (level instanceof ServerLevel && MacroClimate.isBound() && isWegenerOverworld(level)
+                && WegenerSeasonState.isServerActive()) {
+            try {
+                int px = pos.getX(), py = pos.getY(), pz = pos.getZ();
+                if (py == 62 && com.wegener.worldgen.FrozenOceanPlanner.isOpenLeadWater(px, pz)) {
+                    return false;
+                }
+                if (MacroTerrain.isBoundTo(MacroClimate.seed()) && MacroTerrain.inActiveVolcanoCore(px, pz)) {
+                    return false;
+                }
+                double northFrac = WegenerSeasonState.serverNorthYearFrac();
+                double tRiv = MacroClimate.instantRiverTemperatureAtHeight(px, pz, py + 0.5, northFrac);
+                boolean isWaterFluid = level.getFluidState(pos).is(FluidTags.WATER);
+                if (isWaterFluid && tRiv > -5.0 && wegener$isWaterfallChute(px, py, pz)) {
+                    return false;
+                }
+                if (tRiv > 0.0) {
+                    return false;
+                }
+                return original.call(level, pos, mustBeAtEdge);
+            } catch (IllegalStateException ignored) {
+                return original.call(level, pos, mustBeAtEdge);
+            }
+        }
+        return wegener$staticShouldFreeze(level, pos, mustBeAtEdge, original);
+    }
+
+    @Unique
+    private boolean wegener$staticShouldFreeze(LevelReader level, BlockPos pos, boolean mustBeAtEdge, Operation<Boolean> original) {
         try {
             if (MacroClimate.isBound() && isWegenerOverworld(level)) {
                 int px = pos.getX(), py = pos.getY(), pz = pos.getZ();
@@ -296,19 +439,40 @@ public abstract class BiomeMixin {
         return original.call(level, pos, mustBeAtEdge);
     }
 
-    @Inject(method = "getGrassColor", at = @At("HEAD"), cancellable = true)
-    private void wegener$tundraGrassColor(double x, double z, CallbackInfoReturnable<Integer> cir) {
+    @WrapMethod(method = "getGrassColor")
+    private int wegener$tundraAndSeasonalGrassColor(double x, double z, Operation<Integer> original) {
         var opt = specialEffects.getGrassColorOverride();
+        boolean isTundra = false;
+        int base;
         if (opt.isPresent()) {
-            int base = opt.get();
-            if (TundraColors.isTundraGrassSentinel(base)) {
-                cir.setReturnValue(TundraColors.mixTundraGrass(base, x, z));
-                return;
+            int raw = opt.get();
+            if (TundraColors.isTundraGrassSentinel(raw)) {
+                isTundra = true;
+                base = TundraColors.mixTundraGrass(raw, x, z);
+            } else if (WegenerClimateSync.isWegenerClimateActiveForBiomeQuery()
+                    && GreatMarshColors.isGreatMarshGrassSentinel(raw)) {
+                base = GreatMarshColors.mixGreatMarshGrass(raw, x, z);
+            } else {
+                base = original.call(x, z);
             }
-            if (WegenerClimateSync.isWegenerClimateActiveForBiomeQuery()
-                    && GreatMarshColors.isGreatMarshGrassSentinel(base)) {
-                cir.setReturnValue(GreatMarshColors.mixGreatMarshGrass(base, x, z));
+        } else {
+            base = original.call(x, z);
+        }
+        if (WegenerConfig.seasonalFoliageTint()
+                && WegenerSeasonState.isClientActive()
+                && WegenerClimateSync.isClientClimateReady()
+                && WegenerClimateSync.isWegenerClimateActiveForBiomeQuery()
+                && WegenerClimateSync.isSeasonsActiveForBiomeQuery()) {
+            try {
+                double hSurf = MacroTerrain.isBoundTo(MacroClimate.seed())
+                    ? Math.max(63.0, MacroTerrain.height(x, z))
+                    : 72.0;
+                return WegenerSeasonColors.tintGrass(
+                    base, x, hSurf, z, WegenerSeasonState.clientNorthYearFrac(), isTundra);
+            } catch (IllegalStateException ignored) {
+                return base;
             }
         }
+        return base;
     }
 }

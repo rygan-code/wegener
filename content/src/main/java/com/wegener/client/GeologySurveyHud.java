@@ -1,6 +1,9 @@
 package com.wegener.client;
 
 import com.wegener.WegenerConfig;
+import com.wegener.climate.MacroClimate;
+import com.wegener.climate.WegenerSeasonMath;
+import com.wegener.season.WegenerSeasonState;
 import com.wegener.worldgen.SurveyTextFormatter;
 import com.wegener.worldgen.WegenerClimateSync;
 import net.minecraft.client.DeltaTracker;
@@ -78,13 +81,44 @@ public final class GeologySurveyHud {
 
         boolean hasLandform = !"standard".equals(p.landformCode());
         boolean hasCave = p.caveCode() != null && !p.caveCode().isEmpty();
+        boolean hasSeason = WegenerSeasonState.isClientActive() && MacroClimate.isBound();
         Component title = Component.translatable("wegener.hud.title", p.x(), p.z(), p.sampleY());
-        Component tecClimate = Component.translatable(
-            "wegener.hud.climate",
-            SurveyTextFormatter.formatTectonic(p.tectonicCode()),
-            SurveyTextFormatter.formatTempC(p.temperatureC()),
-            String.valueOf(SurveyTextFormatter.formatPrecipPercent(p.precipitation()))
-        );
+        Component tecClimate;
+        Component seasonLine = null;
+        if (hasSeason) {
+            double northFrac = WegenerSeasonState.clientNorthYearFrac();
+            int dpy = WegenerSeasonState.clientDaysPerYear();
+            double[] inst = new double[6];
+            double[] lc = new double[5];
+            MacroClimate.localClimateAt(p.x(), p.z(), p.sampleY() + 0.5, lc);
+            MacroClimate.instantClimateAt(p.x(), p.z(), p.sampleY() + 0.5, northFrac, inst);
+            boolean north = MacroClimate.isNorthernHemisphere(p.z());
+            double localFrac = WegenerSeasonMath.localYearFrac(northFrac, north);
+            int termIdx = WegenerSeasonMath.solarTermIndex(localFrac);
+            int localDay = (int) Math.floor(localFrac * dpy) + 1;
+            String moistId = WegenerSeasonMath.moisturePhaseId(inst[2], lc[3], lc[4]);
+            String cropId = WegenerSeasonMath.suitableCropBandId(inst[0]);
+            tecClimate = Component.translatable(
+                "wegener.hud.climate",
+                SurveyTextFormatter.formatTectonic(p.tectonicCode()),
+                SurveyTextFormatter.formatTempC(inst[0]),
+                String.valueOf(SurveyTextFormatter.formatPrecipPercent(inst[1]))
+            );
+            seasonLine = Component.translatable(
+                "wegener.hud.season",
+                SurveyTextFormatter.formatSolarTerm(termIdx),
+                localDay, dpy,
+                SurveyTextFormatter.formatMoisturePhase(moistId),
+                SurveyTextFormatter.formatCropBand(cropId)
+            );
+        } else {
+            tecClimate = Component.translatable(
+                "wegener.hud.climate",
+                SurveyTextFormatter.formatTectonic(p.tectonicCode()),
+                SurveyTextFormatter.formatTempC(p.temperatureC()),
+                String.valueOf(SurveyTextFormatter.formatPrecipPercent(p.precipitation()))
+            );
+        }
         Component rockLine = Component.translatable(
             "wegener.hud.rock",
             SurveyTextFormatter.formatRock(p.primaryRockCode(), p.secondaryRockCode(), p.depthRockCode())
@@ -110,10 +144,11 @@ public final class GeologySurveyHud {
         Font font = mc.font;
         int maxW = Math.max(font.width(title), Math.max(font.width(tecClimate),
             Math.max(font.width(rockLine), Math.max(font.width(oreLine), font.width(oreDepthLine)))));
+        if (seasonLine != null) maxW = Math.max(maxW, font.width(seasonLine));
         if (lfLine != null) maxW = Math.max(maxW, font.width(lfLine));
         if (caveLine != null) maxW = Math.max(maxW, font.width(caveLine));
         int cardW = Math.max(196, Math.min(340, maxW + 18));
-        int extraLines = (lfLine != null ? 1 : 0) + (caveLine != null ? 1 : 0);
+        int extraLines = (seasonLine != null ? 1 : 0) + (lfLine != null ? 1 : 0) + (caveLine != null ? 1 : 0);
         int cardH = 82 + extraLines * 13;
         int baseX = mc.getWindow().getGuiScaledWidth() - cardW - 10;
         int slideOffset = (int) Math.round((1.0 - slideT) * (cardW + 16));
@@ -155,10 +190,15 @@ public final class GeologySurveyHud {
         try {
             drawClippedLine(gg, font, title, tx, ty, maxTextW, textWhite);
             drawClippedLine(gg, font, tecClimate, tx, ty + 13, maxTextW, textMuted);
-            drawClippedLine(gg, font, rockLine, tx, ty + 26, maxTextW, textMuted);
-            drawClippedLine(gg, font, oreLine, tx, ty + 39, maxTextW, oreColor);
-            drawClippedLine(gg, font, oreDepthLine, tx, ty + 52, maxTextW, depthColor);
-            int nextY = ty + 65;
+            int curY = ty + 26;
+            if (seasonLine != null) {
+                drawClippedLine(gg, font, seasonLine, tx, curY, maxTextW, (alphaByte << 24) | 0xA7F3D0);
+                curY += 13;
+            }
+            drawClippedLine(gg, font, rockLine, tx, curY, maxTextW, textMuted);
+            drawClippedLine(gg, font, oreLine, tx, curY + 13, maxTextW, oreColor);
+            drawClippedLine(gg, font, oreDepthLine, tx, curY + 26, maxTextW, depthColor);
+            int nextY = curY + 39;
             if (lfLine != null) {
                 drawClippedLine(gg, font, lfLine, tx, nextY, maxTextW, (alphaByte << 24) | 0xFDE68A);
                 nextY += 13;
