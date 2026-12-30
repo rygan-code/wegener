@@ -1,0 +1,47 @@
+evaluationDependsOn(':core')
+
+base {
+    archivesName = 'wegener-content'
+}
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        minecraftVersion = project.parchment_minecraft_version
+        mappingsVersion = project.parchment_mappings_version
+    }
+
+    runs {
+        client { client() }
+        server { server() }
+    }
+
+    mods {
+        wegener {
+            sourceSet(project(':core').sourceSets.main)
+        }
+        wegener_content {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+dependencies {
+    implementation project(':core')
+    testImplementation project(':core').sourceSets.test.output
+}
+
+tasks.register('determinismCheck', JavaExec) {
+    description = '种子隔离（Long.MIN_VALUE）、水文地貌不变量与内容包资产/手册/进度全链回归单测'
+    group = 'verification'
+    mainClass = 'com.wegener.SeedAndHydroDeterminismTest'
+    classpath = sourceSets.test.runtimeClasspath
+    dependsOn ':core:compileTestJava', ':core:processResources', 'compileTestJava', 'processResources'
+    workingDir = rootProject.projectDir
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.named('check') {
+    dependsOn 'determinismCheck'
+}

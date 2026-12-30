@@ -1,0 +1,34 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="wegener_content"
+version="${version}"
+displayName="Wegener Content"
+logoFile="wegener_logo.png"
+displayURL="https://github.com/rygan-code/wegener"
+authors="Wegener Team"
+issueTrackerURL="https://github.com/rygan-code/wegener/issues"
+description='''魏格纳内容扩展包：新增 7 种荒野植物与泥炭方块、地质锤、图文双页《魏格纳地质手册》UI、勘探卡片 HUD、厌氧泥炭培育机制与 30 项地质探索进度。需双端同时安装并强依赖 Wegener 核心包。'''
+
+[[dependencies.wegener_content]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.70,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.wegener_content]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.22)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.wegener_content]]
+modId="wegener"
+type="required"
+versionRange="[${version},)"
+ordering="AFTER"
+side="BOTH"

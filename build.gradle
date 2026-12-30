@@ -1,210 +1,106 @@
-// 魏格纳最小构建（从零重构起点）：仅工具链接线，检查任务随代码重建逐步补回。
+// 魏格纳（Wegener）三模块 Monorepo 根构建脚本：
+//   :core     — wegener          （纯原版客户端友好世界生成引擎，零自定义同步方块/物品/进度注册）
+//   :content  — wegener_content  （7自定义方块、地质锤、地质手册 UI、30探索进度、泥炭培育；强依赖 wegener）
+//   :gameplay — wegener_gameplay （后续附加玩法扩展占位包；强依赖 wegener 与 wegener_content）
 plugins {
-    id 'java-library'
-    id 'eclipse'
-    id 'idea'
-    id 'net.neoforged.moddev' version '1.0.24'
+    id 'net.neoforged.moddev' version '1.0.24' apply false
 }
 
-version = mod_version
-
-// 0065：mods.toml 版本注入（原硬编码 0.1.0——jar 名与元数据版本分家，发布阻断级）
-tasks.named('processResources', ProcessResources) {
-    inputs.property 'version', project.version
-    filesMatching('META-INF/neoforge.mods.toml') {
-        expand 'version': project.version
-    }
-}
-group = mod_group_id
-
-base {
-    archivesName = mod_id
+allprojects {
+    version = rootProject.property('mod_version')
+    group = rootProject.property('mod_group_id')
 }
 
-java {
-    toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
-    }
-}
+subprojects {
+    apply plugin: 'java-library'
+    apply plugin: 'eclipse'
+    apply plugin: 'idea'
+    apply plugin: 'net.neoforged.moddev'
 
-neoForge {
-    version = project.neo_version
-
-    parchment {
-        minecraftVersion = project.parchment_minecraft_version
-        mappingsVersion = project.parchment_mappings_version
-    }
-
-    runs {
-        client { client() }
-        server { server() }
-    }
-
-    mods {
-        "${mod_id}" {
-            sourceSet(sourceSets.main)
+    java {
+        toolchain {
+            languageVersion = JavaLanguageVersion.of(21)
         }
     }
+
+    repositories {
+        mavenCentral()
+    }
+
+    tasks.named('processResources', ProcessResources) {
+        inputs.property 'version', project.version
+        filesMatching('META-INF/neoforge.mods.toml') {
+            expand 'version': project.version
+        }
+    }
+
+    tasks.named('test', Test) {
+        // Windows 下 java.exe 读取 Gradle UTF-8 @argfile 时按系统代码页解码中文路径“魏格纳”导致 ClassNotFoundException；单测统一经 JavaExec 执行
+        enabled = false
+    }
+
+    dependencies {
+        testImplementation platform('org.junit:junit-bom:5.10.2')
+        testImplementation 'org.junit.jupiter:junit-jupiter'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
 }
 
-repositories {
-    mavenCentral()
+// 聚合三枚发行 Jar 到根目录 build/libs/，方便直接提取或部署
+tasks.register('collectJars', Copy) {
+    description = '将 :core、:content、:gameplay 构建的 3 枚模组 Jar 汇总到根目录 build/libs/'
+    group = 'build'
+    dependsOn ':core:jar', ':content:jar', ':gameplay:jar'
+    from(project(':core').tasks.named('jar'))
+    from(project(':content').tasks.named('jar'))
+    from(project(':gameplay').tasks.named('jar'))
+    into layout.buildDirectory.dir('libs')
 }
 
-dependencies {
-    compileOnly files('libs/dh-api-3.3.3.jar')
-    testImplementation platform('org.junit:junit-bom:5.10.2')
-    testImplementation 'org.junit.jupiter:junit-jupiter'
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+tasks.register('jar') {
+    description = '构建全部 3 个模块的模组 Jar 并汇总到 build/libs/'
+    group = 'build'
+    dependsOn 'collectJars'
 }
 
-// ===== W1 门禁（决策0045：探针 Gradle 化）=====
-// 运行: ./gradlew offlineCheck  或单独 ./gradlew w1Check
-tasks.register('w1Check', JavaExec) {
-    description = 'W1 宏观地形门禁：多种子回归（陆地/板块数/前7份额/无周期/确定性）'
+tasks.register('build') {
+    description = '编译、检查并打包全部 3 个模块'
+    group = 'build'
+    dependsOn ':core:build', ':content:build', ':gameplay:build', 'collectJars'
+}
+
+tasks.register('clean', Delete) {
+    description = '清理根目录与全部子模块构建产物'
+    group = 'build'
+    delete layout.buildDirectory
+    dependsOn ':core:clean', ':content:clean', ':gameplay:clean'
+}
+
+// 根级门禁与预览便捷转发任务（兼容全部原有 ./gradlew <task> 命令）
+['w1Check', 'w2Check', 'w3Check', 'w4Check', 'w5Check',
+ 'tectonicCheck', 'hydroConservationCheck', 'featureOrderCheck', 'coreVanillaCompatCheck',
+ 'contourPreview', 'waterNetworkPreview', 'waterNetworkCompare'].each { taskName ->
+    tasks.register(taskName) {
+        group = 'verification'
+        dependsOn ":core:${taskName}"
+    }
+}
+
+tasks.register('determinismCheck') {
+    description = '全链确定性、水文/地貌不变量与内容包资产/手册/进度回归单测'
     group = 'verification'
-    mainClass = 'com.wegener.terrain.MacroTerrainGate'
-    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
-    dependsOn 'compileTestJava'
-    // 门禁失败 → 非零退出码 → 构建失败
+    dependsOn ':content:determinismCheck'
 }
 
-// 运行: ./gradlew w4Check
-tasks.register('w4Check', JavaExec) {
-    description = 'W4 侵蚀门禁：谷深随Q/talus坡度/峡湾U谷/P6'
+tasks.register('check') {
+    description = '运行核心纯原版兼容门禁、数据包门禁与全链确定性单测'
     group = 'verification'
-    mainClass = 'com.wegener.erosion.W4ErosionGate'
-    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
-    dependsOn 'compileTestJava'
-}
-
-tasks.register('w5Check', JavaExec) {
-    description = 'W5 全链验收：种子矩阵/重放一致/区块序审计/性能预算'
-    group = 'verification'
-    mainClass = 'com.wegener.W5AcceptanceGate'
-    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
-    dependsOn 'compileTestJava'
-}
-
-tasks.register('w3Check', JavaExec) {
-    description = 'W3 水系门禁：重力/树形/干旱无河/湖面平/闭合盆地/河密度/P6'
-    group = 'verification'
-    mainClass = 'com.wegener.hydro.W3HydroGate'
-    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
-    dependsOn 'compileTestJava'
-}
-
-tasks.register('w2Check', JavaExec) {
-    description = 'W2 气候门禁：纬度单调/雪线标定/雨影成立/群系-气候一致/P6'
-    group = 'verification'
-    mainClass = 'com.wegener.climate.W2ClimateGate'
-    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
-    dependsOn 'compileTestJava'
-}
-
-// 决策0075：构造地形结构探针（断崖/山地平滑/海岸/构造归因/分侧剖面/远坐标/确定性）
-tasks.register('tectonicCheck', JavaExec) {
-    description = '构造地形结构探针：只测 MacroTerrain（不含水文/侵蚀）；任一断言失败 → 非零退出'
-    group = 'verification'
-    mainClass = 'com.wegener.terrain.macro.TectonicProbe'
-    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
-    dependsOn 'compileTestJava'
-    args 'build/tectonic-probe', '2115', '7', '42', '12345'
-    systemProperty 'probe.gate', 'true'
-    systemProperty 'stdout.encoding', 'UTF-8'
-}
-
-tasks.named('test', Test) {
-    // Windows 下 java.exe 读取 Gradle UTF-8 @argfile 时按系统代码页解码中文路径“魏格纳”导致 ClassNotFoundException；单测统一经 JavaExec 执行
-    enabled = false
-}
-
-tasks.register('determinismCheck', JavaExec) {
-    description = '种子隔离（Long.MIN_VALUE）与 0.25 格网/湖口序无关确定性回归单测'
-    group = 'verification'
-    mainClass = 'com.wegener.SeedAndHydroDeterminismTest'
-    classpath = sourceSets.test.runtimeClasspath
-    dependsOn 'compileTestJava'
-    systemProperty 'stdout.encoding', 'UTF-8'
-}
-
-tasks.register('hydroConservationCheck', JavaExec) {
-    description = '河流沿程流量守恒、Manning 不变量、跨 512 格连续性与单调性验证'
-    group = 'verification'
-    mainClass = 'com.wegener.hydro.HydroConservationProbeTest'
-    classpath = sourceSets.test.runtimeClasspath
-    dependsOn 'compileTestJava'
-    systemProperty 'stdout.encoding', 'UTF-8'
-}
-
-tasks.register('featureOrderCheck', JavaExec) {
-    description = '特征排序与数据包静态门禁：校验 PlacedFeature 无环/无重复/无缺失/无孤儿文件'
-    group = 'verification'
-    mainClass = 'com.wegener.worldgen.FeatureOrderGate'
-    classpath = sourceSets.test.runtimeClasspath + fileTree('build/moddev/artifacts') { include '*client-extra*.jar' }
-    dependsOn 'compileTestJava', 'processResources', 'createMinecraftArtifacts'
-    systemProperty 'stdout.encoding', 'UTF-8'
-}
-
-tasks.named('check') {
-    dependsOn 'determinismCheck', 'featureOrderCheck'
+    dependsOn ':core:check', ':content:check', ':gameplay:check'
 }
 
 tasks.register('offlineCheck') {
-    description = '全部离线检查（构建 + 单测 + FeatureOrder + W1~W5 五层门禁）'
+    description = '全部离线检查（三模块构建 + 原版兼容门禁 + 确定性单测 + FeatureOrder + W1~W5 五层门禁）'
     group = 'verification'
-    // 0066：原只挂 build+w1Check——w2~w5 不在任何默认任务里，发布 jar 实际无门禁保障。
-    dependsOn 'build', 'determinismCheck', 'featureOrderCheck', 'w1Check', 'tectonicCheck', 'w2Check', 'w3Check', 'w4Check', 'w5Check'
-}
-
-tasks.register('contourPreview', JavaExec) {
-    description = '导出指定种子的大陆地形等高线预览图（用法: ./gradlew contourPreview -Pseed=263728757772868551）'
-    group = 'verification'
-    mainClass = 'com.wegener.debug.ContourPreview'
-    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
-    dependsOn 'compileTestJava'
-    args(
-        (project.findProperty('seed') ?: '2115').toString(),
-        (project.findProperty('radius') ?: '20000').toString(),
-        (project.findProperty('step') ?: '40').toString(),
-        (project.findProperty('interval') ?: '32').toString(),
-        (project.findProperty('cx') ?: '0').toString(),
-        (project.findProperty('cz') ?: '0').toString(),
-        'build/contour-preview'
-    )
-    systemProperty 'stdout.encoding', 'UTF-8'
-}
-
-tasks.register('waterNetworkPreview', JavaExec) {
-    description = '导出指定种子的水网与地貌诊断图（用法: ./gradlew waterNetworkPreview -Pseed=2115 -Ptag=phase0）'
-    group = 'verification'
-    mainClass = 'com.wegener.debug.WaterNetworkPreview'
-    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
-    dependsOn 'compileTestJava'
-    args(
-        'render',
-        (project.findProperty('seed') ?: '2115').toString(),
-        (project.findProperty('outDir') ?: 'build/water-preview').toString(),
-        (project.findProperty('tag') ?: 'phase0').toString(),
-        (project.findProperty('macroCx') ?: 'auto').toString(),
-        (project.findProperty('macroCz') ?: 'auto').toString(),
-        (project.findProperty('detailCx') ?: 'auto').toString(),
-        (project.findProperty('detailCz') ?: 'auto').toString()
-    )
-    systemProperty 'stdout.encoding', 'UTF-8'
-}
-
-tasks.register('waterNetworkCompare', JavaExec) {
-    description = '将 Phase 0 与 Phase 1 水网图并排合成为对比图'
-    group = 'verification'
-    mainClass = 'com.wegener.debug.WaterNetworkPreview'
-    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
-    dependsOn 'compileTestJava'
-    args(
-        'compare',
-        (project.findProperty('outDir') ?: 'build/water-preview').toString(),
-        (project.findProperty('seed') ?: '2115').toString(),
-        (project.findProperty('artDir') ?: 'build/water-preview').toString()
-    )
-    systemProperty 'stdout.encoding', 'UTF-8'
+    dependsOn 'build', 'coreVanillaCompatCheck', 'determinismCheck', 'featureOrderCheck',
+              'hydroConservationCheck', 'w1Check', 'tectonicCheck', 'w2Check', 'w3Check', 'w4Check', 'w5Check'
 }

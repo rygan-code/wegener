@@ -1,0 +1,37 @@
+evaluationDependsOn(':core')
+evaluationDependsOn(':content')
+
+base {
+    archivesName = 'wegener-gameplay'
+}
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        minecraftVersion = project.parchment_minecraft_version
+        mappingsVersion = project.parchment_mappings_version
+    }
+
+    runs {
+        client { client() }
+        server { server() }
+    }
+
+    mods {
+        wegener {
+            sourceSet(project(':core').sourceSets.main)
+        }
+        wegener_content {
+            sourceSet(project(':content').sourceSets.main)
+        }
+        wegener_gameplay {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+dependencies {
+    implementation project(':core')
+    implementation project(':content')
+}

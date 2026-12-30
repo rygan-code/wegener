@@ -14,3 +14,5 @@ plugins {
 
 // 固定 Gradle 项目名（否则跟随目录名变化，IDE/构建目录标签会漂移）
 rootProject.name = 'wegener'
+
+include 'core', 'content', 'gameplay'

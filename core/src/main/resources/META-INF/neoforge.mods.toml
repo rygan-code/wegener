@@ -1,0 +1,37 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="wegener"
+version="${version}"
+displayName="Wegener (Core)"
+logoFile="wegener_logo.png"
+displayURL="https://github.com/rygan-code/wegener"
+authors="Wegener Team"
+issueTrackerURL="https://github.com/rygan-code/wegener/issues"
+description='''魏格纳（Wegener）核心世界生成引擎：板块构造、大气环流、流域水系、三维成矿省与 12 个数据包特色群系。零自定义静态方块/物品注册，独立挂载于专用服务端时完全支持原版无模组客户端直连游玩。'''
+
+[[mixins]]
+config="wegener.mixins.json"
+
+[[dependencies.wegener]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.70,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.wegener]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.22)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.wegener]]
+modId="distanthorizons"
+type="optional"
+versionRange="[2.0,)"
+ordering="AFTER"
+side="BOTH"

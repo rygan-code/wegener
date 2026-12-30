@@ -1,0 +1,41 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="wegener_gameplay"
+version="${version}"
+displayName="Wegener Gameplay"
+logoFile="wegener_logo.png"
+displayURL="https://github.com/rygan-code/wegener"
+authors="Wegener Team"
+issueTrackerURL="https://github.com/rygan-code/wegener/issues"
+description='''魏格纳附加玩法扩展包（占位框架）：基于 Wegener Core 与 Wegener Content 构建的后续玩法扩展模块，当前暂未启用具体玩法内容。'''
+
+[[dependencies.wegener_gameplay]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.70,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.wegener_gameplay]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.22)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.wegener_gameplay]]
+modId="wegener"
+type="required"
+versionRange="[${version},)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.wegener_gameplay]]
+modId="wegener_content"
+type="required"
+versionRange="[${version},)"
+ordering="AFTER"
+side="BOTH"

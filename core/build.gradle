@@ -1,0 +1,162 @@
+base {
+    archivesName = 'wegener'
+}
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        minecraftVersion = project.parchment_minecraft_version
+        mappingsVersion = project.parchment_mappings_version
+    }
+
+    runs {
+        client { client() }
+        server { server() }
+    }
+
+    mods {
+        wegener {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+dependencies {
+    compileOnly files(rootProject.file('libs/dh-api-3.3.3.jar'))
+}
+
+tasks.register('w1Check', JavaExec) {
+    description = 'W1 宏观地形门禁：多种子回归（陆地/板块数/前7份额/无周期/确定性）'
+    group = 'verification'
+    mainClass = 'com.wegener.terrain.MacroTerrainGate'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+}
+
+tasks.register('w2Check', JavaExec) {
+    description = 'W2 气候门禁：纬度单调/雪线标定/雨影成立/群系-气候一致/P6'
+    group = 'verification'
+    mainClass = 'com.wegener.climate.W2ClimateGate'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+}
+
+tasks.register('w3Check', JavaExec) {
+    description = 'W3 水系门禁：重力/树形/干旱无河/湖面平/闭合盆地/河密度/P6'
+    group = 'verification'
+    mainClass = 'com.wegener.hydro.W3HydroGate'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+}
+
+tasks.register('w4Check', JavaExec) {
+    description = 'W4 侵蚀门禁：谷深随Q/talus坡度/峡湾U谷/P6'
+    group = 'verification'
+    mainClass = 'com.wegener.erosion.W4ErosionGate'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+}
+
+tasks.register('w5Check', JavaExec) {
+    description = 'W5 全链验收：种子矩阵/重放一致/区块序审计/性能预算'
+    group = 'verification'
+    mainClass = 'com.wegener.W5AcceptanceGate'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+}
+
+tasks.register('tectonicCheck', JavaExec) {
+    description = '构造地形结构探针：只测 MacroTerrain（不含水文/侵蚀）；任一断言失败 → 非零退出'
+    group = 'verification'
+    mainClass = 'com.wegener.terrain.macro.TectonicProbe'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+    args rootProject.file('build/tectonic-probe').absolutePath, '2115', '7', '42', '12345'
+    systemProperty 'probe.gate', 'true'
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.register('hydroConservationCheck', JavaExec) {
+    description = '河流沿程流量守恒、Manning 不变量、跨 512 格连续性与单调性验证'
+    group = 'verification'
+    mainClass = 'com.wegener.hydro.HydroConservationProbeTest'
+    classpath = sourceSets.test.runtimeClasspath
+    dependsOn 'compileTestJava'
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.register('featureOrderCheck', JavaExec) {
+    description = '特征排序与数据包静态门禁：校验 PlacedFeature 无环/无重复/无缺失/无孤儿文件'
+    group = 'verification'
+    mainClass = 'com.wegener.worldgen.FeatureOrderGate'
+    classpath = sourceSets.test.runtimeClasspath + fileTree('build/moddev/artifacts') { include '*client-extra*.jar' }
+    dependsOn 'compileTestJava', 'processResources', 'createMinecraftArtifacts'
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.register('coreVanillaCompatCheck', JavaExec) {
+    description = '核心包纯原版客户端兼容门禁：验证零自定义静态方块/物品/触发器注册、零自定义块数据引用与纯原版 SPI 回退'
+    group = 'verification'
+    mainClass = 'com.wegener.CoreVanillaCompatTest'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.runtimeClasspath
+    dependsOn 'compileTestJava', 'processResources'
+    workingDir = rootProject.projectDir
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.named('check') {
+    dependsOn 'coreVanillaCompatCheck', 'featureOrderCheck'
+}
+
+tasks.register('contourPreview', JavaExec) {
+    description = '导出指定种子的大陆地形等高线预览图'
+    group = 'verification'
+    mainClass = 'com.wegener.debug.ContourPreview'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+    args(
+        (rootProject.findProperty('seed') ?: '2115').toString(),
+        (rootProject.findProperty('radius') ?: '20000').toString(),
+        (rootProject.findProperty('step') ?: '40').toString(),
+        (rootProject.findProperty('interval') ?: '32').toString(),
+        (rootProject.findProperty('cx') ?: '0').toString(),
+        (rootProject.findProperty('cz') ?: '0').toString(),
+        rootProject.file('build/contour-preview').absolutePath
+    )
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.register('waterNetworkPreview', JavaExec) {
+    description = '导出指定种子的水网与地貌诊断图'
+    group = 'verification'
+    mainClass = 'com.wegener.debug.WaterNetworkPreview'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+    args(
+        'render',
+        (rootProject.findProperty('seed') ?: '2115').toString(),
+        (rootProject.findProperty('outDir') ?: rootProject.file('build/water-preview').absolutePath).toString(),
+        (rootProject.findProperty('tag') ?: 'phase0').toString(),
+        (rootProject.findProperty('macroCx') ?: 'auto').toString(),
+        (rootProject.findProperty('macroCz') ?: 'auto').toString(),
+        (rootProject.findProperty('detailCx') ?: 'auto').toString(),
+        (rootProject.findProperty('detailCz') ?: 'auto').toString()
+    )
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
+tasks.register('waterNetworkCompare', JavaExec) {
+    description = '将 Phase 0 与 Phase 1 水网图并排合成为对比图'
+    group = 'verification'
+    mainClass = 'com.wegener.debug.WaterNetworkPreview'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.output
+    dependsOn 'compileTestJava'
+    args(
+        'compare',
+        (rootProject.findProperty('outDir') ?: rootProject.file('build/water-preview').absolutePath).toString(),
+        (rootProject.findProperty('seed') ?: '2115').toString(),
+        (rootProject.findProperty('artDir') ?: rootProject.file('build/water-preview').absolutePath).toString()
+    )
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
