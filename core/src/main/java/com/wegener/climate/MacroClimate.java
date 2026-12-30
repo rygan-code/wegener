@@ -2477,6 +2477,64 @@ public final class MacroClimate {
         applyWaterBodyMicroclimate(m, x, z, hSurf, out5, false);
     }
 
+    /**
+     * 与 {@link #classifyInternal} 同源的只读群系生态气候指标（零堆分配、不改写任何阶段状态），
+     * 供树木生态过渡带（如温带红杉林缘）与 DH 远景树冠连续调制共用：
+     * out8 = {tEff(°C), pEff(0..1), amp(°C), fSum(0..1), vMicro(0..1), topo, slopeL, steepN}。
+     */
+    public static void biomeClimateAt(double x, double z, double hSurf, boolean coarse, double[] out8) {
+        State st = requireState();
+        HMemo m = hMemo(st.epoch);
+        double mh = MacroTerrain.height(x, z);
+        double hL = Double.isNaN(hSurf) ? mh : hSurf;
+        double sm0 = smoothedHeight(x, z);
+        if (sm0 < 72.0) {
+            sm0 = Math.max(sm0, 66.0);
+        }
+        double[] tp = m.tpFast;
+        tempAndPrecip(x, z, hL, tp);
+        double gLat = geoLat01(latitude01(z));
+        double amp = seasonalAmplitudeFrom(clamp01(gLat - 0.85 * m.co[8]), m.co[3]);
+        double pSumMm = m.cell5[2], pWinMm = m.cell5[3];
+        double steep = 0.0;
+        for (int d = 0; d < 4; d++) {
+            double dx = d == 0 ? CELL : d == 1 ? -CELL : 0.0;
+            double dz = d == 2 ? CELL : d == 3 ? -CELL : 0.0;
+            steep = Math.max(steep, Math.abs(sm0 - heightBilinear(st, m, x + dx, z + dz)));
+        }
+        long s = st.seed;
+        double t = tp[0] + 0.6 * valueNoise(s ^ 0xC13F1L, x, z, 600);
+        double p = tp[1] + 0.025 * valueNoise(s ^ 0xC13F2L, x, z, 760);
+        double prox = com.wegener.hydro.MacroHydro.perennialRiverProximity(x, z);
+        double pPreOasis = p;
+        double[] wb = m.wbOut;
+        wb[0] = t;
+        wb[1] = p;
+        wb[2] = amp;
+        wb[3] = pSumMm;
+        wb[4] = pWinMm;
+        applyWaterBodyMicroclimate(m, x, z, hL, wb, coarse);
+        t = wb[0];
+        p = wb[1];
+        amp = wb[2];
+        pSumMm = wb[3];
+        pWinMm = wb[4];
+        double[] mc = m.mcOut;
+        microclimateInto(x, z, prox, pPreOasis, t, coarse, mh, m.ts3, mc);
+        t += mc[0];
+        p = Math.max(0.02, Math.min(1.0, p + mc[1]));
+        double vMicro = clamp01(regionVariant(x, z) + mc[2]);
+        double fSum = pSumMm / Math.max(1.0, pSumMm + pWinMm);
+        out8[0] = t;
+        out8[1] = p;
+        out8[2] = amp;
+        out8[3] = fSum;
+        out8[4] = vMicro;
+        out8[5] = mc[3];
+        out8[6] = mc[4];
+        out8[7] = Math.min(1.0, steep / 120.0);
+    }
+
     /** 局地微气候年均温（含大河与大湖调温效应，只读前向，绝不用于 Stage-2/3 回流）。 */
     public static double localTemperature(double x, double z, double hSurf) {
         State st = requireState();

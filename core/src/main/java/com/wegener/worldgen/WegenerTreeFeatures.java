@@ -59,6 +59,7 @@ public final class WegenerTreeFeatures {
     }
 
     private static final ThreadLocal<double[]> LK_SCRATCH = ThreadLocal.withInitial(() -> new double[3]);
+    private static final ThreadLocal<double[]> REDWOOD_EDGE_SCRATCH = ThreadLocal.withInitial(() -> new double[4]);
 
     private static boolean isNearShoreSubstrateContext(int wx, int groundY, int wz) {
         if (!MacroClimate.isBound() || !MacroHydro.isBound()) return false;
@@ -437,7 +438,7 @@ public final class WegenerTreeFeatures {
         return true;
     }
 
-    /** 35–48 格超级红杉巨木（2×2 树干渐收至 1×1 塔尖，地面板根下探实体，高耸分层展翼树冠）。 */
+    /** 35–48 格超级红杉巨木（2×2 树干渐收至 1×1 塔尖，地面板根下探实体，高耸分层展翼树冠；林缘过渡带按生态适宜度平滑降高并混交年轻红杉与伴生乔木）。 */
     public static final class GiantRedwoodFeature extends Feature<NoneFeatureConfiguration> {
         public GiantRedwoodFeature(Codec<NoneFeatureConfiguration> codec) {
             super(codec);
@@ -449,8 +450,48 @@ public final class WegenerTreeFeatures {
             BlockPos origin = ctx.origin();
             RandomSource rng = ctx.random();
             int ox = origin.getX(), oy = origin.getY(), oz = origin.getZ();
-            int height = applyEcologyAndStunt(ctx, 35 + rng.nextInt(14), true);
-            if (height < 0 || oy + height + 3 >= level.getMaxBuildHeight()) return false;
+
+            int baseHeight = 35 + rng.nextInt(14);
+            double suit = 1.0;
+            int height;
+            boolean worldGen = (level instanceof WorldGenRegion)
+                && (ctx.chunkGenerator() instanceof WegenerChunkGenerator)
+                && MacroTerrain.isBoundTo(level.getSeed());
+            if (worldGen) {
+                long seed = level.getSeed();
+                double keep = WegenerTreeEcology.survivalChance(seed, ox, oy, oz);
+                if (keep <= 0.0 || (keep < 1.0 && rng.nextDouble() >= keep)) return false;
+
+                double[] edge = REDWOOD_EDGE_SCRATCH.get();
+                WegenerTreeEcology.redwoodEdgeInfoInto(ox, oy, oz, edge);
+                suit = edge[0];
+                double openEdgeFrac = edge[1];
+                int companionKind = (int) Math.round(edge[2]);
+
+                double openKeep = WegenerTreeEcology.redwoodOpenEdgeKeepChance(suit, openEdgeFrac);
+                if (openKeep < 1.0 && rng.nextDouble() >= openKeep) return false;
+
+                double giantKeep = WegenerTreeEcology.redwoodGiantKeepChance(suit);
+                if (giantKeep <= 0.0 || (giantKeep < 1.0 && rng.nextDouble() >= giantKeep)) {
+                    if (isBlockedBySandBeach(level, origin, false)) return false;
+                    double youngShare = 0.25 + 0.55 * GeoMath.clamp01(suit / 0.65);
+                    if (rng.nextDouble() < youngShare) {
+                        float yScale = Math.min(WegenerTreeEcology.redwoodYoungHeightScale(suit),
+                            WegenerTreeEcology.treelineStuntScale(ox, oy, oz));
+                        int yh = WegenerTreeEcology.stuntHeight(14 + rng.nextInt(8), yScale);
+                        return placeYoungRedwoodStructure(level, origin, rng, yh);
+                    }
+                    return placeRedwoodCompanionTree(level, origin, rng, companionKind, suit);
+                }
+
+                if (isBlockedBySandBeach(level, origin, true)) return false;
+                float gScale = Math.min(WegenerTreeEcology.redwoodGiantHeightScale(suit),
+                    WegenerTreeEcology.treelineStuntScale(ox, oy, oz));
+                height = WegenerTreeEcology.stuntHeight(baseHeight, gScale);
+            } else {
+                height = baseHeight;
+            }
+            if (height < 14 || oy + height + 3 >= level.getMaxBuildHeight()) return false;
 
             BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
             // 校验 2×2 基座土壤（允许微坡落差 <= 1）
@@ -494,20 +535,25 @@ public final class WegenerTreeFeatures {
             List<BlockPos> woods = new ArrayList<>(256);
             HashSet<BlockPos> leaves = new HashSet<>(512);
 
-            // 若树下为草或苔藓，转为红杉落叶灰化土环
+            double sizeRatio = GeoMath.clamp((height - 18.0) / 22.0, 0.0, 1.0);
+            double crownRScale = 0.68 + 0.32 * sizeRatio;
+            float podzolChance = (float) (0.72 * (0.35 + 0.65 * suit));
+
+            // 若树下为草或苔藓，转为红杉落叶灰化土环（林缘随适宜度渐弱）
             for (int dz = -2; dz <= 3; dz++) {
                 for (int dx = -2; dx <= 3; dx++) {
                     if (dx * dx + dz * dz > 10) continue;
                     bp.set(ox + dx, oy - 1, oz + dz);
                     BlockState g = level.getBlockState(bp);
-                    if ((g.is(Blocks.GRASS_BLOCK) || g.is(Blocks.DIRT)) && rng.nextFloat() < 0.72f) {
+                    if ((g.is(Blocks.GRASS_BLOCK) || g.is(Blocks.DIRT)) && rng.nextFloat() < podzolChance) {
                         level.setBlock(bp, Blocks.PODZOL.defaultBlockState(), 18);
                     }
                 }
             }
 
-            // 1. 强壮地面板根（2–3 格跨度且每根向下锚定实土，杜绝浮空）
-            int flareH = Math.min(Math.max(2, height - 10), 5 + rng.nextInt(4));
+            // 1. 强壮地面板根（按树高比例收束，2–3 格跨度且每根向下锚定实土，杜绝浮空）
+            int baseFlare = (int) Math.round(2.5 + 3.0 * sizeRatio) + rng.nextInt(height >= 32 ? 4 : 2);
+            int flareH = Math.min(Math.max(2, height - 10), baseFlare);
             int[][] innerButtress = {{-1, 0}, {-1, 1}, {2, 0}, {2, 1}, {0, -1}, {1, -1}, {0, 2}, {1, 2}};
             for (int[] off : innerButtress) {
                 int rx = ox + off[0], rz = oz + off[1];
@@ -521,16 +567,18 @@ public final class WegenerTreeFeatures {
                     }
                 }
             }
-            int[][] outerButtress = {{-2, 0}, {3, 1}, {0, -2}, {1, 3}};
-            for (int[] off : outerButtress) {
-                if (rng.nextFloat() < 0.25f) continue;
-                int rx = ox + off[0], rz = oz + off[1];
-                int hB = 1 + rng.nextInt(2);
-                if (groundColumn(level, bp, rx, oy, rz, bark, 3, woods)) {
-                    for (int y = 1; y <= hB; y++) {
-                        bp.set(rx, oy + y, rz);
-                        if (canReplaceForWood(level.getBlockState(bp))) {
-                            placeWood(level, bp, bark, woods);
+            if (height >= 30) {
+                int[][] outerButtress = {{-2, 0}, {3, 1}, {0, -2}, {1, 3}};
+                for (int[] off : outerButtress) {
+                    if (rng.nextFloat() < 0.25f) continue;
+                    int rx = ox + off[0], rz = oz + off[1];
+                    int hB = 1 + rng.nextInt(2);
+                    if (groundColumn(level, bp, rx, oy, rz, bark, 3, woods)) {
+                        for (int y = 1; y <= hB; y++) {
+                            bp.set(rx, oy + y, rz);
+                            if (canReplaceForWood(level.getBlockState(bp))) {
+                                placeWood(level, bp, bark, woods);
+                            }
                         }
                     }
                 }
@@ -569,12 +617,12 @@ public final class WegenerTreeFeatures {
                 }
             }
 
-            // 4. 分层错落伸展型伞盖轮生冠（高距错层留出透气隙，末梢微垂；收尖段随 1×1 树梢偏心对齐）
+            // 4. 分层错落伸展型伞盖轮生冠（高距错层留出透气隙，末梢微垂；收尖段随 1×1 树梢偏心对齐，冠幅随树高成比例收束）
             for (int y = crownStart; y <= height - 3; y += 3) {
                 double t = (double) (y - crownStart) / Math.max(1.0, (height - 3) - crownStart);
-                double maxR = 5.4 - 3.3 * Math.pow(t, 0.88);
+                double maxR = (5.4 - 3.3 * Math.pow(t, 0.88)) * crownRScale;
                 int yLayer = oy + y + (rng.nextInt(3) - 1);
-                if (yLayer <= oy + flareH + 4) continue;
+                if (yLayer <= oy + flareH + 3) continue;
                 boolean upperSpire = yLayer > oy + trunk2End;
                 double cxCenter = upperSpire ? (ox + spireOffX) : (ox + 0.5);
                 double czCenter = upperSpire ? (oz + spireOffZ) : (oz + 0.5);
@@ -672,7 +720,7 @@ public final class WegenerTreeFeatures {
         }
     }
 
-    /** 14–22 格纤细年轻红杉（1×1 云杉干、疏朗高窄树冠与轻微板根，可由单棵云杉树苗长出）。 */
+    /** 14–22 格纤细年轻红杉（1×1 云杉干、疏朗高窄树冠与轻微板根，可由单棵云杉树苗长出；外缘平滑混交伴生乔木）。 */
     public static final class YoungRedwoodFeature extends Feature<NoneFeatureConfiguration> {
         public YoungRedwoodFeature(Codec<NoneFeatureConfiguration> codec) {
             super(codec);
@@ -684,63 +732,238 @@ public final class WegenerTreeFeatures {
             BlockPos origin = ctx.origin();
             RandomSource rng = ctx.random();
             int ox = origin.getX(), oy = origin.getY(), oz = origin.getZ();
-            int height = applyEcologyAndStunt(ctx, 14 + rng.nextInt(9), false);
-            if (height < 0 || oy + height + 2 >= level.getMaxBuildHeight()) return false;
 
-            BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
-            bp.set(ox, oy - 1, oz);
-            if (!canSoilSupportTree(level.getBlockState(bp), true)) return false;
-            for (int y = 0; y <= height; y++) {
-                bp.set(ox, oy + y, oz);
-                BlockState cur = level.getBlockState(bp);
-                boolean ok = y < 6 ? canReplaceForWood(cur) : canPassUpperTrunk(cur);
-                if (!ok) return false;
+            int baseHeight = 14 + rng.nextInt(9);
+            int height;
+            boolean worldGen = (level instanceof WorldGenRegion)
+                && (ctx.chunkGenerator() instanceof WegenerChunkGenerator)
+                && MacroTerrain.isBoundTo(level.getSeed());
+            if (worldGen) {
+                if (isBlockedBySandBeach(level, origin, false)) return false;
+                double keep = WegenerTreeEcology.survivalChance(level.getSeed(), ox, oy, oz);
+                if (keep <= 0.0 || (keep < 1.0 && rng.nextDouble() >= keep)) return false;
+
+                double[] edge = REDWOOD_EDGE_SCRATCH.get();
+                WegenerTreeEcology.redwoodEdgeInfoInto(ox, oy, oz, edge);
+                double suit = edge[0];
+                double openEdgeFrac = edge[1];
+                int companionKind = (int) Math.round(edge[2]);
+
+                double openKeep = WegenerTreeEcology.redwoodOpenEdgeKeepChance(suit, openEdgeFrac);
+                if (openKeep < 1.0 && rng.nextDouble() >= openKeep) return false;
+
+                if (suit < 0.38 && rng.nextDouble() < 0.42 * (1.0 - suit / 0.38)) {
+                    return placeRedwoodCompanionTree(level, origin, rng, companionKind, suit);
+                }
+                float yScale = Math.min(WegenerTreeEcology.redwoodYoungHeightScale(suit),
+                    WegenerTreeEcology.treelineStuntScale(ox, oy, oz));
+                height = WegenerTreeEcology.stuntHeight(baseHeight, yScale);
+            } else {
+                height = baseHeight;
             }
+            return placeYoungRedwoodStructure(level, origin, rng, height);
+        }
+    }
 
-            BlockState log = Blocks.SPRUCE_LOG.defaultBlockState();
-            BlockState bark = Blocks.SPRUCE_WOOD.defaultBlockState();
-            BlockState leaf = Blocks.SPRUCE_LEAVES.defaultBlockState()
-                .setValue(LeavesBlock.PERSISTENT, false);
-            List<BlockPos> woods = new ArrayList<>(32);
-            HashSet<BlockPos> leaves = new HashSet<>(128);
+    /** 供 {@code TreeFeatureMixin} 在邻接森林外侧 ≤26 格软过渡带放置纤细先锋年轻红杉（全部叶距 BFS、自然衰变）。 */
+    public static boolean placePioneerYoungRedwood(WorldGenLevel level, BlockPos origin, RandomSource rng, int height) {
+        return placeYoungRedwoodStructure(level, origin, rng, height);
+    }
 
-            // 基座 2 条短地面根爪
-            for (Direction dir : Direction.Plane.HORIZONTAL) {
-                if (rng.nextFloat() < 0.45f) {
-                    groundColumn(level, bp, ox + dir.getStepX(), oy, oz + dir.getStepZ(), bark, 2, woods);
+    private static boolean placeYoungRedwoodStructure(WorldGenLevel level, BlockPos origin, RandomSource rng, int height) {
+        int ox = origin.getX(), oy = origin.getY(), oz = origin.getZ();
+        if (height < 8 || oy + height + 2 >= level.getMaxBuildHeight()) return false;
+
+        BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
+        bp.set(ox, oy - 1, oz);
+        if (!canSoilSupportTree(level.getBlockState(bp), true)) return false;
+        for (int y = 0; y <= height; y++) {
+            bp.set(ox, oy + y, oz);
+            BlockState cur = level.getBlockState(bp);
+            boolean ok = y < 6 ? canReplaceForWood(cur) : canPassUpperTrunk(cur);
+            if (!ok) return false;
+        }
+
+        BlockState log = Blocks.SPRUCE_LOG.defaultBlockState();
+        BlockState bark = Blocks.SPRUCE_WOOD.defaultBlockState();
+        BlockState leaf = Blocks.SPRUCE_LEAVES.defaultBlockState()
+            .setValue(LeavesBlock.PERSISTENT, false);
+        List<BlockPos> woods = new ArrayList<>(32);
+        HashSet<BlockPos> leaves = new HashSet<>(128);
+
+        // 基座 2 条短地面根爪
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            if (rng.nextFloat() < 0.45f) {
+                groundColumn(level, bp, ox + dir.getStepX(), oy, oz + dir.getStepZ(), bark, 2, woods);
+            }
+        }
+        for (int y = 0; y <= height - 2; y++) {
+            bp.set(ox, oy + y, oz);
+            placeWood(level, bp, log, woods);
+        }
+
+        double radScale = 0.80 + 0.20 * GeoMath.clamp01((height - 10.0) / 10.0);
+        int crownStart = Math.min(Math.max(3, height - 4), 4 + rng.nextInt(3));
+        for (int y = crownStart; y <= height - 2; y += 2) {
+            double t = (double) (y - crownStart) / Math.max(1.0, (height - 2) - crownStart);
+            double rad = (2.6 - 1.5 * Math.pow(t, 0.9)) * radScale;
+            int rInt = (int) Math.ceil(rad);
+            for (int dz = -rInt; dz <= rInt; dz++) {
+                for (int dx = -rInt; dx <= rInt; dx++) {
+                    double d = Math.hypot(dx, dz);
+                    if (d > rad + 0.15) continue;
+                    if (d > rad * 0.72 && rng.nextFloat() < 0.30f) continue;
+                    bp.set(ox + dx, oy + y, oz + dz);
+                    collectLeaf(level, bp, leaves);
+                    if (d >= rad * 0.75 && rng.nextFloat() < 0.40f) {
+                        bp.set(ox + dx, oy + y - 1, oz + dz);
+                        collectLeaf(level, bp, leaves);
+                    }
                 }
             }
+        }
+        for (int dy = -1; dy <= 1; dy++) {
+            bp.set(ox, oy + height + dy, oz);
+            collectLeaf(level, bp, leaves);
+        }
+        commitLeavesWithDistance(level, woods, leaves, leaf);
+        return true;
+    }
+
+    /**
+     * 红杉林缘伴生乔木（原版方块，零新方块/零客户端同步，全部 {@code PERSISTENT=false} + BFS 叶距）：
+     * 按邻接群系与气温自动生成高大太平洋云杉、温带橡树、深色橡树或白桦，构成平滑的树种混交林缘。
+     */
+    private static boolean placeRedwoodCompanionTree(WorldGenLevel level, BlockPos origin, RandomSource rng,
+                                                     int companionKind, double suit) {
+        int ox = origin.getX(), oy = origin.getY(), oz = origin.getZ();
+        BlockPos.MutableBlockPos bp = new BlockPos.MutableBlockPos();
+        bp.set(ox, oy - 1, oz);
+        if (!canSoilSupportTree(level.getBlockState(bp), false)) return false;
+
+        int height = switch (companionKind) {
+            case WegenerTreeEcology.COMPANION_SPRUCE -> 10 + rng.nextInt(7) + (suit > 0.35 ? 1 : 0);
+            case WegenerTreeEcology.COMPANION_DARK_OAK -> 7 + rng.nextInt(4);
+            case WegenerTreeEcology.COMPANION_BIRCH -> 7 + rng.nextInt(5);
+            default -> 7 + rng.nextInt(5);
+        };
+        height = WegenerTreeEcology.stuntHeight(height, WegenerTreeEcology.treelineStuntScale(ox, oy, oz));
+        if (height < 5 || oy + height + 2 >= level.getMaxBuildHeight()) return false;
+
+        for (int y = 0; y <= height; y++) {
+            bp.set(ox, oy + y, oz);
+            BlockState cur = level.getBlockState(bp);
+            boolean ok = y < 4 ? canReplaceForWood(cur) : canPassUpperTrunk(cur);
+            if (!ok) return false;
+        }
+
+        List<BlockPos> woods = new ArrayList<>(24);
+        HashSet<BlockPos> leaves = new HashSet<>(96);
+
+        if (companionKind == WegenerTreeEcology.COMPANION_SPRUCE) {
+            BlockState log = Blocks.SPRUCE_LOG.defaultBlockState();
+            BlockState leaf = Blocks.SPRUCE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, false);
             for (int y = 0; y <= height - 2; y++) {
                 bp.set(ox, oy + y, oz);
                 placeWood(level, bp, log, woods);
             }
-
-            int crownStart = Math.min(Math.max(3, height - 3), 5 + rng.nextInt(3));
-            for (int y = crownStart; y <= height - 2; y += 2) {
-                double t = (double) (y - crownStart) / Math.max(1.0, (height - 2) - crownStart);
-                double rad = 2.6 - 1.5 * Math.pow(t, 0.9);
+            int crownStart = Math.max(3, height / 3);
+            for (int y = crownStart; y <= height - 1; y++) {
+                double t = (double) (y - crownStart) / Math.max(1.0, (height - 1) - crownStart);
+                boolean whorl = ((y - crownStart) & 1) == 0;
+                double rad = (whorl ? 2.5 : 1.7) * (1.0 - 0.62 * t);
+                if (y == height - 1) rad = 1.05;
                 int rInt = (int) Math.ceil(rad);
                 for (int dz = -rInt; dz <= rInt; dz++) {
                     for (int dx = -rInt; dx <= rInt; dx++) {
                         double d = Math.hypot(dx, dz);
                         if (d > rad + 0.15) continue;
-                        if (d > rad * 0.72 && rng.nextFloat() < 0.30f) continue;
+                        if (d > rad * 0.78 && rng.nextFloat() < 0.25f) continue;
                         bp.set(ox + dx, oy + y, oz + dz);
                         collectLeaf(level, bp, leaves);
-                        if (d >= rad * 0.75 && rng.nextFloat() < 0.40f) {
-                            bp.set(ox + dx, oy + y - 1, oz + dz);
-                            collectLeaf(level, bp, leaves);
-                        }
                     }
                 }
             }
-            for (int dy = -1; dy <= 1; dy++) {
+            for (int dy = 0; dy <= 1; dy++) {
                 bp.set(ox, oy + height + dy, oz);
                 collectLeaf(level, bp, leaves);
             }
             commitLeavesWithDistance(level, woods, leaves, leaf);
             return true;
         }
+
+        if (companionKind == WegenerTreeEcology.COMPANION_BIRCH) {
+            BlockState log = Blocks.BIRCH_LOG.defaultBlockState();
+            BlockState leaf = Blocks.BIRCH_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, false);
+            for (int y = 0; y <= height - 2; y++) {
+                bp.set(ox, oy + y, oz);
+                placeWood(level, bp, log, woods);
+            }
+            int crownBot = Math.max(3, height - 4);
+            for (int y = crownBot; y <= height; y++) {
+                int dyTop = height - y;
+                double rad = dyTop == 0 ? 1.15 : (dyTop == 1 ? 1.85 : (dyTop == 2 ? 2.35 : 2.15));
+                int rInt = (int) Math.ceil(rad);
+                for (int dz = -rInt; dz <= rInt; dz++) {
+                    for (int dx = -rInt; dx <= rInt; dx++) {
+                        double d = Math.hypot(dx, dz);
+                        if (d > rad + 0.15) continue;
+                        if (d > rad * 0.80 && rng.nextFloat() < 0.30f) continue;
+                        bp.set(ox + dx, oy + y, oz + dz);
+                        collectLeaf(level, bp, leaves);
+                    }
+                }
+            }
+            commitLeavesWithDistance(level, woods, leaves, leaf);
+            return true;
+        }
+
+        boolean dark = companionKind == WegenerTreeEcology.COMPANION_DARK_OAK;
+        BlockState log = (dark ? Blocks.DARK_OAK_LOG : Blocks.OAK_LOG).defaultBlockState();
+        BlockState leaf = (dark ? Blocks.DARK_OAK_LEAVES : Blocks.OAK_LEAVES).defaultBlockState()
+            .setValue(LeavesBlock.PERSISTENT, false);
+        for (int y = 0; y <= height - 2; y++) {
+            bp.set(ox, oy + y, oz);
+            placeWood(level, bp, log, woods);
+        }
+        // 上部 2–3 条短主枝，保持所有冠缘叶块 6-邻域距木质 ≤ 4 格
+        int branchY = Math.max(3, height - 3);
+        int branchCount = dark ? 3 : 2;
+        int startDir = rng.nextInt(4);
+        for (int i = 0; i < branchCount; i++) {
+            Direction d = Direction.from2DDataValue((startDir + i * (dark ? 1 : 2)) & 3);
+            BlockState limb = log.setValue(RotatedPillarBlock.AXIS,
+                d.getAxis() == Direction.Axis.X ? Direction.Axis.X : Direction.Axis.Z);
+            bp.set(ox + d.getStepX(), oy + branchY, oz + d.getStepZ());
+            if (canReplaceForWood(level.getBlockState(bp))) {
+                placeWood(level, bp, limb, woods);
+            }
+            if (height >= 9) {
+                bp.set(ox + d.getStepX() * 2, oy + branchY + 1, oz + d.getStepZ() * 2);
+                if (canReplaceForWood(level.getBlockState(bp))) {
+                    placeWood(level, bp, limb, woods);
+                }
+            }
+        }
+        int crownBot = Math.max(3, height - (dark ? 3 : 4));
+        for (int y = crownBot; y <= height; y++) {
+            int dyTop = height - y;
+            double rad = dark
+                ? (dyTop == 0 ? 2.1 : (dyTop == 1 ? 3.05 : 2.85))
+                : (dyTop == 0 ? 1.45 : (dyTop == 1 ? 2.45 : (dyTop == 2 ? 2.95 : 2.35)));
+            int rInt = (int) Math.ceil(rad);
+            for (int dz = -rInt; dz <= rInt; dz++) {
+                for (int dx = -rInt; dx <= rInt; dx++) {
+                    double d = Math.hypot(dx, dz);
+                    if (d > rad + 0.15) continue;
+                    if (d > rad * 0.78 && rng.nextFloat() < 0.28f) continue;
+                    bp.set(ox + dx, oy + y, oz + dz);
+                    collectLeaf(level, bp, leaves);
+                }
+            }
+        }
+        commitLeavesWithDistance(level, woods, leaves, leaf);
+        return true;
     }
 
     /** 6–12 格北方酸沼矮化云杉与苔藓枯立木（含 25% 折断枯树干与微倾根系，扎根泥炭/湿泥）。 */

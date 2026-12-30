@@ -34,6 +34,7 @@ import com.wegener.worldgen.VolcanicLavaFlows;
 import com.wegener.worldgen.WaterFill;
 import com.wegener.worldgen.WegenerBiomeSource;
 import com.wegener.worldgen.WegenerChunkGenerator;
+import com.wegener.worldgen.WegenerTreeEcology;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -434,6 +435,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
         double[] fs4Scratch = new double[4];
         double[] cdScratch = new double[15];
         double[] lk3Scratch = new double[3];
+        double[] rwBioScratch = new double[2];
 
         for (int rz = 0; rz < width; rz++) {
             if (closed) return false;
@@ -706,7 +708,7 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
                 if (fluidTop == Integer.MIN_VALUE && lavaFlow == null
                         && (solidTop >= 64 || solidTop < 62) && solidTop < maxY - 12 && slope < 0.65
                         && canSupportCanopy(topBlock, zone)) {
-                    if (pickCanopyInto(zone, wx, wz, canopyScratch)) {
+                    if (pickCanopyInto(zone, wx, wz, solidTop, coarseLod, rwBioScratch, canopyScratch)) {
                         canopyTop = Math.min(maxY - 1, solidTop + canopyScratch[0]);
                         leafSt = leafState(canopyScratch[1]);
                     }
@@ -1339,14 +1341,24 @@ final class WegenerDhWorldGenerator implements IDhApiWorldGenerator {
             || MacroClimate.isBorealSnowDriftCompatible(zone));
     }
 
-    private boolean pickCanopyInto(ClimateZone zone, int x, int z, int[] out2) {
+    private boolean pickCanopyInto(ClimateZone zone, int x, int z, int solidTop, boolean coarseLod,
+                                   double[] rwBioScratch, int[] out2) {
         double p;
         int minH, spanH, leafKind;
         switch (zone) {
             case JUNGLE -> { p = 0.68; minH = 5; spanH = 8; leafKind = 3; }
             case BAMBOO_JUNGLE, SPARSE_JUNGLE -> { p = 0.34; minH = 4; spanH = 5; leafKind = 3; }
             case DARK_FOREST -> { p = 0.66; minH = 4; spanH = 4; leafKind = 4; }
-            case REDWOOD_FOREST -> { p = 0.58; minH = 7; spanH = 12; leafKind = 1; }
+            case REDWOOD_FOREST -> {
+                WegenerTreeEcology.redwoodBioclimaticInto(x, solidTop, z, coarseLod, rwBioScratch);
+                double suit = rwBioScratch[0];
+                double tEff = rwBioScratch[1];
+                p = 0.38 + 0.20 * suit;
+                minH = (int) Math.round(4.0 + 3.0 * suit);
+                spanH = (int) Math.round(4.0 + 8.0 * suit);
+                long mixHash = (x * 0x517CC1B727220A95L) ^ (z * 0x9E3779B97F4A7C15L) ^ seed;
+                leafKind = (suit < 0.35 && tEff > 11.5 && (((mixHash >>> 16) & 3L) == 0L)) ? 0 : 1;
+            }
             case FOREST, FLOWER_FOREST -> { p = 0.44; minH = 3; spanH = 4; leafKind = 0; }
             case BIRCH_FOREST, OLD_GROWTH_BIRCH_FOREST -> { p = 0.42; minH = 4; spanH = 4; leafKind = 2; }
             case TAIGA, OLD_GROWTH_PINE_TAIGA, OLD_GROWTH_SPRUCE_TAIGA, GROVE -> { p = 0.44; minH = 4; spanH = 6; leafKind = 1; }

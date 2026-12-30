@@ -52,7 +52,17 @@ public abstract class TreeFeatureMixin {
         if (keep <= 0.0 || (keep < 1.0 && context.random().nextDouble() >= keep)) {
             return false;
         }
-        WEGENER_STUNT.set(WegenerTreeEcology.treelineStuntScale(pos.getX(), pos.getY(), pos.getZ()));
+        float stuntScale = WegenerTreeEcology.treelineStuntScale(pos.getX(), pos.getY(), pos.getZ());
+        if (!is2x2) {
+            int pioneerH = WegenerTreeEcology.redwoodPioneerHeight(seed, pos.getX(), pos.getY(), pos.getZ());
+            if (pioneerH > 0) {
+                int scaledH = WegenerTreeEcology.stuntHeight(pioneerH, stuntScale);
+                if (WegenerTreeFeatures.placePioneerYoungRedwood(context.level(), pos, context.random(), scaledH)) {
+                    return true;
+                }
+            }
+        }
+        WEGENER_STUNT.set(stuntScale);
         try {
             return original.call(context);
         } finally {
