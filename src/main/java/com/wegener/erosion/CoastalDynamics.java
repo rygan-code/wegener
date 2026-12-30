@@ -83,6 +83,8 @@ public final class CoastalDynamics {
     private static final class State {
         final long seed;
         final BoundedGridCache<double[]> cells = new BoundedGridCache<>(CACHE_MAX);
+        final BoundedGridCache<Double> hm128 = new BoundedGridCache<>(16_000);
+        final BoundedGridCache<Boolean> coast128 = new BoundedGridCache<>(16_000);
         final BoundedGridCache<java.util.List<double[]>> plumes = new BoundedGridCache<>(CACHE_MAX);
         final BoundedGridCache<VolcSpit> volcSpits = new BoundedGridCache<>(16_000);
         final BoundedGridCache<TidalCreekTree> tidalCreeks = new BoundedGridCache<>(24_000);
@@ -1135,6 +1137,7 @@ public final class CoastalDynamics {
     }
 
     private static double[] evalRawInfo(State st, double x, double z, boolean withLocalMask, boolean includeFineHydro, double[] outDst) {
+        if (!maybeCoast128(st, x, z)) return NO_COAST;
         double fx = x / CELL, fz = z / CELL;
         int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
         double[] c00 = cell(st, cx, cz);
@@ -1159,6 +1162,12 @@ public final class CoastalDynamics {
         double erLocalMask = 1.0;
         double depoLocalMask = 1.0;
         if (withLocalMask) {
+            double gSumPre = 0.0, dSumPre = 0.0, rSumPre = 0.0;
+            if (c00 != NO_COAST) { gSumPre += w00; dSumPre += c00[5] * w00; rSumPre += c00[10] * w00; }
+            if (c10 != NO_COAST) { gSumPre += w10; dSumPre += c10[5] * w10; rSumPre += c10[10] * w10; }
+            if (c01 != NO_COAST) { gSumPre += w01; dSumPre += c01[5] * w01; rSumPre += c01[10] * w01; }
+            if (c11 != NO_COAST) { gSumPre += w11; dSumPre += c11[5] * w11; rSumPre += c11[10] * w11; }
+            double dEffRaw = gSumPre > 1e-6 ? (dSumPre - rSumPre) / gSumPre : 0.0;
             double af = CoralAtolls.atollFade(x, z);
             if (af <= 1e-4) return NO_COAST;
             double hTerrain = MacroTerrain.height(x, z);
@@ -1191,7 +1200,10 @@ public final class CoastalDynamics {
                 pf = Ponds.reliefFactor(x, z, 80.0, true);
                 if (pf <= 1e-4) return NO_COAST;
                 double crkD = Drainage.creekSignedEdgeDistance(x, z);
-                erCrkMask = sstep(0.0, 4.0, crkD);
+                // 退蚀海崖向海一侧（dEffRaw <= -2）已属海下波切台，不再豁免小溪槽以免留下海中悬空土坝水渠
+                double erCrkRaw = sstep(0.0, 4.0, crkD);
+                double inlandCliffW = sstep(-2.0, 4.0, dEffRaw);
+                erCrkMask = 1.0 - (1.0 - erCrkRaw) * inlandCliffW;
                 depoCrkMask = sstep(4.0, 18.0, crkD);
             }
             erLocalMask = baseMask * erPre * erCrkMask * oxFade * pf;
@@ -1338,6 +1350,68 @@ public final class CoastalDynamics {
     }
 
     /**
+     * 无环海蚀崖退蚀带只读探针（不触发任何小溪/河道局部掩膜，专供 {@code Creeks} 与 {@code W4ErosionGate} 识别退蚀后真实海崖线）：
+     * 写入 {@code out5 = {erRaw, dEff (= signedD - cliffRetreat), waveEnergy, seaNx, seaNz}} 并返回是否处于活动海蚀崖影响带。
+     */
+    public static boolean seaCliffRetreatInto(double x, double z, double[] out5) {
+        State st = STATE;
+        if (!maybeCoast128(st, x, z)) return false;
+        Scratch sc = SCRATCH.get();
+        double[] raw = evalRawInfo(st, x, z, false, false, sc.sub15);
+        if (raw == NO_COAST || raw[0] <= 0.01) return false;
+        out5[0] = raw[0];
+        out5[1] = raw[5] - raw[10];
+        out5[2] = raw[8];
+        out5[3] = raw[6];
+        out5[4] = raw[7];
+        return true;
+    }
+
+    /**
+     * 无环海蚀崖退蚀有效参考地面高程（与 {@code applyInternal} 侵蚀海崖剖面严格同源，专供 {@code Creeks.eff} 识别退蚀后的真实崖面与波切台）。
+     */
+    static double seaCliffEffectiveGround(double x, double z, double preCoastH) {
+        if (preCoastH <= 34.0 || preCoastH >= 215.0) return preCoastH;
+        State st = STATE;
+        if (!maybeCoast128(st, x, z)) return preCoastH;
+        Scratch sc = SCRATCH.get();
+        double[] c = evalRawInfo(st, x, z, false, false, sc.sub15);
+        if (c == NO_COAST || c[0] <= 0.01) return preCoastH;
+        double erEnv = sstep(34.0, 52.0, preCoastH) * (1.0 - sstep(175.0, 215.0, preCoastH));
+        double er = c[0] * erEnv;
+        if (er <= 0.01) return preCoastH;
+        double d = c[5], retreat = c[10], rockHard = c[9];
+        double dEff = d - retreat;
+        double platW = 12.0 + 16.0 * er;
+        double platH = 60.4 + 1.1 * sstep(-platW, 1.5 + retreat, d);
+        if (preCoastH <= platH) return preCoastH;
+        double cliffH = preCoastH - platH;
+        double spanScale = 1.22 - 0.38 * rockHard;
+        double cliffSpan = (8.0 + 0.42 * Math.max(0.0, cliffH - 12.0)) * spanScale;
+        double target = platH + cliffH * sstep(0.5, 0.5 + cliffSpan, dEff);
+        double env = sstep(-platW - 14.0, -platW + 2.0, d)
+            * (1.0 - sstep(0.5 + cliffSpan + 2.0, 0.5 + cliffSpan + 22.0, dEff));
+        if (target < preCoastH) {
+            double strength = sstep(0.04, 0.52, er) * env;
+            return preCoastH + (target - preCoastH) * strength;
+        }
+        return preCoastH;
+    }
+
+    /**
+     * 与 {@code MacroHydro} 严格同源的海蚀崖悬谷瀑布门控权重 ∈ [0, 1]：
+     * 悬谷海蚀崖瀑布由中小水流（Q < qCutStart）叠加高位岸崖（l0 >= 70.5）共同支配；
+     * 低矮海蚀崖（l0 < 70.5）或大流量水流则在退蚀岸线处平滑下切至海面入海。
+     */
+    public static double seaCliffWaterfallGate(double rawCliffW, double l0, double qEst) {
+        if (rawCliffW <= 1e-4 || !Double.isFinite(l0)) return 0.0;
+        double hangCliffW = sstep(66.0, 70.5, l0);
+        double qCutStart = 20.0 + 25.0 * hangCliffW;
+        double cliffQGate = 1.0 - sstep(qCutStart, qCutStart + 28.0, qEst);
+        return rawCliffW * cliffQGate * hangCliffW;
+    }
+
+    /**
      * 无环海蚀崖入海口权重 ∈ [0, 1]（仅供 MacroHydro / MacroErosion / Creeks 识别侵蚀崖岸，绝不触发 deltaU 或 MacroHydro.finalHeight）。
      */
     public static double seaCliffMouthWeight(double x, double z, double seaNx, double seaNz) {
@@ -1364,6 +1438,32 @@ public final class CoastalDynamics {
         return sstep(0.42, 0.70, erScore) * highlandGate;
     }
 
+    private static double hm128Node(State st, int vx, int vz) {
+        long k = HashKeys.of(vx, vz);
+        Double c = st.hm128.getByKey(k);
+        if (c != null) return c;
+        double h = MacroTerrain.heightMacro(vx * 128.0, vz * 128.0);
+        return st.hm128.putIfAbsentAndGetByKey(k, h);
+    }
+
+    private static boolean maybeCoast128(State st, double x, double z) {
+        int bx = Math.floorDiv((int) Math.floor(x), 128);
+        int bz = Math.floorDiv((int) Math.floor(z), 128);
+        long k = HashKeys.of(bx, bz);
+        Boolean c = st.coast128.getByKey(k);
+        if (c != null) return c;
+        double minH = Double.POSITIVE_INFINITY, maxH = Double.NEGATIVE_INFINITY;
+        for (int dz = -1; dz <= 2; dz++) {
+            for (int dx = -1; dx <= 2; dx++) {
+                double h = hm128Node(st, bx + dx, bz + dz);
+                if (h < minH) minH = h;
+                if (h > maxH) maxH = h;
+            }
+        }
+        boolean near = !(minH >= 82.0 || maxH <= 40.0);
+        return st.coast128.putIfAbsentAndGetByKey(k, near);
+    }
+
     private static double[] cell(State st, int cx, int cz) {
         long k = HashKeys.of(cx, cz);
         double[] cached = st.cells.getByKey(k);
@@ -1376,7 +1476,7 @@ public final class CoastalDynamics {
         double hm0 = MacroTerrain.heightMacro(gx, gz);
         if (hm0 < 20.0 || hm0 > 224.0) return NO_COAST;
 
-        final double dDiag = 90.5;
+        final double dDiag = 92.0;
         double hmE = MacroTerrain.heightMacro(gx + 128.0, gz);
         double hmW = MacroTerrain.heightMacro(gx - 128.0, gz);
         double hmS = MacroTerrain.heightMacro(gx, gz + 128.0);

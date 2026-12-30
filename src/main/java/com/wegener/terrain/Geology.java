@@ -676,6 +676,36 @@ public final class Geology {
         );
     }
 
+    /** 零分配预计算列 (x, z) 的盆地地层索引与权重（供 FastScape 多步迭代复用），返回 {@code strataWarp + STRATA_OFFSET}。 */
+    public static double fillStrataNodeInto(double x, double z, int[] pOut, int pBase, double[] uvOut, int uvBase) {
+        State st = state();
+        GMemo m = memo(st);
+        double warpOff = strataWarp(x, z) + STRATA_OFFSET;
+        basinWarpInto(st, m, x, z, m.bw2);
+        double fx = (x + m.bw2[0]) / BASIN_GRID, fz = (z + m.bw2[1]) / BASIN_GRID;
+        int bi = (int) Math.floor(fx), bj = (int) Math.floor(fz);
+        uvOut[uvBase] = Relief.sstep(0.0, 1.0, fx - bi);
+        uvOut[uvBase + 1] = Relief.sstep(0.0, 1.0, fz - bj);
+        pOut[pBase] = basinProfile(st.seed, bi, bj);
+        pOut[pBase + 1] = basinProfile(st.seed, bi + 1, bj);
+        pOut[pBase + 2] = basinProfile(st.seed, bi, bj + 1);
+        pOut[pBase + 3] = basinProfile(st.seed, bi + 1, bj + 1);
+        return warpOff;
+    }
+
+    /** 与 {@link #strataHardness(double, double, double)} 逐位等价的零分配预计算硬度查表。 */
+    public static double strataHardnessPrecomputed(int[] pArr, int pBase, double ux, double uz, double warpOff, double y) {
+        State st = state();
+        int p00 = pArr[pBase], p10 = pArr[pBase + 1], p01 = pArr[pBase + 2], p11 = pArr[pBase + 3];
+        double yw = y + warpOff;
+        double b0 = sampleFloat(st.strataBenchDelta[p00], yw) + (sampleFloat(st.strataBenchDelta[p10], yw) - sampleFloat(st.strataBenchDelta[p00], yw)) * ux;
+        double b1 = sampleFloat(st.strataBenchDelta[p01], yw) + (sampleFloat(st.strataBenchDelta[p11], yw) - sampleFloat(st.strataBenchDelta[p01], yw)) * ux;
+        double inv = yw - 0.60 * (b0 + (b1 - b0) * uz);
+        double h0 = sampleFloat(st.strataHardness[p00], inv) + (sampleFloat(st.strataHardness[p10], inv) - sampleFloat(st.strataHardness[p00], inv)) * ux;
+        double h1 = sampleFloat(st.strataHardness[p01], inv) + (sampleFloat(st.strataHardness[p11], inv) - sampleFloat(st.strataHardness[p01], inv)) * ux;
+        return h0 + (h1 - h0) * uz;
+    }
+
     /** 大尺度沉积层理平缓起伏与构造倾伏/穹隆拱曲偏移（格），在 Relief 64 格节点复用，无额外逐列噪声开销。 */
     public static double strataWarp(double x, double z) {
         return Relief.bedWarpAt(x, z);

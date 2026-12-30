@@ -207,7 +207,16 @@ public final class GlacialPiedmontLakes {
         if (hMacro0 < 68.0 || hMacro0 > 172.0) return false;
         double prec = MacroClimate.precipitation(cx0, cz0);
         if (prec < 0.22 || MacroClimate.lgmGlacierMassBalance(cx0, cz0, hMacro0) <= -1800.0) return false;
-        return !MacroTerrain.inActiveVolcanoCore(cx0, cz0, 90.0);
+        if (MacroTerrain.inActiveVolcanoCore(cx0, cz0, 90.0)) return false;
+        double mgx = MacroTerrain.heightMacro(cx0 - 56.0, cz0) - MacroTerrain.heightMacro(cx0 + 56.0, cz0);
+        double mgz = MacroTerrain.heightMacro(cx0, cz0 - 56.0) - MacroTerrain.heightMacro(cx0, cz0 + 56.0);
+        double mgLen = Math.hypot(mgx, mgz);
+        if (mgLen < 0.8) return false;
+        double uDownX = mgx / mgLen, uDownZ = mgz / mgLen;
+        double upHX = cx0 - 600.0 * uDownX, upHZ = cz0 - 600.0 * uDownZ;
+        double upH600 = MacroTerrain.heightMacro(upHX, upHZ);
+        double upMtn = MacroTerrain.geology(upHX, upHZ)[0];
+        return !(upH600 < Math.max(125.0, hMacro0 + 24.0) && upMtn < 24.0);
     }
 
     /** 快速判定 512 单元内 4 象限山麓槽位是否存在低成本宏观候选（免触发无湖山地单元 baseFinal/FastScape）。 */
@@ -399,6 +408,7 @@ public final class GlacialPiedmontLakes {
         double[] rimH = new double[RIM_N];
         double[] rimX = new double[RIM_N];
         double[] rimZ = new double[RIM_N];
+        // Pass 1：先完成全部 32 环点的廉价宏观/水文/小湖互斥预检，避免淘汰候选提前触发远处 Stage-2 baseFinal 瓦片求解
         for (int k = 0; k < RIM_N; k++) {
             double th = (2.0 * Math.PI * k) / RIM_N;
             double[] pt = probe.pointAt(1.02, th);
@@ -410,11 +420,16 @@ public final class GlacialPiedmontLakes {
                 return null;
             }
             if ((k & 3) == 0 && Ponds.acceptedNear(rx, rz, 8.0)) return null;
+            rimX[k] = rx;
+            rimZ[k] = rz;
+        }
+        // Pass 2：确认环点全部合法后再采样 baseFinal 实岸高程与溢流口鞍部
+        for (int k = 0; k < RIM_N; k++) {
+            double th = (2.0 * Math.PI * k) / RIM_N;
+            double rx = rimX[k], rz = rimZ[k];
             double rh = MacroErosion.baseFinal(rx, rz);
             if (rh < 66.0) return null;
             rimH[k] = rh;
-            rimX[k] = rx;
-            rimZ[k] = rz;
             if (rh < rimMin) rimMin = rh;
             if (rh > rimMax) rimMax = rh;
             double dx = rx - cx, dz = rz - cz;

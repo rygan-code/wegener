@@ -481,7 +481,14 @@ final class Creeks {
             int n = xs.length;
             e = new double[n];
             double[] gs = new double[n];
-            for (int i = 0; i < n; i++) gs[i] = MacroErosion.baseFinal(xs[i], zs[i]);
+            boolean seaMouth = into == null && Math.abs(joinLv - SEA) < 0.05;
+            for (int i = 0; i < n; i++) {
+                double g0 = MacroErosion.baseFinal(xs[i], zs[i]);
+                if (seaMouth && g0 < 215.0) {
+                    g0 = CoastalDynamics.seaCliffEffectiveGround(xs[i], zs[i], g0);
+                }
+                gs[i] = g0;
+            }
             // Stage-2 惰性低向高倒汇/穿岭/崖边反爬兜底剔除（高山已直接沿 Stage-2 追踪，此处作重力与背崖安全网，放行已入河/湖深槽的汇口末节点）
             if (n >= 2) {
                 int iStart = fromLake ? 1 : 0;
@@ -626,8 +633,8 @@ final class Creeks {
                     while (iBack > 0 && cum[iCoast] - cum[iBack] < 24.0) iBack--;
                     double drop = gs[iBack] - SEA;
                     double lenSpan = Math.max(12.0, cum[iCoast] - cum[iBack]);
-                    // 缓/中坡海岸切穿滩涂沙嘴平顺入海；高陡海蚀崖保持崖顶悬谷水头，交由瀑布入海
-                    if (drop < 6.5 && drop / lenSpan < 0.28) cutCoastBar = true;
+                    // 缓/中坡及低海蚀崖（<70.5，对齐 MacroHydro 悬谷门槛）切穿平顺入海；高陡海蚀崖（>=70.5）保持崖顶悬谷水头，交由瀑布跌入大海
+                    if (drop < 7.5 && drop / lenSpan < 0.34) cutCoastBar = true;
                 }
             }
             double run = Double.MAX_VALUE;
@@ -937,9 +944,13 @@ final class Creeks {
                 if (v != null) return v;
                 if (kind < 0) {
                     // 纯宏观零水文无损预筛（绝不回调 MacroHydro.channelAt 以免在远格误建 7×7 水文窗）：
-                    // 真海域（MacroTerrain.height < SEA - 2）与多孔活火山上部在 trace 入口必拒，直接标无效。
-                    if (com.wegener.terrain.macro.MacroTerrain.height(initX, initZ) < SEA - 2.0
-                            || com.wegener.terrain.macro.MacroTerrain.isPorousActiveVolcanoUpper(initX, initZ)) {
+                    // 真海域（MacroTerrain.height < SEA - 0.5）、多孔活火山上部及退蚀海崖波切台在 trace 入口必拒，直接标无效。
+                    double[] cr5V = cellMemo(st).cr5;
+                    double initH = com.wegener.terrain.macro.MacroTerrain.height(initX, initZ);
+                    if (initH < SEA - 0.5
+                            || com.wegener.terrain.macro.MacroTerrain.isPorousActiveVolcanoUpper(initX, initZ)
+                            || (initH < 112.0 && CoastalDynamics.seaCliffRetreatInto(initX, initZ, cr5V)
+                                && cr5V[0] >= 0.35 && cr5V[1] <= 2.0)) {
                         v = VerifiedSeed.INVALID;
                     } else {
                         v = new VerifiedSeed(true, initX, initZ, initReach);
@@ -954,7 +965,7 @@ final class Creeks {
                     }
                 } else if (kind == 1) {
                     double[] q = pondCell.q[idx];
-                    if (q[Ponds.I_R] < Ponds.CHAIN_R_MIN || q[Ponds.I_OUT] <= 0.5
+                    if (!Ponds.allowsInflowCreek(q)
                             || Double.isNaN(Ponds.accepted(st.ponds, pondCell, gx, gz, idx))) {
                         v = VerifiedSeed.INVALID;
                     } else {
@@ -1161,6 +1172,8 @@ final class Creeks {
         final double[] cg5 = new double[5];
         final double[] lkInfo3 = new double[3];
         final double[] pdRim2 = new double[2];
+        final double[] cr5 = new double[5];
+        final double[] cr5Prev = new double[5];
         double[] brE = new double[64], brP = new double[64], brW = new double[64];
         int[] capIdx = new int[64];
         double[] fadSk = new double[16], fadF = new double[16];
@@ -1421,11 +1434,20 @@ final class Creeks {
             double cascadeDepth = Math.max(1.05, r[3] * (1.0 - 0.35 * qNorm * qNorm));
             return Math.min(wl, bed + cascadeDepth);
         }
-        // 入海末梢已落在真海水海床（bed < 61.98 → y=62 确有底盘海水）时水面压平至海平面，防止近岸水丘悬在海上；62..63 滩涂平滑衔接至海面
-        if (wl <= SEA + 4.5 && com.wegener.terrain.macro.MacroTerrain.height(x, z) < SEA - 0.5
-                && com.wegener.hydro.MacroHydro.isOpenOceanAt(x, z)) {
-            if (bed < SEA - 1.02) return SEA;
-            if (bed < SEA) return Math.min(wl, SEA);
+        // 入海末梢已落在真海水海床或退蚀海崖海下波切台（bed < 61.98 → y=62 确有底盘海水）时水面压平至海平面，防止近岸水丘悬在海上
+        if (wl <= SEA + 4.5 && bed < SEA) {
+            boolean openSeaBed = com.wegener.terrain.macro.MacroTerrain.height(x, z) < SEA - 0.5
+                && com.wegener.hydro.MacroHydro.isOpenOceanAt(x, z);
+            if (!openSeaBed) {
+                double[] crW = cellMemo(STATE).cr5;
+                if (CoastalDynamics.seaCliffRetreatInto(x, z, crW) && crW[0] >= 0.35 && crW[1] <= -1.0) {
+                    openSeaBed = true;
+                }
+            }
+            if (openSeaBed) {
+                if (bed < SEA - 1.02) return SEA;
+                return Math.min(wl, SEA);
+            }
         }
         return wl;
     }
@@ -1886,8 +1908,10 @@ final class Creeks {
                     double[][] raw = rc.q;
                     for (int i = 0; i < raw.length; i++) {
                         double[] q = raw[i];
+                        if (q[Ponds.I_OUT] < 0.5 && !(allowPondIn && Ponds.allowsInflowCreek(q))) continue;
+                        if (!Ponds.macroOk(st.ponds, rc, gx, gz, i)) continue;
                         if (q[Ponds.I_OUT] >= 0.5) list.add(new SeedEntry(q[Ponds.I_X], q[Ponds.I_Z], Ponds.reach(q) * 1.15 + OUT_TRACE_BOUND, rc, gx, gz, i, 0));
-                        if (allowPondIn && q[Ponds.I_R] >= Ponds.CHAIN_R_MIN && q[Ponds.I_OUT] > 0.5) {
+                        if (allowPondIn && Ponds.allowsInflowCreek(q)) {
                             list.add(new SeedEntry(q[Ponds.I_X], q[Ponds.I_Z], Ponds.reach(q) + 90.0 + TRACE_BOUND, rc, gx, gz, i, 1));
                         }
                     }
@@ -2562,7 +2586,7 @@ final class Creeks {
                         double[][] raw = rc.q;
                         for (int i = 0; i < raw.length; i++) {
                             double[] q = raw[i];
-                            if (q[Ponds.I_R] < Ponds.CHAIN_R_MIN || q[Ponds.I_OUT] <= 0.5) continue;
+                            if (!Ponds.allowsInflowCreek(q)) continue;
                             double pondLv = Ponds.accepted(state.ponds, rc, gx, gz, i);
                             if (Double.isNaN(pondLv)) continue;
                             int nIn = p < 0.58 ? Math.min(2, 1 + (int) (q[Ponds.I_R] / 16)) : Math.min(4, 1 + (int) (q[Ponds.I_R] / 12));
@@ -2658,7 +2682,14 @@ final class Creeks {
                 && com.wegener.terrain.macro.MacroTerrain.isPorousActiveVolcanoUpper(x, z)) {
             return null;
         }
-        if (MacroHydro.finalHeightProbe(snap(x), snap(z)) < SEA + (aimTarget != null ? 0.4 : 2.0)) return null;   // 海/海边（陆海按河槽面判，见下；吸附格点与 dirSurf 共用缓存）
+        double bfInit = MacroHydro.finalHeightProbe(snap(x), snap(z));
+        if (bfInit < SEA + (aimTarget != null ? 0.4 : 2.0)) return null;   // 海/海边（陆海按河槽面判，见下；吸附格点与 dirSurf 共用缓存）
+        double[] cr5 = cellMemo(state).cr5;
+        if (head == null && aimTarget == null && bfInit < 112.0
+                && CoastalDynamics.seaCliffRetreatInto(x, z, cr5)
+                && cr5[0] >= 0.35 && cr5[1] <= 2.0) {
+            return null;
+        }
         double h = dirSurf(state, x, z);
         boolean mtnTrace = head == null && mtnFlank;
         boolean longReach = head == null && maxSteps > 20;
@@ -2674,6 +2705,8 @@ final class Creeks {
         int spillFrom = -1;   // 0086 溢出模式起点（-1 = 未进入）
         int spillCount = 0;
         double spillH = Double.MAX_VALUE;
+        double spillUx = 0.0, spillUz = 0.0;
+        boolean hasSpillDir = false;
         int yazooSteps = 0;
         final int YAZOO_MAX_STEPS = 8;
         double yazooMinBase = Double.POSITIVE_INFINITY;
@@ -2722,7 +2755,7 @@ final class Creeks {
                 }
             }
             if (Double.isNaN(jl) && step > 0) {
-                if (targetPondQ != null && targetPondQ[Ponds.I_OUT] > 0.5 && targetPondQ[Ponds.I_R] >= Ponds.CHAIN_R_MIN
+                if (targetPondQ != null && Ponds.allowsInflowCreek(targetPondQ)
                         && Ponds.inPondInterior(targetPondQ, x, z, targetPondLv)) {
                     join = targetPondLv;
                     break;
@@ -2738,8 +2771,8 @@ final class Creeks {
                     }
                 }
                 if (!Double.isNaN(pj)) { join = pj; break; }
-                double gpj = GlacialPiedmontLakes.joinLevel(x, z, src);
-                if (Double.isNaN(gpj) && n >= 2) {
+                double gpj = h <= 186.0 ? GlacialPiedmontLakes.joinLevel(x, z, src) : Double.NaN;
+                if (Double.isNaN(gpj) && h <= 186.0 && n >= 2) {
                     double mx = 0.5 * (xs[n - 2] + x), mz = 0.5 * (zs[n - 2] + z);
                     double gpjMid = GlacialPiedmontLakes.joinLevel(mx, mz, src);
                     if (!Double.isNaN(gpjMid)) {
@@ -2810,11 +2843,59 @@ final class Creeks {
                 }
             }
             if ((spillFrom < 0 || n - spillFrom >= STUCK_N) && stuck(xs, zs, n, mtnTrace)) {
-                // 0086 灌满溢出：困在小洼里打转时改按粗格流向（D8，指向下游）走出去，越过的鞍部仍受切深上限约束；走出洼地后若再打转最多重触发一次。
+                // 0086 灌满溢出：困在小洼里打转时先单次探测 FastScape 真实低谷出口，若无明显下泄谷口再按粗格流向（D8）走出洼地；走出洼地后最多重触发一次。
                 if (spillFrom >= 0 || (mtnTrace && spillCount >= 2)) { stuck = true; break; }
                 spillFrom = n;
                 spillH = h;
                 spillCount++;
+                hasSpillDir = false;
+                if (aimTarget == null && (mtnTrace || h > SEA + 12.0)) {
+                    int cdirSpill = MacroHydro.cellDir(x, z);
+                    boolean cdirDownOk = false;
+                    if (cdirSpill >= 0 && cdirSpill <= 7) {
+                        int[] nbC = MacroErosion.NB8[cdirSpill];
+                        double nblC = Math.sqrt(nbC[0] * nbC[0] + nbC[1] * nbC[1]);
+                        double uxC = nbC[0] / nblC, uzC = nbC[1] / nblC;
+                        double hMidC = dirSurf(state, snap(x + uxC * 64.0), snap(z + uzC * 64.0));
+                        if (hMidC <= lvMin + cutMax * 0.80) {
+                            double hFarC = dirSurf(state, snap(x + uxC * 112.0), snap(z + uzC * 112.0));
+                            if (hFarC < h - 1.50) {
+                                cdirDownOk = true;
+                            }
+                        }
+                    }
+                    if (!cdirDownOk) {
+                        double bestScore = Double.POSITIVE_INFINITY;
+                        double bestFar = Double.POSITIVE_INFINITY;
+                        double bestUx = 0.0, bestUz = 0.0;
+                        double cutLimSpill = lvMin + cutMax * 0.80;
+                        boolean hasPrevDir = step > 0 && (dx * dx + dz * dz) > 1e-6;
+                        for (int pass = 0; pass < 2 && !hasSpillDir; pass++) {
+                            for (int k = 0; k < 8; k++) {
+                                int[] nb = MacroErosion.NB8[k];
+                                double nbl = Math.sqrt(nb[0] * nb[0] + nb[1] * nb[1]);
+                                double ux = nb[0] / nbl, uz = nb[1] / nbl;
+                                boolean backDir = hasPrevDir && (ux * dx + uz * dz) < -0.35;
+                                if ((pass == 0) == backDir) continue;
+                                double hMid = dirSurf(state, snap(x + ux * 64.0), snap(z + uz * 64.0));
+                                if (hMid > cutLimSpill) continue;
+                                double hFar = dirSurf(state, snap(x + ux * 112.0), snap(z + uz * 112.0));
+                                double score = hFar + 0.35 * Math.max(0.0, hMid - h);
+                                if (score < bestScore) {
+                                    bestScore = score;
+                                    bestFar = hFar;
+                                    bestUx = ux;
+                                    bestUz = uz;
+                                }
+                            }
+                            if (bestFar < h - 0.50) {
+                                spillUx = bestUx;
+                                spillUz = bestUz;
+                                hasSpillDir = true;
+                            }
+                        }
+                    }
+                }
             }
             // 方向用廉价面（见 dirSurf），取样点吸附到 8 格格点（相邻溪/相邻步复用）
             double px = snap(x), pz = snap(z), s0 = dirSurf(state, px, pz);
@@ -2825,11 +2906,29 @@ final class Creeks {
             if (gl < 1e-6) {
                 if (yazooSteer && yazooFd != null) {
                     nx = yazooFd[0]; nz = yazooFd[1];
-                } else {
-                    if (aimTarget == null) return null;
+                } else if (aimTarget != null) {
                     double ax = aimTarget[0] - x, az = aimTarget[1] - z, da = Math.sqrt(ax * ax + az * az);
                     if (da < 1e-6) return null;
                     nx = ax / da; nz = az / da;
+                } else {
+                    // 平谷/缓坡基准面零局部梯度时，先试 48m 宽距中心差分，再顺粗格 D8 流向或保持惯性续追，避免误杀山间宽谷溪源
+                    double gxw = dirSurf(state, px + 2.0 * GRAD, pz) - dirSurf(state, px - 2.0 * GRAD, pz);
+                    double gzw = dirSurf(state, px, pz + 2.0 * GRAD) - dirSurf(state, px, pz - 2.0 * GRAD);
+                    double glw = Math.sqrt(gxw * gxw + gzw * gzw);
+                    if (glw >= 1e-6) {
+                        nx = -gxw / glw; nz = -gzw / glw;
+                    } else {
+                        int cdirFlat = MacroHydro.cellDir(x, z);
+                        if (cdirFlat >= 0 && cdirFlat <= 7) {
+                            int[] ddF = MacroErosion.NB8[cdirFlat];
+                            double dlF = Math.sqrt(ddF[0] * ddF[0] + ddF[1] * ddF[1]);
+                            nx = ddF[0] / dlF; nz = ddF[1] / dlF;
+                        } else if (step > 0 && (dx * dx + dz * dz) > 1e-6) {
+                            nx = dx; nz = dz;
+                        } else {
+                            return null;
+                        }
+                    }
                 }
             } else {
                 nx = -gx / gl; nz = -gz / gl;
@@ -2861,6 +2960,11 @@ final class Creeks {
                     }
                 }
             }
+            if (!spillSteered && spillFrom >= 0 && hasSpillDir && aimTarget == null) {
+                nx = spillUx;
+                nz = spillUz;
+                spillSteered = true;
+            }
             if (!spillSteered && cdir >= 0 && cdir <= 7) {
                 int[] dd = MacroErosion.NB8[cdir];
                 double dl = Math.sqrt(dd[0] * dd[0] + dd[1] * dd[1]);
@@ -2873,6 +2977,21 @@ final class Creeks {
                 double l = Math.sqrt(nx * nx + nz * nz);
                 if (l < 1e-6) return null;
                 nx /= l; nz /= l;
+            } else if (!spillSteered && cdir < 0) {
+                // 临海粗格陆角（格心入海致 D8 cdir == -1，但格角仍在岸上 100–300m）：顺解析宏观地形下坡梯度入海，杜绝溢流期在岸角打转折返
+                double mgx = com.wegener.terrain.macro.MacroTerrain.height(x + 48.0, z)
+                           - com.wegener.terrain.macro.MacroTerrain.height(x - 48.0, z);
+                double mgz = com.wegener.terrain.macro.MacroTerrain.height(x, z + 48.0)
+                           - com.wegener.terrain.macro.MacroTerrain.height(x, z - 48.0);
+                double mgl = Math.sqrt(mgx * mgx + mgz * mgz);
+                if (mgl > 1e-4) {
+                    double wc = spillFrom >= 0 ? 1.0 : 1.0 / (1.0 + (gl / GRAD) / FLAT_SLOPE);
+                    nx = (1 - wc) * nx + wc * (-mgx / mgl);
+                    nz = (1 - wc) * nz + wc * (-mgz / mgl);
+                    double l = Math.sqrt(nx * nx + nz * nz);
+                    if (l < 1e-6) return null;
+                    nx /= l; nz /= l;
+                }
             }
             if (aimTarget != null) {
                 double ax = aimTarget[0] - x, az = aimTarget[1] - z, da = Math.sqrt(ax * ax + az * az);
@@ -2995,7 +3114,81 @@ final class Creeks {
             double coastRunoffBoost = Math.pow(Math.max(0.15, Math.min(3.0, effP)), 0.35);
             double seaMinDist = Math.max(168.0, Math.min(432.0, 260.0 / (coastRunoffBoost * coastSlopeBoost)));
             boolean seaLenOk = distTraveled >= seaMinDist;
-            boolean seaLowSurf = dirSurf(state, snap(x), snap(z)) < SEA - 1.0;
+            // 统一活动退蚀海崖入海口径（与 MacroHydro 共享海崖退蚀线与 seaCliffWaterfallGate）：
+            // 高海蚀崖（>=70.5 且低流量）在退蚀崖壁处收口成内嵌海崖瀑布；低矮海蚀崖（<70.5）或大流量则在退蚀岸线处平滑下切至海面，杜绝海中悬空水渠
+            if (aimTarget == null && hn < 112.0
+                    && CoastalDynamics.seaCliffRetreatInto(x, z, cr5)
+                    && cr5[0] >= 0.35 && cr5[1] <= 2.0
+                    && com.wegener.hydro.MacroHydro.isOpenOceanAt(x + 80.0 * cr5[3], z + 80.0 * cr5[4])) {
+                double pxPrev = xs[Math.max(0, n - 1)], pzPrev = zs[Math.max(0, n - 1)];
+                double mpx = 0.5 * (pxPrev + x), mpz = 0.5 * (pzPrev + z);
+                double jlPre = step > 0 ? joinLevel(mpx, mpz) : Double.NaN;
+                if (!Double.isNaN(jlPre)) {
+                    double[] e = toChannel(mpx, mpz, dx, dz);
+                    double jx = e != null ? e[0] : mpx, jz = e != null ? e[1] : mpz;
+                    double jlPreActual = resolveLandingJoinLevel(jx, jz, jlPre);
+                    boolean flatPre = !Double.isNaN(actualLakeWaterLevel(jx, jz))
+                        || !Double.isNaN(GreatMarshes.rawWaterLevel(jx, jz));
+                    double bfPre = Math.min(MacroHydro.finalHeightProbe(mpx, mpz), MacroHydro.finalHeightProbe(pxPrev, pzPrev));
+                    double floorPre = Math.min(lvMin, Math.min(yazooMinBase, bfPre) - INSET);
+                    double tolPre = flatPre ? JOIN_RISE : 0.75;
+                    if (jlPreActual > floorPre + tolPre) return null;
+                    if (!mtnTrace && MacroHydro.isInSeaMouthZone(jx, jz, 220.0)) return null;
+                    join = jlPreActual;
+                    if (n < xs.length) {
+                        xs[n] = mpx; zs[n] = mpz;
+                        hs[n] = Math.max(jlPreActual + INSET, dirSurf(state, mpx, mpz));
+                        n++;
+                    }
+                    if (e != null && n < xs.length) { xs[n] = e[0]; zs[n] = e[1]; hs[n] = jlPreActual + INSET; n++; }
+                    break;
+                }
+                if (head == null && !seaLenOk) return null;
+                if (head == null && !mtnTrace && !com.wegener.hydro.MacroHydro.inlandSea(x, z)
+                        && com.wegener.hydro.MacroHydro.riverEdgeDistance(x, z) <= 260.0) {
+                    return null;
+                }
+                double[] crPrev = cellMemo(state).cr5Prev;
+                double dEffPrev = CoastalDynamics.seaCliffRetreatInto(pxPrev, pzPrev, crPrev)
+                    ? crPrev[1] : Math.max(8.0, cr5[1] + hypotFast(x - pxPrev, z - pzPrev));
+                double tLip = dEffPrev > 4.0
+                    ? Math.max(0.0, Math.min(1.0, (dEffPrev - 4.0) / Math.max(1e-3, dEffPrev - cr5[1])))
+                    : 0.0;
+                double lipX = pxPrev + (x - pxPrev) * tLip;
+                double lipZ = pzPrev + (z - pzPrev) * tLip;
+                double dLip = CoastalDynamics.seaCliffRetreatInto(lipX, lipZ, crPrev) ? crPrev[1] : 4.0;
+                double hTop = Math.min(lvMin + INSET, Math.min(hs[Math.max(0, n - 1)], dirSurf(state, lipX, lipZ)));
+                double qEst = com.wegener.hydro.Discharge.fromLength(Math.max(48.0, distTraveled), effP);
+                double wfGate = CoastalDynamics.seaCliffWaterfallGate(cr5[0], hTop, qEst);
+                double seaNx = cr5[3], seaNz = cr5[4];
+                double cux = rx, cuz = rz;
+                double dotSea = cux * seaNx + cuz * seaNz;
+                if (dotSea < 0.55) {
+                    cux = 0.45 * cux + 0.85 * seaNx;
+                    cuz = 0.45 * cuz + 0.85 * seaNz;
+                    double cl = hypotFast(cux, cuz);
+                    if (cl > 1e-6) { cux /= cl; cuz /= cl; } else { cux = seaNx; cuz = seaNz; }
+                    dotSea = Math.max(0.55, cux * seaNx + cuz * seaNz);
+                }
+                double stepRun = Math.max(6.0, Math.min(18.0, (Math.max(2.0, dLip) + 2.0) / dotSea));
+                if ((lipX - pxPrev) * (lipX - pxPrev) + (lipZ - pzPrev) * (lipZ - pzPrev) >= 9.0 && n + 5 < xs.length) {
+                    xs[n] = lipX; zs[n] = lipZ; hs[n] = hTop; n++;
+                }
+                boolean highCliffWf = wfGate >= 0.35 && hTop >= SEA + 7.5;
+                int cliffSteps = highCliffWf ? 4 : 3;
+                double hDropStart = highCliffWf ? hTop : Math.min(hTop, SEA + 4.5);
+                for (int ks = 1; ks <= cliffSteps && n < xs.length; ks++) {
+                    double u = ks / (double) cliffSteps;
+                    double dropS = highCliffWf ? (u * u * (3.0 - 2.0 * u)) : u;
+                    xs[n] = lipX + cux * stepRun * u;
+                    zs[n] = lipZ + cuz * stepRun * u;
+                    hs[n] = hDropStart + (SEA + INSET - hDropStart) * dropS;
+                    n++;
+                }
+                join = SEA;
+                break;
+            }
+            boolean seaLowSurf = hn < SEA + 28.0 && dirSurf(state, snap(x), snap(z)) < SEA - 1.0;
             boolean seaLowMacro = !seaLowSurf && hn < SEA + 20.0
                 && com.wegener.terrain.macro.MacroTerrain.height(x, z) < SEA - 1.0;
             boolean seaHit = seaLowSurf || (seaLowMacro && seaLenOk);
@@ -3077,9 +3270,12 @@ final class Creeks {
                 // 在陡/缓海岸跨步中点加密一个节点，防止 24 格跨步把崖顶高水位直接悬吊拉长到海水上方
                 double px0 = xs[n - 1], pz0 = zs[n - 1];
                 double dpx0 = x - px0, dpz0 = z - pz0;
-                double cliW = n > 0 && hs[n - 1] >= SEA + 6.0
+                double qEstSea = com.wegener.hydro.Discharge.fromLength(Math.max(48.0, distTraveled), effP);
+                double cliWRaw = n > 0 && hs[n - 1] >= SEA + 6.0
                     ? com.wegener.erosion.CoastalDynamics.seaCliffMouthWeight(x, z, rx, rz) : 0.0;
-                if (cliW >= 0.35) {
+                double cliW = n > 0
+                    ? com.wegener.erosion.CoastalDynamics.seaCliffWaterfallGate(cliWRaw, hs[n - 1], qEstSea) : 0.0;
+                if (cliW >= 0.35 && hs[n - 1] >= SEA + 7.5) {
                     // 海蚀崖入海口：不向外延伸 96 格平缓沙嘴坡道，直接在崖边 12–16 格陡降成瀑布跌入大海
                     double hTop = hs[n - 1];
                     double dirLen = hypotFast(dpx0, dpz0);
@@ -3200,7 +3396,10 @@ final class Creeks {
             }
             // 细地形的小隆起直接切过去（切深上限 MAX_CUT 兜住真山梁）
             h = hn;
-            if (mtnTrace && spillFrom >= 0 && n - spillFrom >= 2 && h < spillH - 1.5) spillFrom = -1;
+            if (spillFrom >= 0 && spillCount < 2 && n - spillFrom >= 2 && h < spillH - 1.5) {
+                spillFrom = -1;
+                hasSpillDir = false;
+            }
             lvMin = Math.min(lvMin, h - INSET);
             if (h - lvMin > cutMax) return null;              // 要切穿山梁
         }

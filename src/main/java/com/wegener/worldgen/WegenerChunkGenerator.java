@@ -460,6 +460,10 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                                                         int x0, int z0,
                                                         ChunkAnalyticsCache.ChunkAnalytics analytics,
                                                         int minBuildY, int maxBuildY) {
+        if (analytics != null) {
+            SurfaceZoneMap cached = analytics.surfaceZoneMap;
+            if (cached != null) return cached;
+        }
         com.wegener.climate.ClimateZone[][] qZone = new com.wegener.climate.ClimateZone[4][4];
         boolean allKnown = true;
         boolean allSame = true;
@@ -509,8 +513,12 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
 
         if (allSame && first != null) {
             boolean badOrCal = first.isBadlands() || first == com.wegener.climate.ClimateZone.GEOTHERMAL_CALDERA;
-            return new SurfaceZoneMap(first, null, allKnown, badOrCal,
+            SurfaceZoneMap res = new SurfaceZoneMap(first, null, allKnown, badOrCal,
                 first.isTundra(), first == com.wegener.climate.ClimateZone.ICE_SPIKES);
+            if (analytics != null && allKnown) {
+                analytics.surfaceZoneMap = res;
+            }
+            return res;
         }
 
         com.wegener.climate.ClimateZone[] fine = new com.wegener.climate.ClimateZone[256];
@@ -564,7 +572,11 @@ public final class WegenerChunkGenerator extends NoiseBasedChunkGenerator {
                 }
             }
         }
-        return new SurfaceZoneMap(null, fine, allKnown, hasBadOrCal, hasTundra, hasIceSpikes);
+        SurfaceZoneMap res = new SurfaceZoneMap(null, fine, allKnown, hasBadOrCal, hasTundra, hasIceSpikes);
+        if (analytics != null && allKnown) {
+            analytics.surfaceZoneMap = res;
+        }
+        return res;
     }
 
     /**

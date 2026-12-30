@@ -185,7 +185,7 @@ public final class W3HydroGate {
         double landKm2 = Math.max(1.0, landS * 32.0 * 32.0 * km2);
         double pondKm2 = 0.0;
         int n20 = 0, n100 = 0, n1000 = 0, totalPonds = 0;
-        int[] genCnt = new int[6];
+        int[] genCnt = new int[7];
         int ponds45_75 = 0, ponds75_90 = 0, cells45_75 = 0, cells75_90 = 0;
         int humidBigTotal = 0, humidBigDrained = 0;
         for (int gz = -pr / 256; gz < pr / 256; gz++) {
@@ -203,7 +203,7 @@ public final class W3HydroGate {
                     if (ar >= 20) n20++;
                     if (ar >= 100) n100++;
                     if (ar >= 1000) n1000++;
-                    int g = Math.max(0, Math.min(5, (int) Math.round(p[5])));
+                    int g = Math.max(0, Math.min(6, (int) Math.round(p[5])));
                     genCnt[g]++;
                     double lat = MacroClimate.geoLatitudeDeg(p[1]);
                     if (lat > 45.0 && lat <= 75.0) ponds45_75++;

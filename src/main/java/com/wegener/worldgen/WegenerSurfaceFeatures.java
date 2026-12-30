@@ -1105,6 +1105,7 @@ public final class WegenerSurfaceFeatures {
                 boolean isRift = isMacro ? (gen == MacroHydro.LAKE_GENESIS_TECTONIC_RIFT) : (gen == 1);
                 boolean isKarst = !isMacro && gen == 2;
                 boolean isThermokarst = !isMacro && gen == 5;
+                boolean isValleyPool = !isMacro && gen == 6;
                 boolean isAlluvialOrStd = isMacro
                     ? (gen == MacroHydro.LAKE_GENESIS_ALLUVIAL || gen == MacroHydro.LAKE_GENESIS_STANDARD)
                     : (gen == 0);
@@ -1164,6 +1165,22 @@ public final class WegenerSurfaceFeatures {
                         chunk.setBlockState(bp, Blocks.PODZOL.defaultBlockState(), false);
                     } else {
                         chunk.setBlockState(bp, Blocks.GRAVEL.defaultBlockState(), false);
+                    }
+                    continue;
+                }
+
+                // 2d) 山谷小水潭（溪流串珠潭/山间渗流潭）卵石苔岩清岸，绝不误涂海滩沙
+                if (isValleyPool && slope <= 2 && above <= 2.4 + aboveJit) {
+                    if (above <= 1.2) {
+                        chunk.setBlockState(bp, (noise < 0.56 ? Blocks.GRAVEL
+                            : noise < 0.82 ? Blocks.COBBLESTONE
+                            : Blocks.MOSSY_COBBLESTONE).defaultBlockState(), false);
+                    } else if (noise < 0.40) {
+                        chunk.setBlockState(bp, Blocks.GRAVEL.defaultBlockState(), false);
+                    } else if (noise < 0.68) {
+                        chunk.setBlockState(bp, Blocks.MOSSY_COBBLESTONE.defaultBlockState(), false);
+                    } else if (noise < 0.88) {
+                        chunk.setBlockState(bp, Blocks.COARSE_DIRT.defaultBlockState(), false);
                     }
                     continue;
                 }

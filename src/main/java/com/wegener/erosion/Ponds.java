@@ -37,9 +37,11 @@ final class Ponds {
     static final int HARM = 6;                    // 谐波 k = 2..7
     static final double LOBE = 1.45;              // 谐波形状因子上限（Σ 幅度 ≤ 0.43）
     static final double MTN_DRAIN_MAX = 24.0, MTN_LIFT_MAX = 28.0;   // 预估 withRelief 强正拔高上限（剔除谷—岭陡坎穿坑）
-    // 0.6.0 六类地质水文成因（与 WegenerSurfaceFeatures 岸线装饰编码保持一致）
-    static final byte GEN_ALLUVIAL = 0, GEN_RIFT = 1, GEN_KARST = 2, GEN_GLACIAL_SHIELD = 3, GEN_GLACIAL_MORAINE = 4, GEN_THERMOKARST = 5;
-    static final int GEN_COUNT = 6;
+    // 0.6.0–0.10.0 七类地质水文成因（与 WegenerSurfaceFeatures 岸线装饰编码保持一致）
+    static final byte GEN_ALLUVIAL = 0, GEN_RIFT = 1, GEN_KARST = 2, GEN_GLACIAL_SHIELD = 3,
+        GEN_GLACIAL_MORAINE = 4, GEN_THERMOKARST = 5, GEN_VALLEY_POOL = 6;
+    static final int GEN_COUNT = 7;
+    static final double VALLEY_POOL_JOIN_R = 5.5; // 山谷小水潭允许细溪汇入/串珠的最小半径（r ∈ [4.2, 14.0]）
     // 原始候选布局
     static final int I_X = 0, I_Z = 1, I_R = 2, I_EX = 3, I_ANG = 4, I_AMP = 5, I_PH = I_AMP + HARM,
         I_OUT = I_PH + HARM, I_ANG_JIT = I_OUT + 1, I_GEN = I_ANG_JIT + 1, RAW_N = I_GEN + 1;
@@ -88,7 +90,7 @@ final class Ponds {
         boolean hasInflow() {
             byte st = inflowState;
             if (st == 0) {
-                boolean in = rawQ[I_R] >= CHAIN_R_MIN && rawQ[I_OUT] > 0.5 && candIdx >= 0 && cell != null
+                boolean in = allowsInflowCreek(rawQ) && candIdx >= 0 && cell != null
                     && chainTarget(state, cell, cellGx, cellGz, candIdx) && !Double.isNaN(inflowLevel(rawQ));
                 st = (byte) (in ? 2 : 1);
                 inflowState = st;
@@ -284,6 +286,8 @@ final class Ponds {
             rhoPow = rho * rho;
         } else if (p.genesis == GEN_GLACIAL_MORAINE) {
             rhoPow = Math.pow(rho, 1.8);
+        } else if (p.genesis == GEN_VALLEY_POOL) {
+            rhoPow = Math.pow(rho, 1.85);
         } else if (p.genesis == GEN_ALLUVIAL) {
             rhoPow = Math.pow(rho, 1.5);
         } else {
@@ -785,7 +789,19 @@ final class Ponds {
     }
 
     static boolean canJoinPond(double[] q) {
-        return q[I_R] >= CHAIN_R_MIN && (q[I_OUT] > 0.5 || (byte) Math.round(q[I_GEN]) == GEN_KARST);
+        byte gen = (byte) Math.round(q[I_GEN]);
+        if (gen == GEN_VALLEY_POOL) {
+            return q[I_R] >= VALLEY_POOL_JOIN_R;
+        }
+        return q[I_R] >= CHAIN_R_MIN && (q[I_OUT] > 0.5 || gen == GEN_KARST);
+    }
+
+    static boolean allowsInflowCreek(double[] q) {
+        byte gen = (byte) Math.round(q[I_GEN]);
+        if (gen == GEN_VALLEY_POOL) {
+            return q[I_R] >= 7.0 && q[I_OUT] > 0.5;
+        }
+        return q[I_R] >= CHAIN_R_MIN && q[I_OUT] > 0.5;
     }
 
     static boolean inPondInterior(double[] q, double x, double z) {
@@ -1016,7 +1032,9 @@ final class Ponds {
                 double[] baseR = rc.baseReach;
                 for (int i = 0; i < raw.length; i++) {
                     double[] q = raw[i];
-                    if (q[I_R] < CHAIN_R_MIN) continue;
+                    byte gen = (byte) Math.round(q[I_GEN]);
+                    double minR = gen == GEN_VALLEY_POOL ? VALLEY_POOL_JOIN_R : CHAIN_R_MIN;
+                    if (q[I_R] < minR) continue;
                     if (q[I_X] == srcX && q[I_Z] == srcZ) continue;
                     double reach = baseR[i];
                     if (outer && reach <= CELL) continue;
@@ -1039,7 +1057,9 @@ final class Ponds {
         byte b = (byte) BYTE_ARR.getAcquire(t, i);
         if (b == 0) {
             double[] q = rc.q[i];
-            boolean ok = q[I_R] >= CHAIN_R_MIN && macroOk(st, rc, gx, gz, i)
+            byte gen = (byte) Math.round(q[I_GEN]);
+            double minR = gen == GEN_VALLEY_POOL ? VALLEY_POOL_JOIN_R : CHAIN_R_MIN;
+            boolean ok = q[I_R] >= minR && macroOk(st, rc, gx, gz, i)
                 && !MacroHydro.hasChannel(q[I_X], q[I_Z]) && Double.isNaN(MacroHydro.lakeWaterLevel(q[I_X], q[I_Z]))
                 && Double.isNaN(GreatMarshes.rawWaterLevel(q[I_X], q[I_Z]))
                 && !overlapsBigger(st, gx, gz, i, q);
@@ -1158,7 +1178,7 @@ final class Ponds {
                 if (canJoinPond(q)) out.add(q);
             }
         } else {
-            generateCandidates(st, gx, gz, CHAIN_R_MIN, false, out);
+            generateCandidates(st, gx, gz, VALLEY_POOL_JOIN_R, false, out);
         }
 
         int sz = out.size();
@@ -1210,6 +1230,7 @@ final class Ponds {
             }
             double r = radius(gen, hash01(st.seed, gx, gz, 10 * i + 1));
             if (r < minRFilter) continue;
+            if (!checkLand && gen != GEN_VALLEY_POOL && r < CHAIN_R_MIN) continue;
             double u = hash01(st.seed, gx, gz, 10 * i + 2);
             double v = hash01(st.seed, gx, gz, 10 * i + 3);
             double dPt = (1.0 - u) * (1.0 - v) * c00[gen]
@@ -1225,7 +1246,54 @@ final class Ponds {
                 double tSumPt = MacroClimate.summerTemp(cx, cz, Math.max(SEA, MacroTerrain.heightMacro(cx, cz)));
                 if (tSumPt <= 2.2) continue;
             }
-            if (gen == GEN_RIFT || r >= 10.0) {
+            if (gen == GEN_VALLEY_POOL) {
+                // 融合下坡沉底与谷底尺度（±24m / ±12..16m）陡坡/凸脊预筛（全 4m 格网对齐复用缓存，单次淘汰 >90% 山坡无效候选）
+                double sx0 = Math.rint(cx * 0.25) * 4.0, sz0 = Math.rint(cz * 0.25) * 4.0;
+                double h0 = MacroTerrain.heightMacro(sx0, sz0);
+                if (h0 < SEA + 6.0 || h0 > 240.0) continue;
+                double hE24 = MacroTerrain.heightMacro(sx0 + 24.0, sz0);
+                double hW24 = MacroTerrain.heightMacro(sx0 - 24.0, sz0);
+                double hS24 = MacroTerrain.heightMacro(sx0, sz0 + 24.0);
+                double hN24 = MacroTerrain.heightMacro(sx0, sz0 - 24.0);
+                double gxS = hE24 - hW24, gzS = hS24 - hN24;
+                double gLen = hypotFast(gxS, gzS);
+                if (gLen > 20.0) continue; // 陡壁斜坡（>22°），单步下移不可能落入平缓凹谷底
+                boolean moved = false;
+                if (gLen > 1e-4) {
+                    double xMin = gx * (double) CELL + 4.0, xMax = (gx + 1) * (double) CELL - 4.0;
+                    double zMin = gz * (double) CELL + 4.0, zMax = (gz + 1) * (double) CELL - 4.0;
+                    double nx = Math.max(xMin, Math.min(xMax, cx - (gxS / gLen) * 24.0));
+                    double nz = Math.max(zMin, Math.min(zMax, cz - (gzS / gLen) * 24.0));
+                    double nx4 = Math.rint(nx * 0.25) * 4.0, nz4 = Math.rint(nz * 0.25) * 4.0;
+                    double h1 = MacroTerrain.heightMacro(nx4, nz4);
+                    if (h1 < h0 - 0.15 && h1 >= SEA + 6.0) {
+                        cx = nx; cz = nz;
+                        sx0 = nx4; sz0 = nz4;
+                        h0 = h1;
+                        moved = true;
+                    }
+                }
+                if (h0 < SEA + 6.0 || h0 > 230.0) continue;
+                double dr = Math.max(12.0, Math.rint(1.1 * r * 0.25) * 4.0);
+                double hE, hW, hS, hN;
+                if (!moved && dr >= 20.0) {
+                    hE = hE24; hW = hW24; hS = hS24; hN = hN24;
+                } else {
+                    hE = MacroTerrain.heightMacro(sx0 + dr, sz0);
+                    hW = MacroTerrain.heightMacro(sx0 - dr, sz0);
+                    hS = MacroTerrain.heightMacro(sx0, sz0 + dr);
+                    hN = MacroTerrain.heightMacro(sx0, sz0 - dr);
+                }
+                double loM = Math.min(Math.min(hE, hW), Math.min(hS, hN));
+                double hiM = Math.max(Math.max(hE, hW), Math.max(hS, hN));
+                double avgM = 0.25 * (hE + hW + hS + hN);
+                double scale = dr / Math.max(4.0, 1.1 * r);
+                if (hiM - loM > (1.2 * rimTol(r, GEN_VALLEY_POOL) + 1.4) * scale
+                        || h0 > loM + (1.2 * centerTol(r, GEN_VALLEY_POOL) + 1.4) * scale
+                        || h0 > avgM + 0.45) {
+                    continue;
+                }
+            } else if (gen == GEN_RIFT || r >= 10.0) {
                 double[] settled = downhillSettle(gx, gz, cx, cz, r, gen);
                 cx = settled[0];
                 cz = settled[1];
@@ -1260,6 +1328,11 @@ final class Ponds {
                 ang = Double.NaN;
                 angJit = 0.28 * (uJit - 0.5);
                 ampScale = 0.09;
+            } else if (gen == GEN_VALLEY_POOL) {
+                ratio = 1.05 + 0.65 * uEx;
+                ang = Math.PI * uAng;
+                angJit = 0.0;
+                ampScale = 0.11;
             } else {
                 ratio = 1.0 + 0.85 * uEx;
                 ang = Math.PI * uAng;
@@ -1274,31 +1347,38 @@ final class Ponds {
 
     /** 幂律半径 N(>r) ∝ r⁻²（按成因物理上限裁剪）；超上限返回 −1。 */
     private static double radius(byte gen, double u) {
-        double rMin = gen == GEN_RIFT ? 5.0 : (gen == GEN_KARST ? 4.0 : (gen == GEN_ALLUVIAL ? 3.5 : R_MIN));
+        double rMin = gen == GEN_VALLEY_POOL ? 4.2
+            : (gen == GEN_RIFT ? 5.0 : (gen == GEN_KARST ? 4.0 : (gen == GEN_ALLUVIAL ? 3.5 : R_MIN)));
         double rMax = gen == GEN_GLACIAL_SHIELD ? 92.0
             : gen == GEN_RIFT ? 88.0
             : gen == GEN_ALLUVIAL ? 48.0
             : gen == GEN_GLACIAL_MORAINE ? 38.0
             : gen == GEN_KARST ? 36.0
+            : gen == GEN_VALLEY_POOL ? 14.0
             : 24.0;
         double r = rMin / Math.sqrt(Math.max(1e-9, u));
         return r > rMax ? -1 : r;
     }
 
-    /** 对活跃裂谷及中大型湖泊候选在宏观解析面上沿最陡下坡沉底 1 步（严格钳在单元内部，防跨格裁剪）。 */
+    /** 对活跃裂谷、山谷水潭及中大型湖泊候选在宏观解析面上沿最陡下坡沉底（严格钳在单元内部，防跨格裁剪）。 */
     private static double[] downhillSettle(int gx, int gz, double cx, double cz, double r, byte gen) {
-        double ds = Math.max(20.0, Math.min(64.0, 1.4 * r));
-        double h0 = MacroTerrain.heightMacro(cx, cz);
-        double gxS = MacroTerrain.heightMacro(cx + ds, cz) - MacroTerrain.heightMacro(cx - ds, cz);
-        double gzS = MacroTerrain.heightMacro(cx, cz + ds) - MacroTerrain.heightMacro(cx, cz - ds);
-        double gLen = hypotFast(gxS, gzS);
-        if (gLen <= 1e-4) return new double[]{cx, cz};
-        double step = Math.min(36.0, gen == GEN_RIFT ? Math.max(20.0, 0.95 * r) : 0.85 * r);
         double xMin = gx * (double) CELL + 4.0, xMax = (gx + 1) * (double) CELL - 4.0;
         double zMin = gz * (double) CELL + 4.0, zMax = (gz + 1) * (double) CELL - 4.0;
+        double ds = gen == GEN_VALLEY_POOL ? 24.0 : Math.max(20.0, Math.min(64.0, 1.4 * r));
+        double sx = gen == GEN_VALLEY_POOL ? Math.rint(cx * 0.25) * 4.0 : cx;
+        double sz = gen == GEN_VALLEY_POOL ? Math.rint(cz * 0.25) * 4.0 : cz;
+        double h0 = MacroTerrain.heightMacro(sx, sz);
+        double gxS = MacroTerrain.heightMacro(sx + ds, sz) - MacroTerrain.heightMacro(sx - ds, sz);
+        double gzS = MacroTerrain.heightMacro(sx, sz + ds) - MacroTerrain.heightMacro(sx, sz - ds);
+        double gLen = hypotFast(gxS, gzS);
+        if (gLen <= 1e-4) return new double[]{cx, cz};
+        double step = Math.min(36.0, gen == GEN_RIFT ? Math.max(20.0, 0.95 * r)
+            : (gen == GEN_VALLEY_POOL ? 24.0 : 0.85 * r));
         double nx = Math.max(xMin, Math.min(xMax, cx - (gxS / gLen) * step));
         double nz = Math.max(zMin, Math.min(zMax, cz - (gzS / gLen) * step));
-        double h1 = MacroTerrain.heightMacro(nx, nz);
+        double h1 = gen == GEN_VALLEY_POOL
+            ? MacroTerrain.heightMacro(Math.rint(nx * 0.25) * 4.0, Math.rint(nz * 0.25) * 4.0)
+            : MacroTerrain.heightMacro(nx, nz);
         if (h1 < h0 - 0.15 && h1 >= SEA + 0.5) {
             return new double[]{nx, nz};
         }
@@ -1312,7 +1392,8 @@ final class Ponds {
      */
     static double budykoSurplusRatio(double cx, double cz, double r) {
         double[] wb = WB_SCRATCH.get();
-        MacroClimate.waterBalanceMmInto(cx, cz, MacroTerrain.height(cx, cz), wb);
+        double hClim = MacroTerrain.heightMacro(Math.rint(cx * 0.25) * 4.0, Math.rint(cz * 0.25) * 4.0);
+        MacroClimate.waterBalanceMmInto(cx, cz, hClim, wb);
         double catchExtra = 0.35 + 0.55 * sstep((r - 8.0) / 16.0);
         double qDirectMm = wb[0] + catchExtra * wb[2];
         double eOpenMm = Math.max(60.0, MacroClimate.PAN_EVAP_K * wb[1]);
@@ -1331,6 +1412,10 @@ final class Ponds {
         if (surplus <= 0.85) return 0.0;
         double surplusW = sstep((surplus - 0.85) / 0.65);
         double precipW = sstep((pClim - 0.14) / 0.12);
+        if (gen == GEN_VALLEY_POOL) {
+            // 山谷小水潭严守 Budyko 水量平衡：湿润带高概率起出流溪形成串珠潭，半干旱/旱谷自然保留为终端渗流潭
+            return 0.90 * sstep((surplus - 0.85) / 0.40) * sstep((pClim - 0.16) / 0.14);
+        }
         if (gen == GEN_KARST) {
             // 喀斯特以地下落水洞/伏流排泄为主，仅极端湿润的大岩溶坡立谷偶发溢流
             return 0.25 * sstep((r - 20.0) / 14.0) * sstep((surplus - 1.35) / 0.70) * precipW;
@@ -1594,6 +1679,13 @@ final class Ponds {
             * sstep((t - 3.5) / 6.5)
             * sstep((p - 0.30) / 0.20)
             * 1.20;
+
+        // 7) 丘陵与中山凹谷小水潭（仅限真山地/丘陵 mtn>=10，避免无山高原渗漏；严控冰蚀盾地重叠并避让高山冰斗区）
+        double vpHill = sstep((mtn - 10.0) / 16.0);
+        double vpAlt = 1.0 - sstep((hM - 185.0) / 45.0);
+        double vpShieldDamp = 1.0 - 0.55 * sstep((out6[GEN_GLACIAL_SHIELD] - 0.30) / 0.60);
+        out6[GEN_VALLEY_POOL] = wet * iceFreeSummer * sstep((p - 0.14) / 0.16)
+            * vpHill * vpAlt * vpShieldDamp * 0.20;
     }
 
     /** 判别伸展带（e1<2600）地堑槽谷特征（须呈两侧高、中间低的 U/地堑横截面，排斥地垒山脊）。 */
@@ -1733,31 +1825,17 @@ final class Ponds {
             double tSum = MacroClimate.summerTemp(cx, cz, Math.max(SEA, hM));
             return !(t >= -0.5 || tSum <= 1.2 || MacroTerrain.geology(cx, cz)[0] >= 20.0);
         }
+        if (gen == GEN_VALLEY_POOL) {
+            double hM = MacroTerrain.heightMacro(cx, cz);
+            return hM >= SEA + 6.0 && hM <= 230.0 && MacroTerrain.geology(cx, cz)[0] >= 10.0;
+        }
         return true;
     }
 
     /** 选址（只看地形与成因宿主契约，不看小溪）：通过则返回基础湖面，否则 NaN。 */
     private static double siteLevel(double[] q, double cx, double cz, byte gen) {
         double r = q[I_R];
-        if (MacroHydro.nearestRiverEdgeWithin(cx, cz, 10.0, true) < 8.0) return Double.NaN;
-        if (gen == GEN_ALLUVIAL && MacroHydro.nearestRiverEdgeWithin(cx, cz, 240.0, true) > 220.0
-                && MacroTerrain.heightMacro(cx, cz) > 72.0) {
-            return Double.NaN;
-        }
-
-        double[] p = new double[2];
-        double[] rx = new double[RIM_N], rz = new double[RIM_N];
-        for (int pass = 0; pass < 2; pass++) {
-            for (int k = 0; k < RIM_N; k++) {
-                if ((pass == 0) != ((k & 3) == 0)) continue;
-                rawPoint(q, 1.1, 2 * Math.PI * k / RIM_N, p);
-                rx[k] = p[0]; rz[k] = p[1];
-                if (MacroHydro.hasChannel(rx[k], rz[k])
-                        || MacroHydro.nearestRiverEdgeWithin(rx[k], rz[k], 10.0, true) < 8.0) return Double.NaN;
-                if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx[k], rz[k]))) return Double.NaN;
-                if (!Double.isNaN(GreatMarshes.rawWaterLevel(rx[k], rz[k]))) return Double.NaN;
-            }
-        }
+        // 无损早筛前置：先验中心与湖岸 24 点 siteSurf 洼地/凹度几何，淘汰 ~90% 山坡/凸丘后再查 MacroHydro 与 GreatMarshes 24 点避让
         double hc = siteSurf(cx, cz);
         if (hc < SEA + 3) return Double.NaN;
         if (gen == GEN_ALLUVIAL && hc >= 122.0) return Double.NaN;
@@ -1766,10 +1844,14 @@ final class Ponds {
         if (drainC < 0.0) return Double.NaN;
         double mtnDamp = sstep((drainC - 14.0) / 12.0);
         double rTol = rimTol(r, gen) * (1.0 - 0.20 * mtnDamp), cTol = centerTol(r, gen);
+        double[] p = PT2_SCRATCH.get();
+        double[] rx = new double[RIM_N], rz = new double[RIM_N];
         double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE, rimSum = 0.0;
         for (int pass = 0; pass < 2; pass++) {
             for (int k = 0; k < RIM_N; k++) {
                 if ((pass == 0) != ((k & 3) == 0)) continue;
+                rawPoint(q, 1.1, 2 * Math.PI * k / RIM_N, p);
+                rx[k] = p[0]; rz[k] = p[1];
                 double h = siteSurf(rx[k], rz[k]);
                 if (h - 0.5 < SEA + 2) return Double.NaN;
                 lo = Math.min(lo, h); hi = Math.max(hi, h);
@@ -1783,6 +1865,22 @@ final class Ponds {
         }
         double rimAvg = rimSum / RIM_N;
         if (gen == GEN_RIFT && hc > rimAvg + 0.35) return Double.NaN;     // 裂谷湖严禁挂在地垒峰巅/高肩之上
+        if (gen == GEN_VALLEY_POOL && hc > rimAvg + 0.05) return Double.NaN; // 山谷水潭严格限于真实凹谷底（排斥凸坡/山肩）
+
+        if (MacroHydro.nearestRiverEdgeWithin(cx, cz, 10.0, true) < 8.0) return Double.NaN;
+        if (gen == GEN_ALLUVIAL && MacroHydro.nearestRiverEdgeWithin(cx, cz, 240.0, true) > 220.0
+                && MacroTerrain.heightMacro(cx, cz) > 72.0) {
+            return Double.NaN;
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            for (int k = 0; k < RIM_N; k++) {
+                if ((pass == 0) != ((k & 3) == 0)) continue;
+                if (MacroHydro.hasChannel(rx[k], rz[k])
+                        || MacroHydro.nearestRiverEdgeWithin(rx[k], rz[k], 10.0, true) < 8.0) return Double.NaN;
+                if (!Double.isNaN(MacroHydro.lakeWaterLevel(rx[k], rz[k]))) return Double.NaN;
+                if (!Double.isNaN(GreatMarshes.rawWaterLevel(rx[k], rz[k]))) return Double.NaN;
+            }
+        }
         return lo - 0.5;
     }
 
@@ -1824,6 +1922,10 @@ final class Ponds {
             cap = 2.8;
             baseD = 1.2;
             kD = 0.06;
+        } else if (genesis == GEN_VALLEY_POOL) {
+            cap = 5.5 - 1.2 * mtnDamp;
+            baseD = 1.8;
+            kD = 0.16;
         } else {
             cap = 4.0;
             baseD = 1.4;
@@ -1851,6 +1953,7 @@ final class Ponds {
     // 0.6.0：按成因省差异化收紧岸差与中心凸度容差，严禁在普通坡/凸丘强挖浴缸
     private static double rimTol(double r, byte gen) {
         if (gen == GEN_ALLUVIAL || gen == GEN_THERMOKARST) return Math.min(4.5, 0.8 + 0.07 * r);
+        if (gen == GEN_VALLEY_POOL) return Math.min(5.2, 0.9 + 0.12 * r);
         if (gen == GEN_RIFT) return Math.min(7.5, 1.0 + 0.09 * r);
         if (gen == GEN_KARST) return Math.min(6.5, 1.0 + 0.09 * r);
         return Math.min(7.0, 1.0 + 0.09 * r);
@@ -1858,6 +1961,7 @@ final class Ponds {
 
     private static double centerTol(double r, byte gen) {
         if (gen == GEN_ALLUVIAL || gen == GEN_THERMOKARST) return Math.min(0.75, 0.25 + 0.015 * r);
+        if (gen == GEN_VALLEY_POOL) return Math.min(0.65, 0.20 + 0.015 * r);
         if (gen == GEN_RIFT) return Math.min(0.95, 0.30 + 0.015 * r);
         if (gen == GEN_KARST) return Math.min(1.00, 0.35 + 0.020 * r);
         return Math.min(1.50, 0.40 + 0.025 * r);

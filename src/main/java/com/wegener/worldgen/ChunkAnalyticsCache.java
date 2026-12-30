@@ -234,6 +234,7 @@ public final class ChunkAnalyticsCache {
         volatile WaterTier waterTier;
         private volatile GeoTier geoTier;
         private volatile ProvinceTier provinceTier;
+        volatile WegenerChunkGenerator.SurfaceZoneMap surfaceZoneMap;
         private volatile double placerSrcUb = Double.NaN;
 
         ChunkAnalytics(int cx, int cz, long worldEpoch, long climateEpoch, long erosionEpoch, long clearGen) {

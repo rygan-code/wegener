@@ -1833,7 +1833,7 @@ public final class SeedAndHydroDeterminismTest {
 
         int bankChecked = 0, bankRockExposed = 0, trueCliffExposed = 0;
         List<Double> flatBankRise = new ArrayList<>(), slopeBankRise1 = new ArrayList<>(), slopeBankRise3 = new ArrayList<>();
-        for (int pass = 0; pass < 2 && (pass == 0 || bankChecked < 50); pass++) {
+        for (int pass = 0; pass < 2 && (pass == 0 || bankChecked < 50 || trueCliffExposed < 20); pass++) {
             int lim = pass == 0 ? 180 : 540;
             for (int cz = -lim; cz <= lim; cz += 9) {
                 if (pass == 1 && bankChecked >= 80 && trueCliffExposed >= 30) break;

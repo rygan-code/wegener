@@ -2877,15 +2877,23 @@ public final class MacroClimate {
         double vSpit = com.wegener.erosion.CoastalDynamics.volcanoLeeSpitWeight(x, z);
         beachSuit = Math.max(beachSuit, sstep(0.18, 0.55, vSpit));
         if (beachSuit <= 0.08) return new double[]{0.0, stonySuit, dSea};
-        double ha = com.wegener.erosion.MacroErosion.finalHeight(x, z);
+        double ha = cachedFinalHeight(x, z);
         double slope = 0;
         for (int k = 0; k < 4; k++) {
             double dx = k == 0 ? 3 : k == 1 ? -3 : 0, dz = k == 2 ? 3 : k == 3 ? -3 : 0;
-            slope = Math.max(slope, Math.abs(com.wegener.erosion.MacroErosion.finalHeight(x + dx, z + dz) - ha));
+            slope = Math.max(slope, Math.abs(cachedFinalHeight(x + dx, z + dz) - ha));
         }
         if (slope > 2.0) return new double[]{0.0, Math.max(stonySuit, 0.65), dSea};
         double bInt = sstep(0.08, 0.58, beachSuit) * (1.0 - 0.50 * sstep(0.9, 2.0, slope));
         return new double[]{bInt, stonySuit - beachSuit, dSea};
+    }
+
+    private static double cachedFinalHeight(double x, double z) {
+        int ix = (int) x, iz = (int) z;
+        if (ix == x && iz == z) {
+            return com.wegener.worldgen.ChunkAnalyticsCache.fhAt(ix, iz);
+        }
+        return com.wegener.erosion.MacroErosion.finalHeight(x, z);
     }
 
     private static ClimateZone shore(double x, double z, double ha, double mh, double[] cd, double preDSea, boolean coarse) {
@@ -2904,10 +2912,10 @@ public final class MacroClimate {
                     if (ha <= 72.0) {
                         return ClimateZone.STONY_SHORE;
                     }
-                    double hXp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x + 2.0, z) : com.wegener.erosion.MacroErosion.finalHeight(x + 2.0, z);
-                    double hXm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x - 2.0, z) : com.wegener.erosion.MacroErosion.finalHeight(x - 2.0, z);
-                    double hZp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z + 2.0) : com.wegener.erosion.MacroErosion.finalHeight(x, z + 2.0);
-                    double hZm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z - 2.0) : com.wegener.erosion.MacroErosion.finalHeight(x, z - 2.0);
+                    double hXp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x + 2.0, z) : cachedFinalHeight(x + 2.0, z);
+                    double hXm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x - 2.0, z) : cachedFinalHeight(x - 2.0, z);
+                    double hZp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z + 2.0) : cachedFinalHeight(x, z + 2.0);
+                    double hZm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z - 2.0) : cachedFinalHeight(x, z - 2.0);
                     double dxC = hXp - hXm, dzC = hZp - hZm;
                     double cliffSlope = 0.25 * Math.sqrt(dxC * dxC + dzC * dzC);
                     if (cliffSlope >= 0.72 || dEff <= 8.0 + 0.28 * (ha - 63.0)) {
@@ -2922,7 +2930,7 @@ public final class MacroClimate {
                             || com.wegener.erosion.CoastalDynamics.tidalCreekMask(x, z, 4.0) > 0.35) {
                         int wf = coarse
                             ? com.wegener.worldgen.WaterFill.topCoarseForBed((int) Math.floor(x), (int) Math.floor(z), ha, true)
-                            : com.wegener.worldgen.WaterFill.top((int) Math.floor(x), (int) Math.floor(z));
+                            : com.wegener.worldgen.ChunkAnalyticsCache.waterTopAt((int) Math.floor(x), (int) Math.floor(z));
                         if (wf != com.wegener.worldgen.WaterFill.NONE) return ClimateZone.RIVER;
                         return ClimateZone.SWAMP;
                     }
@@ -2933,10 +2941,10 @@ public final class MacroClimate {
                 }
             }
             if ((cd[1] > 0.25 || cd[2] > 0.25 || cd[3] > 0.25) && cd[5] <= 38.0 && ha < 74.0) {
-                double hXp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x + 2.0, z) : com.wegener.erosion.MacroErosion.finalHeight(x + 2.0, z);
-                double hXm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x - 2.0, z) : com.wegener.erosion.MacroErosion.finalHeight(x - 2.0, z);
-                double hZp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z + 2.0) : com.wegener.erosion.MacroErosion.finalHeight(x, z + 2.0);
-                double hZm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z - 2.0) : com.wegener.erosion.MacroErosion.finalHeight(x, z - 2.0);
+                double hXp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x + 2.0, z) : cachedFinalHeight(x + 2.0, z);
+                double hXm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x - 2.0, z) : cachedFinalHeight(x - 2.0, z);
+                double hZp = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z + 2.0) : cachedFinalHeight(x, z + 2.0);
+                double hZm = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x, z - 2.0) : cachedFinalHeight(x, z - 2.0);
                 double dxB = hXp - hXm, dzB = hZp - hZm;
                 double beachSlope = 0.25 * Math.sqrt(dxB * dxB + dzB * dzB);
                 if (beachSlope < 0.45) {
@@ -2951,7 +2959,7 @@ public final class MacroClimate {
         double slope = 0;
         for (int k = 0; k < 4; k++) {
             double dx = k == 0 ? 3 : k == 1 ? -3 : 0, dz = k == 2 ? 3 : k == 3 ? -3 : 0;
-            double nh = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x + dx, z + dz) : com.wegener.erosion.MacroErosion.finalHeight(x + dx, z + dz);
+            double nh = coarse ? com.wegener.erosion.MacroErosion.coarseLodHeight(x + dx, z + dz) : cachedFinalHeight(x + dx, z + dz);
             slope = Math.max(slope, Math.abs(nh - ha));
         }
         long s = seed();
@@ -2972,7 +2980,7 @@ public final class MacroClimate {
                 if (inMangroveClearChannel(x, z, 4.0, coarse)) {
                     int wf = coarse
                         ? com.wegener.worldgen.WaterFill.topCoarseForBed((int) Math.floor(x), (int) Math.floor(z), ha, true)
-                        : com.wegener.worldgen.WaterFill.top((int) Math.floor(x), (int) Math.floor(z));
+                        : com.wegener.worldgen.ChunkAnalyticsCache.waterTopAt((int) Math.floor(x), (int) Math.floor(z));
                     if (wf != com.wegener.worldgen.WaterFill.NONE) return ClimateZone.RIVER;
                     return ClimateZone.SWAMP;
                 }

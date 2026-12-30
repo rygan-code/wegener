@@ -301,6 +301,9 @@ public final class MountainFastScape {
         final double[] stepPlatScale = new double[NN];
         final double[] stepHard = new double[NN];
         final double[] stepHardY = new double[NN];
+        final int[] strataP = new int[NN * 4];
+        final double[] strataUV = new double[NN * 2];
+        final double[] strataWarpOff = new double[NN];
         final double[] localCutTmp = new double[NN];
         final double[] localCutBuf = new double[NN];
         final double[] localZTopBuf = new double[NN];
@@ -1579,12 +1582,18 @@ public final class MountainFastScape {
         double[] stepPlatScale = sc.stepPlatScale;
         double[] stepHard = sc.stepHard;
         double[] stepHardY = sc.stepHardY;
+        int[] strataP = sc.strataP;
+        double[] strataUV = sc.strataUV;
+        double[] strataWarpOff = sc.strataWarpOff;
         if (anyStratOrEtch) {
             for (int u = 0; u < nn; u++) {
                 stepHard[u] = 0.5;
                 stepHardY[u] = Double.NaN;
                 double km = 1.0, dm = 1.0, sm = sMaxArr[u], ps = 1.0;
                 double ew = etchW[u];
+                if (!isSink[u] && strataW[u] > 0.05) {
+                    strataWarpOff[u] = Geology.fillStrataNodeInto(vx[u], vz[u], strataP, u << 2, strataUV, u << 1);
+                }
                 if (!isSink[u] && ew > 0.05 && strataW[u] <= 0.05) {
                     double coreHard = sstep(0.10, 0.56, inselCore[u]);
                     double invCore = 1.0 - coreHard;
@@ -1603,301 +1612,367 @@ public final class MountainFastScape {
             }
         }
 
+        boolean halfExp = (expM == 0.5);
+        for (int step = 0; step < nSteps; step++) {
+            if (anyStrat) {
+                updateStrataStep(nn, isSink, strataW, z, stepHardY, stepHard, strataP, strataUV, strataWarpOff,
+                    capInt, sMaxArr, etchW, inselCore, stepKMult, stepDMult, stepSMax, stepPlatScale);
+            }
+            int stackCnt = priorityFloodStep(sc, nn, nbIdx, isSink, sinkZ, z);
+            mfdAccumulateStep(sc, stackCnt, nn, nbIdx, isSink, z, precipW, bIce, extIce, gNode, kEff, platW, qIce,
+                anyStratOrEtch, halfExp, expM, dt, cellArea, iceUThresh, platSlopeLo, platSlopeHi);
+            mfdImplicitStep(sc, stackCnt, nn, nbIdx, isSink, z, zCeil, sinkZ, gNode, kEff, kIce, uActive, platW,
+                strataW, capInt, sMaxArr, qIce, valleyFloor, valleyFloorW,
+                anyStratOrEtch, dt, platSlopeLo, platSlopeHi);
+            hillslopeDiffusionStep(sc, n, isSink, isOcean, sinkZ, z, zInitial, dDiff, volcProt,
+                anyStratOrEtch, cDiffScale);
+        }
+    }
+
+    private static void updateStrataStep(
+            int nn, boolean[] isSink, double[] strataW, double[] z, double[] stepHardY, double[] stepHard,
+            int[] strataP, double[] strataUV, double[] strataWarpOff, double[] capInt, double[] sMaxArr,
+            double[] etchW, double[] inselCore, double[] stepKMult, double[] stepDMult,
+            double[] stepSMax, double[] stepPlatScale) {
+        for (int u = 0; u < nn; u++) {
+            double sw = strataW[u];
+            if (isSink[u] || sw <= 0.05) continue;
+            double zu = z[u];
+            if (Math.abs(zu - stepHardY[u]) < 0.50) continue;
+            stepHardY[u] = zu;
+            int uvBase = u << 1;
+            double hy = Geology.strataHardnessPrecomputed(strataP, u << 2, strataUV[uvBase], strataUV[uvBase + 1], strataWarpOff[u], zu);
+            stepHard[u] = hy;
+            double ci = capInt[u];
+            double bedHardW = sstep(0.48, 0.74, hy);
+            double capProtect = bedHardW * (0.20 + 0.80 * sstep(0.24, 0.68, ci));
+            double jointWeak = 1.0 - sstep(0.14, 0.50, ci);
+            double softW = Math.max(sstep(0.46, 0.20, hy), 0.72 * jointWeak * (1.0 - 0.65 * bedHardW));
+            double kStrat = (1.0 - 0.97 * capProtect) + 1.55 * softW + 0.85 * jointWeak * bedHardW;
+            double dStrat = 0.06 * capProtect + 0.22 * softW + 0.32 * Math.max(0.0, 1.0 - capProtect - softW);
+            double sMaxStrat = 0.94 + 0.52 * capProtect - 0.14 * softW * (1.0 - capProtect);
+            double km = (1.0 - sw) + sw * kStrat;
+            double dm = (1.0 - sw) + sw * dStrat;
+            double sm = sMaxArr[u] * (1.0 - sw) + sw * sMaxStrat;
+            double ps = 1.0 - 0.92 * sw * (1.0 - capProtect);
+            double ew = etchW[u];
+            if (ew > 0.05) {
+                double coreHard = sstep(0.10, 0.56, inselCore[u]);
+                double invCore = 1.0 - coreHard;
+                double kEtch = 0.008 + 2.85 * invCore * invCore * invCore;
+                double dEtch = 0.05 + 1.60 * invCore * invCore;
+                double sMaxEtch = 0.34 + 1.06 * coreHard;
+                km *= (1.0 - ew) + ew * kEtch;
+                dm *= (1.0 - ew) + ew * dEtch;
+                sm = sm * (1.0 - ew) + ew * sMaxEtch;
+                ps *= 1.0 - 0.92 * ew * invCore;
+            }
+            stepKMult[u] = km;
+            stepDMult[u] = dm;
+            stepSMax[u] = sm;
+            stepPlatScale[u] = ps;
+        }
+    }
+
+    private static int priorityFloodStep(SolverScratch sc, int nn, int[] nbIdx, boolean[] isSink, double[] sinkZ, double[] z) {
+        boolean[] closed = sc.closed;
         int[] rec = sc.rec;
         double[] recDist = sc.recDist;
-        double[] area = sc.area;
-        double[] qsIn = sc.qsIn;
+        double[] nbDist = sc.nbDist;
         int[] stack = sc.stack;
         int[] stackPos = sc.stackPos;
-        double[] zNext = sc.zNext;
-        double[] zLap = sc.zLap;
-        boolean[] closed = sc.closed;
         IntMinHeap heap = sc.heap;
+        Arrays.fill(closed, 0, nn, false);
+        Arrays.fill(rec, 0, nn, -1);
+        heap.clear();
+        int stackCnt = 0;
+        for (int u = 0; u < nn; u++) {
+            if (isSink[u]) {
+                z[u] = sinkZ[u];
+                closed[u] = true;
+                heap.push(u, z[u]);
+            }
+        }
+        while (!heap.isEmpty()) {
+            int u = heap.popIndex();
+            double zu = heap.lastPoppedKey();
+            int pos = stackCnt++;
+            stack[pos] = u;
+            stackPos[u] = pos;
+            int base = u * 8;
+            for (int k = 0; k < 8; k++) {
+                int v = nbIdx[base + k];
+                if (v < 0 || closed[v]) continue;
+                closed[v] = true;
+                double distUV = nbDist[base + k];
+                double minAllow = zu + 1e-4 * distUV;
+                if (z[v] < minAllow) z[v] = minAllow;
+                rec[v] = u;
+                recDist[v] = distUV;
+                heap.push(v, z[v]);
+            }
+        }
+        return stackCnt;
+    }
+
+    private static void mfdAccumulateStep(
+            SolverScratch sc, int stackCnt, int nn, int[] nbIdx, boolean[] isSink, double[] z,
+            double[] precipW, double[] bIce, double[] extIce, double[] gNode, double[] kEff, double[] platW, double[] qIce,
+            boolean anyStratOrEtch, boolean halfExp, double expM, double dt, double cellArea,
+            double iceUThresh, double platSlopeLo, double platSlopeHi) {
+        int[] stack = sc.stack;
+        int[] rec = sc.rec;
+        double[] recDist = sc.recDist;
+        double[] nbDist = sc.nbDist;
+        double[] invNbDist = sc.invNbDist;
+        double[] area = sc.area;
+        double[] qsIn = sc.qsIn;
+        double[] mfdSlopes = sc.mfdSlopes;
+        int[] mfdNb = sc.mfdNb;
+        double[] stepBeta = sc.stepBeta;
+        double[] stepQPow = sc.stepQPow;
+        double[] stepIceFrac = sc.stepIceFrac;
+        double[] stepKMult = sc.stepKMult;
+        double[] stepPlatScale = sc.stepPlatScale;
+
+        System.arraycopy(precipW, 0, area, 0, nn);
+        Arrays.fill(qsIn, 0, nn, 0.0);
+        Arrays.fill(qIce, 0, nn, 0.0);
+        for (int sIdx = stackCnt - 1; sIdx >= 0; sIdx--) {
+            int u = stack[sIdx];
+            if (isSink[u]) continue;
+            double zu = z[u];
+            double sPowSum = 0.0;
+            int nDown = 0;
+            double bestS = -1.0;
+            int bestV = rec[u];
+            double bestD = recDist[u];
+            int base = u * 8;
+            for (int k = 0; k < 8; k++) {
+                int v = nbIdx[base + k];
+                if (v < 0) continue;
+                double drop = zu - z[v];
+                if (drop <= 0.0) continue;
+                double sl = drop * invNbDist[base + k];
+                if (sl > bestS) { bestS = sl; bestV = v; bestD = nbDist[base + k]; }
+                double sp = sl * sl * sl;
+                mfdSlopes[nDown] = sp;
+                mfdNb[nDown] = v;
+                nDown++;
+                sPowSum += sp;
+            }
+            if (bestV >= 0 && bestS > 0.0) {
+                rec[u] = bestV;
+                recDist[u] = bestD;
+            }
+            double qIceHere = Math.max(0.0, qIce[u] + bIce[u]);
+            if (extIce[u] > 0.0) {
+                double localUnit = Math.max(0.15 * cellArea, precipW[u]);
+                double valW = sstep(2.5, 8.0, area[u] / localUnit);
+                double extTerm = extIce[u] * valW;
+                if (extTerm > qIceHere) qIceHere = extTerm;
+            }
+            qIce[u] = qIceHere;
+
+            double qW = Math.max(1e-4, area[u]);
+            double gEff = gNode[u];
+            double beta = qW / (qW + gEff * cellArea);
+            stepBeta[u] = beta;
+            double kNodeTop = anyStratOrEtch ? (kEff[u] * stepKMult[u]) : kEff[u];
+            double pwuTop = anyStratOrEtch ? (platW[u] * stepPlatScale[u]) : platW[u];
+            if (pwuTop > 0.1) {
+                double marginIncise = sstep(platSlopeLo, platSlopeHi, Math.max(0.0, bestS));
+                kNodeTop *= (1.0 - 0.92 * pwuTop) + 0.92 * pwuTop * marginIncise;
+            }
+            double iceFracTop = qIceHere > 1e-6 ? sstep(0.0, iceUThresh, qIceHere) : 0.0;
+            stepIceFrac[u] = iceFracTop;
+            double qPow = halfExp ? Math.sqrt(qW) : Math.pow(qW, expM);
+            stepQPow[u] = qPow;
+            double kFluTop = (1.0 - 0.45 * iceFracTop) * kNodeTop;
+            double kQ = kFluTop * qPow;
+            double dTop = Math.max(4.0, bestD);
+            double ePotStep = (bestS > 0.0) ? (kQ * bestS) / (1.0 + beta * kQ * dt / dTop) : 0.0;
+            double qsOut = beta * (qsIn[u] + cellArea * ePotStep);
+
+            if (nDown > 0 && sPowSum > 1e-18) {
+                double au = area[u];
+                double invPow = 1.0 / sPowSum;
+                for (int m = 0; m < nDown; m++) {
+                    int nb = mfdNb[m];
+                    double w = mfdSlopes[m] * invPow;
+                    area[nb] += au * w;
+                    qsIn[nb] += qsOut * w;
+                    qIce[nb] += qIceHere * w;
+                }
+            } else if (rec[u] >= 0) {
+                int nb = rec[u];
+                area[nb] += area[u];
+                qsIn[nb] += qsOut;
+                qIce[nb] += qIceHere;
+            }
+        }
+    }
+
+    private static void mfdImplicitStep(
+            SolverScratch sc, int stackCnt, int nn, int[] nbIdx, boolean[] isSink, double[] z, double[] zCeil,
+            double[] sinkZ, double[] gNode, double[] kEff, double[] kIce, double[] uActive, double[] platW,
+            double[] strataW, double[] capInt, double[] sMaxArr, double[] qIce,
+            double[] valleyFloor, double[] valleyFloorW,
+            boolean anyStratOrEtch, double dt, double platSlopeLo, double platSlopeHi) {
+        int[] stack = sc.stack;
+        int[] stackPos = sc.stackPos;
+        int[] rec = sc.rec;
+        double[] recDist = sc.recDist;
+        double[] nbDist = sc.nbDist;
+        double[] invNbDist4 = sc.invNbDist4;
+        double[] area = sc.area;
+        double[] qsIn = sc.qsIn;
+        double[] zNext = sc.zNext;
         double[] mfdSlopes = sc.mfdSlopes;
         double[] mfdDist = sc.mfdDist;
         int[] mfdNb = sc.mfdNb;
         double[] stepBeta = sc.stepBeta;
         double[] stepQPow = sc.stepQPow;
         double[] stepIceFrac = sc.stepIceFrac;
-        boolean halfExp = (expM == 0.5);
+        double[] stepKMult = sc.stepKMult;
+        double[] stepSMax = sc.stepSMax;
+        double[] stepPlatScale = sc.stepPlatScale;
+        int[] strataP = sc.strataP;
+        double[] strataUV = sc.strataUV;
+        double[] strataWarpOff = sc.strataWarpOff;
 
-        int stackCnt;
-        for (int step = 0; step < nSteps; step++) {
-            if (anyStrat) {
-                for (int u = 0; u < nn; u++) {
-                    double sw = strataW[u];
-                    if (isSink[u] || sw <= 0.05) continue;
-                    double zu = z[u];
-                    if (Math.abs(zu - stepHardY[u]) < 0.50) continue;
-                    stepHardY[u] = zu;
-                    double hy = Geology.strataHardness(vx[u], vz[u], zu);
-                    stepHard[u] = hy;
-                    double ci = capInt[u];
-                    double bedHardW = sstep(0.48, 0.74, hy);
-                    double capProtect = bedHardW * (0.20 + 0.80 * sstep(0.24, 0.68, ci));
-                    double jointWeak = 1.0 - sstep(0.14, 0.50, ci);
-                    double softW = Math.max(sstep(0.46, 0.20, hy), 0.72 * jointWeak * (1.0 - 0.65 * bedHardW));
-                    double kStrat = (1.0 - 0.97 * capProtect) + 1.55 * softW + 0.85 * jointWeak * bedHardW;
-                    double dStrat = 0.06 * capProtect + 0.22 * softW + 0.32 * Math.max(0.0, 1.0 - capProtect - softW);
-                    double sMaxStrat = 0.94 + 0.52 * capProtect - 0.14 * softW * (1.0 - capProtect);
-                    double km = (1.0 - sw) + sw * kStrat;
-                    double dm = (1.0 - sw) + sw * dStrat;
-                    double sm = sMaxArr[u] * (1.0 - sw) + sw * sMaxStrat;
-                    double ps = 1.0 - 0.92 * sw * (1.0 - capProtect);
-                    double ew = etchW[u];
-                    if (ew > 0.05) {
-                        double coreHard = sstep(0.10, 0.56, inselCore[u]);
-                        double invCore = 1.0 - coreHard;
-                        double kEtch = 0.008 + 2.85 * invCore * invCore * invCore;
-                        double dEtch = 0.05 + 1.60 * invCore * invCore;
-                        double sMaxEtch = 0.34 + 1.06 * coreHard;
-                        km *= (1.0 - ew) + ew * kEtch;
-                        dm *= (1.0 - ew) + ew * dEtch;
-                        sm = sm * (1.0 - ew) + ew * sMaxEtch;
-                        ps *= 1.0 - 0.92 * ew * invCore;
-                    }
-                    stepKMult[u] = km;
-                    stepDMult[u] = dm;
-                    stepSMax[u] = sm;
-                    stepPlatScale[u] = ps;
-                }
-            }
-            Arrays.fill(closed, 0, nn, false);
-            Arrays.fill(rec, 0, nn, -1);
-            heap.clear();
-            stackCnt = 0;
+        System.arraycopy(z, 0, zNext, 0, nn);
+        for (int sIdx = 0; sIdx < stackCnt; sIdx++) {
+            int u = stack[sIdx];
+            if (isSink[u]) { zNext[u] = sinkZ[u]; continue; }
+            double zu = z[u];
 
-            for (int u = 0; u < nn; u++) {
-                if (isSink[u]) {
-                    z[u] = sinkZ[u];
-                    closed[u] = true;
-                    heap.push(u, z[u]);
-                }
-            }
-            while (!heap.isEmpty()) {
-                int u = heap.popIndex();
-                double zu = heap.lastPoppedKey();
-                int pos = stackCnt++;
-                stack[pos] = u;
-                stackPos[u] = pos;
+            double sPowSum = 0.0;
+            double bestS = -1.0;
+            int bestV = rec[u];
+            double bestD = recDist[u];
+            int nDown = 0;
+            int base = u * 8;
 
-                int base = u * 8;
-                for (int k = 0; k < 8; k++) {
-                    int v = nbIdx[base + k];
-                    if (v < 0 || closed[v]) continue;
-                    closed[v] = true;
-                    double distUV = nbDist[base + k];
-                    double minAllow = zu + 1e-4 * distUV;
-                    if (z[v] < minAllow) z[v] = minAllow;
-                    rec[v] = u;
-                    recDist[v] = distUV;
-                    heap.push(v, z[v]);
+            for (int k = 0; k < 8; k++) {
+                int v = nbIdx[base + k];
+                if (v < 0 || stackPos[v] >= sIdx) continue;
+                double drop = zu - z[v];
+                if (drop <= 1e-9) continue;
+                double invD = invNbDist4[base + k];
+                double sl = drop * invD;
+                if (sl > bestS) {
+                    bestS = sl;
+                    bestV = v;
+                    bestD = nbDist[base + k];
                 }
+                double s2 = sl * sl;
+                double sp = s2 * s2;
+                mfdSlopes[nDown] = sp;
+                mfdDist[nDown] = invD;
+                mfdNb[nDown] = v;
+                nDown++;
+                sPowSum += sp;
             }
 
-            // Holmgren MFD (p=3) water/sediment/ice accumulation + steepest downhill receiver override
-            System.arraycopy(precipW, 0, area, 0, nn);
-            Arrays.fill(qsIn, 0, nn, 0.0);
-            Arrays.fill(qIce, 0, nn, 0.0);
-            for (int sIdx = stackCnt - 1; sIdx >= 0; sIdx--) {
-                int u = stack[sIdx];
-                if (isSink[u]) continue;
-                double zu = z[u];
-                double sPowSum = 0.0;
-                int nDown = 0;
-                double bestS = -1.0;
-                int bestV = rec[u];
-                double bestD = recDist[u];
-                int base = u * 8;
-                for (int k = 0; k < 8; k++) {
-                    int v = nbIdx[base + k];
-                    if (v < 0) continue;
-                    double drop = zu - z[v];
-                    if (drop <= 0.0) continue;
-                    double sl = drop * invNbDist[base + k];
-                    if (sl > bestS) { bestS = sl; bestV = v; bestD = nbDist[base + k]; }
-                    double sp = sl * sl * sl;
-                    mfdSlopes[nDown] = sp;
-                    mfdNb[nDown] = v;
-                    nDown++;
-                    sPowSum += sp;
-                }
-                if (bestV >= 0 && bestS > 0.0) {
-                    rec[u] = bestV;
-                    recDist[u] = bestD;
-                }
-                double qIceHere = Math.max(0.0, qIce[u] + bIce[u]);
-                if (extIce[u] > 0.0) {
-                    double localUnit = Math.max(0.15 * cellArea, precipW[u]);
-                    double valW = sstep(2.5, 8.0, area[u] / localUnit);
-                    double extTerm = extIce[u] * valW;
-                    if (extTerm > qIceHere) qIceHere = extTerm;
-                }
-                qIce[u] = qIceHere;
+            if (bestV < 0) continue;
+            bestD = Math.max(4.0, bestD);
+            double slopeCur = Math.max(0.0, (zu - z[bestV]) / bestD);
 
-                double qW = Math.max(1e-4, area[u]);
-                double gEff = gNode[u];
-                double beta = qW / (qW + gEff * cellArea);
-                stepBeta[u] = beta;
-                double kNodeTop = anyStratOrEtch ? (kEff[u] * stepKMult[u]) : kEff[u];
-                double pwuTop = anyStratOrEtch ? (platW[u] * stepPlatScale[u]) : platW[u];
-                if (pwuTop > 0.1) {
-                    double marginIncise = sstep(platSlopeLo, platSlopeHi, Math.max(0.0, bestS));
-                    kNodeTop *= (1.0 - 0.92 * pwuTop) + 0.92 * pwuTop * marginIncise;
-                }
-                double iceFracTop = qIceHere > 1e-6 ? sstep(0.0, iceUThresh, qIceHere) : 0.0;
-                stepIceFrac[u] = iceFracTop;
-                double qPow = halfExp ? Math.sqrt(qW) : Math.pow(qW, expM);
-                stepQPow[u] = qPow;
-                double kFluTop = (1.0 - 0.45 * iceFracTop) * kNodeTop;
-                double kQ = kFluTop * qPow;
-                double dTop = Math.max(4.0, bestD);
-                double ePotStep = (bestS > 0.0) ? (kQ * bestS) / (1.0 + beta * kQ * dt / dTop) : 0.0;
-                double qsOut = beta * (qsIn[u] + cellArea * ePotStep);
+            double kNode = anyStratOrEtch ? (kEff[u] * stepKMult[u]) : kEff[u];
+            double pwu = anyStratOrEtch ? (platW[u] * stepPlatScale[u]) : platW[u];
+            if (pwu > 0.1) {
+                double marginIncise = sstep(platSlopeLo, platSlopeHi, slopeCur);
+                kNode *= (1.0 - 0.92 * pwu) + 0.92 * pwu * marginIncise;
+            }
+            double qW = Math.max(1e-4, area[u]);
+            double gEff = gNode[u];
+            double beta = stepBeta[u];
+            double iceFrac = stepIceFrac[u];
+            double kFluAdt = ((1.0 - 0.45 * iceFrac) * beta * kNode) * stepQPow[u] * dt;
+            double kIceAdt = (qIce[u] > 1e-6) ? (kIce[u] * Math.sqrt(qIce[u]) * dt) : 0.0;
+            double kAdt = kFluAdt + kIceAdt;
+            double depRate = (qsIn[u] > 0.0) ? (beta * gEff * qsIn[u] / qW) : 0.0;
+            double isoTap = sstep(zCeil[u], zCeil[u] - 22.0, zu);
+            double rhsForce = (uActive[u] * isoTap + depRate) * dt;
 
-                if (nDown > 0 && sPowSum > 1e-18) {
-                    double au = area[u];
-                    double invPow = 1.0 / sPowSum;
-                    for (int m = 0; m < nDown; m++) {
-                        int nb = mfdNb[m];
-                        double w = mfdSlopes[m] * invPow;
-                        area[nb] += au * w;
-                        qsIn[nb] += qsOut * w;
-                        qIce[nb] += qIceHere * w;
-                    }
-                } else if (rec[u] >= 0) {
-                    int nb = rec[u];
-                    area[nb] += area[u];
-                    qsIn[nb] += qsOut;
-                    qIce[nb] += qIceHere;
+            double zSol;
+            if (nDown > 0 && sPowSum > 1e-24) {
+                double sumAlpha = 0.0, sumAlphaZ = 0.0;
+                double kAdtNorm = kAdt / sPowSum;
+                for (int m = 0; m < nDown; m++) {
+                    double am = mfdSlopes[m] * kAdtNorm * mfdDist[m];
+                    sumAlpha += am;
+                    sumAlphaZ += am * zNext[mfdNb[m]];
                 }
+                zSol = (zu + rhsForce + sumAlphaZ) / (1.0 + sumAlpha);
+            } else {
+                double alpha = kAdt / bestD;
+                zSol = (zu + rhsForce + alpha * zNext[bestV]) / (1.0 + alpha);
             }
 
-            // MFD-implicit (p = 4) Braun-Willett step along ascending topological stack
-            System.arraycopy(z, 0, zNext, 0, nn);
-            for (int sIdx = 0; sIdx < stackCnt; sIdx++) {
-                int u = stack[sIdx];
-                if (isSink[u]) { zNext[u] = sinkZ[u]; continue; }
-                double zu = z[u];
-
-                double sPowSum = 0.0;
-                double bestS = -1.0;
-                int bestV = rec[u];
-                double bestD = recDist[u];
-                int nDown = 0;
-                int base = u * 8;
-
-                for (int k = 0; k < 8; k++) {
-                    int v = nbIdx[base + k];
-                    if (v < 0 || stackPos[v] >= sIdx) continue;
-                    double drop = zu - z[v];
-                    if (drop <= 1e-9) continue;
-                    double invD = invNbDist4[base + k];
-                    double sl = drop * invD;
-                    if (sl > bestS) {
-                        bestS = sl;
-                        bestV = v;
-                        bestD = nbDist[base + k];
-                    }
-                    double s2 = sl * sl;
-                    double sp = s2 * s2;
-                    mfdSlopes[nDown] = sp;
-                    mfdDist[nDown] = invD;
-                    mfdNb[nDown] = v;
-                    nDown++;
-                    sPowSum += sp;
+            double maxCeilZ = Math.max(zu, zCeil[u]);
+            if (zSol > maxCeilZ) zSol = maxCeilZ;
+            if (anyStratOrEtch && strataW[u] > 0.05 && zSol < zu - 2.5) {
+                double dzStep = zu - zSol;
+                int pBase = u << 2, uvBase = u << 1;
+                double uxS = strataUV[uvBase], uzS = strataUV[uvBase + 1], wOff = strataWarpOff[u];
+                double hMax = Geology.strataHardnessPrecomputed(strataP, pBase, uxS, uzS, wOff, zu - 0.50 * dzStep);
+                if (dzStep > 6.0) {
+                    hMax = Math.max(hMax, Geology.strataHardnessPrecomputed(strataP, pBase, uxS, uzS, wOff, zu - 0.25 * dzStep));
+                    hMax = Math.max(hMax, Geology.strataHardnessPrecomputed(strataP, pBase, uxS, uzS, wOff, zu - 0.75 * dzStep));
                 }
-
-                if (bestV < 0) continue;
-                bestD = Math.max(4.0, bestD);
-                double slopeCur = Math.max(0.0, (zu - z[bestV]) / bestD);
-
-                double kNode = anyStratOrEtch ? (kEff[u] * stepKMult[u]) : kEff[u];
-                double pwu = anyStratOrEtch ? (platW[u] * stepPlatScale[u]) : platW[u];
-                if (pwu > 0.1) {
-                    double marginIncise = sstep(platSlopeLo, platSlopeHi, slopeCur);
-                    kNode *= (1.0 - 0.92 * pwu) + 0.92 * pwu * marginIncise;
-                }
-                double qW = Math.max(1e-4, area[u]);
-                double gEff = gNode[u];
-                double beta = stepBeta[u];
-                double iceFrac = stepIceFrac[u];
-                double kFluAdt = ((1.0 - 0.45 * iceFrac) * beta * kNode) * stepQPow[u] * dt;
-                double kIceAdt = (qIce[u] > 1e-6) ? (kIce[u] * Math.sqrt(qIce[u]) * dt) : 0.0;
-                double kAdt = kFluAdt + kIceAdt;
-                double depRate = (qsIn[u] > 0.0) ? (beta * gEff * qsIn[u] / qW) : 0.0;
-                double isoTap = sstep(zCeil[u], zCeil[u] - 22.0, zu);
-                double rhsForce = (uActive[u] * isoTap + depRate) * dt;
-
-                double zSol;
-                if (nDown > 0 && sPowSum > 1e-24) {
-                    double sumAlpha = 0.0, sumAlphaZ = 0.0;
-                    double kAdtNorm = kAdt / sPowSum;
-                    for (int m = 0; m < nDown; m++) {
-                        double am = mfdSlopes[m] * kAdtNorm * mfdDist[m];
-                        sumAlpha += am;
-                        sumAlphaZ += am * zNext[mfdNb[m]];
-                    }
-                    zSol = (zu + rhsForce + sumAlphaZ) / (1.0 + sumAlpha);
-                } else {
-                    double alpha = kAdt / bestD;
-                    zSol = (zu + rhsForce + alpha * zNext[bestV]) / (1.0 + alpha);
-                }
-
-                double maxCeilZ = Math.max(zu, zCeil[u]);
-                if (zSol > maxCeilZ) zSol = maxCeilZ;
-                if (anyStratOrEtch && strataW[u] > 0.05 && zSol < zu - 2.5) {
-                    // Multi-point anti-tunneling caprock arrest: prevents large implicit steps from jumping past underlying hard caprock beds
-                    double dzStep = zu - zSol;
-                    double hMax = Geology.strataHardness(vx[u], vz[u], zu - 0.50 * dzStep);
-                    if (dzStep > 6.0) {
-                        hMax = Math.max(hMax, Geology.strataHardness(vx[u], vz[u], zu - 0.25 * dzStep));
-                        hMax = Math.max(hMax, Geology.strataHardness(vx[u], vz[u], zu - 0.75 * dzStep));
-                    }
-                    double capHit = sstep(0.52, 0.74, hMax) * (0.25 + 0.75 * sstep(0.24, 0.68, capInt[u]));
-                    if (capHit > 1e-4) {
-                        zSol = zu - dzStep * (1.0 - 0.86 * strataW[u] * capHit);
-                    }
-                }
-                if (valleyFloor != null && valleyFloorW[u] > 1e-4 && zSol < valleyFloor[u]) {
-                    zSol += (valleyFloor[u] - zSol) * valleyFloorW[u];
-                }
-                double sMaxU = anyStratOrEtch ? stepSMax[u] : sMaxArr[u];
-                double maxAllowedZ = zNext[bestV] + sMaxU * bestD;
-                if (zSol > maxAllowedZ) {
-                    zSol = maxAllowedZ + 0.10 * (zSol - maxAllowedZ);
-                }
-                zNext[u] = Math.max(zNext[bestV] + 1e-4 * bestD, zSol);
-            }
-
-            // Hillslope diffusion & volcano preservation
-            for (int j = 0; j < n; j++) {
-                int jRow = j * n;
-                int jm = Math.max(0, j - 1) * n;
-                int jp = Math.min(n - 1, j + 1) * n;
-                for (int i = 0; i < n; i++) {
-                    int u = jRow + i;
-                    if (isSink[u]) { zLap[u] = sinkZ[u]; continue; }
-                    double xm = zNext[jRow + Math.max(0, i - 1)];
-                    double xp = zNext[jRow + Math.min(n - 1, i + 1)];
-                    double zm = zNext[jm + i];
-                    double zp = zNext[jp + i];
-                    double lap = xm + xp + zm + zp - 4.0 * zNext[u];
-                    double iceU = stepIceFrac[u];
-                    double dBaseU = anyStratOrEtch ? (dDiff[u] * stepDMult[u]) : dDiff[u];
-                    double dTot = dBaseU + 0.14 * iceU * (1.0 - 0.70 * volcProt[u]);
-                    double cDiff = Math.min(0.175, dTot * cDiffScale);
-                    double zDiff = zNext[u] + cDiff * lap;
-
-                    if (volcProt[u] > 0.05) {
-                        zDiff = zDiff + (zInitial[u] - zDiff) * (0.45 * volcProt[u]);
-                    }
-                    double floorZ = !isOcean[u] ? (SEA + 0.8) : (SEA - 36.0);
-                    zLap[u] = Math.max(floorZ, zDiff);
+                double capHit = sstep(0.52, 0.74, hMax) * (0.25 + 0.75 * sstep(0.24, 0.68, capInt[u]));
+                if (capHit > 1e-4) {
+                    zSol = zu - dzStep * (1.0 - 0.86 * strataW[u] * capHit);
                 }
             }
-            System.arraycopy(zLap, 0, z, 0, nn);
+            if (valleyFloor != null && valleyFloorW[u] > 1e-4 && zSol < valleyFloor[u]) {
+                zSol += (valleyFloor[u] - zSol) * valleyFloorW[u];
+            }
+            double sMaxU = anyStratOrEtch ? stepSMax[u] : sMaxArr[u];
+            double maxAllowedZ = zNext[bestV] + sMaxU * bestD;
+            if (zSol > maxAllowedZ) {
+                zSol = maxAllowedZ + 0.10 * (zSol - maxAllowedZ);
+            }
+            zNext[u] = Math.max(zNext[bestV] + 1e-4 * bestD, zSol);
         }
+    }
+
+    private static void hillslopeDiffusionStep(
+            SolverScratch sc, int n, boolean[] isSink, boolean[] isOcean, double[] sinkZ, double[] z,
+            double[] zInitial, double[] dDiff, double[] volcProt, boolean anyStratOrEtch, double cDiffScale) {
+        double[] zNext = sc.zNext;
+        double[] zLap = sc.zLap;
+        double[] stepIceFrac = sc.stepIceFrac;
+        double[] stepDMult = sc.stepDMult;
+        int nn = n * n;
+        for (int j = 0; j < n; j++) {
+            int jRow = j * n;
+            int jm = Math.max(0, j - 1) * n;
+            int jp = Math.min(n - 1, j + 1) * n;
+            for (int i = 0; i < n; i++) {
+                int u = jRow + i;
+                if (isSink[u]) { zLap[u] = sinkZ[u]; continue; }
+                double xm = zNext[jRow + Math.max(0, i - 1)];
+                double xp = zNext[jRow + Math.min(n - 1, i + 1)];
+                double zm = zNext[jm + i];
+                double zp = zNext[jp + i];
+                double lap = xm + xp + zm + zp - 4.0 * zNext[u];
+                double iceU = stepIceFrac[u];
+                double dBaseU = anyStratOrEtch ? (dDiff[u] * stepDMult[u]) : dDiff[u];
+                double dTot = dBaseU + 0.14 * iceU * (1.0 - 0.70 * volcProt[u]);
+                double cDiff = Math.min(0.175, dTot * cDiffScale);
+                double zDiff = zNext[u] + cDiff * lap;
+
+                if (volcProt[u] > 0.05) {
+                    zDiff = zDiff + (zInitial[u] - zDiff) * (0.45 * volcProt[u]);
+                }
+                double floorZ = !isOcean[u] ? (SEA + 0.8) : (SEA - 36.0);
+                zLap[u] = Math.max(floorZ, zDiff);
+            }
+        }
+        System.arraycopy(zLap, 0, z, 0, nn);
     }
 
     private static void sampleTileDeltaAndFp(TileData td, double wx, double wz, double[] out2) {
@@ -2291,7 +2366,8 @@ public final class MountainFastScape {
         if (hydroH < SEA - 6.0) return hydroH;
 
         State st = requireState();
-        double hMacro = MacroTerrain.heightMacro(x, z);
+        // 16m 格网对齐读取平滑构造宏观高度，仅用于 160–190 过渡窗权重，复用 Grid4/MEMO 零瓦片分配
+        double hMacro = MacroTerrain.heightMacro(Math.rint(x * 0.0625) * 16.0, Math.rint(z * 0.0625) * 16.0);
         double zDelta;
         double fp;
         if (hMacro <= 160.0) {
@@ -2783,8 +2859,18 @@ public final class MountainFastScape {
             double lakeLift = MacroHydro.lakeBankFloorLift(x, z, preBaseH, out);
             out += Math.max(rivLift, lakeLift);
         }
-        double seaFloor = Math.min(preBaseH, SEA + 0.8);
-        if (out < seaFloor) out = seaFloor;
+        // C1 严格单调双曲渐近侵蚀基准面软底（替代旧 63.8 硬截断铁板）：
+        // 真实海平面以下内陆构造盆地（preBaseH <= SEA + 0.5）完全豁免；
+        // 拐点锚定于 min(preBaseH, SEA + 0.8)（与原 63.8 门槛严格齐平，对 >=63.8 地形 100% 零扰动、严禁反抬），
+        // 仅当深切山谷过冲 <63.8 时按双曲渐近收束于 SEA + 0.5 之上，永不下溢归零，保留非零下坡梯度供山溪顺谷入海。
+        if (preBaseH > SEA + 0.5) {
+            final double floorAsym = SEA + 0.5;
+            final double anchor = Math.min(preBaseH, SEA + 0.8);
+            if (out < anchor) {
+                double span = anchor - floorAsym;
+                out = floorAsym + (span * span) / (span + (anchor - out));
+            }
+        }
         return out > 445.0 ? MacroErosion.softTopCap(out) : out;
     }
 

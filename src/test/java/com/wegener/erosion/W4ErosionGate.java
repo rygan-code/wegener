@@ -292,6 +292,19 @@ public final class W4ErosionGate {
                 bwEdges, bwRiv4, bwCrk4, bwLake4, bwAny6, bwMaxH));
         }
 
+        // ⑪ 退蚀海崖海岸悬空水渠门禁（检查活动退蚀海崖外侧波切台 dEff <= -2.0 严禁出现高出海面水顶 >= 64 的悬空溪/河水渠）
+        int[] aqStats = scanCoastalCliffAqueducts(new long[][]{
+            {-2376714913732168653L, 5014, 6901, 512},
+            {42L, -584, -1200, 512},
+            {2115L, 0, 0, 2048},
+            {7L, 0, 0, 2048}
+        });
+        int aqChecked = aqStats[0], aqViol = aqStats[1];
+        boolean aqOk = aqChecked >= 50 && aqViol == 0;
+        System.out.printf("海崖水渠  退蚀崖波切台采样=%d 悬空水渠违例=%d %s%n",
+            aqChecked, aqViol, aqOk ? "[PASS]" : "[FAIL]");
+        if (!aqOk) failures.add(String.format("海崖悬空水渠违例 checked=%d viol=%d", aqChecked, aqViol));
+
         // ④ P6
         MacroTerrain.bindSeed(2115L); MacroClimate.bindSeed(2115L); MacroHydro.bindSeed(2115L); MacroErosion.bindSeed(2115L);
         double a = MacroErosion.finalHeight(1234.5, -987.5);
@@ -424,6 +437,36 @@ public final class W4ErosionGate {
             }
         }
         return stats;
+    }
+
+    /** 扫描活动退蚀海崖外侧波切台（erRaw >= 0.35 && dEff <= -2.0 且临近真开阔海）：严禁出现 waterTop >= 64 的海中悬空河/溪水渠。 */
+    private static int[] scanCoastalCliffAqueducts(long[][] windows) {
+        int checked = 0, viol = 0;
+        double[] cr5 = new double[5];
+        for (long[] w : windows) {
+            long seed = w[0];
+            int cx = (int) w[1], cz = (int) w[2], r = (int) w[3];
+            int step = r <= 512 ? 4 : 16;
+            com.wegener.worldgen.WegenerWorldLifecycle.clearPureCaches();
+            MacroTerrain.bindSeed(seed);
+            MacroClimate.bindSeed(seed);
+            MacroHydro.bindSeed(seed);
+            MacroErosion.bindSeed(seed);
+            for (int z = cz - r; z <= cz + r; z += step) {
+                for (int x = cx - r; x <= cx + r; x += step) {
+                    if (!CoastalDynamics.seaCliffRetreatInto(x, z, cr5)) continue;
+                    if (cr5[0] < 0.35 || cr5[1] > -2.0) continue;
+                    if (!MacroHydro.isOpenOceanAt(x + 64.0 * cr5[3], z + 64.0 * cr5[4])) continue;
+                    checked++;
+                    double h = MacroErosion.finalHeight(x, z);
+                    int wt = com.wegener.worldgen.WaterFill.topForBed(x, z, h, false);
+                    if (wt != com.wegener.worldgen.WaterFill.NONE && wt >= 64) {
+                        viol++;
+                    }
+                }
+            }
+        }
+        return new int[]{checked, viol};
     }
 
     private static void scanChunkBankWalls(int x0, int z0, int[] stats) {

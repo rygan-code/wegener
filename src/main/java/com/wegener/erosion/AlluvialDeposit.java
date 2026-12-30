@@ -44,6 +44,10 @@ final class AlluvialDeposit {
         long epoch = -1L;
         int lastDepCx = Integer.MIN_VALUE, lastDepCz = Integer.MIN_VALUE;
         double[][] lastDepArr = null;
+        int lastFansCx = Integer.MIN_VALUE, lastFansCz = Integer.MIN_VALUE;
+        List<double[]> lastFansArr = null;
+        int lastLakeDCx = Integer.MIN_VALUE, lastLakeDCz = Integer.MIN_VALUE;
+        List<double[]> lastLakeDArr = null;
     }
 
     private static volatile State STATE = new State(0L);
@@ -59,6 +63,12 @@ final class AlluvialDeposit {
             m.lastDepCx = Integer.MIN_VALUE;
             m.lastDepCz = Integer.MIN_VALUE;
             m.lastDepArr = null;
+            m.lastFansCx = Integer.MIN_VALUE;
+            m.lastFansCz = Integer.MIN_VALUE;
+            m.lastFansArr = null;
+            m.lastLakeDCx = Integer.MIN_VALUE;
+            m.lastLakeDCz = Integer.MIN_VALUE;
+            m.lastLakeDArr = null;
             m.epoch = st.epoch;
         }
         return m;
@@ -660,14 +670,39 @@ final class AlluvialDeposit {
         final double h3Orig = h3;
         State st = STATE;
         int cx = (int) Math.floor(x / 512.0), cz = (int) Math.floor(z / 512.0);
-        double[][] deps = depCellsNear(st, cx, cz);
-        List<double[]> fans = h3 < 63.0 + MFAN_TOP ? fansNear(cx, cz) : Collections.emptyList();
-        List<double[]> lakeDs = lakeDeltasNear(st, cx, cz);
+        DepMemo dm = depMemo(st);
+        double[][] deps;
+        if (dm.lastDepArr != null && dm.lastDepCx == cx && dm.lastDepCz == cz) {
+            deps = dm.lastDepArr;
+        } else {
+            deps = depCellsNear(st, cx, cz);
+            dm.lastDepCx = cx;
+            dm.lastDepCz = cz;
+            dm.lastDepArr = deps;
+        }
+        List<double[]> fans;
+        if (h3 < 63.0 + MFAN_TOP) {
+            if (dm.lastFansArr != null && dm.lastFansCx == cx && dm.lastFansCz == cz) {
+                fans = dm.lastFansArr;
+            } else {
+                fans = fansNear(cx, cz);
+                dm.lastFansCx = cx;
+                dm.lastFansCz = cz;
+                dm.lastFansArr = fans;
+            }
+        } else {
+            fans = Collections.emptyList();
+        }
+        List<double[]> lakeDs;
+        if (dm.lastLakeDArr != null && dm.lastLakeDCx == cx && dm.lastLakeDCz == cz) {
+            lakeDs = dm.lastLakeDArr;
+        } else {
+            lakeDs = lakeDeltasNear(st, cx, cz);
+            dm.lastLakeDCx = cx;
+            dm.lastLakeDCz = cz;
+            dm.lastLakeDArr = lakeDs;
+        }
         if (deps.length == 0 && fans.isEmpty() && lakeDs.isEmpty()) return h3;
-        double[] prof = MacroHydro.channelGeom(x, z);
-        double inThreadW = (prof != null && prof[4] < 0.5)
-            ? (1.0 - MacroErosion.sstep(prof[1] + 1.0, prof[1] + 10.0, prof[0])) : 0.0;
-        double threadFade = 1.0 - inThreadW * MacroErosion.sstep(61.5, 62.5, h3Orig);
         if (!lakeDs.isEmpty()) {
             double baseLkH = h3;
             double bestLkH = h3;
@@ -782,7 +817,54 @@ final class AlluvialDeposit {
             }
             h3 = carvedChan ? Math.min(bestLkH, minChanBed) : bestLkH;
         }
-        if (threadFade > 0.0) {
+        // 严格无损空间与高程预筛：仅当 (x, z, h3) 确实落入任一入海三角洲/河口沙洲/冲积扇/水下楔包络内才调用昂贵的 MacroHydro.channelGeom
+        boolean needFan = false;
+        if (!fans.isEmpty()) {
+            for (double[] mo : fans) {
+                if (fanU(mo, x, z) < 1.8) {
+                    needFan = true;
+                    break;
+                }
+                if (h3Orig < 63.1) {
+                    double mx = mo.length > 8 ? mo[7] : mo[0];
+                    double mz = mo.length > 8 ? mo[8] : mo[1];
+                    double scale = mo.length > 5 ? mo[5] : 1.0;
+                    double barBound = 1.5 * fanRadius(mo[4], scale) + 160.0;
+                    double dxB = x - mx, dzB = z - mz;
+                    if (dxB * dxB + dzB * dzB < barBound * barBound) {
+                        needFan = true;
+                        break;
+                    }
+                }
+            }
+        }
+        boolean needDep = false;
+        if (deps.length > 0) {
+            for (double[] dc : deps) {
+                double dxD = x - dc[0], dzD = z - dc[1];
+                double d2 = dxD * dxD + dzD * dzD;
+                double deltaW = dc[5];
+                if (!Double.isNaN(deltaW)) {
+                    if (h3 < deltaW - DELTA_SUB && d2 <= dc[2] * dc[2]) {
+                        needDep = true;
+                        break;
+                    }
+                } else if (h3 > 61.0) {
+                    double rFan = dc[3];
+                    if (d2 <= rFan * rFan && h3 < dc[4] + dc[7] - FAN_SLOPE_MIN * Math.sqrt(d2)
+                            && alluvialFanSectorWeight(dc, x, z) > 0.0) {
+                        needDep = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!needFan && !needDep) return h3;
+        double[] prof = MacroHydro.channelGeom(x, z);
+        double inThreadW = (prof != null && prof[4] < 0.5)
+            ? (1.0 - MacroErosion.sstep(prof[1] + 1.0, prof[1] + 10.0, prof[0])) : 0.0;
+        double threadFade = 1.0 - inThreadW * MacroErosion.sstep(61.5, 62.5, h3Orig);
+        if (needFan && threadFade > 0.0) {
         for (double[] mo : fans) {
             double scale = mo.length > 5 ? mo[5] : 1.0;
             double estW = mo.length > 6 ? mo[6] : 0.0;
@@ -860,7 +942,7 @@ final class AlluvialDeposit {
         }
         }
         // Galloway / Leuven 2016 潮汐-波浪宽河口梭形沙洲（单一真相 evalEstuarineBar：宽口露水梭形岛 L/W≈3.4，中口水下浅滩沙脊）
-        if (!fans.isEmpty() && h3Orig < 63.1) {
+        if (needFan && h3Orig < 63.1) {
             double estWaterGate = 1.0 - MacroErosion.sstep(62.4, 63.1, h3Orig);
             if (estWaterGate > 1e-4) {
                 double estBarTop = h3;
@@ -878,6 +960,7 @@ final class AlluvialDeposit {
                 if (estBarTop > h3) h3 = estBarTop;
             }
         }
+        if (!needDep) return h3;
         // 旧 512m 格心水下楔仅作远场前三角洲底坡（自动避让已覆盖的新版口门对齐入海扇与入湖三角洲，杜绝回填分流槽）
         double minModernDeltaU = Double.POSITIVE_INFINITY;
         for (double[] mo : fans) {
