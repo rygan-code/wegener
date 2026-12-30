@@ -1,0 +1,25 @@
+{
+  "id": "tin",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Tin",
+  "display_name_key": "wegener.compat_ore.tin",
+  "target_features": [
+    "mekanism:*tin*",
+    "modern_industrialization:*tin*",
+    "alltheores:*tin*",
+    "thermal:*tin*"
+  ],
+  "target_block_tags": [
+    "c:ores/tin"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "collision_suture", "min_score": 0.30, "multiplier": 2.2, "mountain_max_y": 260 },
+    { "province": "orogenic_copper", "min_score": 0.32, "multiplier": 2.0, "mountain_max_y": 250 },
+    { "province": "craton", "min_score": 0.36, "multiplier": 1.5, "mountain_max_y": 140 }
+  ],
+  "background_keep_chance": 0.10,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

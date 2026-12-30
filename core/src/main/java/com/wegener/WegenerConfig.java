@@ -77,6 +77,14 @@ public final class WegenerConfig {
         return specsRegistered ? Specs.seasonalLeafParticles() : true;
     }
 
+    public static boolean enableModOreCompat() {
+        return specsRegistered ? Specs.enableModOreCompat() : true;
+    }
+
+    public static double modOreCompatBackgroundScale() {
+        return specsRegistered ? Specs.modOreCompatBackgroundScale() : 1.0;
+    }
+
     /** 隔离持有 NeoForge {@code ModConfigSpec} 实例，仅在 NeoForge 运行期注册配置时加载。 */
     public static final class Specs {
         private Specs() {}
@@ -91,6 +99,8 @@ public final class WegenerConfig {
             public final net.neoforged.neoforge.common.ModConfigSpec.IntValue daysPerYear;
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue enableCropSeasons;
             public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue autoYieldToSeasonMods;
+            public final net.neoforged.neoforge.common.ModConfigSpec.BooleanValue enableModOreCompat;
+            public final net.neoforged.neoforge.common.ModConfigSpec.DoubleValue modOreCompatBackgroundScale;
 
             Common(net.neoforged.neoforge.common.ModConfigSpec.Builder builder) {
                 builder.push("distant_horizons");
@@ -130,6 +140,15 @@ public final class WegenerConfig {
                 this.autoYieldToSeasonMods = builder
                     .comment("Automatically yield built-in seasons when third-party season mods (e.g. Serene Seasons) are detected.")
                     .define("autoYieldToSeasonMods", true);
+                builder.pop();
+
+                builder.push("ore_compat");
+                this.enableModOreCompat = builder
+                    .comment("Remap third-party mod ores (Create, Mekanism, Immersive Engineering, Modern Industrialization, AllTheOres & #c:ores/*) into Wegener's 14 geological metallogenic provinces.")
+                    .define("enableModOreCompat", true);
+                this.modOreCompatBackgroundScale = builder
+                    .comment("Global multiplier on trace anti-softlock background mod ores outside their primary geological provinces (default: 1.0; set 0.0 for strict province-only spawning).")
+                    .defineInRange("modOreCompatBackgroundScale", 1.0, 0.0, 2.0);
                 builder.pop();
             }
         }
@@ -256,6 +275,14 @@ public final class WegenerConfig {
 
         static boolean seasonalLeafParticles() {
             return CLIENT_SPEC.isLoaded() ? CLIENT.seasonalLeafParticles.get() : true;
+        }
+
+        static boolean enableModOreCompat() {
+            return COMMON_SPEC.isLoaded() ? COMMON.enableModOreCompat.get() : true;
+        }
+
+        static double modOreCompatBackgroundScale() {
+            return COMMON_SPEC.isLoaded() ? COMMON.modOreCompatBackgroundScale.get() : 1.0;
         }
     }
 }

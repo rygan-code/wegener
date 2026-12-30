@@ -8,6 +8,7 @@ import com.wegener.season.WegenerSeasonManager;
 import com.wegener.season.WegenerSeasonState;
 import com.wegener.terrain.macro.MacroTerrain;
 import java.util.function.Consumer;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -63,7 +64,8 @@ public final class WegenerClimateSync {
         String tectonicCode,
         String primaryRockCode, String secondaryRockCode, String depthRockCode,
         String oreProvinceCode, String extraOreCodes, byte oreTier, int oreAccentRgb,
-        String landformCode, String secondaryLandformCode, String caveCode, String biomeId
+        String landformCode, String secondaryLandformCode, String caveCode, String biomeId,
+        String compatOres
     ) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<GeologySurveyPayload> TYPE =
             new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(Wegener.MODID, "geology_survey"));
@@ -89,6 +91,7 @@ public final class WegenerClimateSync {
                     buf.writeUtf(p.secondaryLandformCode());
                     buf.writeUtf(p.caveCode());
                     buf.writeUtf(p.biomeId());
+                    buf.writeUtf(p.compatOres());
                 },
                 buf -> new GeologySurveyPayload(
                     buf.readInt(),
@@ -105,6 +108,7 @@ public final class WegenerClimateSync {
                     buf.readUtf(),
                     buf.readByte(),
                     buf.readInt(),
+                    buf.readUtf(),
                     buf.readUtf(),
                     buf.readUtf(),
                     buf.readUtf(),
@@ -149,7 +153,7 @@ public final class WegenerClimateSync {
     }
 
     public static void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("4").optional();
+        var registrar = event.registrar("5").optional();
         registrar.playToClient(
             ClimateSeedPayload.TYPE,
             ClimateSeedPayload.STREAM_CODEC,
@@ -216,6 +220,11 @@ public final class WegenerClimateSync {
 
     public static void sendSurvey(ServerPlayer sp, MacroErosion.GeologySurvey s) {
         if (!sp.connection.hasChannel(GeologySurveyPayload.TYPE)) return;
+        String compatOres = com.wegener.WegenerConfig.enableModOreCompat()
+            ? WegenerOreCompatLoader.matchedCompatOresForSurvey(
+                sp.serverLevel().registryAccess().registryOrThrow(Registries.PLACED_FEATURE),
+                s.oreProvinceCode(), s.extraOreCodes())
+            : "";
         PacketDistributor.sendToPlayer(sp, new GeologySurveyPayload(
             s.x(), s.z(), s.surfaceY(), s.sampleY(),
             (float) s.temperatureC(), (float) s.precipitation(),
@@ -224,7 +233,8 @@ public final class WegenerClimateSync {
             s.oreProvinceCode(), s.extraOreCodes(), (byte) s.oreTier(), s.oreAccentRgb(),
             s.landformCode(), s.secondaryLandformCode(),
             s.caveCode() != null ? s.caveCode() : "",
-            s.biomeId()
+            s.biomeId(),
+            compatOres
         ));
     }
 

@@ -1,0 +1,25 @@
+{
+  "id": "zinc",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Zinc",
+  "display_name_key": "wegener.compat_ore.zinc",
+  "target_features": [
+    "create:*zinc*",
+    "alltheores:*zinc*",
+    "thermal:*zinc*"
+  ],
+  "target_block_tags": [
+    "c:ores/zinc"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "ridge_vms", "min_score": 0.35, "multiplier": 2.2, "mountain_max_y": 80 },
+    { "province": "carbonate_contact", "min_score": 0.32, "multiplier": 2.0, "mountain_max_y": 220 },
+    { "province": "volcanic", "min_score": 0.30, "multiplier": 1.7, "mountain_max_y": 240 },
+    { "province": "orogenic_copper", "min_score": 0.34, "multiplier": 1.5, "mountain_max_y": 240 }
+  ],
+  "background_keep_chance": 0.10,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

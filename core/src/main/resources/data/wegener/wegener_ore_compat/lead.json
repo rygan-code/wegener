@@ -1,0 +1,26 @@
+{
+  "id": "lead",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Lead",
+  "display_name_key": "wegener.compat_ore.lead",
+  "target_features": [
+    "mekanism:*lead*",
+    "immersiveengineering:*lead*",
+    "modern_industrialization:*lead*",
+    "alltheores:*lead*",
+    "thermal:*lead*"
+  ],
+  "target_block_tags": [
+    "c:ores/lead"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "carbonate_contact", "min_score": 0.30, "multiplier": 2.2, "mountain_max_y": 210 },
+    { "province": "carbonate", "min_score": 0.34, "multiplier": 1.9, "mountain_max_y": 190 },
+    { "province": "ridge_vms", "min_score": 0.35, "multiplier": 1.8, "mountain_max_y": 80 }
+  ],
+  "background_keep_chance": 0.10,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

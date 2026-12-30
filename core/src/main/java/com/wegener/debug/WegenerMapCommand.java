@@ -3,20 +3,25 @@ package com.wegener.debug;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.wegener.WegenerConfig;
+import com.wegener.api.WegenerOreCompatApi;
 import com.wegener.climate.MacroClimate;
 import com.wegener.climate.WegenerSeasonMath;
 import com.wegener.erosion.GeologySurveyService;
 import com.wegener.season.WegenerSeasonManager;
 import com.wegener.season.WegenerSeasonState;
 import com.wegener.worldgen.SurveyTextFormatter;
+import com.wegener.worldgen.WegenerOreCompatLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentUtils;
 import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
@@ -99,7 +104,10 @@ public final class WegenerMapCommand {
                             java.util.Collections.addAll(opts, WegenerSeasonMath.TERM_IDS);
                             return SharedSuggestionProvider.suggest(opts, builder);
                         })
-                        .executes(ctx -> setSeason(ctx.getSource(), StringArgumentType.getString(ctx, "target")))))));
+                        .executes(ctx -> setSeason(ctx.getSource(), StringArgumentType.getString(ctx, "target"))))))
+            .then(Commands.literal("compat")
+                .then(Commands.literal("ores")
+                    .executes(ctx -> queryCompatOres(ctx.getSource())))));
     }
 
     private static Component formatLocateTarget(String target) {
@@ -223,8 +231,63 @@ public final class WegenerMapCommand {
             );
             source.sendSuccess(() -> line3, false);
         }
+        if (WegenerConfig.enableModOreCompat()) {
+            String compatRaw = WegenerOreCompatLoader.matchedCompatOresForSurvey(
+                level.registryAccess().registryOrThrow(Registries.PLACED_FEATURE),
+                survey.oreProvinceCode(), survey.extraOreCodes());
+            if (!compatRaw.isEmpty()) {
+                var compatLine = SurveyTextFormatter.tr(
+                    "command.wegener.info.compat_ores",
+                    SurveyTextFormatter.formatCompatOres(compatRaw)
+                );
+                source.sendSuccess(() -> compatLine, false);
+            }
+        }
         if (WegenerSeasonState.isServerActive()) {
             sendSeasonSummary(source, survey.x(), survey.sampleY(), survey.z());
+        }
+        return com.mojang.brigadier.Command.SINGLE_SUCCESS;
+    }
+
+    private static int queryCompatOres(CommandSourceStack source) {
+        ServerLevel level = source.getServer().overworld();
+        if (level == null || !(level.getChunkSource().getGenerator() instanceof com.wegener.worldgen.WegenerChunkGenerator)) {
+            source.sendFailure(SurveyTextFormatter.tr("command.wegener.not_wegener_world"));
+            return 0;
+        }
+        boolean enabled = WegenerConfig.enableModOreCompat();
+        var activeRules = WegenerOreCompatApi.activeRules();
+        var reg = level.registryAccess().registryOrThrow(Registries.PLACED_FEATURE);
+        var report = WegenerOreCompatLoader.matchedFeaturesReport(reg);
+        int totalFeatures = report.values().stream().mapToInt(java.util.List::size).sum();
+        source.sendSuccess(() -> SurveyTextFormatter.tr(
+            "command.wegener.compat.header",
+            enabled ? "ON" : "OFF",
+            activeRules.size(),
+            report.size(),
+            totalFeatures,
+            String.format(java.util.Locale.ROOT, "%.2f", WegenerConfig.modOreCompatBackgroundScale())
+        ), false);
+        if (report.isEmpty()) {
+            source.sendSuccess(() -> SurveyTextFormatter.tr("command.wegener.compat.none"), false);
+            return com.mojang.brigadier.Command.SINGLE_SUCCESS;
+        }
+        for (var entry : report.entrySet()) {
+            String ruleId = entry.getKey();
+            var features = entry.getValue();
+            var ruleOpt = WegenerOreCompatApi.getRule(ruleId);
+            Component label = ruleOpt.map(r -> !r.displayNameKey().isEmpty()
+                ? SurveyTextFormatter.tr(r.displayNameKey())
+                : Component.literal(r.displayName())).orElse(Component.literal(ruleId));
+            String sampleIds = features.stream()
+                .limit(4)
+                .map(ResourceLocation::toString)
+                .collect(java.util.stream.Collectors.joining(", "))
+                + (features.size() > 4 ? " ..." : "");
+            source.sendSuccess(() -> SurveyTextFormatter.tr(
+                "command.wegener.compat.entry",
+                ruleId, label, features.size(), sampleIds
+            ), false);
         }
         return com.mojang.brigadier.Command.SINGLE_SUCCESS;
     }

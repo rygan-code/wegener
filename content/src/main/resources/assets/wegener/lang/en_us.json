@@ -134,6 +134,7 @@
   "wegener.hud.rock": "Lithology: %s",
   "wegener.hud.ore": "Province: %s",
   "wegener.hud.ore_depth": "Target Ores: %s",
+  "wegener.hud.compat_ores": "Mod Ores: %s",
   "wegener.hud.landform": "Landform: %s",
   "wegener.hud.cave": "Cave: %s",
   "wegener.hud.actionbar": "§6[%s]§r %s · %s",

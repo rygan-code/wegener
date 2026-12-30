@@ -81,6 +81,7 @@ public final class GeologySurveyHud {
 
         boolean hasLandform = !"standard".equals(p.landformCode());
         boolean hasCave = p.caveCode() != null && !p.caveCode().isEmpty();
+        boolean hasCompatOres = p.compatOres() != null && !p.compatOres().isEmpty();
         boolean hasSeason = WegenerSeasonState.isClientActive() && MacroClimate.isBound();
         Component title = Component.translatable("wegener.hud.title", p.x(), p.z(), p.sampleY());
         Component tecClimate;
@@ -131,6 +132,12 @@ public final class GeologySurveyHud {
             "wegener.hud.ore_depth",
             SurveyTextFormatter.formatOreDepth(p.oreProvinceCode())
         );
+        Component compatOreLine = hasCompatOres
+            ? Component.translatable(
+                "wegener.hud.compat_ores",
+                SurveyTextFormatter.formatCompatOres(p.compatOres())
+            )
+            : null;
         Component lfLine = hasLandform
             ? Component.translatable(
                 "wegener.hud.landform",
@@ -145,10 +152,12 @@ public final class GeologySurveyHud {
         int maxW = Math.max(font.width(title), Math.max(font.width(tecClimate),
             Math.max(font.width(rockLine), Math.max(font.width(oreLine), font.width(oreDepthLine)))));
         if (seasonLine != null) maxW = Math.max(maxW, font.width(seasonLine));
+        if (compatOreLine != null) maxW = Math.max(maxW, font.width(compatOreLine));
         if (lfLine != null) maxW = Math.max(maxW, font.width(lfLine));
         if (caveLine != null) maxW = Math.max(maxW, font.width(caveLine));
         int cardW = Math.max(196, Math.min(340, maxW + 18));
-        int extraLines = (seasonLine != null ? 1 : 0) + (lfLine != null ? 1 : 0) + (caveLine != null ? 1 : 0);
+        int extraLines = (seasonLine != null ? 1 : 0) + (compatOreLine != null ? 1 : 0)
+            + (lfLine != null ? 1 : 0) + (caveLine != null ? 1 : 0);
         int cardH = 82 + extraLines * 13;
         int baseX = mc.getWindow().getGuiScaledWidth() - cardW - 10;
         int slideOffset = (int) Math.round((1.0 - slideT) * (cardW + 16));
@@ -199,6 +208,10 @@ public final class GeologySurveyHud {
             drawClippedLine(gg, font, oreLine, tx, curY + 13, maxTextW, oreColor);
             drawClippedLine(gg, font, oreDepthLine, tx, curY + 26, maxTextW, depthColor);
             int nextY = curY + 39;
+            if (compatOreLine != null) {
+                drawClippedLine(gg, font, compatOreLine, tx, nextY, maxTextW, (alphaByte << 24) | 0xFCD34D);
+                nextY += 13;
+            }
             if (lfLine != null) {
                 drawClippedLine(gg, font, lfLine, tx, nextY, maxTextW, (alphaByte << 24) | 0xFDE68A);
                 nextY += 13;

@@ -1,0 +1,32 @@
+{
+  "id": "bauxite_aluminum",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Bauxite / Aluminum",
+  "display_name_key": "wegener.compat_ore.bauxite_aluminum",
+  "target_features": [
+    "immersiveengineering:*bauxite*",
+    "immersiveengineering:*aluminum*",
+    "modern_industrialization:*bauxite*",
+    "alltheores:*aluminum*",
+    "alltheores:*bauxite*"
+  ],
+  "target_block_tags": [
+    "c:ores/aluminum",
+    "c:ores/bauxite"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "sedimentary", "min_score": 0.30, "multiplier": 2.2, "mountain_max_y": 150 },
+    { "province": "peat_shallow", "min_score": 0.32, "multiplier": 1.7, "mountain_max_y": 130 },
+    { "province": "volcanic", "min_score": 0.36, "multiplier": 1.5, "mountain_max_y": 150 }
+  ],
+  "climate_gate": {
+    "min_temp_c": 14.0,
+    "min_precip": 0.40,
+    "out_of_climate_scale": 0.18
+  },
+  "background_keep_chance": 0.10,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

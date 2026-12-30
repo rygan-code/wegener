@@ -1,0 +1,24 @@
+{
+  "id": "sulfur",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Sulfur",
+  "display_name_key": "wegener.compat_ore.sulfur",
+  "target_features": [
+    "alltheores:*sulfur*",
+    "modern_industrialization:*sulfur*",
+    "thermal:*sulfur*"
+  ],
+  "target_block_tags": [
+    "c:ores/sulfur"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "hydrothermal_active", "min_score": 0.28, "multiplier": 2.4, "mountain_max_y": 280 },
+    { "province": "volcanic", "min_score": 0.30, "multiplier": 2.3, "mountain_max_y": 280 },
+    { "province": "ridge_vms", "min_score": 0.35, "multiplier": 1.7, "mountain_max_y": 80 }
+  ],
+  "background_keep_chance": 0.08,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

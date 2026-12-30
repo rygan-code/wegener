@@ -179,4 +179,21 @@ public final class SurveyTextFormatter {
     public static Component formatCropBand(String bandId) {
         return tr("wegener.crops." + bandId);
     }
+
+    /** 格式化当前矿省命中的第三方模组伴生矿物编码串（{@code "key:<langKey>|LiteralName"}）。 */
+    public static Component formatCompatOres(String rawCompatOres) {
+        if (rawCompatOres == null || rawCompatOres.isEmpty()) {
+            return tr("wegener.none");
+        }
+        MutableComponent comp = null;
+        for (String token : rawCompatOres.split("\\|")) {
+            if (token.isEmpty()) continue;
+            Component part = token.startsWith("key:")
+                ? tr(token.substring(4))
+                : Component.literal(token);
+            if (comp == null) comp = part.copy();
+            else comp = comp.append(" / ").append(part);
+        }
+        return comp != null ? comp : tr("wegener.none");
+    }
 }

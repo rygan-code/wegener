@@ -1,0 +1,26 @@
+{
+  "id": "salt",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Rock Salt",
+  "display_name_key": "wegener.compat_ore.salt",
+  "target_features": [
+    "modern_industrialization:*salt*",
+    "alltheores:*salt*"
+  ],
+  "target_block_tags": [
+    "c:ores/salt"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "sedimentary", "min_score": 0.30, "multiplier": 2.2, "mountain_max_y": 130 },
+    { "province": "carbonate", "min_score": 0.36, "multiplier": 1.5, "mountain_max_y": 130 }
+  ],
+  "climate_gate": {
+    "max_precip": 0.42,
+    "out_of_climate_scale": 0.22
+  },
+  "background_keep_chance": 0.10,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

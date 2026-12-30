@@ -1,0 +1,23 @@
+{
+  "id": "fluorite",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Fluorite",
+  "display_name_key": "wegener.compat_ore.fluorite",
+  "target_features": [
+    "mekanism:*fluorite*",
+    "alltheores:*fluorite*"
+  ],
+  "target_block_tags": [
+    "c:ores/fluorite"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "hydrothermal_active", "min_score": 0.28, "multiplier": 2.3, "mountain_max_y": 200 },
+    { "province": "carbonate_contact", "min_score": 0.30, "multiplier": 2.0, "mountain_max_y": 200 },
+    { "province": "carbonate", "min_score": 0.36, "multiplier": 1.6, "mountain_max_y": 170 }
+  ],
+  "background_keep_chance": 0.09,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

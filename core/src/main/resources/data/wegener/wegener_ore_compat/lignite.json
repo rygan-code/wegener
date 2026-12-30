@@ -1,0 +1,21 @@
+{
+  "id": "lignite",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Lignite Coal",
+  "display_name_key": "wegener.compat_ore.lignite",
+  "target_features": [
+    "modern_industrialization:*lignite*"
+  ],
+  "target_block_tags": [
+    "c:ores/lignite_coal"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "peat_shallow", "min_score": 0.30, "multiplier": 2.3, "mountain_max_y": 130 },
+    { "province": "sedimentary", "min_score": 0.32, "multiplier": 2.1, "mountain_max_y": 140 }
+  ],
+  "background_keep_chance": 0.10,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

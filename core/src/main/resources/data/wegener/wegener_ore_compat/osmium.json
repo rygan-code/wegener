@@ -1,0 +1,23 @@
+{
+  "id": "osmium",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Osmium",
+  "display_name_key": "wegener.compat_ore.osmium",
+  "target_features": [
+    "mekanism:*osmium*",
+    "alltheores:*osmium*"
+  ],
+  "target_block_tags": [
+    "c:ores/osmium"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "kimberlite", "min_score": 0.28, "multiplier": 2.4, "mountain_max_y": 0 },
+    { "province": "craton", "min_score": 0.32, "multiplier": 2.2, "mountain_max_y": 160 },
+    { "province": "collision_suture", "min_score": 0.32, "multiplier": 1.8, "mountain_max_y": 220 }
+  ],
+  "background_keep_chance": 0.10,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

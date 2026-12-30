@@ -8,6 +8,8 @@ import com.wegener.season.WegenerSeasonCropEvents;
 import com.wegener.season.WegenerSeasonManager;
 import com.wegener.worldgen.WegenerClientEvents;
 import com.wegener.worldgen.WegenerClimateSync;
+import com.wegener.worldgen.WegenerFeatureFilters;
+import com.wegener.worldgen.WegenerOreCompatLoader;
 import com.wegener.worldgen.WegenerStructureRules;
 import com.wegener.worldgen.WegenerTreeEvents;
 import com.wegener.worldgen.WegenerWorldGen;
@@ -47,6 +49,8 @@ public final class Wegener {
         WegenerWorldGen.FEATURES.register(modEventBus);
         WegenerSeasonAttachments.ATTACHMENT_TYPES.register(modEventBus);
         NeoForge.EVENT_BUS.addListener(WegenerMapCommand::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.AddReloadListenerEvent event) ->
+            event.addListener(new WegenerOreCompatLoader()));
         NeoForge.EVENT_BUS.addListener(com.wegener.worldgen.WegenerSpawn::onCreateSpawn);   // 0080t 出生点落在魏格纳陆地上
         NeoForge.EVENT_BUS.addListener(WegenerClimateSync::onPlayerLoggedIn);
         NeoForge.EVENT_BUS.addListener(WegenerClimateSync::onPlayerChangedDimension);
@@ -74,7 +78,8 @@ public final class Wegener {
             WegenerSeasonChunkSync.clearQueue();
             WegenerSeasonCropEvents.clearRuntimeState();
             WegenerStructureRules.onServerStopped();
-            com.wegener.worldgen.WegenerFeatureFilters.clearCache();
+            WegenerFeatureFilters.clearCache();
+            WegenerOreCompatLoader.clearResolvedCache();
             com.wegener.worldgen.WegenerBiomeSource.clearState();
             com.wegener.worldgen.WegenerBiomeLandforms.clearState();
         });

@@ -1,0 +1,22 @@
+{
+  "id": "monazite",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Monazite",
+  "display_name_key": "wegener.compat_ore.monazite",
+  "target_features": [
+    "modern_industrialization:*monazite*"
+  ],
+  "target_block_tags": [
+    "c:ores/monazite"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "placer_gold", "min_score": 0.30, "multiplier": 2.2, "mountain_max_y": 0 },
+    { "province": "craton", "min_score": 0.34, "multiplier": 2.0, "mountain_max_y": 150 },
+    { "province": "collision_suture", "min_score": 0.34, "multiplier": 1.7, "mountain_max_y": 200 }
+  ],
+  "background_keep_chance": 0.08,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

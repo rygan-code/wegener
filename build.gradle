@@ -78,7 +78,7 @@ tasks.register('clean', Delete) {
 
 // 根级门禁与预览便捷转发任务（兼容全部原有 ./gradlew <task> 命令）
 ['w1Check', 'w2Check', 'w3Check', 'w4Check', 'w5Check',
- 'tectonicCheck', 'hydroConservationCheck', 'featureOrderCheck', 'coreVanillaCompatCheck', 'seasonCheck',
+ 'tectonicCheck', 'hydroConservationCheck', 'featureOrderCheck', 'coreVanillaCompatCheck', 'seasonCheck', 'oreCompatCheck',
  'contourPreview', 'waterNetworkPreview', 'waterNetworkCompare'].each { taskName ->
     tasks.register(taskName) {
         group = 'verification'

@@ -134,6 +134,7 @@
   "wegener.hud.rock": "岩性: %s",
   "wegener.hud.ore": "矿省: %s",
   "wegener.hud.ore_depth": "目标矿脉: %s",
+  "wegener.hud.compat_ores": "模组伴生矿: %s",
   "wegener.hud.landform": "地貌: %s",
   "wegener.hud.cave": "地下洞穴: %s",
   "wegener.hud.actionbar": "§6[%s]§r %s · %s",

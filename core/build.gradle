@@ -114,8 +114,18 @@ tasks.register('seasonCheck', JavaExec) {
     systemProperty 'stdout.encoding', 'UTF-8'
 }
 
+tasks.register('oreCompatCheck', JavaExec) {
+    description = '第三方模组矿物地质兼容规则、开放 API、对比度、气候门控与 P6 确定性门禁'
+    group = 'verification'
+    mainClass = 'com.wegener.OreCompatTest'
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.test.runtimeClasspath
+    dependsOn 'compileTestJava', 'processResources'
+    workingDir = rootProject.projectDir
+    systemProperty 'stdout.encoding', 'UTF-8'
+}
+
 tasks.named('check') {
-    dependsOn 'coreVanillaCompatCheck', 'featureOrderCheck', 'seasonCheck'
+    dependsOn 'coreVanillaCompatCheck', 'featureOrderCheck', 'seasonCheck', 'oreCompatCheck'
 }
 
 tasks.register('contourPreview', JavaExec) {

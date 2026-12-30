@@ -1,0 +1,26 @@
+{
+  "id": "platinum_iridium",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Platinum / Iridium",
+  "display_name_key": "wegener.compat_ore.platinum_iridium",
+  "target_features": [
+    "modern_industrialization:*platinum*",
+    "modern_industrialization:*iridium*",
+    "alltheores:*platinum*",
+    "alltheores:*iridium*"
+  ],
+  "target_block_tags": [
+    "c:ores/platinum",
+    "c:ores/iridium"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "kimberlite", "min_score": 0.28, "multiplier": 2.5, "mountain_max_y": 0 },
+    { "province": "craton", "min_score": 0.34, "multiplier": 2.2, "mountain_max_y": 140 },
+    { "province": "collision_suture", "min_score": 0.36, "multiplier": 1.6, "mountain_max_y": 200 }
+  ],
+  "background_keep_chance": 0.06,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

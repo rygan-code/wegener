@@ -1,0 +1,27 @@
+{
+  "id": "tungsten_titanium",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Tungsten / Titanium / Antimony",
+  "display_name_key": "wegener.compat_ore.tungsten_titanium",
+  "target_features": [
+    "modern_industrialization:*tungsten*",
+    "modern_industrialization:*titanium*",
+    "modern_industrialization:*antimony*",
+    "alltheores:*tungsten*"
+  ],
+  "target_block_tags": [
+    "c:ores/tungsten",
+    "c:ores/titanium",
+    "c:ores/antimony"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "collision_suture", "min_score": 0.30, "multiplier": 2.3, "mountain_max_y": 280 },
+    { "province": "carbonate_contact", "min_score": 0.32, "multiplier": 2.0, "mountain_max_y": 230 },
+    { "province": "craton", "min_score": 0.34, "multiplier": 1.8, "mountain_max_y": 160 }
+  ],
+  "background_keep_chance": 0.07,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}

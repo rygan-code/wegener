@@ -1,0 +1,25 @@
+{
+  "id": "nickel",
+  "enabled": true,
+  "priority": 100,
+  "display_name": "Nickel",
+  "display_name_key": "wegener.compat_ore.nickel",
+  "target_features": [
+    "immersiveengineering:*nickel*",
+    "modern_industrialization:*nickel*",
+    "alltheores:*nickel*",
+    "thermal:*nickel*"
+  ],
+  "target_block_tags": [
+    "c:ores/nickel"
+  ],
+  "exclude_namespaces": ["minecraft", "wegener"],
+  "provinces": [
+    { "province": "craton", "min_score": 0.32, "multiplier": 2.1, "mountain_max_y": 150 },
+    { "province": "volcanic", "min_score": 0.32, "multiplier": 1.9, "mountain_max_y": 200 },
+    { "province": "ridge_vms", "min_score": 0.35, "multiplier": 1.6, "mountain_max_y": 80 }
+  ],
+  "background_keep_chance": 0.10,
+  "oceanic_barren": true,
+  "show_in_survey": true
+}
