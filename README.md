@@ -9,14 +9,17 @@
 
 ---
 
-## 视觉预览（Showcase）
+## 地理机制实测图谱（v1.0.0 引擎实时输出）
 
-| | |
+以下四组图谱均直接由 `Wegener v1.0.0` 离线引擎在 **Seed `42`** 上逐点实时采样绘制（零手绘拼接、零装饰叠加），直观展示“板块构造 → 大气洋流 → 流域潜水面 → 3D 地下岩层与成矿省”的完整因果链：
+
+| 板块构造、地形等高线与 Airy 地壳均衡 | 全流域连续水文网、解析潜水面与 4m 山地溪流 |
 | --- | --- |
-| ![魏格纳主页横幅](docs/promo/01_hero_banner.png) | ![地质锤与地热红杉生存探索](docs/promo/02_exploration_showcase.png) |
-| ![板块构造与连续流域水系](docs/promo/03_tectonics_hydrology_map.png) | ![大气水汽行进与自定义群系](docs/promo/04_climate_biomes_map.png) |
+| ![板块构造、地形等高线与 Airy 地壳均衡](docs/promo/01_tectonics_contours_isostasy.png) | ![全流域连续水文网、解析潜水面与 4m 山地溪流](docs/promo/02_watershed_groundwater_hydro.png) |
 
-![冰川峡湾高反差剖面与三级构造矿省](docs/promo/05_fjord_ores_showcase.png)
+| 行星洋流、Smith–Barstad 双阶段雨影与 12 特色群系 | 3D 地下岩层地质剖面与 12 类三级构造矿省 |
+| --- | --- |
+| ![行星洋流、Smith–Barstad 双阶段雨影与全群系分布](docs/promo/03_climate_currents_biomes.png) | ![3D 地下岩层地质剖面与全球 12 类三级构造矿省](docs/promo/04_strata_3d_ores_atlas.png) |
 
 ---
 
