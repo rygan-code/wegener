@@ -1,4 +1,4 @@
-package com.wegener.client;
+package com.wegener.content.client;
 
 import com.wegener.WegenerConfig;
 import com.wegener.worldgen.SurveyTextFormatter;

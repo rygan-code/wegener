@@ -1,4 +1,4 @@
-package com.wegener.item;
+package com.wegener.content.item;
 
 import java.util.List;
 import net.minecraft.ChatFormatting;

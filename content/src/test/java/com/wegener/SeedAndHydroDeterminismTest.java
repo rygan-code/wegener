@@ -5916,21 +5916,21 @@ public final class SeedAndHydroDeterminismTest {
             assertTrue(en.containsKey(k) && zh.containsKey(k), "双语词条缺失: " + k);
         }
         assertTrue(java.nio.file.Files.isRegularFile(
-            res.resolve("assets/wegener/" + com.wegener.item.GeologyHandbookMeta.BOOK_ATLAS_PATH)),
-            "缺失双页图鉴主纹理图集: " + com.wegener.item.GeologyHandbookMeta.BOOK_ATLAS_PATH);
+            res.resolve("assets/wegener/" + com.wegener.content.item.GeologyHandbookMeta.BOOK_ATLAS_PATH)),
+            "缺失双页图鉴主纹理图集: " + com.wegener.content.item.GeologyHandbookMeta.BOOK_ATLAS_PATH);
         assertTrue(java.nio.file.Files.isRegularFile(
-            res.resolve("assets/wegener/" + com.wegener.item.GeologyHandbookMeta.BOOK_COVER_PATH)),
-            "缺失手册精装封面纹理图集: " + com.wegener.item.GeologyHandbookMeta.BOOK_COVER_PATH);
-        for (var tab : com.wegener.item.GeologyHandbookMeta.CHAPTER_TABS) {
+            res.resolve("assets/wegener/" + com.wegener.content.item.GeologyHandbookMeta.BOOK_COVER_PATH)),
+            "缺失手册精装封面纹理图集: " + com.wegener.content.item.GeologyHandbookMeta.BOOK_COVER_PATH);
+        for (var tab : com.wegener.content.item.GeologyHandbookMeta.CHAPTER_TABS) {
             assertTrue(en.containsKey(tab.key()) && zh.containsKey(tab.key()), "章节书签双语词条缺失: " + tab.key());
         }
-        for (var toc : com.wegener.item.GeologyHandbookMeta.TOC_ENTRIES) {
+        for (var toc : com.wegener.content.item.GeologyHandbookMeta.TOC_ENTRIES) {
             assertTrue(en.containsKey(toc.key()) && zh.containsKey(toc.key()), "目录项双语词条缺失: " + toc.key());
         }
 
-        int pageCount = com.wegener.item.GeologyHandbookMeta.PAGE_COUNT;
-        int colW = com.wegener.item.GeologyHandbookMeta.PAGE_TEXT_WIDTH_PX;
-        int noteW = com.wegener.item.GeologyHandbookMeta.PAGE_NOTE_WIDTH_PX;
+        int pageCount = com.wegener.content.item.GeologyHandbookMeta.PAGE_COUNT;
+        int colW = com.wegener.content.item.GeologyHandbookMeta.PAGE_TEXT_WIDTH_PX;
+        int noteW = com.wegener.content.item.GeologyHandbookMeta.PAGE_NOTE_WIDTH_PX;
         String[] lightCodes = {"§6", "§7", "§9", "§a", "§b", "§c", "§d", "§e", "§f"};
         StringBuilder enAll = new StringBuilder();
         StringBuilder zhAll = new StringBuilder();
@@ -5939,10 +5939,10 @@ public final class SeedAndHydroDeterminismTest {
             assertTrue(en.containsKey(pk) && zh.containsKey(pk), "手册页缺失: " + pk);
             String enText = (String) en.get(pk);
             String zhText = (String) zh.get(pk);
-            boolean hasIllust = com.wegener.item.GeologyHandbookMeta.hasIllustration(page);
-            int maxBodyLines = com.wegener.item.GeologyHandbookMeta.maxBodyLinesForPage(page);
+            boolean hasIllust = com.wegener.content.item.GeologyHandbookMeta.hasIllustration(page);
+            int maxBodyLines = com.wegener.content.item.GeologyHandbookMeta.maxBodyLinesForPage(page);
             if (hasIllust) {
-                String relTex = com.wegener.item.GeologyHandbookMeta.illustrationPath(page);
+                String relTex = com.wegener.content.item.GeologyHandbookMeta.illustrationPath(page);
                 assertNotNull(relTex, "配图路径为空: page=" + page);
                 assertTrue(java.nio.file.Files.isRegularFile(res.resolve("assets/wegener/" + relTex)),
                     "缺失地质手册配图资源: " + relTex);
@@ -5981,7 +5981,7 @@ public final class SeedAndHydroDeterminismTest {
                 assertTrue(zhLines <= maxBodyLines,
                     "中文地质手册第 " + page + " 页超出 " + maxBodyLines + " 行上限: lines=" + zhLines);
             }
-            if (com.wegener.item.GeologyHandbookMeta.hasEditorialNote(page)) {
+            if (com.wegener.content.item.GeologyHandbookMeta.hasEditorialNote(page)) {
                 String nk = "book.wegener.handbook.note." + page;
                 assertTrue(en.containsKey(nk) && zh.containsKey(nk), "缺失编者注词条: " + nk);
                 String enNote = (String) en.get(nk);

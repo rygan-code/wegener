@@ -1,10 +1,10 @@
-package com.wegener.client;
+package com.wegener.content.client;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.wegener.block.WegenerBlocks;
-import com.wegener.item.GeologyHandbookMeta;
-import com.wegener.item.GeologyHandbookMeta.ChapterTab;
-import com.wegener.item.GeologyHandbookMeta.TocEntry;
+import com.wegener.content.block.WegenerBlocks;
+import com.wegener.content.item.GeologyHandbookMeta;
+import com.wegener.content.item.GeologyHandbookMeta.ChapterTab;
+import com.wegener.content.item.GeologyHandbookMeta.TocEntry;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;

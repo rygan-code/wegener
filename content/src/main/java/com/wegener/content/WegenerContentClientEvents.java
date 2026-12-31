@@ -1,9 +1,9 @@
 package com.wegener.content;
 
 import com.wegener.Wegener;
-import com.wegener.client.GeologyHandbookScreen;
-import com.wegener.client.GeologySurveyHud;
-import com.wegener.item.GeologyHandbookItem;
+import com.wegener.content.client.GeologyHandbookScreen;
+import com.wegener.content.client.GeologySurveyHud;
+import com.wegener.content.item.GeologyHandbookItem;
 import com.wegener.worldgen.WegenerClimateSync;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.registries.BuiltInRegistries;

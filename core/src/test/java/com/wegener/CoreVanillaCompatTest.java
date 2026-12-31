@@ -43,8 +43,8 @@ public final class CoreVanillaCompatTest {
     );
 
     private static final List<String> FORBIDDEN_CORE_BYTECODE_REFS = List.of(
+        "com/wegener/content/",
         "com/wegener/block/WegenerBlocks",
-        "com/wegener/content/WegenerContentMod",
         "com/wegener/item/GeologistHammerItem",
         "com/wegener/item/GeologyHandbookItem",
         "com/wegener/client/GeologyHandbookScreen",
@@ -67,13 +67,14 @@ public final class CoreVanillaCompatTest {
 
         // 1. 类路径隔离：:core 运行期不得携带 :content 类
         for (String cls : List.of(
-            "com.wegener.block.WegenerBlocks",
             "com.wegener.content.WegenerContentMod",
-            "com.wegener.item.GeologistHammerItem",
-            "com.wegener.item.GeologyHandbookItem",
-            "com.wegener.client.GeologyHandbookScreen",
-            "com.wegener.client.GeologySurveyHud",
-            "com.wegener.advancement.WegenerTrigger"
+            "com.wegener.content.block.WegenerBlocks",
+            "com.wegener.content.item.GeologistHammerItem",
+            "com.wegener.content.item.GeologyHandbookItem",
+            "com.wegener.content.client.GeologyHandbookScreen",
+            "com.wegener.content.client.GeologySurveyHud",
+            "com.wegener.content.advancement.WegenerTrigger",
+            "com.wegener.content.worldgen.WegenerPeatEvents"
         )) {
             try {
                 Class.forName(cls);
@@ -139,6 +140,7 @@ public final class CoreVanillaCompatTest {
             checkDataFilesClean(coreRes.resolve("data"), failures);
             checkCoreLangClean(coreRes, contentRes, failures);
             checkModsTomlTopology(coreRes, contentRes, gameplayRes, failures);
+            checkJpmsDisjointPackages(failures);
         }
 
         // 5. 校验核心类路径自带 /assets/wegener/lang/en_us.json 供服务端原版客户端指令回退读取
@@ -253,6 +255,34 @@ public final class CoreVanillaCompatTest {
                     || !gpToml.contains("modId=\"wegener\"")
                     || !gpToml.contains("modId=\"wegener_content\"")) {
                 failures.add("gameplay neoforge.mods.toml 必须声明 modId=\"wegener_gameplay\" 且强依赖 wegener 与 wegener_content");
+            }
+        }
+    }
+
+    /**
+     * JPMS 跨模块无分包（Split-Package）门禁：NeoForge 1.21.1 将每个模组 Jar 作为独立 JPMS 模块加载，
+     * 任两个模块若导出同名 Java 包将直接抛出 {@code java.lang.module.ResolutionException} 导致启动崩溃。
+     */
+    private static void checkJpmsDisjointPackages(List<String> failures) throws IOException {
+        Map<String, Path> srcRoots = Map.of(
+            "wegener (core)", Path.of("core/src/main/java"),
+            "wegener_content (content)", Path.of("content/src/main/java"),
+            "wegener_gameplay (gameplay)", Path.of("gameplay/src/main/java")
+        );
+        Map<String, String> pkgOwner = new java.util.TreeMap<>();
+        for (var entry : srcRoots.entrySet()) {
+            String mod = entry.getKey();
+            Path root = entry.getValue();
+            if (!Files.isDirectory(root)) continue;
+            try (var stream = Files.walk(root)) {
+                for (Path p : stream.filter(f -> f.toString().endsWith(".java")).toList()) {
+                    Path parent = root.relativize(p).getParent();
+                    String pkg = parent == null ? "" : parent.toString().replace('\\', '.').replace('/', '.');
+                    String prev = pkgOwner.putIfAbsent(pkg, mod);
+                    if (prev != null && !prev.equals(mod)) {
+                        failures.add("JPMS 拆包冲突（Split Package）: 包 '" + pkg + "' 同时存在于 " + prev + " 与 " + mod);
+                    }
+                }
             }
         }
     }
