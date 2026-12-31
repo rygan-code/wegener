@@ -1,4 +1,4 @@
-package com.wegener.advancement;
+package com.wegener.content.advancement;
 
 import com.wegener.climate.ClimateZone;
 import com.wegener.climate.MacroClimate;

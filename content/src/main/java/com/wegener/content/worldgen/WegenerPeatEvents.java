@@ -1,6 +1,6 @@
-package com.wegener.worldgen;
+package com.wegener.content.worldgen;
 
-import com.wegener.block.WegenerBlocks;
+import com.wegener.content.block.WegenerBlocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;

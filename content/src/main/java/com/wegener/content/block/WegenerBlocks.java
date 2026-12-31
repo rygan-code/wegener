@@ -1,10 +1,10 @@
-package com.wegener.block;
+package com.wegener.content.block;
 
 import com.mojang.serialization.MapCodec;
 import com.wegener.Wegener;
-import com.wegener.item.GeologistHammerItem;
-import com.wegener.item.GeologyHandbookItem;
-import com.wegener.worldgen.WegenerPeatEvents;
+import com.wegener.content.item.GeologistHammerItem;
+import com.wegener.content.item.GeologyHandbookItem;
+import com.wegener.content.worldgen.WegenerPeatEvents;
 import java.util.List;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;

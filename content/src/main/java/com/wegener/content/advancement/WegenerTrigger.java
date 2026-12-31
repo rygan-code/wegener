@@ -1,4 +1,4 @@
-package com.wegener.advancement;
+package com.wegener.content.advancement;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;

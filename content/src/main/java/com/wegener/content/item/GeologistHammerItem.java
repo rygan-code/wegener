@@ -1,4 +1,4 @@
-package com.wegener.item;
+package com.wegener.content.item;
 
 import com.wegener.content.WegenerContentMod;
 import com.wegener.erosion.GeologySurveyService;
